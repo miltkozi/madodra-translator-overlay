@@ -2,8 +2,17 @@
 #include "scene_router.h"
 
 namespace md {
-inline bool storyReady(Clock::duration stable, int debounce, bool diamond) {
-    return stable >= std::chrono::milliseconds(debounce) || (diamond && stable >= 60ms);
+inline constexpr auto diamondSettle = 35ms;
+inline constexpr auto subtitleSettle = 60ms;
+
+inline auto storyDelay(int debounce, bool diamond, bool subtitles) {
+    if (subtitles) return subtitleSettle;
+    auto delay = std::chrono::milliseconds(debounce);
+    return diamond ? std::min(delay, diamondSettle) : delay;
+}
+
+inline bool storyReady(Clock::duration stable, int debounce, bool diamond, bool subtitles = false) {
+    return stable >= storyDelay(debounce, diamond, subtitles);
 }
 
 struct FlashGate {
@@ -29,6 +38,7 @@ struct SkillBanner {
 };
 
 struct AutoScan {
+    static constexpr auto settle = 115ms;
     Clock::time_point changedAt{}, lastStarted{}, firstChange{};
     bool pending = false, verified = false, urgent = false;
 
@@ -50,7 +60,7 @@ struct AutoScan {
     }
 
     bool due(Clock::time_point t) const {
-        return pending && (urgent || ((t - changedAt >= 170ms || t - firstChange >= 600ms) &&
+        return pending && (urgent || ((t - changedAt >= (verified ? 170ms : settle) || t - firstChange >= 600ms) &&
                             (lastStarted == Clock::time_point{} || t - lastStarted >= 900ms)));
     }
 };
@@ -70,8 +80,15 @@ struct StoryDisplay {
     std::array<StoryInk,2> heads{};
     std::vector<StoryInk> remainingLines;
     bool centered = false;
+    TitleInk title, retiredTitle;
+    Clock::time_point titleRetry{},filmExitUntil{};
+    std::optional<Block> lastSubtitle;
+    void filterFilmEcho(const Frame&,Blocks&,Clock::time_point) const;
+    bool validatePendingTitle(const Frame&,const Frame&,Blocks&,Clock::time_point) const;
     void rememberInk(const Frame&, Rect);
     bool replaced(const Frame&) const;
+    bool retireTitle(const Frame&, Clock::time_point now=Clock::now());
+    void preserveTitle(const Frame&,Blocks&,Clock::time_point now=Clock::now()) const;
     bool emptyOnce = false;
     bool showingFilm = false, showingCinema = false;
     Clock::time_point storyEndedAt{};
@@ -122,6 +139,7 @@ struct StoryDisplay {
             heads = {};
             remainingLines.clear();
             centered = false;
+            title = {};
             showingFilm = showingCinema = false;
         }
         displayed = std::move(next);
@@ -129,6 +147,11 @@ struct StoryDisplay {
 
     void setLayer(const Blocks& shown, bool film, bool cinema) {
         layer = shown;
+        if(film){
+            auto body=std::ranges::find(shown,1,&Block::kind);
+            if(body!=shown.end())lastSubtitle=*body;
+            filmExitUntil={};
+        }
         showingFilm = film;
         showingCinema = cinema && !film;
     }
@@ -169,6 +192,8 @@ class UiSnapshot {
     };
 
     std::vector<Box> boxes;
+    Blocks visible;
+    std::vector<size_t> changedLabels;
     Rect panel{};
     Foreground front{};
     MapHud map{};
@@ -176,6 +201,9 @@ class UiSnapshot {
     CommandSelection selected = CommandSelection::None;
     CommandSelection underline = CommandSelection::None;
     std::optional<BannerPage> banner;
+    bool exchangeGrid=false;
+    std::optional<Rect> rankTitle;
+    Samples rankInk{};
     std::optional<Rect> party,collection;
     Samples collectionInk{};
     Samples partyInk{};
@@ -185,9 +213,14 @@ class UiSnapshot {
   public:
     void begin(const Frame&, const Frame::Hash&, const Blocks&);
     void retainTranslated(const Blocks&);
+    void stabilizeExchangeHeading(const Frame&,Rect,Blocks&) const;
+    void published(const Blocks& rows){visible=rows;}
+    std::optional<Blocks> retireChanged();
+    bool canPrune() const{return !changedLabels.empty() && !visible.empty();}
     bool growth = false;
     bool selectionChanged = false, partyChanged = false, collectionMoved = false;
     bool replaced = false;
+    bool tracksLabels() const { return !boxes.empty(); }
     bool isBanner() const { return banner.has_value(); }
     bool newModal(const Frame&) const;
     bool changedHud(const Frame&,UiPhase phase=UiPhase::displayed) const;
@@ -232,11 +265,19 @@ struct ScanState {
     SkillWatch skills;
     MapHud map{};
     Foreground front{};
+    Clock::time_point noticeFadeUntil{},bracketUntil{};
+    bool rejectMixedMenu(const Blocks&,Rect,Clock::time_point);
+    bool canScanUi(const Frame&,Rect,Clock::time_point) const;
+    bool holdIncomplete(const Blocks&,bool unmarked,Clock::time_point);
+    void filterFadingNotice(Blocks&,Rect,Clock::time_point) const;
     bool hudChanged=false;
     GuideLayout lastStrip=GuideLayout::None;
     bool selectRoute(SceneKind, bool provisional, bool manual);
     void observeStory(const Signature&, Clock::time_point, bool force);
-    std::optional<NarrationScan> storyPass(Clock::time_point, int debounce, bool diamond) const;
+    std::optional<NarrationScan> storyPass(Clock::time_point, int debounce, bool diamond, bool subtitles = false) const;
+    std::optional<NarrationScan> storyPass(const Frame&,Rect,const Config&,bool cinema,Clock::time_point) const;
+    bool acceptStoryRead(const Blocks&,bool centered,NarrationScan,Clock::time_point);
+    Clock::time_point nextStoryWake(Clock::time_point captured, const Config& layout) const;
     bool refreshGuides(const Frame&, Rect, bool enabled, Cache&, Clock::time_point);
     bool observePanel(const Frame&, Rect);
     bool observeUi(const Frame&, Rect, const Frame::Hash&, Clock::time_point, bool panelChange, bool& skipUi);
@@ -244,6 +285,7 @@ struct ScanState {
     bool discontinuity(const Frame&, const Frame::Hash&, bool switched, UiPhase phase = UiPhase::displayed,
                        const UiSnapshot* candidate = nullptr) const;
     bool uiDue(Clock::time_point now) const;
+    bool retireLine(const Frame&,Clock::time_point);
     bool expireStoryLayout(bool film, bool cinema, Clock::time_point);
     bool clearAfterScan(bool empty, Clock::time_point);
     template <class Clear> bool dismissForModal(SceneKind hud, Clock::time_point now, Clear clear) {
@@ -272,6 +314,7 @@ struct ScanState {
     std::optional<BannerPage> banner;
     std::optional<Frame::Hash> interiorBefore;
     bool interiorRefresh = false;
+    bool holdingMenu = false;
     FlashGate flash;
     AutoScan automatic;
 

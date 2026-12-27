@@ -1,4 +1,4 @@
-#include "core.h"
+#include "ui_ocr.h"
 namespace md {
 static INTERNET_PORT portOf(const Str& endpoint){
     constexpr std::wstring_view prefix=L"http://127.0.0.1:";
@@ -155,11 +155,26 @@ Str Server::translate(const Str& ja,const History& h,Cancel cancel,bool ui){
     if(json.HasKey(L"timings"))speed=json.GetNamedObject(L"timings").GetNamedNumber(L"predicted_per_second",0);
     return parseResponse(json);
 }
-Str stripSpeaker(Str s,const Str& speaker,const Str& name){
+namespace {
+bool speakerEcho(std::wstring_view label,std::wstring_view prefix,std::wstring_view translated){
+    if(label.empty() || prefix.empty() || (prefix.back()!=L'：' && prefix.back()!=L':'))return false;
+    prefix.remove_suffix(1);
+    if(prefix.empty())return false;
+    Str canonical(prefix);
+    repairSpeaker(canonical);
+    if(label==prefix || label==translated || label==glossaryLabel(canonical))return true;
+    // Legacy model spellings observed on the two event nameplates.
+    return (prefix==L"凪星そらな" && label==L"굴성지나") ||
+           (prefix==L"エリュー・アリアドネ・ミクニ" && label.ends_with(L"아리아드네 미쿠니"));
+}
+}
+Str stripSpeaker(Str s,std::wstring_view prefix,std::wstring_view body,std::wstring_view translatedName){
     auto colon=s.find_first_of(L"：:");
-    if(colon!=Str::npos && !speaker.empty()){
-        auto prefix=trim(s.substr(0,colon));
-        if(prefix==speaker || (!name.empty() && prefix==name))s=trim(s.substr(colon+1));
+    if(!prefix.empty() && body.find_first_of(L"：:")==body.npos && colon<s.find_first_of(L"\r\n")){
+        auto digit=[](wchar_t c){return (c>=L'0' && c<=L'9') || (c>=L'０' && c<=L'９');};
+        bool numeric=colon>0 && colon+1<s.size() && digit(s[colon-1]) && digit(s[colon+1]);
+        if(!numeric && speakerEcho(trim(s.substr(0,colon)),prefix,translatedName))
+            s=trim(s.substr(colon+1));
     }
     require(!s.empty(),"Empty dialogue");return s;
 }
@@ -176,10 +191,11 @@ Result<void> translate(Blocks& blocks,Server& server,Cache& cache,History& histo
         // A corrected speaker must not resurrect a stale mistranslation.
         if(b.kind==0)b.ko=glossaryLabel(b.ja);
         if(b.ko.empty())b.ko=cache.get(key);
-        if(b.ko.empty()){
-            b.ko=japanese(input)?server.translate(input,dialogue?next:History{},stop,!dialogue):input;
-            if(dialogue)b.ko=stripSpeaker(std::move(b.ko),speaker,name);
-            if(stop())return;
+        bool fresh=b.ko.empty();
+        if(fresh)b.ko=japanese(input)?server.translate(input,dialogue?next:History{},stop,!dialogue):input;
+        if(stop())return;
+        if(fresh){
+            if(dialogue)b.ko=stripSpeaker(std::move(b.ko),prefix,b.ja,name);
             if(staged)staged->emplace_back(key,b.ko);
             else cache.set(key,b.ko);
         }

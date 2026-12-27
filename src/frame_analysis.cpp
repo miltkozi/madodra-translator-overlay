@@ -1,36 +1,121 @@
 #include "scene_router.h"
+#include "plate_projection.h"
 namespace md {
-// Plate stars sit just outside a symmetric gap. Find the shared empty
-// columns between the last glyph and each star, including letterboxed A-Q.
+// Locate the paired four-point stars by their cross and the dark gaps
+// between the arms. Search symmetrically so a kana cannot move one edge.
+Rect Frame::plateInterior(Rect v,Rect band)const{
+    int mid=v.x+v.w/2, cy=band.y+band.h/2;
+    if(!supportedView(v.w,v.h) || abs(band.x+band.w/2-mid)>v.w/40 || band.w<v.w/6)return {};
+    auto dx=[&](int n){return MulDiv(n,v.w,3840);};
+    auto dy=[&](int n){return MulDiv(n,v.h,2160);};
+    if(cy<v.y+dy(50) || cy>=v.bottom()-dy(50))return {};
+    // Measure the full projected row, including the outermost kana.
+    // A mouse pointer on only one side is not a symmetric plate edge.
+    PlateProjection projection(*this,v,cy);
+    auto peak=[&](int sign,int d){return projection.peak(sign,d);};
+    int extent=0;
+    const bool blended=v.w<600;
+    for(int d=dx(75);d<dx(885);++d)
+        if(std::min(peak(-1,d),peak(1,d))>=(blended?155:195))extent=d;
+    // Blending and the bright shifted A-Q plate can put the outer loop
+    // above the ink threshold. Allow for its width in those cases.
+    bool shiftedShort=cy<v.y+v.h*73/100 && extent<dx(230);
+    if(shiftedShort){
+        // Short Latin plates have a wide empty gap between the letters
+        // and the star. Walk outward through that gap to the first bright
+        // edge, before the decorative loop, even when the two blend.
+        auto innerEdge=[&](int sign,int d){
+            int gap=std::max(peak(sign,d-dx(20)),peak(sign,d-dx(32)));
+            if(gap>130 || peak(sign,d)<155 || peak(sign,d)-gap<55)return false;
+            int center=0,loop=0;
+            for(int j=0;j<=dx(25);++j)center=std::max(center,peak(sign,d+j));
+            for(int j=dx(42);j<=dx(90);++j)loop=std::max(loop,peak(sign,d+j));
+            return center>190 && loop>110;
+        };
+        for(int d=dx(84);d<=dx(155);++d){
+            if(!innerEdge(-1,d) || !innerEdge(1,d))continue;
+            int half=d-int(std::ceil(12.*v.w/3840));
+            return {mid-half,band.y,2*half,band.h};
+        }
+    }
+    int first=blended || shiftedShort?extent-dx(92):extent+dx(32);
+    if(v.h<720){
+        // A downsampled star has a plateau several pixels across.
+        // Use the center of the outermost matching run, not its first
+        // high-contrast pixel (which may be a stroke within a kana).
+        auto ornament=[&](int sign,int d){
+            int star=peak(sign,d);
+            int gap=std::max(peak(sign,d-dx(36)),peak(sign,d-dx(48)));
+            if(star<145 || star-gap<=38 || peak(sign,d+dx(115))>star-26)return false;
+            int loop=0,ink=0;
+            for(int j=dx(32);j<=dx(78);++j)loop=std::max(loop,peak(sign,d+j));
+            for(int j=dx(65);j<=dx(133);++j)ink=std::max(ink,peak(sign,d-j));
+            return loop>=68 && ink>=85;
+        };
+        int start=0,end=0;
+        for(int d=dx(880);d>=std::max(dx(100),first);--d){
+            if(!ornament(-1,d) || !ornament(1,d)){
+                if(end)break;
+                continue;
+            }
+            if(!end)end=d;
+            start=d;
+        }
+        if(end){
+            int half=(start+end+1)/2-dx(32);
+            return {mid-half,band.y,2*half,band.h};
+        }
+        return {};
+    }
+    auto star=[&](int x,int y){
+        auto at=[&](int i,int j){return luminance(pixels()[size_t(y+dy(j))*w+x+dx(i)]);};
+        int core=at(0,0);
+        if(core<138)return false;
+        for(int sign:{-1,1}){
+            if(at(13*sign,0)<core-33 || at(0,13*sign)<core-33)return false;
+            if(at(13*sign,13)>core-32 || at(13*sign,-13)>core-32)return false;
+        }
+        return true;
+    };
+    for(int d=std::max(first,dx(82));d<=dx(890);++d){
+        for(int y=cy-dy(12);y<=cy+dy(12);++y){
+            if(!star(mid+d,y) || !star(mid-d-1,y))continue;
+            int half=d-dx(32);
+            return {mid-half,band.y,2*half,band.h};
+        }
+    }
+    return {};
+}
 Rect speakerCaption(const Frame& frame,Rect view,Rect box,std::wstring_view name){
     auto r=safeCaption(box,0,view,false);
     int mid=view.x+view.w/2;
     if(r.x+r.right()!=2*mid || name.empty() || !r.h)return r;
-    int expected=name==L"A-Q"?72:40*int(std::min<size_t>(name.size(),6));
-    int half=r.w/2;
-    int center=r.y+r.h/2,dy=std::max(1,view.h/100);
-    int gap=0,longest=0;
-    bool sawInk=false;
-    for(int d=std::max(1,MulDiv(expected-14,view.w,3840));d<=MulDiv(expected+42,view.w,3840);++d){
-        int ink=0;
-        for(int y=std::max(view.y,center-dy);y<std::min(view.bottom(),center+dy);++y){
-            auto row=frame.pixels().data()+size_t(y)*frame.w+mid;
-            ink+=luminance(row[-d])>158 || luminance(row[d-1])>158;
-        }
-        sawInk|=ink>dy/6;
-        gap=ink>dy/6?0:gap+1;
-        if(gap>longest){
-            longest=gap;
-            // A tight OCR crop may stop inside the first and last kana.
-            // The gap bounds both the erasure and the translated caption.
-            half=std::min(view.w*58/1000,d-gap/2);
-        }
-    }
-    if(!sawInk || longest<std::max(1,view.w/384) || (!japanese(name) && name!=L"A-Q"))
-        half=std::min(r.w/2,MulDiv(expected+12,view.w,3840));
+    Rect band{mid-view.w/4,r.y,view.w/2,r.h};
+    if(auto plate=frame.plateInterior(view,band);plate.w)return plate;
+    int expected=name==L"A-Q"?72:40*int(std::min<size_t>(name.size(),24));
+    int half=std::min(r.w/2,MulDiv(expected+12,view.w,3840));
     return {mid-half,r.y,2*half,r.h};
 }
+
+bool Frame::movie(Rect v)const{
+    if(!supportedView(v.w,v.h))return false;
+    // The player keeps the mouse, Y and mouse caps even on a black hold.
+    auto cap=[&](int x){
+        auto r=hudBox(v,x,2060,x+44,2128);
+        int lit=0;
+        for(int i=0;i<8;++i)for(int j=0;j<8;++j)
+            lit+=luminance(pixels()[size_t(r.y+j*r.h/8)*w+r.x+i*r.w/8])>178;
+        return lit>=23;
+    };
+    if(!cap(2886) || !cap(3386) || !cap(3476) || cap(3080) || cap(2280))return false;
+    int dark=0;
+    for(int y:{20,80,920,934})for(int i=1;i<=24;++i)
+        dark+=luminance(pixels()[size_t(v.y+v.h*y/1000)*w+v.x+v.w*i/25])<14;
+    return dark>=93 && strokeCount(hudBox(v,2950,2060,3320,2135))>=12 &&
+           strokeCount(hudBox(v,3570,2060,3810,2135))>=12;
+}
 bool Frame::film(Rect v)const{
+    if(movie(v))return true;
     if(v.h<100 || v.w<200)return false;
     // The video player has two deep, black letterbox bars. Require a non-black image between them.
     int black=0,lit=0;
@@ -99,6 +184,20 @@ Rect Frame::speechPanel(Rect view)const{
     }
     return {};
 }
+Rect Frame::speechInkBounds(Rect panel)const{
+    if(!panel.w)return panel;
+    // The cream detector only needs the quiet end near the portrait.
+    // Track the full writing area, including the last kana near the middle.
+    auto v=viewport(w,h);
+    int inset=MulDiv(1460,v.w,3840);
+    if(panel.x+panel.w/2<v.x+v.w/2)panel.w=std::max(panel.w,v.x+inset-panel.x);
+    else{
+        int left=std::min(panel.x,v.right()-inset);
+        panel.w=panel.right()-left;
+        panel.x=left;
+    }
+    return panel;
+}
 unsigned Frame::pickupRows(Rect v)const{
     // The chest, book and portrait all have bright outlines within the
     // same dark square. Check each row separately while the stack scrolls.
@@ -147,7 +246,24 @@ bool Frame::cinema(Rect v)const{
         auto c=pixels()[y*w+v.x+v.w*i/33];
         dark+=((c&0xf0f0f0)==0);
     }
-    return dark>=30;
+    // On small views the first bar row mixes with the bottom of the
+    // picture. Check the next interior row before rejecting letterboxing.
+    if(dark<30 && v.h<540 && y+1<v.bottom() && y+1<h){
+        dark=0;
+        for(int i=1;i<=32;++i)dark+=(pixels()[(y+1)*w+v.x+v.w*i/33]&0xf0f0f0)==0;
+    }
+    if(dark<30)return false;
+    if(!supportedView(v.w,v.h))return true;
+    // Dialogue can look like a second plate directly below the shifted
+    // one. Resolve ambiguous rows with the independent shortcut strip.
+    auto keyboard=storyKeyboard(*this,v);
+    if(keyboard==GuideLayout::ShortStory)return true;
+    auto band=Config{}.regions[0];
+    bool normal=plateInterior(v,band.pixels(v)).w!=0;
+    if(normal && keyboard==GuideLayout::Story)return false;
+    band.y-=cinemaShift;
+    bool shifted=plateInterior(v,band.pixels(v)).w!=0;
+    return shifted || !normal;
 }
 namespace {
 // Keep flat highlights below the stroke threshold even when the entire
@@ -161,7 +277,24 @@ int textSample(const UINT32* p,int lum,int dx,int dy){
     return light*(14+std::clamp(lum-low,0,46))/16;
 }
 }
-Frame::Hash Frame::hash(Rect r,bool text,bool outline)const{
+// Keep full shading for fades. A sparse gold edge flag distinguishes
+// dim lettering from a static dark wall even when few cells change.
+Frame::Hash Frame::episodeHash(Rect r)const{
+    auto signature=hash(r,false);
+    int hits=0,step=std::max(1,r.h/50);
+    for(int y=r.y;y<r.bottom() && hits<16;y+=step){
+        auto row=pixels().data()+size_t(y)*w;
+        for(int x=r.x+2*step;x<r.right();x+=step){
+            auto p=row[x];
+            int red=p>>16&255,green=p>>8&255,blue=p&255;
+            if(red>115 && red-blue>22 && red>green+4 && green>blue+8 &&
+                luminance(p)>luminance(row[x-2*step])+25)++hits;
+        }
+    }
+    signature.front()=hits>=16?255:0;
+    return signature;
+}
+Frame::Hash Frame::hash(Rect r,bool text,bool outline,bool color)const{
     Hash result{};int n=0;
     const auto dataView=pixels();
     const int radius=std::max(1,std::min(w/640,h/360));
@@ -173,7 +306,15 @@ Frame::Hash Frame::hash(Rect r,bool text,bool outline)const{
             int lum=luminance(*p);
             if(!text)value+=lum/4;
             else if(!outline)value+=lum>175?60:0;
-            else value+=textSample(p,lum,std::min({radius,x,w-1-x}),std::min({radius,y,h-1-y})*w);
+            else{
+                int sx=std::min({radius,x,w-1-x}),sy=std::min({radius,y,h-1-y})*w;
+                int ink=textSample(p,lum,sx,sy);
+                if(color && coloredInk(*p)){
+                    int low=std::min({luminance(p[-sx]),luminance(p[sx]),luminance(p[-sy]),luminance(p[sy])});
+                    if(low<92 && lum>low+22)ink=60;
+                }
+                value+=ink;
+            }
         }
         result[n++]=uint8_t(value);
     }

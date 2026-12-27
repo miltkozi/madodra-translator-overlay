@@ -38,12 +38,19 @@ void removeRuby(Blocks& lines){
     std::vector<bool> skip(lines.size());
     for(size_t i=0;i<lines.size();++i){
         auto ruby=lines[i].box;
-        for(const auto& base:lines){
+        for(auto& base:lines){
             auto b=base.box;
             int dy=b.y-ruby.bottom();
-            if(100*ruby.h>=55*b.h || dy< -b.h/6 || dy>b.h/2)continue;
+            if(dy< -b.h/6 || dy>b.h/2)continue;
+            // The medium detector pads the phonetic line more than 5S.
+            // Only relax the height ratio for a close katakana reading.
+            if(100*ruby.h>=55*b.h){
+                auto& text=lines[i].ja;
+                if(3*ruby.h>2*b.h || dy>b.h/5 || text.size()<3 ||
+                   !std::ranges::all_of(text,[](wchar_t ch){return ch>=0x30a0 && ch<=0x30ff;}))continue;
+            }
             int overlap=std::min(b.right(),ruby.right())-std::max(b.x,ruby.x);
-            if(overlap*2>=ruby.w){skip[i]=true;break;}
+            if(overlap*2>=ruby.w){base.ruby.push_back(ruby);skip[i]=true;break;}
         }
     }
     size_t n=0;
@@ -58,7 +65,56 @@ void substitute(Str& text,std::span<const Correction> rules){
             text.replace(i,from.size(),to);
 }
 }
+static void normalizeSorana(Str& s){
+    static constexpr Correction honorifics[]{
+        {L"凪星寸ん",L"凪星さん"},{L"凪星丈ん",L"凪星さん"}
+    };
+    substitute(s,honorifics);
+    constexpr View glyphs[]{L"凪屈鳳風",L"星",L"そ之",L"らち了5",L"な"};
+    for(size_t i=0;i+std::size(glyphs)<=s.size();++i){
+        size_t j=0;
+        while(j<std::size(glyphs) && glyphs[j].contains(s[i+j]))++j;
+        if(j==std::size(glyphs))s.replace(i,j,L"凪星そらな");
+    }
+}
+bool latinSpeaker(std::wstring_view s){
+    constexpr View letters=L"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
+    return s.size()>=2 && s.size()<=18 && letters.contains(s.front()) &&
+           s.find_first_not_of(L"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-")==s.npos;
+}
+
+bool subtitleCandidate(const Frame& f,Rect view,const Block& line){
+    auto r=line.box;
+    if(!japanese(line.ja))return false;
+    int offset=abs(2*(r.x-view.x)+r.w-view.w);
+    if(offset>view.w/5)return false;
+    if(line.ja.size()>3)return true;
+    if(offset>view.w/14 || (line.confidence>0 && line.confidence<.78f))return false;
+    // Short reactions must have a dark backplate rather than a bright
+    // glint or the cropped end of a sign at the edge of the picture.
+    if(r.w<2 || r.h<2)return false;
+    int dark=0,ink=0;
+    for(int y=0;y<12;++y)for(int x=0;x<24;++x){
+        auto row=f.pixels().data()+size_t(r.y+y*r.h/12)*f.w+r.x;
+        int i=x*r.w/24,step=std::max(1,r.h/9);
+        int l=luminance(row[i]);
+        dark+=l<115;
+        int low=std::min(luminance(row[std::max(0,i-step)]),luminance(row[std::min(r.w-1,i+step)]));
+        ink+=l>160 && l-low>55;
+    }
+    return dark>=158 && ink>=5;
+}
 void repairSpeaker(Str& s){
+    if(s==L"凪星之ら" || s==L"凪星そら")s=L"凪星そらな";
+    normalizeSorana(s);
+    // Never strip a real final kana from an unfamiliar name.
+    for(View name:{L"アキナ・アビオラ・アジューニカ",L"エリュー・アリアドネ・ミクニ",L"凪星そらな"}){
+        auto start=s.find(name);
+        if(start==s.npos || start>3 || s.size()-start-name.size()>2)continue;
+        constexpr View debris=L" ✦◇◆あ・＆☆のタ多ベト「》<+*";
+        if(View(s).substr(0,start).find_first_not_of(debris)==View::npos &&
+           View(s).substr(start+name.size()).find_first_not_of(debris)==View::npos){s=name;return;}
+    }
     // Only the centered speaker pass accepts bilateral ornament debris.
     auto pos=s.find(L"A-Q");
     if(pos==Str::npos)pos=s.find(L"AーQ");
@@ -67,8 +123,27 @@ void repairSpeaker(Str& s){
     if(v.substr(0,pos).find_first_not_of(L"女Q +◇◆✦")==View::npos &&
        v.substr(pos+3).find_first_not_of(L" +3◇◆✦")==View::npos)s=L"A-Q";
 }
+bool unclosedDialogue(View s){
+    auto first=s.substr(0,s.find(L'\n'));
+    for(auto pair:{View(L"（）"),View(L"「」")}){
+        auto start=first.find(pair[0]);
+        if(start!=first.npos && s.find(pair[1],start+1)==s.npos)return true;
+    }
+    return false;
+}
 void repairDialogue(Str& s){
+    normalizeSorana(s);
+    auto katakana=[](wchar_t c){return c>=L'ァ' && c<=L'ヿ' && c!=L'・';};
+    constexpr View diving=L"ダイビシグ";
+    for(size_t pos=0;(pos=s.find(diving,pos))!=s.npos;pos+=diving.size()){
+        auto end=pos+diving.size();
+        if((!pos || !katakana(s[pos-1])) && (end==s.size() || !katakana(s[end])))s[pos+3]=L'ン';
+    }
     static constexpr Correction common[]{
+        {L"名ブけて…",L"名づけて…"},
+        {L"～っ！？",L"〜っ!?"},{L"シーカーß",L"シーカーβ"},{L"無慈悲1に",L"無慈悲に"},
+        {L"それが起まるのなら",L"それが起きるのなら"},{L"新しくでき方、",L"新しくできた、"},
+        {L"魚方ちが",L"魚たちが"},{L"面の皮の厚すを",L"面の皮の厚さを"},
         {L"願Ｕの形を知っ方",L"願いの形を知った"},{L"素敵な人になれた５",L"素敵な人になれたら"},
         {L"取り柄もなしし",L"取り柄もないし"},{L"まとか\nマミさん",L"まどか\nマミさん"},
         {L"マミすん",L"マミさん"},{L"魔法少女が生する世界",L"魔法少女が生きる世界"},
@@ -79,6 +154,8 @@ void repairDialogue(Str& s){
         {L"すやかちゃん",L"さやかちゃん"},{L"すやかさん",L"さやかさん"}
     };
     substitute(s,common);
+    // The advance marker can be recognized as an unmatched right bracket.
+    if(s.ends_with(L"おきなさい）") && s.find_first_of(L"（(")==Str::npos)s.pop_back();
     if(s==L"記憶の光が\nだいぶ集まってまたみたいだね" || s==L"だいぶ集まってまたみたいだね")
         s.replace(s.find(L"またみたい"),2,L"きた");
     // Do not change the interior of ordinary words such as やすやか.
@@ -87,8 +164,54 @@ void repairDialogue(Str& s){
         if(start && (i+3==s.size() || View(L"にはとをがも、。！？…」\n").contains(s[i+3])))s[i]=L'さ';
     }
 }
+static size_t episodeNumber(View text){
+    constexpr View marker=L"Episode";
+    auto start=text.find(marker);
+    return start==text.npos?text.npos:text.find_first_not_of(L" \t　",start+marker.size());
+}
+bool numberedEpisode(View text){
+    auto start=episodeNumber(text);
+    if(start==text.npos)return false;
+    auto end=text.find_first_not_of(L"0123456789０１２３４５６７８９",start);
+    return end==text.npos || (end>start && View(L" \t　.…。").contains(text[end]));
+}
+void repairEpisode(Str& s){
+    auto pos=episodeNumber(s);
+    if(pos==s.npos)return;
+    auto end=s.find_first_not_of(L"0123456789lI",pos);
+    if(end==s.npos)end=s.size();
+    if(end<s.size() && !View(L" 　.…。").contains(s[end]))return;
+    // The detector may confuse either digit of 11. Leave words such as
+    // EpisodeIntro alone by checking the complete token first.
+    for(;pos<end;++pos)if(s[pos]==L'l' || s[pos]==L'I')s[pos]=L'1';
+}
+void repairSkillCost(Str& s){
+    if(!s.starts_with(L"Lv."))return;
+    constexpr View digits=L"0123456789０１２３４５６７８９";
+    auto first=s.find_first_not_of(L" 　",3);
+    if(first==s.npos || !digits.contains(s[first]))return;
+    auto end=s.find_first_not_of(digits,first);
+    if(end==s.npos)return;
+    auto cost=s.find_first_not_of(L" 　|｜",end);
+    if(cost==s.npos || s.compare(cost,4,L"消費SP")!=0)return;
+    auto amount=s.find_first_not_of(L" 　",cost+4);
+    if(amount==s.npos || !digits.contains(s[amount]))return;
+    auto number=[](Str value){
+        for(auto& c:value)if(c>=L'０' && c<=L'９')c=wchar_t(c-L'０'+L'0');
+        return value;
+    };
+    auto tail=s.find_first_not_of(digits,amount);
+    s=L"Lv."+number(s.substr(first,end-first))+L" | 消費SP "+number(s.substr(amount,tail-amount))+
+      (tail==s.npos?Str{}:s.substr(tail));
+}
 void repairLabel(Str& s){
+    normalizeSorana(s);
+    repairSkillCost(s);
+    repairEpisode(s);
     static constexpr Correction words[]{
+        {L"防御カアップ",L"防御力アップ"},
+        {L"クェストRankは",L"クエストRankは"},{L"クェエストRankは",L"クエストRankは"},
+        {L"覚えてまたのかな？",L"覚えてきたのかな？"},
         {L"ガ\"チャ",L"ガチャ"},{L"攻擊力",L"攻撃力"},
         {L"攻撃カアップ",L"攻撃力アップ"},{L"効果アップ°",L"効果アップ"},
         {L"%の確率",L"％の確率"},
@@ -98,6 +221,12 @@ void repairLabel(Str& s){
         {L"画面をタッ・プして次へ",L"画面をタップして次へ"},{L"推獎",L"推奨"}
     };
     static constexpr Correction exactLabels[]{
+        {L"次ヘ",L"次へ"},{L"SPが常ません",L"SPが足りません"},{L"SPが常りません",L"SPが足りません"},
+        {L"SPが足女ません",L"SPが足りません"},{L"SPが足かません",L"SPが足りません"},
+        {L"SPが足ません",L"SPが足りません"},
+        {L"ィベントの切替",L"イベントの切替"},{L"ィべントの切替",L"イベントの切替"},
+        {L"ストーリーイベントi",L"ストーリーイベント"},
+        {L"ジストーリーイベント",L"ストーリーイベント"},{L"ボーナスー覧",L"ボーナス一覧"},
         {L"防御カ",L"防御力"},{L"ショッフ。",L"ショップ"},
         {L"ャンセル",L"キャンセル"},{L"瓜殺技",L"必殺技"},{L"キル切替",L"スキル切替"},
         {L"ćパーテ",L"パーティ"},{L"ćパーティ",L"パーティ"},{L"ムパーテ",L"パーティ"},
@@ -196,11 +325,45 @@ std::vector<GuideGroup> guideGroups(const Frame& f,Rect view){
     return groups;
 }
 }
+// The two-command guide has an Enter cap followed by Y and a mouse.
+// Check both cap rims, the intervening gaps and ink in both captions
+// before using their fixed slots. Other story strips reuse these keys.
+static bool advanceKeys(const Frame& f,Rect v,const Blocks& blocks){
+    if(!supportedView(v.w,v.h))return false;
+    // At tiny sizes the entire caption may be absent from the OCR pass.
+    if(v.h>360 && !std::ranges::any_of(blocks,[&](const Block& b){
+        return guideRow(b.box,v) && (b.ja.contains(L"次") || b.ja.contains(L"スキ"));
+    }))return false;
+    auto hits=[&](int first,int last,int y){
+        auto row=f.pixels().data()+size_t(y)*f.w;
+        int count=0;
+        for(int i=0;i<12;++i)
+            count+=luminance(row[v.x+MulDiv(first+(last-first)*i/12,v.w,3840)])>210;
+        return count;
+    };
+    // A scaled rim can fall on either side of a row boundary. Require
+    // both bright keys and the dark gap on the same physical row.
+    auto nearRow=[&](int reference,auto matches){
+        int y=v.y+MulDiv(reference,v.h,2160);
+        for(int j=std::max(v.y,y-1);j<=std::min(v.bottom()-1,y+1);++j)
+            if(matches(j))return true;
+        return false;
+    };
+    auto rim=[&](int y){
+        return hits(3025,3168,y)>=9 && hits(3383,3443,y)>=8 && hits(3315,3368,y)<=2;
+    };
+    return nearRow(2068,rim) && nearRow(2123,rim) &&
+           nearRow(2104,[&](int y){return hits(3476,3508,y)>=7;}) && f.strokeCount(hudBox(v,3196,2054,3318,2134))>=12 &&
+           f.strokeCount(hudBox(v,3574,2054,3810,2134))>=12;
+}
+
 void splitGuides(const Frame& f,Rect view,Blocks& blocks){
     Blocks output;
+    bool advance=advanceKeys(f,view,blocks);
     std::optional<std::vector<GuideGroup>> groups;
     for(auto& b:blocks){
         if(!guideRow(b.box,view)){output.push_back(std::move(b));continue;}
+        if(advance && b.box.right()>view.x+MulDiv(3016,view.w,3840))continue;
         if(!groups)groups=guideGroups(f,view);
         const auto& s=b.ja;
         std::vector<std::pair<Str,size_t>> captions;
@@ -212,7 +375,7 @@ void splitGuides(const Frame& f,Rect view,Blocks& blocks){
             repairLabel(word);
             // Mobile OCR can omit the Y/mouse separator, or read it as リ.
             // Keep the two commands on their own sides of that keycap.
-            if(word==L"早送りスキップ" || word==L"早送りリスキップ"){
+            if(word==L"早送りスキップ" || word==L"早送りリスキップ" || word==L"早送りスキッ"){
                 captions.emplace_back(L"早送り",first+3);
                 word=L"スキップ";
             }
@@ -253,7 +416,7 @@ void splitGuides(const Frame& f,Rect view,Blocks& blocks){
                 if(group.ink.x>=right)break;
                 if(group.captionLeft>group.ink.x)left=std::max(left,group.captionLeft);
             }
-            if(right<=left)continue;
+            if(right-left<std::max(2,MulDiv(16,view.w,3840)))continue;
             Rect r{left,b.box.y,right-left,b.box.h};
             if(std::ranges::any_of(output,[&](auto& prev){
                 return guideRow(prev.box,view) && std::abs(prev.box.right()-right)<pitch/2;
@@ -261,20 +424,113 @@ void splitGuides(const Frame& f,Rect view,Blocks& blocks){
             output.push_back({3,r,word,{},{r}});
         }
     }
+    if(advance){
+        auto next=hudBox(view,3196,2054,3318,2134),skip=hudBox(view,3574,2054,3810,2134);
+        output.push_back({3,next,L"次へ",L"다음",{next},true});
+        output.push_back({3,skip,L"スキップ",L"건너뛰기",{skip},true});
+    }
     blocks=std::move(output);
 }
+namespace {
+bool clockLine(View s){
+    if(s.size()!=5 || (s[2]!=L':' && s[2]!=L'：'))return false;
+    auto digit=[](wchar_t c){return c>=L'0' && c<=L'9';};
+    return digit(s[0]) && digit(s[1]) && digit(s[3]) && digit(s[4]) &&
+           (s[0]-L'0')*10+s[1]-L'0'<24 && s[3]<L'6';
+}
+bool narrationRow(const Block& b,Rect v){
+    auto r=b.box;
+    return (japanese(b.ja) || clockLine(b.ja)) && r.h>=v.h/50 && r.h<=v.h/12 &&
+           std::abs(2*(r.x-v.x)+r.w-v.w)<=v.w/7;
+}
+float readingScore(const Block& row){
+    float score=row.confidence;
+    for(size_t i=1;i+1<row.ja.size();++i){
+        auto c=row.ja[i];
+        if((c==L'\ufffd' || (c>=L'0' && c<=L'9')) && jp(row.ja[i-1]) && jp(row.ja[i+1]))score-=.15f;
+    }
+    return score;
+}
+// Merge by baseline, not row count. Keep complete lines when the other
+// pass splits them, and preserve native stroke detail on comparable reads.
+Blocks reconcileRows(Blocks raw,Blocks masked,Rect v){
+    Blocks selected;
+    auto add=[&](Block& row,bool native){
+        if(!narrationRow(row,v))return;
+        auto a=row.box;
+        for(auto& old:selected){
+            auto b=old.box;
+            if(abs(2*(a.y-b.y)+a.h-b.h)>std::max(a.h,b.h))continue;
+            bool complete=a.w*4>b.w*5 && row.ja.size()>old.ja.size();
+            bool fragment=b.w*4>a.w*5 && old.ja.size()>row.ja.size();
+            if(complete || (!fragment && readingScore(row)+(native?.04f:0.f)>readingScore(old))){
+                if(row.ruby.empty())row.ruby=std::move(old.ruby);
+                old=std::move(row);
+            }else if(old.ruby.empty())old.ruby=std::move(row.ruby);
+            return;
+        }
+        selected.push_back(std::move(row));
+    };
+    for(auto& row:masked)add(row,false);
+    for(auto& row:raw)add(row,true);
+    std::ranges::sort(selected,{},[](auto& row){return row.box.y;});
+    return selected;
+}
+// A phonetic reading above a centered place name can be wider than
+// its base. Their separation is much smaller than the normal line pitch.
+void removeCenteredRuby(Blocks& rows){
+    for(size_t i=1;i<rows.size();++i){
+        auto& ruby=rows[i-1];
+        auto a=ruby.box,b=rows[i].box;
+        if(a.h*4>=b.h*3 || b.y-a.bottom()>b.h/3 || b.y<=a.y)continue;
+        if(std::abs(2*(a.x-b.x)+a.w-b.w)>b.h)continue;
+        if(!ruby.ja.empty() && std::ranges::all_of(ruby.ja,[](wchar_t ch){return ch>=0x30a0 && ch<=0x30ff;})){
+            rows[i].ruby.push_back(a);
+            ruby.ja.clear();
+        }
+    }
+}
+}
+// Dark intertitles use the same glyph outlines for white and saturated
+// text. Normalize those to a single foreground before text detection.
+Blocks readNarration(const Frame& f,Rect v,const ReadRegion& read){
+    auto band=narrationBand.pixels(v);
+    auto samples=f.hash(band,false);
+    if(std::ranges::count_if(samples,[](int l){return l>160;})>int(samples.size())/9)
+        return narration(read(f,band),v);
+    Frame mask(band.w,band.h);
+    bool black=std::ranges::count_if(samples,[](int l){return l<20;})>int(samples.size())/2;
+    for(int y=0;y<band.h;++y)for(int x=0;x<band.w;++x){
+        auto p=f.pixels()[size_t(band.y+y)*f.w+band.x+x];
+        int l=luminance(p);
+        if(black && coloredInk(p))l=std::max({int(p>>16&255),int(p>>8&255),int(p&255)});
+        int level=std::clamp((l-(black?84:128))*3,0,255);
+        mask.data[size_t(y)*band.w+x]=0xff000000u|UINT32(level)*0x010101u;
+    }
+    auto lines=read(mask,mask.rect());
+    for(auto& row:lines){
+        row.box.x+=band.x;
+        row.box.y+=band.y;
+        for(auto& r:row.ruby){r.x+=band.x;r.y+=band.y;}
+        row.lines={row.box};
+    }
+    // Classify centered ruby only after matching both passes, since the
+    // mask may merge the reading into a taller detection than the original.
+    return narration(reconcileRows(read(f,band),std::move(lines),v),v);
+}
 Blocks narration(Blocks lines, Rect view) {
+    removeCenteredRuby(lines);
     Block text{1,{},L"",L""};
     for (auto& line : lines) {
         auto r = line.box;
-        if (!japanese(line.ja) || r.h < view.h/50 || r.h > view.h/12 ||
-            std::abs(2*(r.x-view.x)+r.w-view.w)>view.w/7) continue;
+        if(!narrationRow(line,view))continue;
         if (!text.ja.empty()) text.ja += L'\n';
         text.ja += line.ja;
         text.box = text.box.w ? united(text.box,r) : r;
         text.lines.push_back(r);
+        text.ruby.append_range(line.ruby);
     }
-    if (text.ja.empty()) return {};
+    if (!japanese(text.ja)) return {};
     auto& s = text.ja;
     if (s.front()==L'〈' || s.front()==L'<' || s.front()==L'《') {
         s.front()=L'〈';

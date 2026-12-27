@@ -142,21 +142,24 @@ void Canvas::panel(Rect r,UINT32 bg,UINT32 stroke,float radius){
     p->target->FillRoundedRectangle(a,p->ink(bg));
     if(stroke)p->target->DrawRoundedRectangle(a,p->ink(stroke),1.25f);
 }
-bool Canvas::text(Rect r,const Str& s,const Str& face,float size,UINT32 color,bool center,bool single){
+bool Canvas::text(Rect r,const Str& s,const Str& face,float size,UINT32 color,TextStyle style){
+    bool regular=style==TextStyle::Speaker || style==TextStyle::Dialogue || style==TextStyle::Centered;
+    bool centerBlock=style==TextStyle::Dialogue;
     if(s.empty())return true;
     if(r.w<2 || r.h<2)return false;
     auto font=types().font(face);
-    for(float em=size;em>=2;em*=.94f){
+    for(float em=size;em>=1.f;em*=.94f){
         com_ptr<IDWriteTextFormat> fmt;com_ptr<IDWriteTextLayout> layout;
-        check_hresult(types().dw->CreateTextFormat(font.c_str(),nullptr,DWRITE_FONT_WEIGHT_SEMI_BOLD,
+        check_hresult(types().dw->CreateTextFormat(font.c_str(),nullptr,regular?DWRITE_FONT_WEIGHT_NORMAL:DWRITE_FONT_WEIGHT_SEMI_BOLD,
             DWRITE_FONT_STYLE_NORMAL,DWRITE_FONT_STRETCH_NORMAL,em,L"ko-KR",fmt.put()));
-        if(single)fmt->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
-        fmt->SetTextAlignment(center?DWRITE_TEXT_ALIGNMENT_CENTER:DWRITE_TEXT_ALIGNMENT_LEADING);
+        if(style==TextStyle::Speaker || style==TextStyle::SingleLine)
+            fmt->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+        fmt->SetTextAlignment(style!=TextStyle::Leading && !centerBlock?DWRITE_TEXT_ALIGNMENT_CENTER:DWRITE_TEXT_ALIGNMENT_LEADING);
         fmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
         check_hresult(types().dw->CreateTextLayout(s.c_str(),UINT32(s.size()),fmt.get(),float(r.w),float(r.h),layout.put()));
         DWRITE_TEXT_METRICS m{};check_hresult(layout->GetMetrics(&m));
         if(m.height>float(r.h)+.01f || m.width>float(r.w)+.01f)continue;
-        auto pt=D2D1::Point2F(float(r.x),float(r.y));
+        auto pt=D2D1::Point2F(float(r.x)+(centerBlock?(r.w-m.width)*.5f:0.f),float(r.y));
         if((color&0xff)>160){
             auto shadow=pt;shadow.y+=std::max(1.f,em*.052f);
             p->target->DrawTextLayout(shadow,layout.get(),p->ink(0x78000000));
@@ -172,7 +175,7 @@ static UINT32 backdrop(const Frame& f,Rect b,bool guide=false){
     auto add=[&](int x,int y){
         if(x<0 || y<0 || x>=f.w || y>=f.h)return;
         auto v=f.pixels()[y*f.w+x];
-        if(guide && (x<b.x || (v&255)>145))return;
+        if(guide && (x<b.x || luminance(v)>145))return;
         for(int c=0;c<3;++c)samples[c].push_back((v>>(c*8))&255);
     };
     for(int d=2;d<=4;++d){
@@ -181,9 +184,10 @@ static UINT32 backdrop(const Frame& f,Rect b,bool guide=false){
         for(int i=0;i<std::clamp(b.w/b.h,1,12);++i)
             for(int y=b.y;y<b.bottom();++y){add(b.x-d,y);add(b.right()+d-1,y);}
     }
+    if(guide && samples[0].empty())return backdrop(f,b);
     UINT32 rgb=0;
     for(int c=0;c<3;++c){
-        auto& v=samples[c];if(v.empty())return 0x191a21;
+        auto& v=samples[c];if(v.empty())return f.pixels()[size_t(b.y)*f.w+b.x]&0xffffff;
         std::sort(v.begin(),v.end());size_t n=v.size()/3;int sum=0;
         for(size_t i=n;i<v.size()-n;++i)sum+=v[i];
         rgb|=UINT32(sum/(v.size()-2*n))<<(8*c);
@@ -200,7 +204,7 @@ static UINT32 mixColor(UINT32 a,UINT32 b,int weight){
 // A bright glyph mask leaves the original icon rim and textured scenery
 // intact between strokes. Extend nearby unmasked colors inward in successive
 // rings, then smooth inside the mask to avoid horizontal or vertical streaks.
-static bool eraseLightInk(Frame& dst,const Frame& src,Rect b,UINT32 rgb,double opacity,bool guide,int limit){
+static bool eraseLightInk(Frame& dst,const Frame& src,Rect b,UINT32 rgb,double opacity,bool guide,int limit,bool includeColor){
     int pad=std::clamp(b.h/12,2,7),radius=pad+2;
     int left=std::max(0,b.x-radius),right=std::min(src.w,b.right()+radius);
     int top=std::max(0,b.y-radius),bottom=std::min(src.h,b.bottom()+radius);
@@ -212,8 +216,12 @@ static bool eraseLightInk(Frame& dst,const Frame& src,Rect b,UINT32 rgb,double o
     std::vector<int> dist(size_t(w)*h,1000);
     for(int y=0;y<h;++y)for(int x=0;x<w;++x){
         auto i=y*w+x;
+        auto pixel=pixels[size_t(y+top)*src.w+x+left];
         if(x+left>=b.x && x+left<b.right() && y+top>=b.y && y+top<b.bottom() &&
-           luminance(pixels[(y+top)*src.w+x+left])>=199){dist[i]=0;++bright;}
+           (luminance(pixel)>=199 || (includeColor && coloredInk(pixel)))){
+            dist[i]=0;
+            ++bright;
+        }
         if(x)dist[i]=std::min(dist[i],dist[i-1]+1);
         if(y)dist[i]=std::min(dist[i],dist[i-w]+1);
     }
@@ -277,7 +285,7 @@ static bool eraseLightInk(Frame& dst,const Frame& src,Rect b,UINT32 rgb,double o
 }
 static void feather(Frame& dst,const Frame& src,Rect b,UINT32 rgb,bool dialogue,double opacity,bool guide,int limit){
     if(b.w<=0 || b.h<=0)return;
-    if(luminance(rgb)<145 && eraseLightInk(dst,src,b,rgb,opacity,guide,limit))return;
+    if(luminance(rgb)<145 && eraseLightInk(dst,src,b,rgb,opacity,guide,limit,dialogue && luminance(rgb)<55))return;
     int fx=std::max(4,int(b.h*(dialogue?.95:.36))),fy=std::clamp(b.h/8,2,9);
     int left=std::max(0,b.x-fx-2),right=std::min(dst.w,b.right()+fx+2);
     if(guide){left=b.x;right=b.right();}
@@ -326,10 +334,18 @@ bool draw(Frame& dst,const Frame& src,const Blocks& blocks,const Config& cfg,Rec
     auto caption=[&](const Block& b,Rect r){
         return b.kind==0?speakerCaption(src,view,r,b.ja):safeCaption(r,b.kind,view,reward);
     };
+    auto speech=src.speechPanel(view);
+    unsigned pickups=guideLayout(src,view)==GuideLayout::Corridor?src.pickupRows(view):0;
+    auto darkPickup=[&](Rect r){
+        if(!pickups || inside(r,speech) || !inside(r,pickupBand.pixels(view)))return false;
+        int y=MulDiv(r.y+r.h/2-view.y,2160,view.h);
+        for(int i=0;i<3;++i)if((pickups&(1u<<i)) && abs(y-300-155*i)<77)return true;
+        return false;
+    };
     auto tight=[&](const Block& b,Rect r) {
         // The battlefield ultimate caption sits directly beside its hotkey.
         return b.kind==3 && (b.clipped || guideRow(r,view) || b.ja==L"必殺技" || b.battleBanner ||
-                             bookCaption(b.ja) || inside(r,pickupBand.pixels(view)) ||
+                             bookCaption(b.ja) || (inside(r,pickupBand.pixels(view)) && !inside(r,speech)) ||
                              b.ja.ends_with(L"へ向かう") || b.ja==L"キャンセル" ||
                              (reward && inside(r,stoneBand.pixels(view))));
     };
@@ -338,13 +354,15 @@ bool draw(Frame& dst,const Frame& src,const Blocks& blocks,const Config& cfg,Rec
         if(box.w<=0 || box.h<=0)return false;
         bool guide=tight(b,box);
         int limit=b.kind==1 && !cfg.subtitles?strip:dst.h;
-        auto rgb=backdrop(src,box,guide);
+        bool darkGuide=b.kind==3 && (guideRow(box,view) || darkPickup(box));
+        auto rgb=backdrop(src,box,darkGuide);
         auto erase=[&](Rect r){
             r=caption(b,r);
             if(!r.w)return;
-            feather(dst,src,r,r==box?rgb:backdrop(src,r,guide),b.kind==1,cfg.opacity,guide || b.kind==0,limit);
+            feather(dst,src,r,r==box?rgb:backdrop(src,r,darkGuide),b.kind==1,cfg.opacity,guide || b.kind==0,limit);
         };
         if(b.lines.empty())erase(b.box);else for(auto r:b.lines)erase(r);
+        if(b.kind==1)for(auto ruby:b.ruby)erase(ruby);
         int lum=luminance(rgb);
         inks.push_back(lum>145?0xff1c1e26:0xfff6f7fb);
     }
@@ -375,15 +393,18 @@ bool draw(Frame& dst,const Frame& src,const Blocks& blocks,const Config& cfg,Rec
         bool bounded=b.kind==1 && !cfg.subtitles;
         if(bounded)c.clip({0,0,dst.w,strip});
         if(clipped)c.clip(r);
-        if(cfg.original && story){
-            int top=r.h/3;
-            ok&=c.text({r.x,r.y,r.w,top},b.ja,L"Yu Gothic UI",height*.63f,(ink&0xffffff)|0xd0000000);
+        auto style=captionStyle(b,src,view,cfg,banner);
+        if(guide && b.kind==3 && b.ja.size()<=4)style=TextStyle::SingleLine;
+        if(cfg.original && story && r.h>=8){
+            int top=std::max(3,r.h/3);
+            ok&=c.text({r.x,r.y,r.w,top},b.ja,L"Yu Gothic UI",std::max(2.5f,height*.63f),
+                       (ink&0xffffff)|0xd0000000,style);
             r.y+=top;r.h-=top;
         }
         const double ratio=b.kind==0 ? .80 : b.kind==1 ? .93 :
                            b.battleBanner ? .76 : 1.07;
         const double em=height*cfg.scale*ratio;
-        ok&=c.text(r,b.ko,cfg.font,float(em),ink,b.kind!=4 && (story || banner || b.lines.size()<2),b.kind==0);
+        ok&=c.text(r,b.ko,cfg.font,float(em),ink,style);
         if(clipped || bounded)c.unclip();
     }
     c.finish();return ok;

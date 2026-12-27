@@ -24,9 +24,9 @@ void TestSuite::video4() {
     std::fill_n(motion.begin(),28,uint8_t{180});
     AutoScan timer;
     timer.changed(t);
-    if (Frame::changed(zero,motion,false)) timer.changed(t+120ms);
-    test(!timer.due(t+169ms) && timer.due(t+170ms) && !Frame::sceneCut(zero,motion,25) &&
-         !Frame::changed(zero,motion,false),L"Static chrome with 47% interior motion preserves 170 ms settle");
+    if (Frame::changed(zero,motion,false)) timer.changed(t+100ms);
+    test(!timer.due(t+114ms) && timer.due(t+115ms) && !Frame::sceneCut(zero,motion,25) &&
+         !Frame::changed(zero,motion,false),L"Static chrome with 47% interior motion preserves 115 ms settle");
     std::fill_n(motion.begin(),100,uint8_t{180});
     test(Frame::sceneCut(zero,motion,25) && Frame::changed(zero,motion,false),L"Chrome change restores cuts");
 

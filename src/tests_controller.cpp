@@ -101,13 +101,86 @@ void TestSuite::workerRegressions() {
 
 void TestSuite::timing() {
     {
+        const auto t = Clock::time_point{} + 10s;
+        ScanState state;
+        Signature sig{};
+        state.observeStory(sig, t, true);
+        state.observeStory(sig, t + 33ms, false);
+        test(state.nextStoryWake(t + 25ms, cfg) == t + 35ms &&
+             state.nextStoryWake(t + 35ms, cfg) == t + 210ms &&
+             !state.storyPass(t + 34ms, 210, true) && state.storyPass(t + 35ms, 210, true) &&
+             !state.storyPass(t + 209ms, 210, false) && state.storyPass(t + 210ms, 210, false),
+             L"Diamond probe and ordinary typewriter wake independently");
+        auto film = cfg.layout(true, true);
+        test(state.nextStoryWake(t + 50ms, film) == t + 60ms &&
+             !state.storyPass(t + 59ms, 210, true, film.subtitles) &&
+             state.storyPass(t + 60ms, 210, false, film.subtitles) == NarrationScan::Skip,
+             L"Movie pills settle at 60 ms even with a spurious diamond");
+        sig[1][10]=12;
+        sig[1][11]=24;
+        sig[1][12]=18;
+        state.observeStory(sig, t + 33ms, false);
+        test(state.stable == t + 33ms && !state.storyPass(t + 210ms, 210, false),
+             L"Three faint first-glyph samples cannot inherit blank time");
+        test(!state.storyPass(t + 67ms, 210, true) && !state.storyPass(t + 92ms, 210, false, true) &&
+             !state.storyPass(t + 242ms, 210, false) && state.storyPass(t + 243ms, 210, false),
+             L"Another glyph restarts all lower timers");
+        auto resumed=sig;
+        std::fill_n(resumed[1].begin()+20,5,uint8_t{16});
+        test(!Frame::changed(sig[1],resumed[1],true) && different(sig,resumed,false,false),
+             L"Faint glyphs after a mid-line pause rearm the typewriter");
+        state.display.emptyOnce = true;
+        test(state.nextStoryWake(t + 58ms, film) == t + 103ms &&
+             !state.storyPass(t + 102ms, 210, true) && !state.storyPass(t + 102ms, 210, false, true) &&
+             state.storyPass(t + 103ms, 210, false, true), L"Empty confirmation retains its 70 ms guard");
+        state.display.emptyOnce = false;
+        state.storyPending = false;
+        state.lowerEmpty = true;
+        test(state.nextStoryWake(t + 60ms, cfg) == t + 210ms &&
+             !state.storyPass(t + 209ms, 210, false) &&
+             state.storyPass(t + 210ms, 210, false) == NarrationScan::Confirmed,
+             L"Center narration retains the full 210 ms settle");
+    }
+    {
+        const auto t = Clock::time_point{} + 10s;
+        ScanState state;
+        state.automatic.changed(t);
+        test(!state.uiDue(t + 114ms) && state.uiDue(t + 115ms), L"Steady full UI settles at 115 ms");
+        state.route = ScanRoute::Map;
+        state.panel = {1,1,120,60};
+        test(!state.uiDue(t + 164ms) && state.uiDue(t + 165ms), L"Map speech waits for 165 ms of stable text");
+        state.route = ScanRoute::Full;
+        state.panel = {};
+        state.banner.emplace();
+        test(!state.uiDue(t + 169ms) && state.uiDue(t + 170ms), L"Banner still waits 170 ms");
+        state.banner.reset();
+        state.automatic.empty(t);
+        test(!state.uiDue(t + 169ms) && state.uiDue(t + 170ms), L"Empty UI retry retains its original settle");
+    }
+    {
+        test(!numberedEpisode(L"り旅Episode") && !numberedEpisode(L"り旅Episod") &&
+             !numberedEpisode(L"Episode   ") &&
+             !numberedEpisode(L"EpisodeIntro") && numberedEpisode(L"もう何も恐くないEpisode11") &&
+             numberedEpisode(L"ぶらり旅 Episode 2") && numberedEpisode(L"Episode　１２"),
+             L"Episode headings require a complete number");
+        Str quoted=L"（願い事は、何か考えておきなさい）";
+        repairDialogue(quoted);
+        test(quoted==L"（願い事は、何か考えておきなさい）", L"Paired dialogue punctuation survives cleanup");
         Config defaults;
         saveFile(scratch / L"default.json", L"{}");
         defaults.load(scratch / L"default.json");
+        test(cfg.pollMs(true) == 25 && copy.pollMs(true) == 25 && defaults.pollMs(true) == 25 &&
+             defaults.pollMs(false) == 100, L"Foreground poll defaults to 25 ms through save and reload");
+        saveFile(scratch / L"default.json", LR"({"poll_ms":100})");
+        defaults.load(scratch / L"default.json");
+        test(defaults.pollMs(true) == 25 && defaults.pollMs(false) == 100, L"Legacy 100 ms poll upgrades in foreground");
+        saveFile(scratch / L"default.json", LR"({"poll_ms":40})");
+        defaults.load(scratch / L"default.json");
+        test(defaults.pollMs(true) == 40, L"Explicit custom poll survives reload");
         test(cfg.debounce == 210 && copy.debounce == 210 && defaults.debounce == 210 &&
                  !storyReady(150ms, 210, false) && !storyReady(209ms, 210, false) && storyReady(210ms, 210, false) &&
-                 !storyReady(59ms, 210, true) && storyReady(60ms, 210, true),
-             L"Story wrap pause / 210 ms debounce / 60 ms advance marker");
+                 !storyReady(34ms, 210, true) && storyReady(35ms, 210, true),
+             L"Story wrap pause / 210 ms debounce / 35 ms advance marker");
         saveFile(scratch / L"default.json", LR"({"debounce_ms":325})");
         defaults.load(scratch / L"default.json");
         test(defaults.debounce == 325, L"Custom story debounce survives reload");
@@ -376,8 +449,8 @@ void TestSuite::snapshots() {
         timer.pending = false;
         if (snapshot.stale(animated, closed, UiPhase::displayed)) timer.changed(start + 400ms);
         test(timer.due(start + 800ms) && snapshot.stale(animated, closed, UiPhase::autoRequest) &&
-                 !snapshot.stale(animated, closed, UiPhase::manualRequest),
-             L"Popup closes / rescan armed / manual translation finishes");
+                 snapshot.stale(animated, closed, UiPhase::manualRequest),
+             L"Popup closes / rescan armed / stale manual translation rejected");
         for (int j = 0; j < 4; ++j) items.push_back({3, {50 + 100 * j, 40, 72, 20}, L"味方", {}});
         snapshot.begin(scene, original, items);
         test(snapshot.stale(animated, closed, UiPhase::displayed),
@@ -443,7 +516,7 @@ void TestSuite::overlay() {
     AutoScan gate;
     auto t = Clock::now();
     gate.changed(t);
-    bool stable = !gate.due(t + 169ms) && gate.due(t + 170ms);
+    bool stable = !gate.due(t + 114ms) && gate.due(t + 115ms);
     gate.lastStarted = t;
     test(!cfg.autoUi && stable && !gate.due(t + 899ms) && gate.due(t + 900ms),
          L"Auto UI default off / stability / cooldown");

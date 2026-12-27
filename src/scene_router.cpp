@@ -24,22 +24,33 @@ struct Hud {
         // Keycap fill stays near white over even the brightest cinematic.
         return bright(x,1030,24,30,220)>29;
     }
+    // Independent of bar/plate detection: the observatory omits Space
+    // and I but keeps all four of the right-hand story shortcuts.
+    GuideLayout storyKeyboard()const{
+        if(keys({1137,1360})){
+            bool space=key(645),log=key(902);
+            if(space && log)return GuideLayout::Story;
+            // A single partially sampled keycap must not turn a normal
+            // plate into the observatory's four-shortcut layout.
+            if(keys({1515,1765}))return space || log?GuideLayout::Story:GuideLayout::ShortStory;
+        }
+        return GuideLayout::None;
+    }
     GuideLayout layout()const{
         using enum GuideLayout;
         if(!supportedView(v.w,v.h))return None;
         // At low resolutions a keycap spans only a few averaged pixels.
         // Require the separate mouse glyph beside R even on small clients:
         // party menus and upgrade dialogs share both outer caps.
+        if(f.movie(v))return Movie;
         int movieLum=v.h<=360?208:220;
         auto movieKey=[&](int x){return bright(x,1030,24,30,movieLum)>(v.h<=360?23:29);};
         if(movieKey(1745) && movieKey(1540) && bright(1600,1030,24,30,movieLum)>20 &&
            !movieKey(1400) && !movieKey(1137))return movieKey(1300)?Cinema:PauseOnly;
         if(keys({395,650,842,1059,1687}))return Home;
         if(keys({842,1116,1358,1611,1745}))return Corridor;
-        if(keys({1137,1360})){
-            if(keys({645,902}))return Story;
-            if(keys({1515,1765}) && f.cinema(v))return ShortStory;
-        }
+        auto keyboard=storyKeyboard();
+        if(keyboard==Story || (keyboard==ShortStory && f.cinema(v)))return keyboard;
         if(!key(1745) || key(1137))return None;
 
         // Space and I survive both targeting variants. The raised BS/Esc
@@ -135,7 +146,34 @@ struct Hud {
         }
         return hits>=21;
     }
+    int rowMean(int y,int left,int right)const{
+        int sum=0;
+        for(int i=0;i<64;++i)sum+=lum(left+(right-left)*(2*i+1)/128,y);
+        return sum/64;
+    }
+    bool noticeEdges()const{
+        // Test both darkening steps at the same lateral positions.
+        // Party and quest panels only have a few coincident steps.
+        int pairs=0;
+        for(int x=180;x<1780;x+=160){
+            int top=rowMean(397,x,x+160)-rowMean(450,x,x+160);
+            int bottom=rowMean(653,x,x+160)-rowMean(596,x,x+160);
+            pairs+=top>10 && bottom>10;
+        }
+        return pairs>=7;
+    }
     bool notice()const{
+        // Downsampling blends the thin rules into the notice. Test the
+        // two wider step edges and the local text contrast in that case.
+        if(v.h<720){
+            int above=rowMean(397,200,1720),below=rowMean(653,200,1720);
+            int top=rowMean(450,200,1720),bottom=rowMean(596,200,1720);
+            int baseline=(rowMean(481,630,1290)+rowMean(562,630,1290))/2;
+            int ink=0;
+            for(int y=512;y<=534;y+=3)ink=std::max(ink,rowMean(y,630,1290));
+            if(above-top>21 && below-bottom>16 && top<112 && bottom<112 && ink>baseline+14 &&
+               noticeEdges())return true;
+        }
         if(!rule(426,7) || !rule(623,7))return false;
         // Exclude menu rules without a dark translucent surface and dense
         // lettering in the center. A fading panel loses both cues.
@@ -156,9 +194,14 @@ struct Hud {
                 n+=abs(lum(i,j)-lum(i+2,j))>56;
             return n;
         };
+        // Result leaves the middle-right footer empty. Exchange and
+        // shop grids retain Help and Quick Menu even when the mascot jumps.
+        if(bright(1285,1025,355,42,140)>=4 || edges(1290,1025,345,42)>26)return false;
         int quiet=0;
         for(int x:{112,1808})for(int y=220;y<870;y+=31)quiet+=abs(lum(x,y)-64)<42;
-        return quiet>=35 && edges(820,98,280,84)>74 && edges(483,378,49,46)>10;
+        // A shop mascot can cross the portrait probe. A sharp page
+        // header in the upper left excludes the full-screen Result.
+        return quiet>=35 && edges(0,0,415,118)<100 && edges(820,98,280,84)>74 && edges(483,378,49,46)>10;
     }
     int openingTitle()const{
         // The limit-break plaque expands vertically around y=523. Track
@@ -198,12 +241,32 @@ CommandSelection commandSelection(const Frame& f,Rect v){
     if(h.ring(1778,798))return CommandSelection::Skill;
     return CommandSelection::None;
 }
+GuideLayout storyKeyboard(const Frame& f,Rect v){
+    return Hud{f,v}.storyKeyboard();
+}
 GuideLayout guideLayout(const Frame& f,Rect v){
     return Hud{f,v}.layout();
 }
 bool storyKeys(const Frame& f,Rect v){
     auto layout=guideLayout(f,v);
     return layout==GuideLayout::Story || layout==GuideLayout::ShortStory;
+}
+Config storyLayout(const Config& cfg,const Frame& f,Rect v){
+    bool player=f.movie(v);
+    bool film=player || f.film(v);
+    // The Soul Gem on a black intertitle also lights the middle of the
+    // legacy deep-letterbox probe. Its full story keyboard remains visible.
+    if(film && !player && storyKeys(f,v)){
+        auto center=f.hash(narrationBand.pixels(v),false);
+        if(std::ranges::count_if(center,[](int l){return l<20;})>int(center.size())/2)film=false;
+    }
+    auto layout=cfg.layout(f.cinema(v),film);
+    if(player){
+        layout.subtitles=true;
+        layout.episode=layout.choices=false;
+        layout.regions[1]=movieBand;
+    }
+    return layout;
 }
 bool MapHud::changed(const MapHud& other)const{
     if(pickups!=other.pickups || path!=other.path || bubble!=other.bubble)return true;
@@ -273,15 +336,15 @@ Foreground foreground(const Frame& f,Rect v){
     auto layout=guideLayout(f,v);
     if(layout==GuideLayout::Corridor || layout==GuideLayout::Home)return {};
     bool next=h.cap(1790) && h.bright(1844,1030,60,30,160)>3;
-    if(h.rule(177,27) && h.rule(868,27))
-        return {hudBox(v,845,330,2995,2017),false,false,RewardPanel::Limit,0,next};
-    if(h.rule(161,32) && h.rule(888,32))
-        return {hudBox(v,845,308,2995,2017),false,false,RewardPanel::Player,0,next};
     const bool close=h.close();
+    if(!close && h.rule(177,27) && h.rule(868,27))
+        return {hudBox(v,845,330,2995,2017),false,false,RewardPanel::Limit,0,next};
+    if(!close && h.rule(161,32) && h.rule(888,32))
+        return {hudBox(v,845,308,2995,2017),false,false,RewardPanel::Player,0,next};
     if(!close && layout==GuideLayout::None && h.memoryResult())
         return {hudBox(v,850,540,2995,2040),false,false,RewardPanel::Result,0,next};
-    if(auto y=h.openingTitle())
-        return {hudBox(v,1560,2*y-100,2280,2*y+100),false,false,RewardPanel::Opening,y};
+    if(auto y=close?0:h.openingTitle())
+        return {hudBox(v,840,2*y-100,3000,2*y+100),false,false,RewardPanel::Opening,y};
     int rails=0;
     for(int y=172;y<890;y+=30){
         int a=h.lum(262,y),b=h.lum(1656,y);
@@ -304,6 +367,7 @@ Foreground foreground(const Frame& f,Rect v){
     return {{},false,close};
 }
 bool transition(const Frame& f,Rect v){
+    if(storyKeys(f,v) || f.movie(v))return false;
     if(f.whiteout(v))return !rewardToast(f,v) && !actionStrip(guideLayout(f,v));
     if(v.w<=0 || v.h<=0)return false;
     Hud h{f,v};int lit=0;
@@ -313,6 +377,7 @@ bool transition(const Frame& f,Rect v){
 }
 SceneKind SceneRouter::anchors(const Frame& f,Rect v){
     using enum SceneKind;
+    if(f.movie(v))return Story;
     if(transition(f,v))return Transition;
     auto layout=guideLayout(f,v);
     if(layout==GuideLayout::Corridor)return MapExplore;

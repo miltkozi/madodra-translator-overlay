@@ -1,0 +1,111 @@
+#include "scan_state.h"
+#include "ui_ocr.h"
+
+namespace md {
+namespace {
+// Recognize mutually exclusive page anchors in the same OCR snapshot.
+// The unselected Shop icon is an ordinary part of the Home navigation bar.
+bool mixedPages(const Blocks& rows,Rect v,const Foreground& front){
+    int home=0,periods=0;
+    bool legal=false,offer=false,exchange=false,modal=false,stock=false;
+    for(const auto& b:rows){
+        const auto& text=b.ja;
+        if(inside(b.box,hudBox(v,80,1860,3780,2040))){
+            home+=text==L"光の間" || text==L"ユニオン" || text==L"プレイヤーマッチ" ||
+                  text==L"パーティ" || text==L"クエスト";
+            legal|=text.contains(L"利用規約") || text.contains(L"特商法") || text.contains(L"資金決済法");
+        }
+        offer|=inside(b.box,hudBox(v,900,540,3140,1200)) &&
+                (text.contains(L"時間限定") || text.contains(L"販売期間"));
+        exchange|=text.contains(L"交換所") && inside(b.box,hudBox(v,1500,220,3800,435));
+        modal|=text.contains(L"交換") && inside(b.box,hudBox(v,1650,185,2180,360));
+        periods+=text.contains(L"交換期間");
+        stock|=text.starts_with(L"残り") && inside(b.box,hudBox(v,1600,560,3800,1850));
+    }
+    return (home>=2 && (legal || offer)) ||
+           (!front.close && !front.bounds.w && exchange && stock && (modal || periods>=2));
+}
+
+// Skip confirmation has two pale buttons with a dark gap, a quiet panel
+// interior and a centered gold heading. The close cross can be very dim.
+bool operationPrompt(const Frame& f,Rect v){
+    auto light=[&](int x,int y){
+        auto px=v.x+MulDiv(x,v.w,3840),py=v.y+MulDiv(y,v.h,2160);
+        return luminance(f.pixels()[size_t(py)*f.w+px]);
+    };
+    if(light(1920,1750)>90 || light(710,950)>95 || light(3010,1020)>95)return false;
+    for(int start:{1120,2110}){
+        int hits=0;
+        for(int x=start;x<start+600;x+=40)hits+=light(x,1760)>115;
+        if(hits<11)return false;
+    }
+    return f.strokeCount(hudBox(v,1740,215,2110,310))>=10 &&
+           f.strokeCount(hudBox(v,1370,910,2470,1120))>=10;
+}
+
+bool similarSubtitle(const Block& old,const Block& row){
+    if(row.kind!=1 || !inside(row.box,old.box))return false;
+    auto& shortText=old.ja.size()<row.ja.size()?old.ja:row.ja;
+    auto& longText=old.ja.size()<row.ja.size()?row.ja:old.ja;
+    if(shortText.size()<5)return shortText==longText;
+    for(size_t i=0;i+5<=shortText.size();++i)
+        if(longText.contains(std::wstring_view(shortText).substr(i,5)))return true;
+    return false;
+}
+
+// A bright, nearly flat patch after the movie is not new white lettering.
+bool freshCaption(const Frame& f,Rect r){
+    int step=std::max(1,r.h/26),hits=0;
+    for(int y=r.y+step;y<r.bottom();y+=step){
+        auto row=f.pixels().data()+size_t(y)*f.w;
+        for(int x=r.x+step;x<r.right();x+=step){
+            int ink=luminance(row[x]);
+            if(ink>175 && ink-luminance(row[x-step])>75 && ++hits>=12)return true;
+        }
+    }
+    return false;
+}
+}
+
+bool ScanState::rejectMixedMenu(const Blocks& rows,Rect view,Clock::time_point now){
+    if(route!=ScanRoute::Full || !mixedPages(rows,view,front))return false;
+    ui={};
+    showingUi=holdingMenu=manualStarted=false;
+    automatic={};
+    automatic.changed(now);
+    manualRefreshAt=now+AutoScan::settle;
+    return true;
+}
+
+bool ScanState::canScanUi(const Frame& f,Rect view,Clock::time_point now)const{
+    if(front.toast || front.reward!=RewardPanel::None || map.active() || display.canAutoScan(now))return true;
+    return route==ScanRoute::Full && operationPrompt(f,view);
+}
+
+void StoryDisplay::filterFilmEcho(const Frame& f,Blocks& rows,Clock::time_point now)const{
+    if(!lastSubtitle || now>=filmExitUntil)return;
+    std::erase_if(rows,[&](const Block& row){
+        return similarSubtitle(*lastSubtitle,row) && !freshCaption(f,row.box);
+    });
+}
+
+bool StoryDisplay::validatePendingTitle(const Frame& source,const Frame& live,Blocks& rows,Clock::time_point now)const{
+    // The final capture is authoritative even when its coarse signature
+    // matches. Keep a completed body while dropping an expired heading.
+    return std::erase_if(rows,[&](const Block& row){
+        if(row.kind!=4)return false;
+        if(now<titleRetry && retiredTitle.matches(row.ja) && retiredTitle.lost(live,65))return true;
+        TitleInk baseline;
+        baseline.remember(source,row);
+        return baseline.lost(live) || (title.matches(row.ja) && title.lost(live));
+    })!=0;
+}
+
+bool ScanState::holdIncomplete(const Blocks& rows,bool unmarked,Clock::time_point now){
+    if(!unmarked || bracketUntil!=Clock::time_point{})return false;
+    if(!std::ranges::any_of(rows,[](const Block& b){return b.kind==1 && unclosedDialogue(b.ja);}))return false;
+    bracketUntil=now+200ms;
+    storyPending=true;
+    return true;
+}
+}

@@ -29,7 +29,7 @@ void TestSuite::auditV4() {
             s.observeStory(sig,t+i*40ms,false);
         }
         test(!s.storyPass(t+209ms,210,false) && s.storyPass(t+210ms,210,false)==NarrationScan::Skip &&
-             !s.storyPass(t+59ms,210,true) && s.storyPass(t+60ms,210,true)==NarrationScan::Skip,
+             !s.storyPass(t+34ms,210,true) && s.storyPass(t+35ms,210,true)==NarrationScan::Skip,
              L"Center animation cannot starve initial lower OCR or diamond");
         s.storyPending=false;
         bool held=!s.storyPass(t+500ms,210,false);

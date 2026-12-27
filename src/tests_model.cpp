@@ -333,9 +333,14 @@ void TestSuite::requests() {
         test(checked.has_value(),L"PE normal and delay imports / "+file.filename().wstring()+
              (checked?Str{}:L" / "+checked.error().message));
     }
-    test(stripSpeaker(L"오전 10:30", L"まどか", L"마도카") == L"오전 10:30" &&
-             stripSpeaker(L"마도카： 오전 10:30", L"まどか", L"마도카") == L"오전 10:30" &&
-             !attempt([] { stripSpeaker(L"마도카:", L"まどか", L"마도카"); }),
+    test(stripSpeaker(L"오전 10:30", L"まどか：", L"午前十時半") == L"오전 10:30" &&
+         stripSpeaker(L"23：59", L"23：", L"深夜") == L"23：59" &&
+         stripSpeaker(L"주의: 휴식 시간", L"まどか：", L"休憩時間") == L"주의: 휴식 시간" &&
+         stripSpeaker(L"히카리： 안녕", L"ひかり：", L"こんにちは", L"히카리")==L"안녕",
+         L"Fresh dialogue keeps numeric delimiters and unrelated labels");
+    test(stripSpeaker(L"오전 10:30", L"まどか：", L"午前10:30") == L"오전 10:30" &&
+             stripSpeaker(L"마도카： 오전 10:30", L"まどか：", L"午前十時半") == L"오전 10:30" &&
+             !attempt([] { stripSpeaker(L"마도카:", L"まどか：", L"はい"); }),
          L"Speaker prefix / timestamp / empty translation");
     auto length = JsonObject::Parse(LR"({"choices":[{"finish_reason":"length","message":{"content":"잘린"}}]})");
     auto trunc = attempt([&] { c.set(L"bad", parseResponse(length)); });

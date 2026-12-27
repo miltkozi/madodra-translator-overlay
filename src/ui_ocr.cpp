@@ -54,7 +54,7 @@ void stripIcon(Block& b){
     auto rest=V(s).substr(1);
     size_t count=0;
     if(V(L"Xx滋孤A").contains(s.front()) && rest==L"推奨")count=1;
-    if(V(L"スAč路").contains(s.front()) && (rest==L"パーティ" || rest==L"パーテイ")){
+    if(V(L"スAč路ハ").contains(s.front()) && (rest==L"パーティ" || rest==L"パーテイ")){
         s.back()=L'ィ';count=1;
     }
     if(s==L"+バトル情報" || s==L"☆シールド")count=1;
@@ -74,6 +74,23 @@ void stripIcon(Block& b){
     inset(b,b.box.x+b.box.w/int(s.size()+1));
 }
 }
+bool rankHeading(const Block& b,Rect v){
+    return b.ja.contains(L"Rank") && b.ja.contains(L"UP") && inside(b.box,hudBox(v,750,460,3100,1000));
+}
+bool rankDescription(const Block& b,Rect v){
+    return inside(b.box,hudBox(v,500,1030,3400,1470)) &&
+           (b.ja.contains(L"Rankは") || b.ja.contains(L"Rankの報酬") || b.ja.starts_with(L"トRa"));
+}
+static bool malformedRank(std::wstring_view s){
+    if(!s.contains(L"Ra") && !s.contains(L"ンクの報酬"))return false;
+    // A suffix from a split reward description is not a standalone label.
+    if(s.contains(L"Rankの報酬")){
+        if(!s.starts_with(L"クエストRankは") && !s.starts_with(L"ピュエラピクトゥーラRank"))return true;
+    }
+    return s.starts_with(L"トRa") || std::ranges::any_of(s,[](wchar_t c){
+        return c>=0xc0 && c<=0x24f && c!=L'×' && c!=L'÷';
+    });
+}
 bool cleanUiLine(Block& b,float confidence,Rect view,bool battle){
     auto& s=b.ja;
     if(s.empty() || (s.size()>=3 && s.find_first_not_of(L"Xx")==s.npos))return false;
@@ -81,6 +98,10 @@ bool cleanUiLine(Block& b,float confidence,Rect view,bool battle){
     repairLabel(s);
     stripIcon(b);
     if(s==L"パテ" && supportedView(view.w,view.h) && inside(b.box,hudBox(view,2780,1894,3168,2020)))s=L"パーティ";
+    if(s==L"体攻撃" || malformedRank(s))return false;
+    if(s==L"1将写" || s==L"リア付与" || s==L"ア付与")return false;
+    if((s==L"パリア" || s==L"宮バリア") && supportedView(view.w,view.h) &&
+       inside(b.box,hudBox(view,3460,1240,3720,1360)))s=L"バリア";
     if(protectedCommand(s))return true;
     if(s.size()>=4 && s.front()>=0x3400 && s.front()<=0x9fff){
         auto end=s.find_first_not_of(s.front());
@@ -244,6 +265,11 @@ void resultCaptions(const Frame& f,Rect v,Blocks& rows,RewardPanel panel){
             b.clipped=true;
         }
         if(b.ja==L"プレイヤーLv.UP")b.ja=L"プレイヤーLv. UP";
+        if(b.ja.ends_with(L" Rank UP") && b.ko.empty()){
+            auto key=b.ja;
+            key.erase(key.size()-8,1);
+            b.ko=glossaryLabel(key);
+        }
         bool memory=b.ja.contains(L"戦う使命") || b.ja.contains(L"もう何も恐くない") ||
                     b.ja.contains(L"ふたりきりの病室で");
         if(memory && inside(b.box,pickupBand.pixels(v)))pickup(f,b,v);
@@ -304,8 +330,27 @@ void finishUi(const Frame& f,Rect v,Blocks& rows,bool skills){
         else resultCaptions(f,v,rows,front.reward);
     }
     applyHudCaptions(f,v,rows,skills);
+    if(!skills && supportedView(v.w,v.h)){
+        bool rank=std::ranges::any_of(rows,[&](const Block& b){return rankHeading(b,v);});
+        std::erase_if(rows,[&](const Block& b){return malformedRank(b.ja) || (!rank && rankDescription(b,v));});
+        for(auto& b:rows)if(b.ja.contains(L"火星") || b.ja.contains(L"ぶらり旅")){
+            Str joined=b.ja;
+            std::erase(joined,L'\n');
+            if(joined==L"ボクとあの子の火星ぶらり旅")b.ko=glossaryLabel(joined);
+        }
+    }
 }
 void filterForeground(const Frame& f,Rect view,Blocks& lines){
+    // The event logo is embedded in the illustration. Keep ordinary
+    // mentions of the series and the chapter link below it translatable.
+    auto logo=Roi{.02,.35,.21,.15}.pixels(view);
+    bool event=std::ranges::any_of(lines,[](const Block& b){
+        return b.ja.contains(L"イベントクエスト") || b.ja.contains(L"ストーリーイベント") ||
+               b.ja.contains(L"イベント報酬");
+    });
+    std::erase_if(lines,[&](const Block& b){
+        return inside(b.box,logo) && (event || b.ja.contains(L"そらな") || b.ja.contains(L"少女マギ"));
+    });
     // The star between the Main Quest logo and MAIN STORY is sometimes
     // detected together with the long decorative rules on either side.
     if(std::ranges::find(lines,L"メインクエスト",&Block::ja)!=lines.end()){
@@ -313,6 +358,17 @@ void filterForeground(const Frame& f,Rect view,Blocks& lines){
         std::erase_if(lines,[&](const auto& b){
             return !protectedCommand(b.ja) && ((inside(b.box,ornament) && b.ja.size()<=2) ||
                    (b.box.h>view.h/7 && inside(b.box,Roi{.31,.20,.38,.24}.pixels(view))));
+        });
+    }
+    // A party card remains visible under the translucent formation menu.
+    // Reject a detector box crossing its left divider, never either side alone.
+    bool dropdown=std::ranges::any_of(lines,[](const Block& b){return b.ja.contains(L"編成プリセット");}) &&
+                  std::ranges::any_of(lines,[](const Block& b){return b.ja.contains(L"自動編成");});
+    if(dropdown){
+        int divider=view.x+MulDiv(2890,view.w,3840);
+        std::erase_if(lines,[&](const Block& b){
+            return b.box.x<divider-view.w/32 && b.box.right()>divider+view.w/32 &&
+                   inside(b.box,hudBox(view,2000,200,3700,1510));
         });
     }
     if(guideLayout(f,view)==GuideLayout::Corridor)return;
@@ -360,12 +416,97 @@ static void partyCaption(Block& b, Rect view) {
     text=Str(L"パーティ")+number;
     b.ko=Str(L"파티 ")+number;
 }
+static void eventBonus(Block& b,Rect view){
+    // The E/up-arrow can be read as E, 回, or omitted from the text
+    // while still being covered by the OCR rectangle.
+    bool icon=b.ja.starts_with(L"回ボーナス") || b.ja.starts_with(L"Eボーナス");
+    if(!icon && !b.ja.starts_with(L"ボーナス"))return;
+    int left=0;
+    if(inside(b.box,hudBox(view,100,1410,800,1510)))left=240;
+    if(inside(b.box,hudBox(view,0,1920,3840,2034))){
+        for(int x=608;x<3840;x+=936){
+            int start=view.x+MulDiv(x,view.w,3840);
+            if(abs(b.box.x-start)<=MulDiv(115,view.w,3840)){left=x;break;}
+        }
+    }
+    if(!left)return;
+    if(icon)b.ja.erase(0,1);
+    if(b.ja.size()>4 && b.ja.ends_with(L'%') && iswdigit(b.ja[4]))b.ja.insert(4,L" ");
+    inset(b,view.x+MulDiv(left,view.w,3840));
+    b.clipped=true;
+}
+bool remainingCount(std::wstring_view text){
+    if(!text.starts_with(L"残り") || !text.ends_with(L'回'))return false;
+    auto number=text.substr(2,text.size()-3);
+    return number.find_first_of(L"0123456789０１２３４５６７８９")!=number.npos &&
+           number.find_first_not_of(L" 　0123456789０１２３４５６７８９")==number.npos;
+}
+
+// Anchor only paired rows on the settled Exchange grid. During a scroll
+// the detected text must keep its actual position for retirement tracking.
+static int productHalfWidth(const Frame& f,Rect view,int x,int y){
+    // Use the outermost bright, neutral strokes rather than the number
+    // of characters the recognizer happened to return.
+    auto r=hudBox(view,x-320,y-35,x+320,y+35);
+    int extent=0;
+    for(int i=r.x;i<r.right();++i){
+        int hits=0;
+        for(int j=r.y;j<r.bottom();++j){
+            auto p=f.pixels()[size_t(j)*f.w+i];
+            int red=(p>>16)&255,green=(p>>8)&255,blue=p&255;
+            hits+=std::min({red,green,blue})>175 && std::max({red,green,blue})-std::min({red,green,blue})<60;
+        }
+        if(hits>=std::max(1,r.h/16))extent=std::max(extent,abs(i-(r.x+r.w/2)));
+    }
+    // Round up to a stable width across compression and mascot glows.
+    int reach=MulDiv(extent,3840,view.w);
+    return std::clamp(((reach+31)/32)*32+20,128,320);
+}
+static void alignExchangeRows(const Frame& f,Rect view,Blocks& lines){
+    auto has=[&](const Str& text){return std::ranges::find(lines,text,&Block::ja)!=lines.end();};
+    if(!has(L"交換所") || !has(L"まとめて交換"))return;
+    for(int x:{1968,2706,3446})for(int y:{596,1500}){
+        auto nameBand=hudBox(view,x-105,y-16,x+105,y+16);
+        auto countBand=hudBox(view,x-48,y+108,x+48,y+140);
+        auto name=std::ranges::find_if(lines,[&](const Block& row){
+            return inside(row.box,nameBand) && row.box.w<view.w/5 && japanese(row.ja) && !remainingCount(row.ja);
+        });
+        auto count=std::ranges::find_if(lines,[&](const Block& row){
+            return inside(row.box,countBand) && remainingCount(row.ja);
+        });
+        if(name==lines.end() || count==lines.end())continue;
+        auto place=[](Block& b,Rect r){
+            b.box=r;
+            b.lines={r};
+            b.singleLine=b.clipped=true;
+        };
+        // Bound the mask by the printed product and the dark quantity rail.
+        int half=productHalfWidth(f,view,x,y);
+        place(*name,hudBox(view,x-half,y-42,x+half,y+42));
+        place(*count,hudBox(view,x-180,y+93,x+180,y+155));
+    }
+}
+static bool standaloneRow(const Block& b){
+    const auto& s=b.ja;
+    return b.singleLine || remainingCount(s) || s==L"必殺技" || s.ends_with(L"付与") ||
+           s.starts_with(L"条件パーティ") || s==L"スキップ" || s==L"ボーナス一覧";
+}
 void arrangeUi(const Frame& f,Rect view,Blocks& lines){
     filterForeground(f,view,lines);
     // Only the inventory ornament is a false digit. Quantities elsewhere are real.
     const bool inventory=std::ranges::find(lines,L"入手順",&Block::ja)!=lines.end();
     auto tab=Roi{.02,.11,.16,.09}.pixels(view);
+    auto chapter=hudBox(view,160,1040,740,1260);
     for(auto& b:lines){
+        if(inside(b.box,chapter) && b.ja.starts_with(L"3章スタ")){
+            b.ja=L"3章スタート";
+            // Both links have a chevron immediately after the sixth glyph.
+            b.box=b.box.y+b.box.h/2<view.y+view.h*53/100?hudBox(view,248,1070,581,1138):
+                                                          hudBox(view,248,1166,581,1234);
+            b.lines={b.box};
+            b.clipped=true;
+        }
+        eventBonus(b,view);
         partyCaption(b,view);
         if(!inside(b.box,tab) || !b.ja.ends_with(L"キオク"))continue;
         auto digits=b.ja.find_first_not_of(L"0123456789");
@@ -405,6 +546,7 @@ void arrangeUi(const Frame& f,Rect view,Blocks& lines){
         }
         if(description.box.w)lines.push_back(std::move(description));
     }
+    alignExchangeRows(f,view,lines);
     Blocks groups;
     auto hud=SceneRouter::anchors(f,view);
     bool battle=hud==SceneKind::BattleCommand || hud==SceneKind::BattleAction;
@@ -414,7 +556,7 @@ void arrangeUi(const Frame& f,Rect view,Blocks& lines){
         if(line.ja.empty())continue;
         if(!line.ko.empty() || guideRow(r,view)){groups.push_back(std::move(line));continue;}
         if(!cleanUiLine(line,1.f,view,battle))continue;
-        if((battle && actionBanner(r,view)) || bookCaption(line.ja) ||
+        if(standaloneRow(line) || (battle && actionBanner(r,view)) || bookCaption(line.ja) ||
            (line.ja.contains(L"戦う使命") || line.ja.contains(L"もう何も恐くない")) ||
            (corridor && inside(r,pickupBand.pixels(view)))){
             if(uiLabel(line.ja))groups.push_back(std::move(line));
@@ -425,7 +567,7 @@ void arrangeUi(const Frame& f,Rect view,Blocks& lines){
         Block* match=nullptr;
         int best=INT_MAX;
         for(auto& g:groups){
-            if(!g.ko.empty())continue;
+            if(!g.ko.empty() || standaloneRow(g))continue;
             auto p=g.lines.back();
             int gap=r.y-p.bottom(),h=std::max(p.h,r.h);
             int dx=abs(r.x-p.x),center=abs(2*(r.x-p.x)+r.w-p.w)/2;

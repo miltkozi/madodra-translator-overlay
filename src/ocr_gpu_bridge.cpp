@@ -193,12 +193,21 @@ public:
         return open(base/L"models");
     }
     Blocks read(const Frame& frame,Rect roi,bool full,Ocr& stats,bool ui=false,bool battle=false){
+        return detect(frame,roi,stats,full,full || ui,battle);
+    }
+    // Request the wide recognizer without menu filtering. Short cues and
+    // punctuation still go through the normal story/subtitle validation.
+    Blocks wideStory(const Frame& frame,Rect roi,Ocr& stats){
+        return detect(frame,roi,stats,true,false,false);
+    }
+private:
+    Blocks detect(const Frame& frame,Rect roi,Ocr& stats,bool wideInput,bool ui,bool battle){
         if(roi.w<8 || roi.h<8)return {};
         require(roi.x>=0 && roi.y>=0 && roi.right()<=frame.w && roi.bottom()<=frame.h,"Invalid OCR bounds");
         auto pixels=reinterpret_cast<const uint8_t*>(frame.pixels().data()+size_t(roi.y)*frame.w+roi.x);
         char error[1024]{};int count;
         for(;;){
-            count=api.detect_and_rec(context,pixels,roi.w,roi.h,frame.w*4,full?1:0,boxes.data(),int(boxes.size()),
+            count=api.detect_and_rec(context,pixels,roi.w,roi.h,frame.w*4,wideInput?1:0,boxes.data(),int(boxes.size()),
                 text.data(),text.size(),error,sizeof(error));
             if(count!=-2 || boxes.size()>=4096)break;
             boxes.resize(boxes.size()*2);text.resize(text.size()*2);
@@ -217,13 +226,101 @@ public:
             // ruby base for the smaller, valid Japanese lines above it.
             if(ui && b.h>frame.h/5 && !japanese(s))continue;
             Rect r{roi.x+b.x,roi.y+b.y,b.w,b.h};
-            Block line{(full || ui)?3:1,r,std::move(s),{},{r}};
-            if(!line.ja.empty() && (!(full || ui) || cleanUiLine(line,b.confidence,viewport(frame.w,frame.h),battle)))lines.push_back(std::move(line));
+            Block line{ui?3:1,r,std::move(s),{},{r}};
+            line.confidence=b.confidence;
+            if(!line.ja.empty() && (!ui || cleanUiLine(line,b.confidence,viewport(frame.w,frame.h),battle)))lines.push_back(std::move(line));
         }
         std::ranges::sort(lines,{},[](auto& b){return b.box.y*2+b.box.h;});
         removeRuby(lines);
         return lines;
     }
+public:
+    void recoverRubyBase(const Frame& f,Rect band,Blocks& rows,Ocr& stats){
+        // Recognition can split the base on either side of a large ruby
+        // span, dropping punctuation in the gap. Retry the wider detector
+        // only for split lines and require one box spanning both fragments.
+        for(size_t i=1;i<rows.size();++i){
+            const auto& a=rows[i-1];
+            const auto& b=rows[i];
+            if(a.ruby.empty() && b.ruby.empty())continue;
+            if(abs(a.box.y-b.box.y)>std::max(a.box.h,b.box.h)/3)continue;
+            auto line=united(a.box,b.box);
+            auto wider=wideStory(f,band,stats);
+            auto match=std::ranges::find_if(wider,[&](const Block& row){
+                return !row.ruby.empty() && inside(row.box,line) && row.box.w>=line.w*9/10 &&
+                       row.ja.size()>=a.ja.size()+b.ja.size();
+            });
+            if(match!=wider.end()){
+                rows[i-1]=std::move(*match);
+                rows.erase(rows.begin()+i);
+            }
+            break;
+        }
+    }
+
+    void recoverExchangeCells(const Frame& f,Rect v,Blocks& rows,Ocr& stats){
+        // Glow across the card gutters can join neighboring item names.
+        // Re-read both cells separately before grouping names and counts.
+        for(int y:{494,1400})for(int col:{0,1}){
+            int x=1620+col*738;
+            // Leave space on the mascot side of the grid. When the glow
+            // overlaps that margin the detector can miss the first kana.
+            auto left=col?hudBox(v,x,y,x+710,y+172):hudBox(v,x-10,y-20,x+710,y+180);
+            auto right=hudBox(v,x+738,y,x+1448,y+172);
+            auto spans=[&](const Block& b){
+                auto r=b.box;
+                return r.y>=left.y && r.bottom()<=left.bottom() &&
+                       r.x<left.right()-left.w/4 && r.right()>right.x+right.w/4;
+            };
+            if(!std::ranges::any_of(rows,spans))continue;
+            Blocks split;
+            for(auto cell:{left,right}){
+                auto item=wideStory(f,cell,stats);
+                if(item.size()!=1 || !uiLabel(item.front().ja))break;
+                item.front().kind=3;
+                split.push_back(std::move(item.front()));
+            }
+            if(split.size()!=2)continue;
+            std::erase_if(rows,[&](const Block& b){
+                return spans(b) || inside(b.box,left) || inside(b.box,right);
+            });
+            rows.append_range(split);
+            std::ranges::sort(rows,{},[](const Block& b){return 2*b.box.y+b.box.h;});
+        }
+        // Full-screen detection may omit either end after a scroll.
+        // Only promote a matched, longer glossary entry from that cell.
+        for(int y:{596,1500})for(int x:{1968,2706,3446}){
+            auto cell=hudBox(v,x-350,y-102,x+350,y+70);
+            auto countBand=hudBox(v,x-48,y+108,x+48,y+140);
+            bool paired=std::ranges::any_of(rows,[&](const Block& b){
+                return inside(b.box,countBand) && remainingCount(b.ja);
+            });
+            if(paired && std::ranges::none_of(rows,[&](const Block& b){return inside(b.box,cell);})){
+                // Small recognition input often preserves the first kana on
+                // a textured card where full-page detection finds no name.
+                auto items=read(f,cell,false,stats);
+                for(auto& item:items){
+                    auto r=item.box;
+                    if(!uiLabel(item.ja) || item.confidence<.8f || r.h<cell.h/4 ||
+                       abs(2*r.x+r.w-2*cell.x-cell.w)>cell.w/5)continue;
+                    item.kind=3;
+                    rows.push_back(std::move(item));
+                    break;
+                }
+            }
+            for(auto& row:rows){
+                if(!inside(row.box,cell) || knownUiTerm(row.ja) || row.ja.size()<4)continue;
+                auto result=wideStory(f,cell,stats);
+                if(result.size()!=1)continue;
+                const auto& fullName=result.front().ja;
+                if(!knownUiTerm(fullName) || fullName.size()<=row.ja.size() ||
+                   (!fullName.ends_with(row.ja) && !fullName.starts_with(row.ja)))continue;
+                row=std::move(result.front());
+                row.kind=3;
+            }
+        }
+    }
+
     Blocks readNotice(const Frame& f,Rect r,Ocr& stats){
         // Suppress Home artwork under the translucent mask.
         Frame mask(r.w,r.h);
@@ -271,12 +368,12 @@ public:
 Ocr::Ocr()=default;
 Ocr::~Ocr()=default;
 void Ocr::fallback(){
-    gpu.reset();titleHash.reset();title.clear();tier.clear();adapter=L"Windows OCR (CPU)";
+    gpu.reset();clearTitle();tier.clear();adapter=L"Windows OCR (CPU)";
     notice=L"OCR 엔진 오류 · Windows OCR 사용 중";
 }
 void Ocr::prepare(const Str& backend,const Path& directory,const Str& model,Cancel cancelled){
     if(cancelled())return;
-    requested=backend;requestedModel=model;gpu.reset();titleHash.reset();title.clear();tier.clear();engine=nullptr;failures={};notice.clear();
+    requested=backend;requestedModel=model;gpu.reset();clearTitle();tier.clear();engine=nullptr;failures={};notice.clear();
     adapter=L"Windows OCR (CPU)";
     if(backend!=L"winrt"){
         auto initialized=attempt([&]{
@@ -291,7 +388,24 @@ void Ocr::prepare(const Str& backend,const Path& directory,const Str& model,Canc
 }
 namespace {
 void join(Block& a,const Block& b){
-    a.box=united(a.box,b.box);a.ja+=L"\n"+b.ja;a.lines.push_back(b.box);
+    auto& last=a.lines.back();
+    auto r=b.box;
+    int height=std::max(last.h,r.h);
+    // Ruby can split the base line into two detections. Preserve their
+    // reading order and a single baseline when the centers coincide.
+    if(abs(2*(last.y-r.y)+last.h-r.h)<height/2 &&
+       std::max(last.x-r.right(),r.x-last.right())<height*3){
+        if(r.x<last.x){
+            auto begin=a.ja.rfind(L'\n');
+            a.ja.insert(begin==Str::npos?0:begin+1,b.ja+L"　");
+        }else a.ja+=L"　"+b.ja;
+        last=united(last,r);
+    }else{
+        a.ja+=L"\n"+b.ja;
+        a.lines.push_back(r);
+    }
+    a.box=united(a.box,r);
+    a.ruby.append_range(b.ruby);
 }
 void replaceOnce(Str& s,std::wstring_view from,std::wstring_view to){
     auto i=s.find(from);
@@ -318,11 +432,7 @@ void normalizeLabel(Block& line,int height){
     if(s.ends_with(L"RankUP") || s.ends_with(L"Rank UP")){
         s=trim(s.substr(0,s.rfind(L"Rank")))+L" Rank UP";
     }
-    if(s.starts_with(L"Lv.")){
-        replaceOnce(s,L"|消費SP",L" | 消費SP");
-        auto i=s.find(L"消費SP");
-        if(i!=s.npos && i+4<s.size() && iswdigit(s[i+4]))s.insert(i+4,L" ");
-    }
+
 }
 // Only narrow the default cinematic band if the outer margins have no white
 // lettering. A long line, custom ROI or bright background keeps the wide pass.
@@ -356,7 +466,6 @@ Blocks Ocr::scanGpu(const Frame& f,Rect view,const Config& cfg,bool ui,bool skil
             }
         }else{
             auto modal=foreground(f,view);
-            if(modal.reward==RewardPanel::Opening)return {};
             if(guideLayout(f,view)==GuideLayout::Corridor){
                 auto hud=mapHud(f,view);
                 // Exclude the moving portal, the counter and all icons from
@@ -390,6 +499,8 @@ Blocks Ocr::scanGpu(const Frame& f,Rect view,const Config& cfg,bool ui,bool skil
             auto has=[&](std::wstring_view name){
                 return std::ranges::any_of(lines,[&](auto& line){return line.ja==name;});
             };
+            if(has(L"交換所") && has(L"まとめて交換") && !modal.bounds.w && !modal.close)
+                gpu->recoverExchangeCells(f,view,lines,*this);
             if(has(L"光の間") && has(L"ユニオン") && !has(L"ショップ")){
                 auto shop=Roi{.445,.885,.11,.06}.pixels(view);
                 for(auto& b:gpu->read(f,shop,false,*this,true)){
@@ -427,6 +538,9 @@ Blocks Ocr::scanGpu(const Frame& f,Rect view,const Config& cfg,bool ui,bool skil
                 }
             }
         }
+        if(!skills)recoverUiRegions(f,view,lines,[&](const Frame& frame,Rect r){
+            return gpu->read(frame,r,false,*this);
+        });
         for(auto& b:lines)if(!guideRow(b.box,view))normalizeLabel(b,view.h);
         arrangeUi(f,view,lines);return lines;
     }
@@ -435,7 +549,21 @@ Blocks Ocr::scanGpu(const Frame& f,Rect view,const Config& cfg,bool ui,bool skil
     auto band=cfg.subtitles?dialogue:united(speaker,dialogue);
     bool cinematic=cfg.cinematic && !cfg.subtitles && f.cinema(view);
     if(cinematic)band=cinematicBand(f,view,band);
-    auto rows=gpu->read(f,band,false,*this);
+    auto rows=cfg.subtitles?gpu->wideStory(f,band,*this):gpu->read(f,band,false,*this);
+    if(!cfg.subtitles){
+        gpu->recoverRubyBase(f,band,rows,*this);
+        // A long plate extends beyond the configured short-name ROI.
+        // Re-read inside the two stars before any character-level cleanup.
+        auto plate=speakerCrop(f,view,speaker);
+        if(plate.w>speaker.w){
+            speaker=plate;
+            auto cropped=gpu->read(f,plate,false,*this);
+            if(!cropped.empty()){
+                std::erase_if(rows,[&](const Block& row){return inside(row.box,speaker);});
+                rows.insert(rows.begin(),cropped.begin(),cropped.end());
+            }
+        }
+    }
     std::optional<Block> name,body;
     for(auto& row:rows){
         auto r=row.box;
@@ -445,9 +573,9 @@ Blocks Ocr::scanGpu(const Frame& f,Rect view,const Config& cfg,bool ui,bool skil
             auto first=s.find_first_not_of(L"◇◆+ ー・");
             if(first==s.npos)continue;
             s=s.substr(first,s.find_last_not_of(L"◇◆+ ・")-first+1);
-            if(!japanese(s) && (s.size()>24 || s.find_first_of(L"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ")==s.npos))continue;
-            // The detector sometimes joins one or both nameplate diamonds.
+            // Remove plate diamonds before validating the Latin alphabet.
             repairSpeaker(s);
+            if(!japanese(s) && !latinSpeaker(s))continue;
             int width=int(s.size())*r.h*(japanese(s)?85:46)/100;
             int mid=speaker.x+speaker.w/2;
             if(width>0 && width<r.w && mid-width/2>=r.x && mid+width/2<=r.right()){
@@ -456,11 +584,27 @@ Blocks Ocr::scanGpu(const Frame& f,Rect view,const Config& cfg,bool ui,bool skil
             row.kind=0;name=row;continue;
         }
         if(!inside(r,dialogue) || !japanese(s))continue;
+        if(cfg.subtitles && !subtitleCandidate(f,view,row))continue;
         if(floorLabel(s,r,view) || s==L"次へ" || s==L"閉じる")return {};
-        if(r.y>dialogue.bottom()-r.h-1 && r.h<view.h/40)continue;
+        if(!cfg.subtitles && r.y>dialogue.bottom()-r.h-1 && r.h<view.h/40)continue;
         std::replace(s.begin(),s.end(),L'~',L'〜');
         if(body)join(*body,row);
         else body=row;
+    }
+    if(body && !cfg.subtitles && unclosedDialogue(body->ja) && body->lines.size()>=2){
+        // The narrow recognizer sometimes loses the end of a long second line.
+        auto last=body->ja.rfind(L'\n');
+        if(last!=Str::npos)for(auto& row:gpu->wideStory(f,band,*this)){
+            auto tail=body->ja.substr(last+1);
+            if(!inside(row.box,body->lines.back()) || row.ja.size()<=tail.size() ||
+               !row.ja.starts_with(tail.substr(0,std::min<size_t>(5,tail.size()))))continue;
+            auto complete=body->ja.substr(0,last+1)+row.ja;
+            if(unclosedDialogue(complete))continue;
+            body->ja=std::move(complete);
+            body->lines.back()=united(body->lines.back(),row.box);
+            body->box=united(body->box,row.box);
+            break;
+        }
     }
     // A short reaction (e.g. あ…) can disappear in the wide detector pass.
     if (!body && name && !cfg.subtitles && dialogue.w > view.w/3) {
@@ -482,9 +626,26 @@ Blocks Ocr::scanGpu(const Frame& f,Rect view,const Config& cfg,bool ui,bool skil
         }
         if(result.size()<2)result.clear();
     }
+    auto appendTitle=[&](bool requireEpisode){
+        if(!cfg.episode)return;
+        auto box=cfg.regions[3].pixels(view);
+        appendHeading(f,box,requireEpisode,result,[&]{
+            auto headings=gpu->read(f,box,false,*this);
+            std::erase_if(headings,[&](const Block& row){
+                return !uiLabel(row.ja) || row.box.h<view.h/85 || row.box.h>view.h/20;
+            });
+            for(auto& row:headings){
+                row.kind=4;
+                replaceOnce(row.ja,L"……Episode",L"… Episode");
+                replaceOnce(row.ja,L"…Episode",L"… Episode");
+            }
+            return headings;
+        });
+    };
     if(!body){
         if(result.empty() && !name && !cfg.subtitles && allowNarration(mode,f,view))
-            return narration(gpu->read(f,narrationBand.pixels(view),false,*this),view);
+            result=readNarration(f,view,[&](const Frame& frame,Rect r){return gpu->read(frame,r,false,*this);});
+        if(storyKeys(f,view))appendTitle(true);
         return result;
     }
     // Resolve known cast variants before starting a redundant OCR batch.
@@ -518,23 +679,7 @@ Blocks Ocr::scanGpu(const Frame& f,Rect view,const Config& cfg,bool ui,bool skil
        body->ja.find_first_of(L"。、！？」…!?")==Str::npos)return result;
     if(name)result.insert(result.begin(),std::move(*name));
     result.insert(result.begin()+(name?1:0),std::move(*body));
-    if(cfg.episode){
-        auto box=cfg.regions[3].pixels(view);
-        auto signature=f.hash(box,true);
-        if(!titleHash || titleBounds!=box || Frame::changed(*titleHash,signature,true)){
-            auto headings=gpu->read(f,box,false,*this);
-            title.clear();
-            for(auto& row:headings){
-                if(!uiLabel(row.ja) || row.box.h<view.h/85 || row.box.h>view.h/20)continue;
-                row.kind=4;
-                replaceOnce(row.ja,L"……Episode",L"… Episode");
-                replaceOnce(row.ja,L"…Episode",L"… Episode");
-                title.push_back(std::move(row));
-            }
-            titleHash=signature;titleBounds=box;
-        }
-        result.insert(result.end(),title.begin(),title.end());
-    }
+    appendTitle(false);
     return result;
 }
 }

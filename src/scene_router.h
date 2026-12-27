@@ -18,10 +18,15 @@ constexpr ScanRoute routeFor(SceneKind kind,bool manual=false){
     default:return ScanRoute::Full;
     }
 }
-enum class GuideLayout { None, Story, ShortStory, Home, Cinema, Target, SingleTarget, Corridor, Battle, PauseOnly, Tab, SingleTab };
+enum class GuideLayout { None, Story, ShortStory, Movie, Home, Cinema, Target, SingleTarget, Corridor, Battle, PauseOnly, Tab, SingleTab };
 GuideLayout guideLayout(const Frame&,Rect);
+GuideLayout storyKeyboard(const Frame&,Rect);
 inline bool actionStrip(GuideLayout strip){
     return strip==GuideLayout::Cinema || strip==GuideLayout::PauseOnly || strip==GuideLayout::Battle;
+}
+inline bool battleStrip(GuideLayout strip){
+    using enum GuideLayout;
+    return actionStrip(strip) || strip==Target || strip==SingleTarget || strip==Tab || strip==SingleTab;
 }
 enum class RewardPanel { None, Limit, Player, Opening, Result };
 struct Foreground {

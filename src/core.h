@@ -116,7 +116,13 @@ struct Config {
     std::optional<unsigned> savedPort;
     
     double scale=1, opacity=1;
-    int poll=40, debounce=210, turns=4;
+    static constexpr int defaultPollMs=25;
+    int poll=defaultPollMs, debounce=210, turns=4;
+    int pollMs(bool foreground)const{
+        if(!foreground)return std::max(100,poll);
+        // Existing installations saved 100 ms as their original default.
+        return poll==100?defaultPollMs:poll;
+    }
     bool story=true,choices=false,original=false,always=false,autostart=false,contrast=true,cinematic=true;
     bool subtitles=false;
     Config layout(bool letterbox,bool film=false)const;
@@ -136,20 +142,35 @@ struct Frame{
     static Result<Frame> capture(Rect);
     bool cinema(Rect view)const;
     bool film(Rect view)const;
+    bool movie(Rect view)const;
+    Rect plateInterior(Rect view,Rect band)const;
     bool whiteout(Rect view)const;
     bool hasAdvanceDiamond(Rect view,bool cinematic)const;
     Rect speechPanel(Rect view)const;
+    Rect speechInkBounds(Rect panel)const;
     Rect dualBubble(Rect view)const;
     int strokeCount(Rect)const;
     unsigned pickupRows(Rect)const;
     void save(const Path&)const;
     using Hash=std::array<uint8_t,96*24>;
-    Hash hash(Rect,bool text,bool outline=true)const;
+    Hash hash(Rect,bool text,bool outline=true,bool color=false)const;
+    Hash episodeHash(Rect)const;
+    Hash narrationHash(Rect r)const{return hash(r,true,true,true);}
     static bool changed(const Hash&,const Hash&,bool text);
     static bool interiorChanged(const Hash&,const Hash&);
     static bool sceneCut(const Hash&,const Hash&,int percent);
 };
-struct Block {int kind; Rect box; Str ja,ko; std::vector<Rect> lines{}; bool clipped=false; bool battleBanner=false;};
+struct Block {
+    int kind;
+    Rect box;
+    Str ja,ko;
+    std::vector<Rect> lines{};
+    bool clipped=false;
+    bool battleBanner=false;
+    bool singleLine=false;
+    float confidence=0;
+    std::vector<Rect> ruby{}; // Erasure only. Never count readings as translated lines.
+};
 using Blocks=std::vector<Block>;
 class GlossaryMatcher{
     friend bool knownUiTerm(const Str&);
@@ -177,6 +198,22 @@ struct OcrModel {std::wstring_view value,label,folder,tier;};
 const OcrModel& ocrModelChoice(std::wstring_view,int step=0);
 Path ocrModels(const Path&,int adapterIndex,uint64_t vramMiB,std::wstring_view model=L"auto");
 Str previewOcrTier(const Config&,const Path& directory=root/L"ocr_gpu");
+// A title's original stroke-to-gap contrast is stable even when the
+// background itself has a large number of gold edges.
+class TitleInk {
+    struct Pair { size_t ink, gap; int contrast; };
+    std::vector<Pair> strokes;
+    Str caption;
+    bool strong=false;
+    int width=0,height=0;
+public:
+    void remember(const Frame&,const Block&);
+    bool lost(const Frame&,int percent=35) const;
+    bool fresh() const{return strong;}
+    bool matches(const Str& text) const{return caption==text;}
+    bool present(const Frame& f) const{return strokes.size()>=8 && !lost(f);}
+};
+
 class OcrGpu;
 struct OcrFailures{
     unsigned count=0;
@@ -198,11 +235,14 @@ class Ocr{
     std::optional<Frame::Hash> titleHash;
     Rect titleBounds{};
     Blocks title;
+    TitleInk cachedInk;
+    void appendHeading(const Frame&,Rect,bool,Blocks&,const std::function<Blocks()>&);
     Blocks read(const Frame&,Rect,bool,bool,double forcedScale=0);
     void refineLabels(const Frame&,Rect,Blocks&);
 public:
     Ocr();
     ~Ocr();
+    void clearTitle();
     Str requested,requestedModel,adapter,notice,tier;
     double inferenceMs=0;
     int reused=0;
@@ -211,6 +251,7 @@ public:
     void prepare(const Str&,const Path& directory=root/L"ocr_gpu",const Str& model=L"auto",Cancel cancelled=[]{return false;});
     Result<Blocks> scan(const Frame&,Rect,const Config&,bool,bool skills=false,NarrationScan narrationMode=NarrationScan::Auto);
 };
+enum class TextStyle { Ui, SingleLine, Leading, Speaker, Dialogue, Centered };
 class Canvas {
     struct Impl;
     std::unique_ptr<Impl> p;
@@ -221,7 +262,7 @@ public:
     void clip(Rect);
     void unclip();
     void panel(Rect,UINT32,UINT32,float);
-    bool text(Rect,const Str&,const Str&,float,UINT32,bool=true,bool single=false);
+    bool text(Rect,const Str&,const Str&,float,UINT32,TextStyle style=TextStyle::Ui);
 };
 bool draw(Frame&,const Frame&,const Blocks&,const Config&,Rect={});
 void output(Str);
@@ -257,7 +298,7 @@ JsonObject payload(const Str&,const History&,bool ui=false);
 bool managedEndpoint(const Config&);
 Str serverArguments(const Config&);
 Str parseResponse(const JsonObject&);
-Str stripSpeaker(Str,const Str&,const Str&);
+Str stripSpeaker(Str,std::wstring_view prefix,std::wstring_view body,std::wstring_view translatedName={});
 class Server{
     HINTERNET session{},connection{};
     Str host;

@@ -119,7 +119,7 @@ void Config::load(const Path& f){
         _wcsicmp(cache.c_str(),L"config.json")!=0,"Invalid config");
     scale=std::clamp(o.GetNamedNumber(L"font_scale",1),.5,3.);
     opacity=std::clamp(o.GetNamedNumber(L"opacity",1),.1,1.);
-    poll=int(std::clamp(o.GetNamedNumber(L"poll_ms",poll),40.,2000.));
+    poll=int(std::clamp(o.GetNamedNumber(L"poll_ms",poll),double(defaultPollMs),2000.));
     debounce=int(std::clamp(o.GetNamedNumber(L"debounce_ms",debounce),0.,2000.));
     turns=int(std::clamp(o.GetNamedNumber(L"context_turns",4),0.,16.));
     story=o.GetNamedBoolean(L"story_auto",true);choices=o.GetNamedBoolean(L"scan_choices",false);

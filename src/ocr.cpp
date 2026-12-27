@@ -196,6 +196,7 @@ Blocks Ocr::read(const Frame& f,Rect region,bool full,bool contrast,double force
     if(region==f.rect()){
         auto area=viewport(f.w,f.h);
         refineLabels(f,area,lines);
+        recoverUiRegions(f,area,lines,[&](const Frame& frame,Rect crop){return read(frame,crop,false,false);});
         for(auto& b:lines)repair(b.ja,true);
         arrangeUi(f,area,lines);return lines;
     }
@@ -236,8 +237,51 @@ static bool aqPlate(const Frame& f,Rect view){
            hits(2032,1511,2058,1533)>35;
 }
 
+void Ocr::clearTitle(){
+    titleHash.reset();
+    titleBounds={};
+    title.clear();
+    cachedInk={};
+}
+
+// Both recognition backends must reject fade fragments before caching.
+// A matching coarse ROI hash alone cannot validate the cached glyphs.
+void Ocr::appendHeading(const Frame& f,Rect box,bool requireEpisode,Blocks& out,
+                        const std::function<Blocks()>& readRows){
+    auto signature=f.episodeHash(box);
+    if(cachedInk.lost(f))clearTitle();
+    if(requireEpisode && !signature.front())return;
+    if(!titleHash || titleBounds!=box || titleHash->front()!=signature.front() ||
+       Frame::changed(*titleHash,signature,true)){
+        clearTitle();
+        auto headings=readRows();
+        for(auto& row:headings){
+            repairEpisode(row.ja);
+            // The right edge can disappear before the rest of the
+            // heading, leaving just "Episod" or a Japanese suffix.
+            bool numbered=numberedEpisode(row.ja);
+            if(!numbered && (requireEpisode || row.ja.contains(L"Epis")))continue;
+            if(numbered || signature.front()){
+                TitleInk candidate;
+                candidate.remember(f,row);
+                if(!candidate.fresh())continue;
+                cachedInk=std::move(candidate);
+            }
+            title.push_back(std::move(row));
+        }
+        // Retry a rejected fragment even if the next full title has
+        // the same coarse signature against a bright background.
+        if(!title.empty() || headings.empty()){
+            titleHash=signature;
+            titleBounds=box;
+        }
+    }
+    for(const auto& row:title)if(!requireEpisode || numberedEpisode(row.ja))out.push_back(row);
+}
+
 Result<Blocks> Ocr::scan(const Frame& f,Rect view,const Config& cfg,bool ui,bool skills,NarrationScan mode){
-    if(transition(f,view)){inferenceMs=0;reused=0;return Blocks{};}
+    if(ui || !cfg.episode)clearTitle();
+    if(transition(f,view)){clearTitle();inferenceMs=0;reused=0;return Blocks{};}
     auto result=scanRaw(f,view,cfg,ui,skills,mode);
     if(result){
         if(ui){
@@ -326,6 +370,7 @@ Result<Blocks> Ocr::scanRaw(const Frame& f,Rect view,const Config& cfg,bool ui,b
                 a.x=sourceX[std::min(last,a.x)];a.w=end-a.x+1;
             }
             a.x+=r.x;a.y+=r.y;row.lines={a};
+            for(auto& ruby:row.ruby){ruby.x+=r.x;ruby.y+=r.y;}
         }
         return rows;
     };
@@ -479,6 +524,7 @@ Result<Blocks> Ocr::scanRaw(const Frame& f,Rect view,const Config& cfg,bool ui,b
     for(int i:{1,0}){
         if(i==0 && (blocks.empty() || cfg.subtitles))continue;
         Rect r=cfg.regions[i].pixels(view);
+        if(i==0)r=speakerCrop(f,view,r);
         auto lines=cfg.subtitles?masked(r,false):read(f,r,false,cfg.contrast);
         if(i==0 && r.w>=view.w/10){
             // Decorative diamonds at both ends confuse a short Latin name.
@@ -514,18 +560,20 @@ Result<Blocks> Ocr::scanRaw(const Frame& f,Rect view,const Config& cfg,bool ui,b
             }
             if(i==1 && row.ja.ends_with(L"…"))a.w=std::min(r.right()-a.x,a.w+a.h/2);
             if(a.h<std::max(5,view.h/70) || a.h>view.h/12)continue;
-            if(!japanese(row.ja) && !(i==0 && row.ja.find(L"A-Q")!=Str::npos))continue;
-            if(i==1 && !uiLabel(row.ja) && row.ja.find_first_of(L"！？。…!?")==Str::npos)continue;
+            if(!japanese(row.ja) && !(i==0 && latinSpeaker(row.ja)))continue;
+            if(cfg.subtitles && !subtitleCandidate(f,view,row))continue;
+            if(i==1 && !cfg.subtitles && !uiLabel(row.ja) && row.ja.find_first_of(L"！？。…!?")==Str::npos)continue;
             if(!b.ja.empty())b.ja+=L'\n';
             b.ja+=row.ja;b.lines.push_back(a);b.box=b.box.w?united(b.box,a):a;
+            b.ruby.append_range(row.ruby);
         }
         if(!b.ja.empty())blocks.insert(blocks.begin(),b);
     }
     if(blocks.empty() && !cfg.subtitles && allowNarration(mode,f,view))
-        return narration(read(f,narrationBand.pixels(view),false,false),view);
+        blocks=readNarration(f,view,[&](const Frame& frame,Rect r){return read(frame,r,false,false);});
     // The map footer sometimes arrives as two broken OCR lines or as the
     // last entry of the episode list followed by a centered floor number.
-    if(!blocks.empty() && !cfg.subtitles){
+    if(!blocks.empty() && !cfg.subtitles && !inside(blocks.back().box,narrationBand.pixels(view))){
         auto& dialogue=blocks.back();
         auto last=dialogue.lines.back();
         auto tail=dialogue.ja.substr(dialogue.ja.rfind(L'\n')+1);
@@ -539,14 +587,15 @@ Result<Blocks> Ocr::scanRaw(const Frame& f,Rect view,const Config& cfg,bool ui,b
     // A lone button at the bottom of a menu must not enable episode OCR.
     // In a speakerless scene accept multi-line narration and punctuated dialogue.
     if(blocks.size()==1 && blocks[0].kind==1 && blocks[0].lines.size()==1 &&
-       blocks[0].ja.find_first_of(L"。、！？」…!?")==Str::npos && !(cfg.cinematic && (cfg.subtitles || f.cinema(view)))){
+       !inside(blocks[0].box,narrationBand.pixels(view)) &&
+       blocks[0].ja.find_first_of(L"。、！？」…!?")==Str::npos && !cfg.subtitles && !(cfg.cinematic && f.cinema(view))){
         if(cfg.autoUi)return Blocks{};
         return blocks;
     }
-    if(cfg.episode && std::ranges::any_of(blocks,[](auto& b){return b.kind==1;})){
+    bool requireEpisode=blocks.empty();
+    if(cfg.episode && (requireEpisode?storyKeys(f,view):std::ranges::any_of(blocks,[](auto& b){return b.kind==1;}))){
         auto box=cfg.regions[3].pixels(view);
-        auto signature=f.hash(box,true);
-        if(!titleHash || titleBounds!=box || Frame::changed(*titleHash,signature,true)){
+        appendHeading(f,box,requireEpisode,blocks,[&]{
             auto rows=masked(box,true);
             std::ranges::sort(rows,{},[](auto& b){return b.box.x;});
             Block heading{4,{},L"",L""};
@@ -563,9 +612,8 @@ Result<Blocks> Ocr::scanRaw(const Frame& f,Rect view,const Config& cfg,bool ui,b
                 headings=read(f,box,true,false);
                 for(auto& h:headings)h.kind=4;
             }
-            title=std::move(headings);titleBounds=box;titleHash=signature;
-        }
-        blocks.insert(blocks.end(),title.begin(),title.end());
+            return headings;
+        });
     }
     return blocks;
     });

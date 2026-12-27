@@ -36,10 +36,19 @@ struct AppController::Worker {
 
     bool stop() const { return app.closing || app.generation != seen || app.clearRequested || app.busy(); }
 
+    void resetScan(bool sameWindow=true) {
+        engine.clearTitle();
+        s.reset(sameWindow);
+    }
+
+    bool retireHeading(const Frame& frame, Clock::time_point time) {
+        if (!s.display.retireTitle(frame,time)) return false;
+        engine.clearTitle();
+        return true;
+    }
+
     int pollMs() const {
-        // Existing installations saved 100 ms as their original default.
-        if (!task.active || task.target.window != GetForegroundWindow()) return std::max(100, cfgNow.poll);
-        return cfgNow.poll == 100 ? 40 : cfgNow.poll;
+        return cfgNow.pollMs(task.active && task.target.window == GetForegroundWindow());
     }
 
     void serviceServer() {
@@ -72,7 +81,7 @@ struct AppController::Worker {
                 }
             }
             if (explicitAction || alive != app.online) {
-                s.reset();
+                resetScan();
                 app.publish({seen, {}, {}, task.manual});
             }
             app.online = alive;
@@ -113,7 +122,7 @@ struct AppController::Worker {
             entered=true;
             if (task.skipUi && s.initialized && transition(frame,view)) task.skipUi=false;
             router.reset();
-            s.reset();
+            resetScan();
         })) return false;
         // Suppress OCR throughout a transition, but keep visible keyboard
         // prompts translated until the source strip itself disappears.
@@ -128,6 +137,7 @@ struct AppController::Worker {
     bool flash(const Frame& source) { return pauseFrame(transition(source,view),source); }
 
     void clear(bool dismiss = false) {
+        engine.clearTitle();
         if (s.showingUi && skills) s.skills.detached(Clock::now());
         app.publish({seen, {}, {}, dismiss});
         s.showingUi = false;
@@ -141,8 +151,8 @@ struct AppController::Worker {
     }
 
     bool storyLayoutChanged(const Frame& fresh) {
-        if (!cfgNow.cinematic) return false;
-        bool film = fresh.film(view), letterbox = fresh.cinema(view);
+        if (!cfgNow.cinematic && !layout.subtitles && !fresh.movie(view)) return false;
+        bool film = storyLayout(cfgNow,fresh,view).subtitles, letterbox = cfgNow.cinematic && fresh.cinema(view);
         if (film == layout.subtitles && (film || letterbox == cinema)) return false;
         auto time = Clock::now();
         if (s.expireStoryLayout(film, letterbox, time)) clear();
@@ -160,22 +170,31 @@ struct AppController::Worker {
     }
 
     bool retireLine(const Frame& frame, Clock::time_point time) {
-        if (!s.display.replaced(frame)) return false;
-        s.display.commit({}, time);
-        s.storyPending = true;
-        s.stable = time;
-        publishStory(frame, {});
+        if (!s.retireLine(frame,time)) return false;
+        if (s.display.layer.empty()) engine.clearTitle();
+        publishStory(frame, s.display.layer);
+        return true;
+    }
+
+    bool retireMenuLabels(const Frame& frame){
+        if(!s.showingUi || s.route!=ScanRoute::Full || s.ui.isBanner())return false;
+        auto kept=s.ui.retireChanged();
+        if(!kept)return false;
+        if(kept->empty())clear();
+        else app.publish({seen,region,render(frame,*kept),false,true});
         return true;
     }
 
     bool classifyFrame(const Frame& frame) {
+        // A replay seek or a new capture can reuse the same OCR engine.
+        if (!s.initialized) engine.clearTitle();
         scene = router.classify(frame, view);
         bool switched = s.selectRoute(scene, router.provisional(), task.manual);
         if (pauseFrame(s.route==ScanRoute::Pause, frame)) return false;
         skills = s.route == ScanRoute::Skills;
         battle = skills || s.route == ScanRoute::Commands;
         cinema = cfgNow.cinematic && frame.cinema(view);
-        layout = cfgNow.layout(cinema, cfgNow.cinematic && frame.film(view));
+        layout = storyLayout(cfgNow,frame,view);
         if (s.expireStoryLayout(layout.subtitles, cinema, now)) clear();
         autoUi = cfgNow.autoUi && !task.manual;
         storyMode = s.route == ScanRoute::Dialogue && (cfgNow.story || autoUi);
@@ -184,7 +203,8 @@ struct AppController::Worker {
         bool panelChange = s.observePanel(frame, panel);
         bool visual = s.observeUi(frame, view, screen, now, panelChange, task.skipUi);
         bool interrupted = switched || (s.showingUi && s.discontinuity(frame, screen, false));
-        bool modalRefresh = !interrupted && s.showingUi && s.route == ScanRoute::Full && s.ui.newModal(frame);
+        bool modalRefresh = s.showingUi && s.route == ScanRoute::Full && s.ui.newModal(frame);
+        if(!interrupted && retireMenuLabels(frame))s.manualStarted=false;
         bool sceneChange = !s.initialized || interrupted || visual || modalRefresh;
         if (!storyMode) {
             s.storyPending = s.centerPending = s.lowerEmpty = false;
@@ -211,9 +231,9 @@ struct AppController::Worker {
         }
         s.screen = screen;
         if (storyMode) {
-            bool updateGuides=s.refreshGuides(frame,view,cfgNow.story && !layout.subtitles,cache,now);
+            bool updateGuides=s.refreshGuides(frame,view,cfgNow.story,cache,now);
             bool retired = retireLine(frame, now);
-            if (!retired && updateGuides) publishStory(frame, s.display.layer);
+            if (!retired && (retireHeading(frame,now) || updateGuides)) publishStory(frame, s.display.layer);
             s.observeStory(storyHashes(frame,view,layout),now,!s.initialized || switched || retired);
             if (router.provisional() && !s.storyPending) {
                 s.storyPending=true;
@@ -229,6 +249,13 @@ struct AppController::Worker {
         auto result = engine.scan(source, view, config, ui, ui && skills, mode);
         if (!engine.notice.empty()) app.reportOcr(engine, seen);
         if (!result) throw std::runtime_error(utf(result.error().message));
+        if(ui){
+            s.filterFadingNotice(*result,view,now);
+            if(s.showingUi && s.route==ScanRoute::Full)s.ui.stabilizeExchangeHeading(source,view,*result);
+        }else{
+            if(!config.subtitles)s.display.filterFilmEcho(source,*result,now);
+            if(config.episode)s.display.preserveTitle(source,*result,now);
+        }
         return result;
     }
 
@@ -242,9 +269,12 @@ struct AppController::Worker {
         auto phase = task.manual ? UiPhase::manualRequest : UiPhase::autoRequest;
         bool stale = snapshot.stale(*fresh, hash, phase, battle);
         interrupted = s.discontinuity(*fresh, hash, switched, phase, &snapshot);
-        if (!interrupted && s.route == ScanRoute::Full && snapshot.newModal(*fresh)) {
-            s.manualStarted = false;
-            return false;
+        if(!interrupted && s.route==ScanRoute::Full && s.showingUi){
+            if(&snapshot!=&s.ui){
+                s.ui.stale(*fresh,hash,UiPhase::displayed);
+                if(s.ui.newModal(*fresh) || s.ui.replaced){interrupted=true;return false;}
+            }
+            retireMenuLabels(*fresh);
         }
         return !interrupted && !stale && !stop();
     }
@@ -258,18 +288,24 @@ struct AppController::Worker {
         if (s.scheduleRefresh(Clock::now(), interrupted, true)) clear();
     }
 
-    bool storyCurrent(const StoryDisplay::Text& proposed, bool centered) {
+    bool storyCurrent(const Frame& source, Blocks& proposed, bool centered) {
         if (stop()) return false;
         auto fresh = Frame::capture(region);
         if (!fresh || flash(*fresh)) return false;
         if (storyMode) {
             auto hud = SceneRouter::anchors(*fresh, view);
             if (modalInterrupted(hud) || storyLayoutChanged(*fresh) || !storyAllowed(hud)) return false;
-            auto live = cfgNow.layout(cfgNow.cinematic && fresh->cinema(view), cfgNow.cinematic && fresh->film(view));
+            auto stamp=Clock::now();
+            if(retireHeading(*fresh,stamp))publishStory(*fresh,s.display.layer);
+            if(s.display.validatePendingTitle(source,*fresh,proposed,stamp)){
+                engine.clearTitle();
+                if(proposed.empty())return false;
+            }
+            auto live = storyLayout(cfgNow,*fresh,view);
             auto sig = storyHashes(*fresh, view, live);
             if (fresh->speechPanel(view) != panel || different(s.story, sig, true, centered)) {
                 auto verified=recognize(*fresh,live,false,centered ? NarrationScan::Confirmed : NarrationScan::Skip);
-                if (StoryDisplay::identity(*verified) != proposed) return false;
+                if (StoryDisplay::identity(*verified) != StoryDisplay::identity(proposed)) return false;
                 s.story = sig;
             }
         }
@@ -283,45 +319,30 @@ struct AppController::Worker {
     }
 
     void processStory(const Frame& frame) {
-        auto stable = now - s.stable;
-        bool diamond = s.storyPending && stable >= 60ms && !layout.subtitles && frame.hasAdvanceDiamond(view, cinema);
-        if (auto pass=s.storyPass(now,cfgNow.debounce,diamond)) {
+        if (auto pass=s.storyPass(frame,view,layout,cinema,now)) {
             auto found = recognize(frame, layout, false,*pass);
             if (stop()) return;
             bool centered=std::ranges::any_of(*found,[&](const Block& b){
                 return b.kind==1 && inside(b.box,narrationBand.pixels(view));
             });
-            s.storyPending = false;
-            s.lowerEmpty=found->empty() || centered;
-            if (*pass==NarrationScan::Confirmed) s.centerPending=false;
-            if (found->empty() && s.display.centered && *pass==NarrationScan::Skip) {
-                s.centerPending=true;
-                return;
-            }
+            bool unmarked=!centered && !cinema && !layout.subtitles && !frame.hasAdvanceDiamond(view,cinema);
+            if (s.holdIncomplete(*found,unmarked,now) || !s.acceptStoryRead(*found,centered,*pass,now)) return;
             auto next = StoryDisplay::identity(*found);
             auto action = s.display.inspect(next);
-            if (s.display.confirmEmpty(next.empty())) {
-                if (s.display.centered) {
-                    s.centerPending=true;
-                    s.centerStable=now;
-                } else {
-                    s.storyPending=true;
-                    s.stable=now;
-                }
-                return;
-            }
             if (action == StoryDisplay::Action::keep && !next.empty() && cfgNow.story && s.display.moved(*found)) {
                 for (size_t i = 0; i < found->size(); ++i) (*found)[i].ko = s.display.layer.at(i).ko;
-                if (!storyCurrent(next,centered)) {
+                if (!storyCurrent(frame,*found,centered)) {
                     s.initialized = false;
                     return;
                 }
                 publishStory(frame, *found);
+                s.display.commit(StoryDisplay::identity(*found),now);
                 s.display.setLayer(*found, layout.subtitles, cinema);
                 s.display.rememberInk(frame, view);
                 return;
             }
             if (action == StoryDisplay::Action::clear) {
+                engine.clearTitle();
                 publishStory(frame, {});
                 s.display.commit({}, Clock::now());
                 s.automatic.changed(now);
@@ -343,20 +364,23 @@ struct AppController::Worker {
                         auto fresh = Frame::capture(region);
                         lastSceneCheck = Clock::now();
                         if (fresh && (flash(*fresh) || modalInterrupted(SceneRouter::anchors(*fresh, view)))) return true;
-                        if (fresh) layoutChanged = storyLayoutChanged(*fresh) || retireLine(*fresh, lastSceneCheck);
+                        if (fresh) {
+                            layoutChanged = storyLayoutChanged(*fresh) || retireLine(*fresh, lastSceneCheck);
+                            if(!layoutChanged && retireHeading(*fresh,lastSceneCheck))publishStory(*fresh,s.display.layer);
+                        }
                     }
                     return layoutChanged;
                 };
                 auto result = translate(*found, server, cache, proposed, cfgNow.turns, cancelled, &staged);
                 if (stop() || layoutChanged || !s.acceptStory(result)) return;
-                if (!storyCurrent(next,centered)) {
+                if (!storyCurrent(frame,*found,centered)) {
                     s.initialized = false;
                     return;
                 }
                 for (auto& [key, value] : staged) cache.set(key, value);
                 app.speed = int(server.speed.load());
                 publishStory(frame, *found);
-                s.display.commit(std::move(next), Clock::now());
+                s.display.commit(StoryDisplay::identity(*found), Clock::now());
                 s.display.setLayer(*found, layout.subtitles, cinema);
                 s.display.rememberInk(frame, view);
                 if (!stop()) history = std::move(proposed);
@@ -365,23 +389,26 @@ struct AppController::Worker {
         }
     }
 
-    bool uiReady() const {
+    bool uiReady(const Frame& frame) const {
         if(storyMode || s.manualStarted)return false;
         if(task.manual)return now>=s.manualRefreshAt;
-        bool transient=s.front.toast || s.front.reward!=RewardPanel::None || s.map.active();
-        return autoUi && !task.skipUi && s.uiDue(now) && (transient || s.display.canAutoScan(now));
+        return autoUi && !task.skipUi && s.uiDue(now) && s.canScanUi(frame,view,now);
     }
 
     void processUi(const Frame& frame) {
         // Never race a story typewriter with a full UI request. Skill crops
         // have their own short cooldown independent of camera motion.
-        if (!uiReady()) return;
+        if (!uiReady(frame)) return;
         s.manualStarted = task.manual;
         s.automatic.pending = false;
         s.automatic.lastStarted = now;
         if (skills) s.skills.started(now);
         auto found = recognize(frame, layout, true);
         if (stop()) return;
+        if(s.rejectMixedMenu(*found,view,now)){
+            clear();
+            return;
+        }
         if (skills && !found->empty()) {
             if (s.showingUi && s.skills.retryMissingTitle(*found,view)){
                 s.automatic.changed(now);
@@ -426,12 +453,13 @@ struct AppController::Worker {
                 lastCheck = Clock::now();
                 app.publish({seen, region, std::move(layer), false, true});
                 scan.commit(s);
+                if(s.route==ScanRoute::Full)s.ui.published(*found);
                 if (skills) s.skills.remember(readyBoxes, view);
             },
             cfgNow.serverSlots, s.showingUi);
         if (stop() || s.flash.paused) return;
         if (stale) return retryUi(interrupted);
-        if (!scan.finish(s, *found, Clock::now())) clear(task.manual);
+        if (!scan.finish(s, *found, Clock::now()) && !s.holdingMenu) clear(task.manual);
         if (!result) app.warn(result.error().message);
         app.speed = int(server.speed.load());
     }
@@ -455,7 +483,7 @@ struct AppController::Worker {
                 auto cleared = attempt([&] { cache.clear(); });
                 app.warn(cleared ? L"번역 캐시를 비웠습니다." : cleared.error().message);
                 history.clear();
-                s.reset();
+                resetScan();
                 app.publish({seen, {}, {}, task.manual});
             }
             if (auto saved = attempt([&] { cache.flush(); }); !saved) app.warn(saved.error().message);
@@ -464,7 +492,7 @@ struct AppController::Worker {
                 router.reset();
                 std::lock_guard guard(app.lock);
                 if (app.state.target.window != task.target.window) history.clear();
-                s.reset(app.state.target.window == task.target.window);
+                resetScan(app.state.target.window == task.target.window);
                 seen = app.generation;
                 task = app.state;
             }
@@ -488,25 +516,19 @@ struct AppController::Worker {
                             s.initialized = false;
                         else {
                             app.publish({seen, {}, {}, task.manual});
-                            s.reset();
+                            resetScan();
                         }
                         s.retry = Clock::now() + 1500ms;
                     }
                 }
             }
             std::unique_lock guard(app.lock);
-            auto wait = std::chrono::milliseconds(task.active ? pollMs() : 500);
-            if (task.active && s.storyPending) {
-                auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - s.stable);
-                for (auto due : {60ms, std::chrono::milliseconds(s.display.delay(cfgNow.debounce))})
-                    if (due > elapsed) wait = std::min(wait, due - elapsed);
-            }
-            if (task.active && s.centerPending && s.lowerEmpty && !s.storyPending) {
-                auto due=s.centerStable+std::chrono::milliseconds(s.display.delay(cfgNow.debounce));
-                auto left=std::chrono::duration_cast<std::chrono::milliseconds>(due-Clock::now());
-                if (left>0ms) wait=std::min(wait,left);
-            }
-            app.wake.wait_for(guard, wait, [&] { return stop(); });
+            auto nextPoll = Clock::now() + std::chrono::milliseconds(task.active ? pollMs() : 500);
+            // A deadline crossed during frame analysis needs a fresh capture
+            // immediately. Never count processing time as another observation.
+            if (task.active && storyMode && now >= s.retry)
+                nextPoll = std::min(nextPoll, s.nextStoryWake(now, layout));
+            app.wake.wait_until(guard, nextPoll, [&] { return stop(); });
         }
         server.shutdown();
         cache.flush(true);

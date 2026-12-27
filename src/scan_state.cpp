@@ -1,4 +1,5 @@
 #include "scan_state.h"
+#include "ui_ocr.h"
 
 namespace md {
 UiSnapshot::Samples UiSnapshot::sample(const Frame& f, Rect r) {
@@ -17,6 +18,8 @@ UiSnapshot::Samples UiSnapshot::sample(const Frame& f, Rect r) {
 void UiSnapshot::begin(const Frame& f, const Frame::Hash& hash, const Blocks& found) {
     screen = hash;
     boxes.clear();
+    visible.clear();
+    changedLabels.clear();
     growth = replaced = false;
     auto view = viewport(f.w, f.h);
     panel = gachaMenu(f,view) || guideLayout(f,view)==GuideLayout::Corridor ? Rect{} : f.speechPanel(view);
@@ -25,6 +28,16 @@ void UiSnapshot::begin(const Frame& f, const Frame::Hash& hash, const Blocks& fo
     strip=guideLayout(f,view);
     banner.reset();
     if (strip!=GuideLayout::Corridor && gachaMenu(f, view)) banner = BannerPage::read(f, view);
+    exchangeGrid=std::ranges::any_of(found,[](const Block& row){return row.ja==L"交換所";}) &&
+                 std::ranges::any_of(found,[](const Block& row){return row.ja==L"まとめて交換";});
+    rankTitle.reset();
+    if(std::ranges::any_of(found,[&](const Block& b){return rankDescription(b,view);})){
+        auto heading=std::ranges::find_if(found,[&](const Block& b){return rankHeading(b,view);});
+        if(heading!=found.end()){
+            rankTitle=heading->box;
+            rankInk=sample(f,*rankTitle);
+        }
+    }
     party.reset();
     collection.reset();
     // The selected party may be English-only and omitted from translated boxes.
@@ -48,16 +61,17 @@ void UiSnapshot::begin(const Frame& f, const Frame::Hash& hash, const Blocks& fo
     underline=hasAction && (strip==GuideLayout::Tab || strip==GuideLayout::SingleTab)?
         underlinedCommand(f,view):CommandSelection::None;
     selectionChanged = partyChanged = false;
-    auto n = std::min<size_t>(found.size(), 64);
-    boxes.reserve(n);
-    for (size_t i = 0; i < n; ++i) {
-        auto index = i * found.size() / n;
+    // Every visible label needs its own disappearance baseline. Bound
+    // the cost of optional neighbor probes separately for busy inventories.
+    boxes.reserve(found.size());
+    for (size_t index=0;index<found.size();++index) {
         const auto& block = found[index];
         // Movie guides are fixed. Verify their keycaps independently of
         // the rapidly changing camera behind the translucent strip.
         if(strip==GuideLayout::Cinema && guideRow(block.box,view))continue;
         auto baseline = [&](Rect r) {
             boxes.push_back({index, r, sample(f, r), {}});
+            if(index>=64)return;
             auto& tiles = boxes.back().neighbors;
             int h = std::max({8, f.h / 55, r.h});
             // Keep the original box for disappearance. Tile empty space separately
@@ -84,6 +98,17 @@ void UiSnapshot::begin(const Frame& f, const Frame::Hash& hash, const Blocks& fo
     }
 }
 
+std::optional<Blocks> UiSnapshot::retireChanged(){
+    if(changedLabels.empty() || visible.empty())return {};
+    auto changed=[&](size_t index){return std::ranges::binary_search(changedLabels,index);};
+    std::erase_if(boxes,[&](const Box& box){return changed(box.index);});
+    for(auto index:changedLabels)visible.at(index).ko.clear();
+    changedLabels.clear();
+    Blocks kept;
+    for(const auto& row:visible)if(!row.ko.empty())kept.push_back(row);
+    return kept;
+}
+
 void UiSnapshot::retainTranslated(const Blocks& found) {
     std::erase_if(boxes, [&](const Box& b) { return found[b.index].ko.empty(); });
 }
@@ -107,7 +132,7 @@ bool UiSnapshot::grew(const Frame& f) {
 bool UiSnapshot::newModal(const Frame& f) const {
     auto next = foreground(f, viewport(f.w, f.h));
     return next.changed(front) ||
-           (next.close && !front.close) || (next.bounds.w && next.bounds != front.bounds);
+           next.close!=front.close || next.bounds!=front.bounds;
 }
 
 bool UiSnapshot::changedHud(const Frame& f,UiPhase phase) const {
@@ -118,7 +143,7 @@ bool UiSnapshot::changedHud(const Frame& f,UiPhase phase) const {
     if(current==GuideLayout::None && mapHud(f,view).path==PathChoice::Single)return true;
     // Manual battle scans tolerate a moving camera and command-layout
     // changes. Disappearing map text above must still cancel publication.
-    if(phase==UiPhase::manualRequest)return false;
+    if(phase==UiPhase::manualRequest && battleStrip(strip) && battleStrip(current))return false;
     return current!=strip && (actionStrip(current) || actionStrip(strip) ||
         current==GuideLayout::SingleTarget || strip==GuideLayout::SingleTarget ||
         current==GuideLayout::Target || strip==GuideLayout::Target);
@@ -163,8 +188,42 @@ static bool strokesChanged(const auto& before, const auto& after) {
            std::ranges::any_of(quarters, [](int count) { return count * 100 >= 144 * 16; });
 }
 
+// White price and product lettering is opaque but the panel is not.
+// Require the same sparse strokes in both directions, so a moved label
+// or a changed digit still invalidates a grid cell during scrolling.
+static bool stableProductInk(const auto& before,const auto& after){
+    int ink=0,changed=0;
+    for(size_t i=0;i<before.size();++i){
+        ink+=before[i]>=220;
+        if((before[i]>=220 && after[i]<200) || (after[i]>=220 && before[i]<200))++changed;
+    }
+    return ink>=12 && ink<int(before.size())/3 && changed<=1;
+}
+
+void UiSnapshot::stabilizeExchangeHeading(const Frame& f,Rect view,Blocks& rows)const{
+    if(!exchangeGrid || visible.empty())return;
+    auto heading=hudBox(view,1500,240,3800,420);
+    for(const auto& box:boxes){
+        if(box.index>=visible.size() || !inside(box.region,heading))continue;
+        const auto& old=visible[box.index];
+        if(!old.ja.ends_with(L"交換所") || old.ja.size()<6)continue;
+        auto fresh=sample(f,box.region);
+        int ink=0,changes=0;
+        for(size_t i=0;i<fresh.size();++i){
+            ink+=box.samples[i]>=185;
+            changes+=abs(int(fresh[i])-box.samples[i])>30;
+        }
+        if(ink<12 || changes>1)continue;
+        for(auto& row:rows){
+            if(!inside(row.box,heading) || !row.ja.ends_with(L"交換所") || !inside(row.box,old.box))continue;
+            if(abs(int(row.ja.size())-int(old.ja.size()))<=1)row=old;
+        }
+    }
+}
+
 bool UiSnapshot::stale(const Frame& f, const Frame::Hash& hash, UiPhase phase, bool battle) {
     growth = selectionChanged = partyChanged = collectionMoved = replaced = false;
+    changedLabels.clear();
     auto view = viewport(f.w, f.h);
     if (banner) {
         // Card art is translucent. Only a different heading or leaving the
@@ -187,11 +246,21 @@ bool UiSnapshot::stale(const Frame& f, const Frame::Hash& hash, UiPhase phase, b
         }
         return false;
     }
+    if(rankTitle && strokesChanged(rankInk,sample(f,*rankTitle))){
+        replaced=true;
+        return true;
+    }
     if(changedHud(f,phase))return true;
+    // A translucent notice can fade into a bright background without
+    // crossing the usual luminance delta in any tracked character.
+    if(front.toast && !foreground(f,view).toast)return true;
     // Portal effects and scrolling scenery cannot invalidate the independently
     // sampled pickup strips and speech bubble.
     if(strip==GuideLayout::Corridor)return false;
-    if (phase == UiPhase::manualRequest) return !battle && Frame::sceneCut(screen, hash, sceneCutPercent(phase));
+    // A manual request uses Full even in battle. Only an actual battle
+    // strip may tolerate command and camera changes during translation.
+    if(phase==UiPhase::manualRequest && (battle || (battleStrip(strip) && battleStrip(guideLayout(f,view)))))
+        return false;
     // The Home F key moves independently of the bottom shortcuts. Retire
     // its old position before the moving cap passes underneath the mask.
     collectionMoved=collection && strokesChanged(collectionInk,sample(f,*collection));
@@ -216,14 +285,19 @@ bool UiSnapshot::stale(const Frame& f, const Frame::Hash& hash, UiPhase phase, b
             previous = box.index;
             dirty = false;
         }
-        if (!dirty && strokesChanged(box.samples, sample(f, box.region))) {
-            dirty = true;
-            ++changed;
-        }
+        if(dirty)continue;
+        auto current=sample(f,box.region);
+        if(!strokesChanged(box.samples,current))continue;
+        if(exchangeGrid && inside(box.region,hudBox(view,1600,396,3840,1890)) &&
+           stableProductInk(box.samples,current))continue;
+        dirty=true;
+        changedLabels.push_back(box.index);
+        ++changed;
     }
     replaced = changed > 0 && changed * 2 >= tracked;
     partyChanged = party && strokesChanged(partyInk, sample(f, *party));
-    if (cut || selectionChanged || changed || partyChanged) return true;
+    if ((cut && (boxes.empty() || phase==UiPhase::manualRequest)) || selectionChanged || changed || partyChanged)
+        return true;
     growth = !battle && strip!=GuideLayout::Corridor && grew(f);
     return growth;
 }
@@ -283,7 +357,7 @@ static std::pair<int,int> narrationLevels(const StoryInk& head, const Frame& fra
 // remove the initial glyphs. Use the OCR baseline, not an empty ROI margin.
 bool StoryInk::lost(const Frame& frame, bool checkContrast) const {
     if (!region.w) return false;
-    auto fresh = frame.hash(region, true);
+    auto fresh = checkContrast?frame.narrationHash(region):frame.hash(region,true);
     int ink = 0, gone = 0;
     for (size_t i = 0; i < samples.size(); ++i) {
         if (samples[i] < 120) continue;
@@ -300,10 +374,54 @@ bool StoryInk::lost(const Frame& frame, bool checkContrast) const {
     return background>145 && contrast<20 && contrast*2<=baselineContrast;
 }
 
+void TitleInk::remember(const Frame& f,const Block& row){
+    // New dialogue can appear while the same title is fading. Do not
+    // rebase the original glyphs on a partially transparent frame.
+    if(caption==row.ja && width==f.w && height==f.h && strokes.size()>=8)return;
+    width=f.w;height=f.h;
+    caption=row.ja;
+    auto r=row.box;
+    strokes.clear();
+    strong=false;
+    if(r.x<0 || r.y<0 || r.w<=0 || r.h<=0 || r.right()>f.w || r.bottom()>f.h)return;
+    std::array<int,6> columns{};
+    const int step=std::max(1,r.h/32),gap=std::max(1,r.h/14);
+    auto pixels=f.pixels();
+    for(int y=r.y;y<r.bottom();y+=step)for(int x=r.x+gap;x<r.right();x+=step){
+        size_t i=size_t(y)*f.w+x;
+        auto p=pixels[i];
+        int red=p>>16&255,green=p>>8&255,blue=p&255;
+        if(red<115 || red-blue<22 || red-green<4 || green-blue<8)continue;
+        int contrast=luminance(p)-luminance(pixels[i-gap]);
+        if(contrast>=40)strokes.push_back({i,i-gap,contrast});
+        if(contrast>=60)++columns[(x-r.x)*6/r.w];
+    }
+    // A ceiling edge or the last bright letter of a fading heading
+    // cannot seed a fresh baseline across the entire name.
+    // At 320 px a whole glyph is only a few source samples wide.
+    int required=std::clamp(MulDiv(f.w,1,320),1,3);
+    strong=strokes.size()>=8 && std::ranges::count_if(columns,[](int n){return n>=2;})>=required;
+}
+bool TitleInk::lost(const Frame& f,int percent)const{
+    if(strokes.size()<8)return false;
+    if(width!=f.w || height!=f.h)return true;
+    auto pixels=f.pixels();
+    int64_t baseline=0,remaining=0;
+    for(auto [ink,gap,contrast]:strokes){
+        if(ink>=pixels.size())return true;
+        baseline+=contrast;
+        remaining+=std::clamp(luminance(pixels[ink])-luminance(pixels[gap]),0,contrast);
+    }
+    return remaining*100<baseline*percent;
+}
+
 void StoryDisplay::rememberInk(const Frame& frame, Rect view) {
     heads = {};
     remainingLines.clear();
     centered = false;
+    auto heading=std::ranges::find(layer,4,&Block::kind);
+    if(heading==layer.end())title={};
+    else title.remember(frame,*heading);
     for (auto& b : layer) {
         if (b.kind != 0 && b.kind != 1) continue;
         auto r = b.lines.empty() ? b.box : b.lines.front();
@@ -321,9 +439,34 @@ void StoryDisplay::rememberInk(const Frame& frame, Rect view) {
             }
             r.w = std::min(r.w, 3 * r.h);
         }
-        heads[b.kind] = {r, frame.hash(r, true)};
+        heads[b.kind] = {r, b.kind==1 && centered?frame.narrationHash(r):frame.hash(r,true)};
         if (b.kind==1 && centered) heads[1].baselineContrast=narrationLevels(heads[1],frame).first;
     }
+}
+
+bool StoryDisplay::retireTitle(const Frame& f,Clock::time_point now){
+    // Retire the vanished heading without waiting for the typewriter
+    // debounce or clearing the unchanged speaker and dialogue beneath it.
+    if(!title.lost(f))return false;
+    std::erase_if(layer,[](const Block& b){return b.kind==4;});
+    retiredTitle=std::exchange(title,TitleInk{});
+    titleRetry=now+800ms;
+    displayed=identity(layer);
+    return true;
+}
+
+void StoryDisplay::preserveTitle(const Frame& f,Blocks& rows,Clock::time_point now)const{
+    // OCR can still read the outgoing text on a diamond-triggered scan.
+    // A different high-contrast heading may appear during the cooldown.
+    if(now<titleRetry)std::erase_if(rows,[&](const Block& row){
+        if(row.kind!=4)return false;
+        if(retiredTitle.matches(row.ja))return retiredTitle.lost(f,65);
+        TitleInk candidate;
+        candidate.remember(f,row);
+        return !candidate.fresh();
+    });
+    if(std::ranges::find(rows,4,&Block::kind)!=rows.end() || !title.present(f))return;
+    for(const auto& b:layer)if(b.kind==4)rows.push_back(b);
 }
 
 bool StoryDisplay::replaced(const Frame& frame) const {
@@ -338,7 +481,7 @@ Signature storyHashes(const Frame& f, Rect view, const Config& cfg) {
         if ((i == 2 && !cfg.choices) || (i == 3 && !cfg.episode)) continue;
         auto r = cfg.regions[i].pixels(view);
         if (i != 1) {
-            sig[i] = f.hash(r, true);
+            sig[i] = i==3?f.episodeHash(r):f.hash(r,true);
             continue;
         }
         for (int j = 0; j < 4; ++j) {
@@ -347,16 +490,27 @@ Signature storyHashes(const Frame& f, Rect view, const Config& cfg) {
             sig[j ? 3 + j : 1] = f.hash({r.x + x, r.y + y, width, height}, true);
         }
     }
-    sig[7] = f.hash(narrationBand.pixels(view), true);
+    sig[7] = f.narrationHash(narrationBand.pixels(view));
     return sig;
+}
+
+static bool dialogueInkChanged(const Frame::Hash& a,const Frame::Hash& b){
+    // A single sample suffices at the edge of a blank interval. After
+    // a pause within a line, count newly lit cells before the faint
+    // antialiased strokes reach the ordinary per-cell motion threshold.
+    auto occupied=[](const Frame::Hash& band){return std::ranges::count_if(band,[](uint8_t c){return c!=0;});};
+    auto before=occupied(a),after=occupied(b);
+    return (!before)!=(!after) || std::abs(after-before)>=5;
 }
 
 bool different(const Signature& a, const Signature& b, bool title, bool center) {
     for (size_t i = 0; i < a.size() - (center ? 0 : 1); ++i) {
         // Ignore a few shimmering pixels around the speaker and title.
         if (i==0 || i==3) {
+            if(i==3 && title && a[i].front()!=b[i].front())return true;
             if ((i==0 || title) && changedCells(a[i],b[i])>42) return true;
         } else if (Frame::changed(a[i], b[i], true)) return true;
+        else if ((i==1 || (i>=4 && i<=6)) && dialogueInkChanged(a[i],b[i])) return true;
     }
     return false;
 }
@@ -365,6 +519,7 @@ void ScanState::observeStory(const Signature& next, Clock::time_point now, bool 
     bool lower=force || different(next,story,true,false);
     bool center=force || Frame::changed(next[7],story[7],true);
     if (lower) {
+        bracketUntil={};
         display.emptyOnce=false;
         stable=now;
         storyPending=true;
@@ -375,12 +530,35 @@ void ScanState::observeStory(const Signature& next, Clock::time_point now, bool 
         centerStable=now;
         centerPending=true;
     }
+    // Accumulate sub-threshold changes against the last accepted title
+    // signature instead of continually moving the baseline with each tick.
+    auto baseline=story[3];
     story=next;
+    if(!force && baseline.front()==next[3].front() && changedCells(baseline,next[3])<=42)
+        story[3]=baseline;
 }
 
-std::optional<NarrationScan> ScanState::storyPass(Clock::time_point now, int debounce, bool diamond) const {
+Clock::time_point ScanState::nextStoryWake(Clock::time_point captured, const Config& layout) const {
+    const int delay = display.delay(layout.debounce);
+    if (storyPending) {
+        if(captured<bracketUntil)return bracketUntil;
+        // Probe the diamond once at its earliest deadline, then keep polling
+        // for it until the ordinary typewriter deadline. A miss always uses
+        // the independent empty-frame confirmation interval.
+        bool probe = !display.emptyOnce && !layout.subtitles && captured < stable + diamondSettle;
+        auto due = stable + storyDelay(delay, probe, layout.subtitles && !display.emptyOnce);
+        if (captured < due) return due;
+    } else if (centerPending && lowerEmpty) {
+        auto due = centerStable + std::chrono::milliseconds(delay);
+        if (captured < due) return due;
+    }
+    return Clock::time_point::max();
+}
+
+std::optional<NarrationScan> ScanState::storyPass(Clock::time_point now, int debounce, bool diamond, bool subtitles) const {
     const int delay=display.delay(debounce);
-    if (storyPending && !storyReady(now-stable,delay,diamond && !display.emptyOnce)) return {};
+    if(storyPending && !diamond && now<bracketUntil)return {};
+    if (storyPending && !storyReady(now-stable,delay,diamond && !display.emptyOnce,subtitles && !display.emptyOnce)) return {};
     // The joint pass still reads the lower band first. Only a confirmed
     // empty lower band permits the independent center timer to drive a scan.
     if (centerPending && (storyPending || lowerEmpty) && storyReady(now-centerStable,delay,false))
@@ -389,8 +567,36 @@ std::optional<NarrationScan> ScanState::storyPass(Clock::time_point now, int deb
     return {};
 }
 
+std::optional<NarrationScan> ScanState::storyPass(const Frame& frame,Rect view,const Config& layout,
+                                                   bool cinema,Clock::time_point now)const{
+    bool diamond=storyPending && !display.emptyOnce && !layout.subtitles &&
+                 now-stable>=diamondSettle && frame.hasAdvanceDiamond(view,cinema);
+    return storyPass(now,layout.debounce,diamond,layout.subtitles);
+}
+
+bool ScanState::acceptStoryRead(const Blocks& rows,bool centered,NarrationScan pass,Clock::time_point now){
+    storyPending=false;
+    // A title can precede an intertitle by several ticks.
+    lowerEmpty=centered || std::ranges::all_of(rows,[](const Block& b){return b.kind==4;});
+    if(pass==NarrationScan::Confirmed)centerPending=false;
+    if(lowerEmpty && display.centered && pass==NarrationScan::Skip){
+        centerPending=true;
+        return false;
+    }
+    if(!display.confirmEmpty(rows.empty()))return true;
+    if(display.centered){
+        centerPending=true;
+        centerStable=now;
+    }else{
+        storyPending=true;
+        stable=now;
+    }
+    return false;
+}
+
 bool ScanState::refreshGuides(const Frame& frame, Rect view, bool enabled, Cache& cache, Clock::time_point now) {
-    auto strip=enabled && !frame.film(view)?guideLayout(frame,view):GuideLayout::None;
+    auto strip=enabled?guideLayout(frame,view):GuideLayout::None;
+    if(strip!=GuideLayout::Movie && frame.film(view))strip=GuideLayout::None;
     bool changed=false;
     if(strip!=guideStrip || strip==GuideLayout::None){
         guideCheck={};
@@ -398,8 +604,8 @@ bool ScanState::refreshGuides(const Frame& frame, Rect view, bool enabled, Cache
         guides.clear();
         guideStrip=strip;
     }
-    if(strip!=GuideLayout::Story && strip!=GuideLayout::ShortStory)return changed;
-    size_t count=strip==GuideLayout::Story?5:3;
+    if(strip!=GuideLayout::Story && strip!=GuideLayout::ShortStory && strip!=GuideLayout::Movie)return changed;
+    size_t count=strip==GuideLayout::Movie?2:strip==GuideLayout::Story?5:3;
     if(guides.size()==count || (guideCheck!=Clock::time_point{} && now-guideCheck<120ms))return changed;
     guideCheck=now;
     // Confirm each slot once. A transient flare can hide arbitrary subsets.
@@ -462,6 +668,7 @@ bool ScanState::selectRoute(SceneKind scene, bool provisional, bool manual) {
     if (provisional && !manual && display.inStory() && scene == SceneKind::MenuPopup) next = ScanRoute::Dialogue;
     if (next == route) return false;
     if(route==ScanRoute::Dialogue){guideCheck={};guideStrip=GuideLayout::None;}
+    holdingMenu=false;
     if (route == ScanRoute::Skills) skills = {};
     command = CommandSelection::None;
     commandSettle={};
@@ -473,11 +680,23 @@ bool ScanState::observePanel(const Frame& frame, Rect next) {
     bool changed = next != panel;
     panel = next;
     if (panel.w) {
-        auto ink = frame.hash(panel, true, false);
+        auto ink = frame.hash(frame.speechInkBounds(panel), true, false);
+        // Keep the last timer reset as the reference. A tiny glyph can
+        // take several frames to light five samples on a reduced client.
         changed |= Frame::changed(panelInk, ink, true);
-        panelInk = ink;
+        if(changed)panelInk=ink;
     }
     return changed;
+}
+
+void ScanState::filterFadingNotice(Blocks& rows,Rect view,Clock::time_point now)const{
+    if(now>=noticeFadeUntil || route!=ScanRoute::Full || front.toast || front.bounds.w || front.close)return;
+    // At half opacity the rails have vanished, but OCR can still read
+    // a fragment of the outgoing notice as a regular menu label.
+    auto center=hudBox(view,634,869,3206,1231);
+    std::erase_if(rows,[&](const Block& b){
+        return inside(b.box,center) && (b.ja.contains(L"解放") || b.ja.contains(L"されました"));
+    });
 }
 
 bool ScanState::observeUi(const Frame& frame, Rect view, const Frame::Hash& hash, Clock::time_point now,
@@ -491,6 +710,9 @@ bool ScanState::observeUi(const Frame& frame, Rect view, const Frame::Hash& hash
     hudChanged=(!skipUi || initialized) && (map.changed(nextMap) || front.changed(nextFront) ||
         ((corridor || lastStrip==GuideLayout::Corridor) && strip!=lastStrip));
     lastStrip=strip;
+    if(route==ScanRoute::Full && front.toast && !nextFront.toast && front.bounds!=stoneBand.pixels(view))
+        noticeFadeUntil=now+500ms;
+    if(nextFront.toast || route!=ScanRoute::Full)noticeFadeUntil={};
     front=nextFront;
     map=nextMap;
     // A moving portal is not a new command. During dismissal the map
@@ -545,6 +767,8 @@ bool ScanState::observeUi(const Frame& frame, Rect view, const Frame::Hash& hash
     interiorRefresh = interior && visibleMenu;
     // Always sample the labels, even on ticks with a panel or ring event.
     bool labelsChanged = initialized && showingUi && ui.stale(frame, hash, UiPhase::displayed, battle);
+    holdingMenu=visibleMenu && ui.tracksLabels() && !labelsChanged && !hudChanged && !panelChange &&
+                !ui.newModal(frame);
     bool motion = !showingUi && !menu && (!battle || skipUi) && !panel.w && Frame::changed(screen, hash, false);
     const bool visual = settled || hudChanged || (initialized && (labelsChanged || interior || motion || panelChange || tab || pageChanged));
     if (route == ScanRoute::Map && panel.w && panelChange) automatic.changed(now);
@@ -555,10 +779,30 @@ bool ScanState::observeUi(const Frame& frame, Rect view, const Frame::Hash& hash
     return visual;
 }
 
+bool ScanState::retireLine(const Frame& frame,Clock::time_point now){
+    if(!display.replaced(frame))return false;
+    // Speaker and dialogue are independent of the upper-left heading.
+    Blocks remaining;
+    display.retireTitle(frame,now);
+    display.preserveTitle(frame,remaining,now);
+    display.commit(StoryDisplay::identity(remaining),now);
+    if(!remaining.empty()){
+        display.layer=std::move(remaining);
+        display.heads={};
+        display.remainingLines.clear();
+        display.centered=false;
+    }
+    storyPending=true;
+    stable=now;
+    return true;
+}
+
 bool ScanState::expireStoryLayout(bool film, bool cinema, Clock::time_point now) {
     if (display.layer.empty() ||
         (display.showingFilm == film && display.showingCinema == (cinema && !film))) return false;
+    if(display.showingFilm && !film)display.filmExitUntil=now+3s;
     display.commit({}, now);
+    bracketUntil={};
     storyPending = true;
     stable = now;
     return true;
@@ -572,9 +816,11 @@ bool ScanState::discontinuity(const Frame& frame, const Frame::Hash& hash, bool 
     if((route==ScanRoute::Full || route==ScanRoute::Map) && hudChanged && !candidate)return true;
     if (route==ScanRoute::Map && guideLayout(frame,viewport(frame.w,frame.h))==GuideLayout::Corridor)return false;
     if ((route == ScanRoute::Map || route == ScanRoute::Full) && snapshot.speakerChanged(frame)) return true;
-    if (route != ScanRoute::Full && snapshot.newModal(frame)) return true;
+    if (snapshot.newModal(frame)) return true;
     if (route == ScanRoute::Full || route == ScanRoute::Commands) {
         if (snapshot.replaced || snapshot.collectionMoved) return true;
+        if(route==ScanRoute::Full && snapshot.tracksLabels() && !snapshot.isBanner() &&
+           (candidate || holdingMenu || snapshot.canPrune()))return false;
         if (snapshot.isBanner()) return !gachaMenu(frame, viewport(frame.w, frame.h));
     }
     // Flash effects behind a battle banner are not evidence that its text
@@ -588,7 +834,7 @@ bool ScanState::uiDue(Clock::time_point now) const {
     if (banner && banner->loading()) return false;
     // Short map replies can disappear within 400 ms of the last glyph.
     if (banner || (route == ScanRoute::Map && panel.w))
-        return automatic.pending && (automatic.urgent || now - automatic.changedAt >= (banner ? 170ms : 160ms));
+        return automatic.pending && (automatic.urgent || now - automatic.changedAt >= (banner ? 170ms : 165ms));
     return automatic.due(now);
 }
 
@@ -618,7 +864,7 @@ bool ScanState::clearAfterScan(bool empty, Clock::time_point now) {
         return true;
     }
     automatic.empty(now);
-    if (showingUi && route != ScanRoute::Skills) {
+    if (showingUi && route != ScanRoute::Skills && !holdingMenu) {
         showingUi = false;
         ui = {};
         return true;

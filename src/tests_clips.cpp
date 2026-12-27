@@ -221,8 +221,8 @@ void TestSuite::clipRegressions() {
         bool fade = state.ui.newModal(modal);
         bool clear = state.scheduleRefresh(now, state.discontinuity(modal,hash,false), fade);
         state.route = ScanRoute::Skills;
-        test(fade && !clear && state.showingUi && state.automatic.due(now) &&
-                 state.discontinuity(modal,hash,false), Str(L"Late close mark refreshes Full but interrupts Skills / ") + b);
+        test(fade && clear && state.showingUi && state.automatic.due(now) &&
+                 state.discontinuity(modal,hash,false), Str(L"Late close mark immediately invalidates Full and Skills / ") + b);
     }
 }
 }

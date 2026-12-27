@@ -216,6 +216,7 @@ void TestSuite::ocr() {
                     L"0％の確率で裂傷(40%/2ターン)を付与し、"});
             video(session);
             video4Frames(session);
+            video6(session);
             video5Frames(session);
             if (GetEnvironmentVariableW(L"MADODRA_VIDEO_V4",nullptr,0)) finalFrames(session);
             else output(L"SKIP  optional Video 4 frames / MADODRA_VIDEO_V4 unset");

@@ -146,7 +146,7 @@ int cli(const std::vector<Str>& args, const Config& cfg) {
     JsonObject summary;
     JsonArray boxes;
     bool cinema = !ui && cfg.cinematic && f.cinema(view);
-    auto layout = cfg.layout(cinema, !ui && cfg.cinematic && f.film(view));
+    auto layout = ui?cfg:storyLayout(cfg,f,view);
     flag(summary, L"cinema", cinema || layout.subtitles);
     flag(summary, L"film", layout.subtitles);
     auto before = videoMemory();
@@ -210,7 +210,7 @@ int cli(const std::vector<Str>& args, const Config& cfg) {
             put(summary, L"warning", L"Server offline, mock preview");
     }
     if (!translated) mock(blocks);
-    if (!ui && !layout.subtitles && SceneRouter::anchors(f,view)==SceneKind::Story)
+    if (!ui && (!layout.subtitles || f.movie(view)) && SceneRouter::anchors(f,view)==SceneKind::Story)
         blocks.append_range(storyGuides(f,view));
     if (!labelsPath.empty()) {
         require(!live, "Manual preview cannot use --translate");

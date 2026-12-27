@@ -11,6 +11,9 @@ struct Slot {
     const wchar_t* ko;
     int top=2050,bottom=2146;
 };
+constexpr Slot movieControls[]{
+    {2952,3318,L"一時停止/再生",L"일시 정지/재생"},{3575,3810,L"スキップ",L"건너뛰기"}
+};
 constexpr Slot story[]{
     {1472,1706,L"UI非表示",L"UI 숨기기"},{1974,2216,L"会話ログ",L"대화 기록"},
     {2780,2954,L"早送り",L"빨리 감기"},{3212,3456,L"スキップ",L"건너뛰기"},
@@ -80,8 +83,9 @@ void addSlots(Blocks& out,const Frame& f,Rect v,std::span<const Slot> slots,Cach
 
 Blocks storyGuides(const Frame& f,Rect v,Cache* cache){
     auto layout=guideLayout(f,v);
-    if(layout!=GuideLayout::Story && layout!=GuideLayout::ShortStory)return {};
     Blocks out;
+    if(layout==GuideLayout::Movie){addSlots(out,f,v,movieControls,cache);return out;}
+    if(layout!=GuideLayout::Story && layout!=GuideLayout::ShortStory)return {};
     addSlots(out,f,v,std::span(story).subspan(layout==GuideLayout::Story?0:2),cache,true);
     return out;
 }
@@ -101,12 +105,40 @@ std::span<const Slot> battleSlots(GuideLayout layout){
     }
 }
 
+void commandButtons(Blocks& rows,Rect v){
+    // A glowing expanded ring can light both compact probes. Preserve
+    // the measured large baseline and fill only the missing small slot.
+    for(auto& slot:compactButtons){
+        bool attack=slot.ja==std::wstring_view(L"通常攻撃");
+        auto zone=attack?hudBox(v,3010,1810,3310,1990):hudBox(v,3380,1610,3760,1800);
+        auto expanded=std::ranges::find_if(rows,[&](const Block& b){
+            return b.ja==slot.ja && inside(b.box,zone) &&
+                   b.box.w>MulDiv(attack?215:246,v.w,3840) &&
+                   b.box.y+b.box.h/2>=v.y+MulDiv(attack?1905:1715,v.h,2160);
+        });
+        Rect r=expanded==rows.end()?hudBox(v,slot.left,slot.top,slot.right,slot.bottom):expanded->box;
+        std::erase_if(rows,[&](const Block& b){return inside(b.box,zone);});
+        rows.push_back({3,r,slot.ja,slot.ko,{r},true});
+    }
+}
 void rewardCaptions(Blocks& rows,const Frame& f,Rect v,const Foreground& front){
     // The intro contains a single moving plaque. Never combine its title
     // with the blurred result or the outgoing stat table.
-    if(front.reward==RewardPanel::Opening){
-        rows={{3,front.bounds,L"限界突破",L"한계 돌파",{front.bounds},true}};
-        return;
+    bool opening=front.reward==RewardPanel::Opening;
+    if(opening || front.reward==RewardPanel::Limit){
+        auto title=opening?front.bounds:hudBox(v,1100,360,2740,652);
+        bool confirmed=false;
+        for(const auto& row:rows){
+            if(!inside(row.box,title))continue;
+            if(row.ja!=L"限界突破")return;
+            confirmed=true;
+        }
+        if(!confirmed || front.close)return;
+        if(opening){
+            auto r=hudBox(v,1560,2*front.titleY-100,2280,2*front.titleY+100);
+            rows={{3,r,L"限界突破",L"한계 돌파",{r},true}};
+            return;
+        }
     }
     bool result=front.reward==RewardPanel::Result;
     bool limit=front.reward==RewardPanel::Limit;
@@ -167,13 +199,7 @@ void pathCaptions(Blocks& rows,const Frame& f,Rect v,const MapHud& hud){
 void applyHudCaptions(const Frame& f,Rect v,Blocks& rows,bool skills){
     auto layout=guideLayout(f,v);
     auto fixed=battleSlots(layout);
-    if(layout==GuideLayout::Battle && compactCommands(f,v)){
-        std::erase_if(rows,[&](const Block& b){
-            return inside(b.box,hudBox(v,3010,1810,3310,1940)) ||
-                   inside(b.box,hudBox(v,3380,1610,3760,1750));
-        });
-        addSlots(rows,f,v,compactButtons);
-    }
+    if(layout==GuideLayout::Battle && compactCommands(f,v))commandButtons(rows,v);
     if(skills){
         if(actionStrip(layout))addSlots(rows,f,v,fixed);
         return;
@@ -189,6 +215,10 @@ void applyHudCaptions(const Frame& f,Rect v,Blocks& rows,bool skills){
     }
     if(layout==GuideLayout::Home)fixed=home;
     if(layout==GuideLayout::Corridor)fixed=corridor;
+    // Bubble dialogue reuses the observatory shortcuts without the bars.
+    // Anchor to their native slots when OCR merges fast-forward and skip.
+    if(fixed.empty() && storyKeyboard(f,v)==GuideLayout::ShortStory && f.dualBubble(v).w)
+        fixed=std::span(story).subspan(2);
     bool targeting=layout==GuideLayout::Target || layout==GuideLayout::SingleTarget;
     if(!fixed.empty()){
         std::erase_if(rows,[&](const Block& b){

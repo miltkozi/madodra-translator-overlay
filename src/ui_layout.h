@@ -4,7 +4,9 @@
 namespace md {
 inline constexpr bool supportedView(int width,int height){return width>=320 && height>=180;}
 inline constexpr double cinemaShift = .061, cinemaSampleY = .911;
-inline constexpr Roi narrationBand{.18,.40,.64,.20};
+inline constexpr Roi narrationBand{.14,.31,.72,.38};
+inline constexpr Roi movieBand{.14,.75,.72,.15};
+Config storyLayout(const Config&,const Frame&,Rect);
 inline constexpr Roi pickupBand{.044,.103,.238,.224};
 inline constexpr Roi pathBubble{.33,.632,.405,.086};
 inline constexpr Roi stoneBand{0,.088,.28,.10};
@@ -34,6 +36,23 @@ inline bool inside(Rect box, Rect bounds) {
 }
 
 Rect speakerCaption(const Frame&,Rect,Rect,std::wstring_view);
+inline Rect speakerCrop(const Frame& f,Rect view,Rect band){
+    if(auto plate=f.plateInterior(view,band);plate.w)return plate;
+    // Subpixel ornaments may vanish entirely. Cover up to eighteen
+    // full-width glyphs without shifting a customized off-center ROI.
+    if(view.h<540 && abs(band.x+band.w/2-view.x-view.w/2)<view.w/40 && band.w<view.w*2/5)
+        return {view.x+view.w/2-view.w/5,band.y,2*(view.w/5),band.h};
+    return band;
+}
+inline TextStyle captionStyle(const Block& b,const Frame& f,Rect v,const Config& cfg,bool banner=false){
+    if(b.kind==0)return TextStyle::Speaker;
+    if(b.singleLine)return TextStyle::SingleLine;
+    if(b.kind==1){
+        if(cfg.subtitles || inside(b.box,narrationBand.pixels(v)) || f.cinema(v))return TextStyle::Centered;
+        return TextStyle::Dialogue;
+    }
+    return b.kind==4 || (!banner && b.lines.size()>1)?TextStyle::Leading:TextStyle::Ui;
+}
 inline bool actionBanner(Rect r,Rect view) {
     return inside(r,hudBox(view,2900,1240,3800,1540)) && r.h<=view.h/16;
 }
@@ -45,7 +64,7 @@ inline bool bookCaption(std::wstring_view text) {
 inline Rect safeCaption(Rect r, int kind, Rect view, bool reward) {
     int center = view.x + view.w/2;
     if (kind == 0 && std::abs(r.x + r.w/2 - center) <= view.w/24) {
-        int half = std::min(r.w/2, view.w*58/1000);
+        int half = std::min(center-r.x,r.right()-center);
         if (half > 0) { r.x = center-half; r.w = 2*half; }
     }
     if (kind == 3 && reward && inside(r, stoneBand.pixels(view))) {
@@ -61,6 +80,11 @@ inline Rect united(Rect a, Rect b) {
     return {x, y, std::max(a.right(), b.right()) - x, std::max(a.bottom(), b.bottom()) - y};
 }
 
+inline bool coloredInk(UINT32 p){
+    int r=p>>16&255,g=p>>8&255,b=p&255;
+    int peak=std::max({r,g,b});
+    return peak>150 && peak-std::min({r,g,b})>60;
+}
 inline int luminance(UINT32 pixel) {
     return int((pixel >> 16 & 255) * 3 + (pixel >> 8 & 255) * 6 + (pixel & 255)) / 10;
 }

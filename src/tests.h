@@ -34,8 +34,11 @@ struct TestSuite {
     void video(Ocr&);
     void video4();
     void video5();
+    void video6(Ocr&);
+    void soak(Ocr&,const Str&);
     void video5Frames(Ocr&);
     void replay5(Ocr&);
+    void replayStory6(Ocr&,const Str&);
     void auditV4();
     void finalFrames(Ocr&);
     void video4Frames(Ocr&);
@@ -43,6 +46,7 @@ struct TestSuite {
     void winrtOcr();
 };
 
+Frame scaled6(const Frame&,int);
 bool coveredGlyphs(const Frame& source,const Frame& layer,Rect area);
 int tests();
 }

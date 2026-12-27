@@ -1,0 +1,214 @@
+#include "ui_ocr.h"
+#include "scene_router.h"
+
+namespace md {
+namespace {
+bool has(const Blocks& rows,std::wstring_view word){
+    return std::ranges::any_of(rows,[&](const Block& b){return b.ja.contains(word);});
+}
+
+// The formation dropdown is translucent. Its gold subsection heading
+// and the black text of the last visible card share a detection band.
+void recoverFormation(const Frame& f,Rect v,Blocks& rows,const ReadRegion& read){
+    if(!has(rows,L"編成プリセット") || !has(rows,L"自動編成"))return;
+    auto left=hudBox(v,2260,1050,2890,1152);
+    auto right=hudBox(v,2890,1070,3212,1165);
+    auto crosses=[&](const Block& b){
+        return b.box.x<left.right()-v.w/32 && b.box.right()>right.x+v.w/32 &&
+               inside(b.box,united(left,right));
+    };
+    if(!std::ranges::any_of(rows,crosses))return;
+    std::erase_if(rows,crosses);
+    for(auto area:{left,right}){
+        for(auto& row:read(f,area)){
+            if(!uiLabel(row.ja) || row.box.h<area.h/4)continue;
+            if(std::ranges::any_of(rows,[&](const Block& b){return b.ja==row.ja && inside(b.box,area);}))continue;
+            row.kind=3;
+            row.clipped=true;
+            row.singleLine=true;
+            rows.push_back(std::move(row));
+        }
+    }
+}
+
+}
+
+// Locate the white cube in its blue hexagon. A one-pixel neighborhood
+// compensates for the thin blue border blending into the white center.
+std::vector<Rect> barrierSlots(const Frame& f,Rect v){
+    if(!supportedView(v.w,v.h))return {};
+    auto search=hudBox(v,80,1080,2900,1780);
+    auto dx=[&](int x){return MulDiv(x,v.w,3840);};
+    auto dy=[&](int y){return MulDiv(y,v.h,2160);};
+    const int sx=std::max(1,dx(4)),sy=std::max(1,dy(4));
+    const int side=dx(22),top=dy(20),bottom=dy(15),tip=dy(21),middle=dy(12);
+    const int coreX=dx(6),coreY=dy(6),radius=v.h<2160?1:0;
+    auto at=[&](int x,int y){return f.pixels()[size_t(y)*f.w+x];};
+    auto white=[](UINT32 p){return std::min({p&255,(p>>8)&255,(p>>16)&255})>222;};
+    auto blue=[](UINT32 p){
+        int r=p>>16&255,g=p>>8&255,b=p&255;
+        return b>148 && b-r>55 && b-g>13 && g>94 && g<213;
+    };
+    auto nearby=[&](int x,int y,auto matches){
+        for(int j=y-radius;j<=y+radius;++j)for(int i=x-radius;i<=x+radius;++i)
+            if(matches(at(i,j)))return true;
+        return false;
+    };
+    struct Center {
+        int x,y,n;
+        int cx()const{return (x+n/2)/n;}
+        int cy()const{return (y+n/2)/n;}
+    };
+    std::vector<Center> centers;
+    for(int y=search.y;y<search.bottom();y+=sy)for(int x=search.x;x<search.right();x+=sx){
+        // The white tip disappears first under area averaging. Require
+        // a broad neutral center instead of mistaking blue effects for it.
+        if(!white(at(x,y)) || !white(at(x-coreX,y)) || !white(at(x+coreX,y)) ||
+           !white(at(x,y-coreY)) || !nearby(x,y-middle,white))continue;
+        if(!radius && !white(at(x,y+tip)))continue;
+        if(!nearby(x,y-top,blue) || !nearby(x-side,y,blue) || !nearby(x+side,y,blue) ||
+           !nearby(x-side,y+bottom,blue) || !nearby(x+side,y+bottom,blue))continue;
+        auto hit=std::ranges::find_if(centers,[&](const Center& c){
+            return abs(c.cx()-x)<side && abs(c.cy()-y)<top;
+        });
+        if(hit!=centers.end()){
+            if(radius){hit->x+=x;hit->y+=y;++hit->n;}
+        }else if(centers.size()<10)centers.push_back({x,y,1});
+    }
+    std::vector<Rect> slots;
+    for(auto& c:centers)slots.push_back({c.cx()+dx(40),c.cy()-dy(36),dx(352),dy(72)});
+    return slots;
+}
+
+namespace {
+// A merged row still owns every original label until all of them have
+// been recovered. Never hide a neighbor or publish a duplicate over it.
+void replaceBarriers(Blocks& rows,Blocks& recovered){
+    constexpr std::wstring_view label=L"バリア付与";
+    auto overlaps=[](const Block& a,const Block& b){
+        return inside(a.box,b.box) || inside(b.box,a.box);
+    };
+    for(auto& row:rows){
+        if(!row.ja.contains(label))continue;
+        int expected=0;
+        for(size_t i=0;(i=row.ja.find(label,i))!=Str::npos;i+=label.size())++expected;
+        auto same=[&](const Block& hit){return overlaps(row,hit);};
+        if(std::ranges::count_if(recovered,same)<expected)std::erase_if(recovered,same);
+    }
+    std::erase_if(rows,[&](const Block& b){
+        return b.ja.contains(label) && std::ranges::any_of(recovered,[&](const Block& hit){return overlaps(b,hit);});
+    });
+    rows.append_range(recovered);
+}
+
+// Fit the visible label and its erase mask together. Keep the original
+// OCR crops large enough to read the characters beside the number key.
+void protectUltimateKey(Blocks& rows,Rect v,Rect ultimate){
+    int cy=ultimate.y+ultimate.h/2,half=MulDiv(40,v.h,2160);
+    int keyX=ultimate.x-MulDiv(54,v.w,3840);
+    for(auto& b:rows){
+        if(b.ja!=L"バリア付与" || b.box.x>=keyX || b.box.right()<=keyX)continue;
+        auto& r=b.box;
+        if(r.bottom()<=cy-half || r.y>=cy+half)continue;
+        if(r.y+r.h/2<cy)r.h=std::max(1,cy-half-r.y);
+        else{
+            int end=r.bottom();
+            r.y=std::min(cy+half,end-1);
+            r.h=end-r.y;
+        }
+        b.lines={r};
+        b.singleLine=b.clipped=true;
+    }
+}
+
+void recoverBattle(const Frame& f,Rect v,Blocks& rows,const ReadRegion& read){
+    if(guideLayout(f,v)!=GuideLayout::Battle)return;
+    // The strip below party HP consists of square blue buff icons.
+    // Full-page detection sometimes returns them as a row of ideographs.
+    auto icons=hudBox(v,245,1970,2550,2050);
+    std::erase_if(rows,[&](const Block& b){
+        if(!inside(b.box,icons) || b.ja.size()>4)return false;
+        int blue=0;
+        for(int i=1;i<24;i+=2)for(int j=1;j<12;j+=2){
+            int x=b.box.x+i*b.box.w/24,y=b.box.y+j*b.box.h/12;
+            auto p=f.pixels()[size_t(y)*f.w+x];
+            blue+=(p&255)>90 && (p&255)>(p>>16&255)+32;
+        }
+        return blue>=12;
+    });
+    auto skill=hudBox(v,3480,1240,3710,1350);
+    if(std::ranges::any_of(rows,[&](const Block& b){return b.ja==L"バリア" && inside(b.box,skill);})){
+        for(auto& row:read(f,skill)){
+            if(row.ja!=L"バリア")continue;
+            std::erase_if(rows,[&](const Block& b){return inside(b.box,skill);});
+            row.kind=3;
+            rows.push_back(std::move(row));
+            break;
+        }
+    }
+    if(!has(rows,L"バリア付与") && !has(rows,L"パリア付与"))return;
+    // Each icon is a separate source of evidence. Repair a clipped
+    // reading only when another complete status confirms the effect.
+    auto slots=barrierSlots(f,v);
+    if(slots.empty())return;
+    // At small sizes the two diacritics can merge. Require a matching
+    // shield before changing the reading, including on a joined pair.
+    int confirmed=0;
+    for(auto& row:rows){
+        if(!std::ranges::any_of(slots,[&](Rect r){return inside(r,row.box) || inside(row.box,r);}))continue;
+        for(size_t pos=0;(pos=row.ja.find(L"パリア付与",pos))!=Str::npos;pos+=5)row.ja[pos]=L'バ';
+        confirmed+=row.ja.contains(L"バリア付与");
+    }
+    Blocks recovered;
+    for(auto slot:slots){
+        auto crop=slot;
+        int pad=std::max(1,MulDiv(1,v.h,2160));
+        crop.y-=pad;
+        crop.h+=2*pad;
+        // A twelve-pixel line can disappear in a second OCR pass.
+        // Two independently located labels plus the same cube and a
+        // text-bearing strip identify the other recipients of the buff.
+        bool repeated=slot.h<=16 && confirmed>=2 && f.strokeCount(slot)>=25;
+        if(repeated || std::ranges::any_of(read(f,crop),[](const Block& candidate){
+            auto& s=candidate.ja;
+            return s==L"バリア付与" || s==L"リア付与" || s==L"ア付与";
+        }))recovered.push_back({3,slot,L"バリア付与",{},{slot},true});
+    }
+    replaceBarriers(rows,recovered);
+    // Exclude the numbered keycap from the ultimate baseline.
+    for(auto& b:rows){
+        if(!inside(b.box,hudBox(v,500,1080,2800,1780)))continue;
+        // Only remove a numeric key prefix, never a longer action name.
+        if(b.ja!=L"必殺技"){
+            auto label=b.ja.find_first_not_of(L"0123456789０１２３４５６７８９ 　");
+            if(!label || label==Str::npos)continue;
+            auto name=std::wstring_view(b.ja).substr(label);
+            if(name!=L"必殺技" && name!=L"必救技")continue;
+            int width=std::min(b.box.w,MulDiv(188,v.w,3840));
+            b.box.x=b.box.right()-width;
+            b.box.w=width;
+            b.lines={b.box};
+            b.clipped=true;
+            b.ja=L"必殺技";
+        }
+        auto r=b.box;
+        int pad=MulDiv(6,v.h,2160);
+        Rect crop{r.x,r.y-pad,r.w,r.h+2*pad};
+        for(const auto& hit:read(f,crop)){
+            if(hit.ja!=b.ja)continue;
+            b.box=hit.box;
+            b.lines={b.box};
+            b.clipped=true;
+            break;
+        }
+        protectUltimateKey(rows,v,b.box);
+    }
+}
+}
+
+void recoverUiRegions(const Frame& f,Rect v,Blocks& rows,const ReadRegion& read){
+    if(!supportedView(v.w,v.h))return;
+    recoverFormation(f,v,rows,read);
+    recoverBattle(f,v,rows,read);
+}
+}
