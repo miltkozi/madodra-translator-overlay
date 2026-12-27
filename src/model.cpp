@@ -111,6 +111,7 @@ void Config::load(const Path& f){
     serverSlots=integer(L"server_slots",4,1,8);
     auto backend=str(o,L"ocr_backend",L"auto");
     ocrBackend=validBackend(backend)?backend:L"auto";
+    ocrModel=ocrModelChoice(str(o,L"ocr_model",L"auto")).value;
     serverCtx=integer(L"server_ctx",4096,9,INT_MAX);
     managedPort=integer(L"managed_port",18082,1,65535);
     validateEndpoint(L"http://127.0.0.1:"+std::to_wstring(managedPort));
@@ -134,7 +135,7 @@ void Config::save(const Path& f)const{
     put(o,L"endpoint",savedEndpoint.value_or(host));put(o,L"cache",cache);put(o,L"alt_keys",keys);
     num(o,L"managed_port",savedPort.value_or(managedPort));
     num(o,L"server_slots",serverSlots);num(o,L"server_ctx",serverCtx);
-    put(o,L"ocr_backend",ocrBackend);
+    put(o,L"ocr_backend",ocrBackend);put(o,L"ocr_model",ocrModel);
     
     num(o,L"font_scale",scale);num(o,L"opacity",opacity);num(o,L"poll_ms",poll);
     num(o,L"debounce_ms",debounce);num(o,L"context_turns",turns);

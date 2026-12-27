@@ -217,6 +217,25 @@ Blocks Ocr::read(const Frame& f,Rect region,bool full,bool contrast,double force
     }
     return grouped;
 }
+// A centered Latin plate can disappear from the wide Japanese detector.
+// Check the horizontal hyphen, letter strokes, flanking gaps and two stars
+// independently, only in the short cinematic layout with a dialogue body.
+static bool aqPlate(const Frame& f,Rect view){
+    auto hits=[&](int x,int y,int right,int bottom){
+        auto r=hudBox(view,x,y,right,bottom);
+        int bright=0;
+        for(int j=r.y;j<r.bottom();++j)for(int i=r.x;i<r.right();++i)
+            bright+=luminance(f.pixels()[size_t(j)*f.w+i])>193;
+        return 100*bright/(r.w*r.h);
+    };
+    if(view.h<540 || guideLayout(f,view)!=GuideLayout::ShortStory)return false;
+    return hits(1912,1521,1930,1535)>=9 && hits(1908,1499,1936,1518)<6 &&
+           hits(1908,1534,1936,1547)<6 && hits(1860,1496,1906,1546)>8 &&
+           hits(1940,1496,1980,1546)>8 && hits(1824,1502,1856,1540)<4 &&
+           hits(1984,1502,2016,1540)<4 && hits(1782,1511,1808,1533)>35 &&
+           hits(2032,1511,2058,1533)>35;
+}
+
 Result<Blocks> Ocr::scan(const Frame& f,Rect view,const Config& cfg,bool ui,bool skills,NarrationScan mode){
     if(transition(f,view)){inferenceMs=0;reused=0;return Blocks{};}
     auto result=scanRaw(f,view,cfg,ui,skills,mode);
@@ -225,10 +244,23 @@ Result<Blocks> Ocr::scan(const Frame& f,Rect view,const Config& cfg,bool ui,bool
             if(skills)std::erase_if(*result,[&](const Block& b){
                 return b.ja.size()<2 || b.box.h<view.h/65 || b.box.h>view.h/12;
             });
-            else{filterForeground(f,view,*result);splitGuides(f,view,*result);}
+            else filterForeground(f,view,*result);
+            finishUi(f,view,*result,skills);
+        }
+        if(!ui && !cfg.subtitles && std::ranges::any_of(*result,[](const Block& b){return b.kind==1;}) &&
+           aqPlate(f,view)){
+            auto r=hudBox(view,1840,1484,2000,1560);
+            std::erase_if(*result,[](const Block& b){return b.kind==0;});
+            result->insert(result->begin(),Block{0,r,L"A-Q",{}, {r}});
         }
         bool reward = ui && rewardToast(f,view);
         for (auto& b : *result) {
+            if(b.kind==1)repairDialogue(b.ja);
+            if(b.kind==0){
+                repairSpeaker(b.ja);
+                b.box=speakerCaption(f,view,b.box,b.ja);
+                b.lines={b.box};
+            }
             b.box = safeCaption(b.box,b.kind,view,reward);
             if (reward && b.ja.starts_with(L"マギカストーン×")) {
                 auto quantity = b.ja.substr(b.ja.find(L'×')+1);

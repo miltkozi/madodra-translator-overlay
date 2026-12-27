@@ -19,13 +19,20 @@ void UiSnapshot::begin(const Frame& f, const Frame::Hash& hash, const Blocks& fo
     boxes.clear();
     growth = replaced = false;
     auto view = viewport(f.w, f.h);
-    panel = gachaMenu(f,view) ? Rect{} : f.speechPanel(view);
+    panel = gachaMenu(f,view) || guideLayout(f,view)==GuideLayout::Corridor ? Rect{} : f.speechPanel(view);
     front = foreground(f, view);
+    map=mapHud(f,view);
+    strip=guideLayout(f,view);
     banner.reset();
-    if (gachaMenu(f, view)) banner = BannerPage::read(f, view);
+    if (strip!=GuideLayout::Corridor && gachaMenu(f, view)) banner = BannerPage::read(f, view);
     party.reset();
+    collection.reset();
     // The selected party may be English-only and omitted from translated boxes.
     for (const auto& b : found) {
+        if(strip==GuideLayout::Home && b.ja==L"受取"){
+            collection=b.box;
+            collectionInk=sample(f,b.box);
+        }
         if (!b.ja.contains(L"編成") && !b.ja.contains(L"パーテ") && !b.ja.contains(L"Party")) continue;
         auto r = b.box;
         if (r.y >= view.y + view.h * .40 && r.y < view.y + view.h * .46)
@@ -35,12 +42,20 @@ void UiSnapshot::begin(const Frame& f, const Frame::Hash& hash, const Blocks& fo
     }
     if (party) partyInk = sample(f, *party);
     selected = commandSelection(f, view);
+    // A guide-only overlay survives a Tab switch. Only a layer with
+    // an actual moving action label needs to be dismissed immediately.
+    bool hasAction=std::ranges::any_of(found,[&](const Block& row){return actionBanner(row.box,view);});
+    underline=hasAction && (strip==GuideLayout::Tab || strip==GuideLayout::SingleTab)?
+        underlinedCommand(f,view):CommandSelection::None;
     selectionChanged = partyChanged = false;
     auto n = std::min<size_t>(found.size(), 64);
     boxes.reserve(n);
     for (size_t i = 0; i < n; ++i) {
         auto index = i * found.size() / n;
         const auto& block = found[index];
+        // Movie guides are fixed. Verify their keycaps independently of
+        // the rapidly changing camera behind the translucent strip.
+        if(strip==GuideLayout::Cinema && guideRow(block.box,view))continue;
         auto baseline = [&](Rect r) {
             boxes.push_back({index, r, sample(f, r), {}});
             auto& tiles = boxes.back().neighbors;
@@ -91,7 +106,22 @@ bool UiSnapshot::grew(const Frame& f) {
 
 bool UiSnapshot::newModal(const Frame& f) const {
     auto next = foreground(f, viewport(f.w, f.h));
-    return (next.close && !front.close) || (next.bounds.w && next.bounds != front.bounds);
+    return next.changed(front) ||
+           (next.close && !front.close) || (next.bounds.w && next.bounds != front.bounds);
+}
+
+bool UiSnapshot::changedHud(const Frame& f,UiPhase phase) const {
+    auto view=viewport(f.w,f.h);
+    auto current=guideLayout(f,view);
+    if(current==GuideLayout::Corridor || strip==GuideLayout::Corridor || map.active())
+        return current!=strip || map.changed(mapHud(f,view));
+    if(current==GuideLayout::None && mapHud(f,view).path==PathChoice::Single)return true;
+    // Manual battle scans tolerate a moving camera and command-layout
+    // changes. Disappearing map text above must still cancel publication.
+    if(phase==UiPhase::manualRequest)return false;
+    return current!=strip && (actionStrip(current) || actionStrip(strip) ||
+        current==GuideLayout::SingleTarget || strip==GuideLayout::SingleTarget ||
+        current==GuideLayout::Target || strip==GuideLayout::Target);
 }
 
 bool UiSnapshot::speakerChanged(const Frame& f) const {
@@ -101,7 +131,7 @@ bool UiSnapshot::speakerChanged(const Frame& f) const {
 }
 
 BannerPage BannerPage::read(const Frame& frame, Rect view) {
-    return {frame.hash(bannerHeading.pixels(view), true), frame.hash(bannerCards.pixels(view), false)};
+    return {frame.hash(bannerHeading.pixels(view), true, false), frame.hash(bannerCards.pixels(view), false)};
 }
 
 static int changedCells(const Frame::Hash& a, const Frame::Hash& b) {
@@ -134,7 +164,7 @@ static bool strokesChanged(const auto& before, const auto& after) {
 }
 
 bool UiSnapshot::stale(const Frame& f, const Frame::Hash& hash, UiPhase phase, bool battle) {
-    growth = selectionChanged = partyChanged = replaced = false;
+    growth = selectionChanged = partyChanged = collectionMoved = replaced = false;
     auto view = viewport(f.w, f.h);
     if (banner) {
         // Card art is translucent. Only a different heading or leaving the
@@ -157,13 +187,24 @@ bool UiSnapshot::stale(const Frame& f, const Frame::Hash& hash, UiPhase phase, b
         }
         return false;
     }
+    if(changedHud(f,phase))return true;
+    // Portal effects and scrolling scenery cannot invalidate the independently
+    // sampled pickup strips and speech bubble.
+    if(strip==GuideLayout::Corridor)return false;
     if (phase == UiPhase::manualRequest) return !battle && Frame::sceneCut(screen, hash, sceneCutPercent(phase));
+    // The Home F key moves independently of the bottom shortcuts. Retire
+    // its old position before the moving cap passes underneath the mask.
+    collectionMoved=collection && strokesChanged(collectionInk,sample(f,*collection));
+    if(collectionMoved)return true;
     if (battle || selected != CommandSelection::None) {
         auto next = commandSelection(f, view);
         selectionChanged = next != CommandSelection::None && selected != next;
-
+        if(underline!=CommandSelection::None && underline!=underlinedCommand(f,view)){
+            replaced=selectionChanged=true;
+            return true;
+        }
     }
-    const bool cut = !battle && Frame::sceneCut(screen, hash, sceneCutPercent(phase));
+    const bool cut = !battle && strip!=GuideLayout::Corridor && Frame::sceneCut(screen, hash, sceneCutPercent(phase));
 
     // Count logical labels once even if a paragraph has several baselines.
     size_t previous = SIZE_MAX;
@@ -183,11 +224,12 @@ bool UiSnapshot::stale(const Frame& f, const Frame::Hash& hash, UiPhase phase, b
     replaced = changed > 0 && changed * 2 >= tracked;
     partyChanged = party && strokesChanged(partyInk, sample(f, *party));
     if (cut || selectionChanged || changed || partyChanged) return true;
-    growth = !battle && grew(f);
+    growth = !battle && strip!=GuideLayout::Corridor && grew(f);
     return growth;
 }
 
 static bool bannerCandidate(const Block& b, Rect view, bool ultimate) {
+    if(b.ja==L"通常攻撃" || b.ja==L"戦闘スキル")return false;
     if (b.kind != 3 || b.ja.size() < 2 || b.ja.contains(L'\n')) return false;
     auto band = skillAreas[ultimate ? 1 : 0].pixels(view);
     int y = b.box.y + b.box.h / 2;
@@ -246,7 +288,9 @@ bool StoryInk::lost(const Frame& frame, bool checkContrast) const {
     for (size_t i = 0; i < samples.size(); ++i) {
         if (samples[i] < 120) continue;
         ++ink;
-        gone += fresh[i] < 60;
+        // Enter at 120, release below 85 with a substantial drop.
+        // A stationary stroke near either boundary remains latched.
+        gone += fresh[i]<85 && int(samples[i])-fresh[i]>=46;
     }
     if (ink >= 24 && gone * 100 >= ink * 46) return true;
     // A fade to a brighter scene keeps the old glyph positions bright.
@@ -258,12 +302,23 @@ bool StoryInk::lost(const Frame& frame, bool checkContrast) const {
 
 void StoryDisplay::rememberInk(const Frame& frame, Rect view) {
     heads = {};
+    remainingLines.clear();
     centered = false;
     for (auto& b : layer) {
         if (b.kind != 0 && b.kind != 1) continue;
         auto r = b.lines.empty() ? b.box : b.lines.front();
         if (b.kind == 1) {
             centered = inside(b.box, narrationBand.pixels(view));
+            // A repeated opening word or unchanged first row must not keep
+            // the old ending alive. Only track ink that has already appeared.
+            if(!centered){
+                if(r.w>3*r.h){
+                    Rect tail{r.x+3*r.h,r.y,r.w-3*r.h,r.h};
+                    remainingLines.push_back({tail,frame.hash(tail,true)});
+                }
+                for(size_t i=1;i<b.lines.size();++i)
+                    remainingLines.push_back({b.lines[i],frame.hash(b.lines[i],true)});
+            }
             r.w = std::min(r.w, 3 * r.h);
         }
         heads[b.kind] = {r, frame.hash(r, true)};
@@ -272,7 +327,8 @@ void StoryDisplay::rememberInk(const Frame& frame, Rect view) {
 }
 
 bool StoryDisplay::replaced(const Frame& frame) const {
-    return heads[0].lost(frame) || heads[1].lost(frame,centered);
+    return heads[0].lost(frame) || heads[1].lost(frame,centered) ||
+           std::ranges::any_of(remainingLines,[&](const StoryInk& line){return line.lost(frame);});
 }
 
 // Four dialogue quadrants keep a single newly typed kana visible in a wide ROI.
@@ -334,35 +390,59 @@ std::optional<NarrationScan> ScanState::storyPass(Clock::time_point now, int deb
 }
 
 bool ScanState::refreshGuides(const Frame& frame, Rect view, bool enabled, Cache& cache, Clock::time_point now) {
-    if (!enabled || !storyKeys(frame,view)) {
+    auto strip=enabled && !frame.film(view)?guideLayout(frame,view):GuideLayout::None;
+    bool changed=false;
+    if(strip!=guideStrip || strip==GuideLayout::None){
         guideCheck={};
-        bool visible=!guides.empty();
+        changed=!guides.empty();
         guides.clear();
-        return visible;
+        guideStrip=strip;
     }
-    auto ink=frame.hash(Roi{.32,.947,.68,.053}.pixels(view),true);
-    if (guideCheck!=Clock::time_point{} && !Frame::changed(ink,guideInk,true) &&
-        (guides.size()==5 || now-guideCheck<120ms)) return false;
-    guideInk=ink;
+    if(strip!=GuideLayout::Story && strip!=GuideLayout::ShortStory)return changed;
+    size_t count=strip==GuideLayout::Story?5:3;
+    if(guides.size()==count || (guideCheck!=Clock::time_point{} && now-guideCheck<120ms))return changed;
     guideCheck=now;
-    auto next=storyGuides(frame,view,&cache);
-    if (std::ranges::equal(guides,next,[](const Block& a,const Block& b){
-        return a.ja==b.ja && a.ko==b.ko && a.box==b.box;
-    })) return false;
-    guides=std::move(next);
-    return true;
+    // Confirm each slot once. A transient flare can hide arbitrary subsets.
+    for(auto& next:storyGuides(frame,view,&cache)){
+        if(std::ranges::find(guides,next.box.x,[](const Block& b){return b.box.x;})!=guides.end())continue;
+        guides.push_back(std::move(next));
+        changed=true;
+    }
+    std::ranges::sort(guides,{},[](const Block& b){return b.box.x;});
+    return changed;
 }
 
 bool SkillWatch::changed(const Frame& f, Rect view, Clock::time_point now) {
-    if (now < next) return false;
-    bool dirty = false;
+    auto current=guideLayout(f,view);
+    bool buttons=current==GuideLayout::Battle && compactCommands(f,view);
+    bool dirty=seeded && (strip!=current || compact!=buttons);
+    strip=current;
+    compact=buttons;
+    // Only a strong loss of title strokes bypasses the two-miss debounce.
+    // A fast wipe can leave the guide intact for several more seconds.
+    titleGone=false;
+    if(ultimate.displayed && current==GuideLayout::Cinema){
+        auto r=ultimate.displayed->box;
+        auto ink=f.hash(r,true);
+        titleGone=std::ranges::count_if(ink,[](int value){return value>=105;})<12;
+    }
+    if(!dirty && !titleGone && now<next)return false;
+    if(dirty || titleGone)next=now;
     for (size_t i = 0; i < skillAreas.size(); ++i) {
         auto ink = f.hash(skillAreas[i].pixels(view), true);
         dirty |= seeded && Frame::changed(baseline[i], ink, true);
         baseline[i] = ink;
     }
     seeded = true;
-    return dirty;
+    return dirty || titleGone;
+}
+
+bool SkillWatch::retryMissingTitle(const Blocks& rows,Rect v) {
+    // The independent movie strip can survive a dropped OCR batch. Use
+    // the same two-miss rule as an entirely empty skill scan.
+    return !titleGone && (banner.displayed || ultimate.displayed) &&
+           std::ranges::all_of(rows,[&](const Block& b){return guideRow(b.box,v);}) &&
+           !std::exchange(emptyOnce,true);
 }
 
 void SkillWatch::remember(const Blocks& shown, Rect v) {
@@ -381,8 +461,10 @@ bool ScanState::selectRoute(SceneKind scene, bool provisional, bool manual) {
     // through the same two-empty-read path as ordinary story changes.
     if (provisional && !manual && display.inStory() && scene == SceneKind::MenuPopup) next = ScanRoute::Dialogue;
     if (next == route) return false;
+    if(route==ScanRoute::Dialogue){guideCheck={};guideStrip=GuideLayout::None;}
     if (route == ScanRoute::Skills) skills = {};
     command = CommandSelection::None;
+    commandSettle={};
     route = next;
     return true;
 }
@@ -391,7 +473,7 @@ bool ScanState::observePanel(const Frame& frame, Rect next) {
     bool changed = next != panel;
     panel = next;
     if (panel.w) {
-        auto ink = frame.hash(panel, true);
+        auto ink = frame.hash(panel, true, false);
         changed |= Frame::changed(panelInk, ink, true);
         panelInk = ink;
     }
@@ -401,6 +483,23 @@ bool ScanState::observePanel(const Frame& frame, Rect next) {
 bool ScanState::observeUi(const Frame& frame, Rect view, const Frame::Hash& hash, Clock::time_point now,
                           bool panelChange, bool& skipUi) {
     const bool battle = route == ScanRoute::Skills || route == ScanRoute::Commands;
+    auto nextMap=(route==ScanRoute::Map || route==ScanRoute::Full)?mapHud(frame,view):MapHud{};
+    auto nextFront=route==ScanRoute::Full?foreground(frame,view):Foreground{};
+    // Esc resets the worker. The first capture is the dismissal baseline.
+    auto strip=guideLayout(frame,view);
+    const bool corridor=strip==GuideLayout::Corridor;
+    hudChanged=(!skipUi || initialized) && (map.changed(nextMap) || front.changed(nextFront) ||
+        ((corridor || lastStrip==GuideLayout::Corridor) && strip!=lastStrip));
+    lastStrip=strip;
+    front=nextFront;
+    map=nextMap;
+    // A moving portal is not a new command. During dismissal the map
+    // signature owns rearming, including a change to the corridor strip.
+    if(skipUi && route==ScanRoute::Map && corridor && !hudChanged){
+        interiorBefore.reset();
+        interiorRefresh=false;
+        return false;
+    }
     // Keep the last unambiguous ring through animation gaps and empty OCR reads.
     bool tab = false;
     if (route == ScanRoute::Commands) {
@@ -408,7 +507,15 @@ bool ScanState::observeUi(const Frame& frame, Rect view, const Frame::Hash& hash
         if (next != CommandSelection::None) {
             tab = command != CommandSelection::None && next != command;
             command = next;
+            // The underline swaps before the two buttons finish resizing.
+            // Keep the immediate scan, then sample the settled captions once.
+            if(tab && !skipUi)commandSettle=now+100ms;
         }
+    }
+    bool settled=commandSettle!=Clock::time_point{} && now>=commandSettle;
+    if(settled){
+        commandSettle={};
+        automatic.changed(now,true);
     }
     // A dismissed overlay may start on a provisional Full frame. Seed both
     // bands there too, so classifier settling alone cannot undo dismissal.
@@ -439,11 +546,12 @@ bool ScanState::observeUi(const Frame& frame, Rect view, const Frame::Hash& hash
     // Always sample the labels, even on ticks with a panel or ring event.
     bool labelsChanged = initialized && showingUi && ui.stale(frame, hash, UiPhase::displayed, battle);
     bool motion = !showingUi && !menu && (!battle || skipUi) && !panel.w && Frame::changed(screen, hash, false);
-    const bool visual = initialized && (labelsChanged || interior || motion || panelChange || tab || pageChanged);
+    const bool visual = settled || hudChanged || (initialized && (labelsChanged || interior || motion || panelChange || tab || pageChanged));
     if (route == ScanRoute::Map && panel.w && panelChange) automatic.changed(now);
+    if (hudChanged) automatic.changed(now,true);
     if (menu && pageChanged) automatic.changed(now);
     if (ink || visual) skipUi = false;
-    if (ink && route == ScanRoute::Skills) automatic.changed(now);
+    if (ink && route == ScanRoute::Skills) automatic.changed(now,true);
     return visual;
 }
 
@@ -460,10 +568,13 @@ bool ScanState::discontinuity(const Frame& frame, const Frame::Hash& hash, bool 
                               const UiSnapshot* candidate) const {
     if (switched) return true;
     const auto& snapshot = candidate ? *candidate : ui;
+    if (snapshot.changedHud(frame,phase)) return true;
+    if((route==ScanRoute::Full || route==ScanRoute::Map) && hudChanged && !candidate)return true;
+    if (route==ScanRoute::Map && guideLayout(frame,viewport(frame.w,frame.h))==GuideLayout::Corridor)return false;
     if ((route == ScanRoute::Map || route == ScanRoute::Full) && snapshot.speakerChanged(frame)) return true;
     if (route != ScanRoute::Full && snapshot.newModal(frame)) return true;
     if (route == ScanRoute::Full || route == ScanRoute::Commands) {
-        if (snapshot.replaced) return true;
+        if (snapshot.replaced || snapshot.collectionMoved) return true;
         if (snapshot.isBanner()) return !gachaMenu(frame, viewport(frame.w, frame.h));
     }
     // Flash effects behind a battle banner are not evidence that its text
@@ -472,7 +583,7 @@ bool ScanState::discontinuity(const Frame& frame, const Frame::Hash& hash, bool 
 }
 
 bool ScanState::uiDue(Clock::time_point now) const {
-    if (route == ScanRoute::Skills) return automatic.pending && now >= skills.next;
+    if (route == ScanRoute::Skills) return automatic.pending && (skills.titleGone || now >= skills.next);
     if (banner && automatic.pending && now-automatic.firstChange >= 600ms) return true;
     if (banner && banner->loading()) return false;
     // Short map replies can disappear within 400 ms of the last glyph.
@@ -484,7 +595,9 @@ bool ScanState::uiDue(Clock::time_point now) const {
 bool ScanState::scheduleRefresh(Clock::time_point now, bool interrupted, bool retryNow) {
     // The old snapshot stays stale until replacement. Do not restart the
     // settle timer on every poll or a visible menu can starve its own refresh.
-    bool immediate = retryNow || (route == ScanRoute::Commands && (!showingUi || interrupted || ui.selectionChanged));
+    const bool corridor=route==ScanRoute::Map && lastStrip==GuideLayout::Corridor;
+    const bool commandChange=route==ScanRoute::Commands && (!showingUi || interrupted || ui.selectionChanged);
+    bool immediate=retryNow || hudChanged || corridor || commandChange || (showingUi && ui.collectionMoved);
     if (interrupted || (showingUi && ui.partyChanged)) automatic.lastStarted = {};
     if (interrupted || immediate || !automatic.pending || (!showingUi && !automatic.urgent && !banner))
         automatic.changed(now, immediate);

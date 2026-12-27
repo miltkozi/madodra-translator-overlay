@@ -49,50 +49,107 @@ void removeRuby(Blocks& lines){
     size_t n=0;
     std::erase_if(lines,[&](const Block&){return bool(skip[n++]);});
 }
-void repair(Str& s,bool ui){
-    auto change=[&](std::wstring_view a,std::wstring_view b){
-        for(size_t i=0;(i=s.find(a,i))!=Str::npos;i+=b.size())s.replace(i,a.size(),b);
+namespace {
+using View=std::wstring_view;
+struct Correction { View from,to; };
+void substitute(Str& text,std::span<const Correction> rules){
+    for(auto [from,to]:rules)
+        for(size_t i=0;(i=text.find(from,i))!=Str::npos;i+=to.size())
+            text.replace(i,from.size(),to);
+}
+}
+void repairSpeaker(Str& s){
+    // Only the centered speaker pass accepts bilateral ornament debris.
+    auto pos=s.find(L"A-Q");
+    if(pos==Str::npos)pos=s.find(L"AーQ");
+    if(pos==Str::npos)return;
+    View v(s);
+    if(v.substr(0,pos).find_first_not_of(L"女Q +◇◆✦")==View::npos &&
+       v.substr(pos+3).find_first_not_of(L" +3◇◆✦")==View::npos)s=L"A-Q";
+}
+void repairDialogue(Str& s){
+    static constexpr Correction common[]{
+        {L"願Ｕの形を知っ方",L"願いの形を知った"},{L"素敵な人になれた５",L"素敵な人になれたら"},
+        {L"取り柄もなしし",L"取り柄もないし"},{L"まとか\nマミさん",L"まどか\nマミさん"},
+        {L"マミすん",L"マミさん"},{L"魔法少女が生する世界",L"魔法少女が生きる世界"},
+        {L"だかラマミさん",L"だからマミさん"},{L"しちゃしそう",L"しちゃいそう"},
+        {L"どんくすいし",L"どんくさいし"},{L"生みだす大寺な喜び",L"生みだす大きな喜び"},
+        {L"マミマん",L"マミさん"},{L"はっきりすせて",L"はっきりさせて"},
+        {L"美樹すやか",L"美樹さやか"},{L"ここですやかと",L"ここでさやかと"},
+        {L"すやかちゃん",L"さやかちゃん"},{L"すやかさん",L"さやかさん"}
     };
-    change(L"中て逢",L"中で逢");change(L"..…",L"…");change(L"・・・",L"…");
-    change(L"~フ!",L"〜っ!");change(L"ラ~ん",L"う〜ん");
-    change(L"に硤",L"には");change(L"そラ",L"そう");change(L"茯ん",L"なん");change(L"んサY",L"だけど");
-    change(L"! ?",L"!?");change(L"…•",L"… ");change(L"的硤",L"的には");
-    change(L"プわあ",L"うわぁ");change(L"よ刻フ",L"よかっ");change(L"っ方わ",L"ったわ");
-    change(L"記檍",L"記憶");change(L"記億",L"記憶");
-    change(L"み方い",L"みたい");change(L"たいんね",L"たいだね");
-    change(L"まフて",L"まって");change(L"まフ方",L"まった");change(L"て守方",L"てきた");
-    change(L"んいぶ",L"だいぶ");change(L"ん凵ぶ",L"だいぶ");
+    substitute(s,common);
+    if(s==L"記憶の光が\nだいぶ集まってまたみたいだね" || s==L"だいぶ集まってまたみたいだね")
+        s.replace(s.find(L"またみたい"),2,L"きた");
+    // Do not change the interior of ordinary words such as やすやか.
+    for(size_t i=0;(i=s.find(L"すやか",i))!=Str::npos;i+=3){
+        bool start=!i || View(L"「『、。！？\n ").contains(s[i-1]);
+        if(start && (i+3==s.size() || View(L"にはとをがも、。！？…」\n").contains(s[i+3])))s[i]=L'さ';
+    }
+}
+void repairLabel(Str& s){
+    static constexpr Correction words[]{
+        {L"ガ\"チャ",L"ガチャ"},{L"攻擊力",L"攻撃力"},
+        {L"攻撃カアップ",L"攻撃力アップ"},{L"効果アップ°",L"効果アップ"},
+        {L"%の確率",L"％の確率"},
+        {L"プレイャーLv.",L"プレイヤーLv."},{L"マギカ」Man",L"マギカ」Main"},
+        {L"単体攻擊",L"単体攻撃"},{L"全体攻擊",L"全体攻撃"},{L"通常攻擊",L"通常攻撃"},
+        {L"ダ\"メージ",L"ダメージ"},{L"メインクェスト",L"メインクエスト"},
+        {L"画面をタッ・プして次へ",L"画面をタップして次へ"},{L"推獎",L"推奨"}
+    };
+    static constexpr Correction exactLabels[]{
+        {L"防御カ",L"防御力"},{L"ショッフ。",L"ショップ"},
+        {L"ャンセル",L"キャンセル"},{L"瓜殺技",L"必殺技"},{L"キル切替",L"スキル切替"},
+        {L"ćパーテ",L"パーティ"},{L"ćパーティ",L"パーティ"},{L"ムパーテ",L"パーティ"},
+        {L"パーテ",L"パーティ"},{L"ーティ",L"パーティ"},
+        {L"タワ",L"タワー"},{L"がチャ",L"ガチャ"},{L"マギアガチ",L"マギアガチャ"},
+        {L"わか５ない…",L"わからない…"},
+        {L"ヘルプ°",L"ヘルプ"},{L"わか与ない…",L"わからない…"},{L"わか与ない",L"わからない"},
+        {L"バフノデバフ",L"バフ / デバフ"},
+        {L"AreaBossポイントにフいて",L"AreaBossポイントについて"},
+        {L"ヒ戦",L"挑戦"},{L"ーゲット変更",L"ターゲット変更"},{L"ッション",L"ミッション"}
+    };
+    substitute(s,words);
+    for(auto [from,to]:exactLabels)if(s==from){s=to;break;}
+}
+void repair(Str& s,bool ui){
+    static constexpr Correction shared[]{
+        {L"中て逢",L"中で逢"},{L"..…",L"…"},{L"・・・",L"…"},
+        {L"~フ!",L"〜っ!"},{L"ラ~ん",L"う〜ん"},{L"に硤",L"には"},
+        {L"そラ",L"そう"},{L"茯ん",L"なん"},{L"んサY",L"だけど"},
+        {L"! ?",L"!?"},{L"…•",L"… "},{L"的硤",L"的には"},
+        {L"プわあ",L"うわぁ"},{L"よ刻フ",L"よかっ"},{L"っ方わ",L"ったわ"},
+        {L"記檍",L"記憶"},{L"記億",L"記憶"},{L"み方い",L"みたい"},
+        {L"たいんね",L"たいだね"},{L"まフて",L"まって"},{L"まフ方",L"まった"},
+        {L"て守方",L"てきた"},{L"んいぶ",L"だいぶ"},{L"ん凵ぶ",L"だいぶ"},
+    };
+    static constexpr Correction menu[]{
+        {L"インビジプル",L"インビジブル"},{L"盛リ",L"盛り"},{L"ルべー",L"ルベー"},
+        {L"、ツション",L"ミッション"},{L"、ンヨン",L"ション"},{L"ノヾーティ",L"パーティ"},
+        {L"ごツション",L"ミッション"},{L".…..",L"…"},{L"/ヾーティ",L"パーティ"},
+        {L"キャンべーン",L"キャンペーン"},{L"キャンペーン-",L"キャンペーン"},
+        {L"お、ノレプ",L"ヘルプ"},{L"、ンヨップ",L"ショップ"},{L"プロフィ-ノレ",L"プロフィール"},
+        {L"0ホーム",L"ホーム"},{L"プレイクゲージ",L"ブレイクゲージ"},{L"確率て",L"確率で"},
+        {L"通リ",L"通り"},{L"タメージ",L"ダメージ"},
+        {L"被タメ",L"被ダメ"},{L"ス十ル",L"スキル"},{L"アレイヤー",L"プレイヤー"},
+        {L"後からても",L"後からでも"},{L"ソウル・サルペ",L"ソウル・サルベ"},{L"鉱夢",L"夢"},
+        {L"自動て",L"自動で"},{L"タップて",L"タップで"},{L"となリ",L"となり"},
+        {L"オートて",L"オートで"},{L"八トル",L"バトル"},{L"FU LL",L"FULL"},
+        {L"SEMー",L"SEMI"},{L"てす。",L"です。"},
+        {L"あリます",L"あります"},{L"になリ",L"になり"},
+        {L"によリ",L"により"},{L"キャンセノレ",L"キャンセル"},{L"マギアポックス",L"マギアボックス"},
+        {L"薔薇園の魔文",L"薔薇園の魔女"},{L"薔薇園の度女",L"薔薇園の魔女"},{L"鹿目まY・カ",L"鹿目まどか"},
+        {L"ゆ記憶",L"の記憶"},{L"ディリー",L"デイリー"},{L"べージ",L"ページ"},
+        {L"AーQ",L"A-Q"},{L"何刻言",L"何か言"},{L"言フ方",L"言った"},
+    };
+    substitute(s,shared);
+    repairDialogue(s);
     if(!ui)return;
-    change(L"インビジプル",L"インビジブル");change(L"盛リ",L"盛り");
-    change(L"ルべー",L"ルベー");change(L"、ツション",L"ミッション");
-    change(L"、ンヨン",L"ション");change(L"ノヾーティ",L"パーティ");
+    substitute(s,menu);
+    repairLabel(s);
     if(s.ends_with(L"ション・"))s.pop_back();
-    if(s==L"ッション")s=L"ミッション";
-    change(L"ごツション",L"ミッション");
-    change(L".…..",L"…");change(L"/ヾーティ",L"パーティ");
-    change(L"ッフ。",L"ップ");change(L"キャンべーン",L"キャンペーン");
-    change(L"キャンペーン-",L"キャンペーン");change(L"お、ノレプ",L"ヘルプ");
-    change(L"、ンヨップ",L"ショップ");change(L"プロフィ-ノレ",L"プロフィール");
-    change(L"0ホーム",L"ホーム");if(s==L"ーゲット変更")s=L"ターゲット変更";
-    change(L"プレイクゲージ",L"ブレイクゲージ");change(L"確率て",L"確率で");
-    change(L"防御カ",L"防御力");change(L"通リ",L"通り");change(L"タメージ",L"ダメージ");
-    change(L"被タメ",L"被ダメ");change(L"ス十ル",L"スキル");
-    change(L"アレイヤー",L"プレイヤー");change(L"後からても",L"後からでも");
-    change(L"ソウル・サルペ",L"ソウル・サルベ");change(L"鉱夢",L"夢");
-    change(L"自動て",L"自動で");change(L"タップて",L"タップで");change(L"となリ",L"となり");
-    change(L"オートて",L"オートで");change(L"八トル",L"バトル");change(L"FU LL",L"FULL");change(L"SEMー",L"SEMI");
-    if(s.starts_with(L"*") || s.starts_with(L"②") || s.starts_with(L"%"))s.erase(0,1);
-    change(L"てす。",L"です。");change(L"てきます",L"できます");change(L"てきる",L"できる");
-    change(L"あリます",L"あります");change(L"になリ",L"になり");change(L"によリ",L"により");
-    change(L"キャンセノレ",L"キャンセル");
-    change(L"マギアポックス",L"マギアボックス");
-    change(L"薔薇園の魔文",L"薔薇園の魔女");
-    change(L"薔薇園の度女",L"薔薇園の魔女");change(L"鹿目まY・カ",L"鹿目まどか");
-    change(L"ゆ記憶",L"の記憶");change(L"ディリー",L"デイリー");change(L"べージ",L"ページ");
-    change(L"AーQ",L"A-Q");change(L"何刻言",L"何か言");change(L"言フ方",L"言った");
-    if(s==L"ヒ戦")s=L"挑戦";
     if(s.ends_with(L"メニ"))s+=L"ュー";
-    if(s.starts_with(L"①") || s.starts_with(L"⑨"))s.erase(0,1);
+    if(!s.empty() && View(L"*②%①⑨").contains(s.front()))s.erase(0,1);
     if(s.ends_with(L"》") && s.find_first_of(L"く<")==0)s=s.substr(1,s.size()-2);
 }
 bool floorLabel(const Str& text,Rect r,Rect v){
@@ -152,6 +209,7 @@ void splitGuides(const Frame& f,Rect view,Blocks& blocks){
             auto first=i++;
             while(i<s.size() && (jp(s[i]) || s[i]==L'ー' || s[i]==L'・'))++i;
             auto word=s.substr(first,i-first);
+            repairLabel(word);
             // Mobile OCR can omit the Y/mouse separator, or read it as リ.
             // Keep the two commands on their own sides of that keycap.
             if(word==L"早送りスキップ" || word==L"早送りリスキップ"){
@@ -160,7 +218,8 @@ void splitGuides(const Frame& f,Rect view,Blocks& blocks){
             }
             if(word==L"日ガチャの切替" || word==L"旧ガチャの切替")word.erase(0,1);
             if(word==L"早送リ")word=L"早送り";
-            if(word==L"スキッブ")word=L"スキップ";
+            if(word==L"スキッブ" || (word==L"スキ" && b.box.right()>view.x+view.w*83/100 &&
+               b.box.x<view.x+view.w*91/100))word=L"スキップ";
             if(word==L"クイックメニュ" || word==L"クイックメニ" || word==L"クイックメ")word=L"クイックメニュー";
             if(word==L"メニュ")word=L"メニュー";
             if(word==L"非表示")word=L"UI非表示";
@@ -204,37 +263,6 @@ void splitGuides(const Frame& f,Rect view,Blocks& blocks){
     }
     blocks=std::move(output);
 }
-// Fixed keyboard commands have stable caption slots. Detect their ink and
-// reuse the same keycap-aware reconstruction as full-screen OCR.
-Blocks storyGuides(const Frame& frame, Rect view, Cache* cache) {
-    if (!storyKeys(frame, view)) return {};
-    struct Slot { int left, right; const wchar_t* ja; const wchar_t* ko; };
-    constexpr Slot slots[]{{1472,1706,L"UI非表示",L"UI 숨기기"}, {1974,2216,L"会話ログ",L"대화 기록"},
-                           {2780,2954,L"早送り",L"빨리 감기"}, {3212,3456,L"スキップ",L"건너뛰기"},
-                           {3680,3808,L"次へ",L"다음"}};
-    Blocks boxes;
-    for (const auto& slot : slots) {
-        auto r = Roi{slot.left/3840.,2050./2160.,(slot.right-slot.left)/3840.,96./2160.}.pixels(view);
-        if (frame.strokeCount(r) >= 10) boxes.push_back({3,r,slot.ja,{}, {r}});
-    }
-    splitGuides(frame, view, boxes);
-    for (auto& b : boxes) {
-        auto it = std::ranges::find(slots, b.ja, &Slot::ja);
-        if (it == std::end(slots)) continue;
-        int right = std::min(b.box.right(), view.x + it->right * view.w / 3840);
-        b.box.w = right - b.box.x;
-        b.lines = {b.box};
-        Str key = L"ui|" + b.ja;
-        if (cache) b.ko = cache->get(key);
-        if (b.ko.empty()) {
-            b.ko = it->ko;
-            if (cache) cache->set(key,b.ko);
-        }
-    }
-    std::erase_if(boxes, [](const Block& b){return b.box.w<=0 || b.ko.empty();});
-    return boxes;
-}
-
 Blocks narration(Blocks lines, Rect view) {
     Block text{1,{},L"",L""};
     for (auto& line : lines) {

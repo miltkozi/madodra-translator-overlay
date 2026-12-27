@@ -105,7 +105,10 @@ struct Config {
     std::array<Roi,4> regions{{{.387,.734,.226,.057},{.156,.791,.688,.149},{.26,.756,.48,.105},{.01,.020,.43,.069}}};
     Str titles=L"MadokaExedra|Magia Exedra|マギアエクセドラ",windowClass=L"UnityWndClass";
     Str font=L"Pretendard",host=L"http://127.0.0.1:18082",cache=L"cache.json";
-    Str keys=L"STRHOGA",ocrBackend=L"auto";
+    Str keys=L"STRHOGA",ocrBackend=L"auto",ocrModel=L"auto";
+    bool sameOcr(const Config& other)const{
+        return ocrBackend==other.ocrBackend && ocrModel==other.ocrModel;
+    }
     bool episode=true,autoUi=false;
     unsigned managedPort=18082;
     unsigned serverSlots=4,serverCtx=4096;
@@ -138,14 +141,15 @@ struct Frame{
     Rect speechPanel(Rect view)const;
     Rect dualBubble(Rect view)const;
     int strokeCount(Rect)const;
+    unsigned pickupRows(Rect)const;
     void save(const Path&)const;
     using Hash=std::array<uint8_t,96*24>;
-    Hash hash(Rect,bool text)const;
+    Hash hash(Rect,bool text,bool outline=true)const;
     static bool changed(const Hash&,const Hash&,bool text);
     static bool interiorChanged(const Hash&,const Hash&);
     static bool sceneCut(const Hash&,const Hash&,int percent);
 };
-struct Block {int kind; Rect box; Str ja,ko; std::vector<Rect> lines{};};
+struct Block {int kind; Rect box; Str ja,ko; std::vector<Rect> lines{}; bool clipped=false; bool battleBanner=false;};
 using Blocks=std::vector<Block>;
 class GlossaryMatcher{
     friend bool knownUiTerm(const Str&);
@@ -169,7 +173,10 @@ struct OcrChoice {Str value,label;int index=-1;Str previewTier{};};
 const std::vector<OcrChoice>& ocrChoices();
 const OcrChoice& ocrChoice(const Str&,int step=0);
 bool validBackend(const Str&);
-Path ocrModels(const Path& directory,int adapterIndex,uint64_t vramMiB);
+struct OcrModel {std::wstring_view value,label,folder,tier;};
+const OcrModel& ocrModelChoice(std::wstring_view,int step=0);
+Path ocrModels(const Path&,int adapterIndex,uint64_t vramMiB,std::wstring_view model=L"auto");
+Str previewOcrTier(const Config&,const Path& directory=root/L"ocr_gpu");
 class OcrGpu;
 struct OcrFailures{
     unsigned count=0;
@@ -196,12 +203,12 @@ class Ocr{
 public:
     Ocr();
     ~Ocr();
-    Str requested,adapter,notice,tier;
+    Str requested,requestedModel,adapter,notice,tier;
     double inferenceMs=0;
     int reused=0;
     bool accelerated()const{return bool(gpu);}
     Clock::time_point retryAt()const{return gpu?failures[lastUi].retry:Clock::time_point{};}
-    void prepare(const Str&,const Path& directory=root/L"ocr_gpu",Cancel cancelled=[]{return false;});
+    void prepare(const Str&,const Path& directory=root/L"ocr_gpu",const Str& model=L"auto",Cancel cancelled=[]{return false;});
     Result<Blocks> scan(const Frame&,Rect,const Config&,bool,bool skills=false,NarrationScan narrationMode=NarrationScan::Auto);
 };
 class Canvas {

@@ -8,10 +8,10 @@ if(EXISTS "${MSVC_BIN}/1042" AND NOT EXISTS "${MSVC_BIN}/1033")
     set(CMAKE_CXX_CL_SHOWINCLUDES_PREFIX "참고: 포함 파일: ")
 endif()
 add_executable(MadodraOverlay WIN32
-    src/scene_router.cpp src/scene_model.cpp src/ui_ocr.cpp
+    src/scene_router.cpp src/scene_model.cpp src/ui_ocr.cpp src/hud_captions.cpp
     src/frame_analysis.cpp src/ocr_text.cpp src/glossary.cpp src/scan_state.cpp src/scan_worker.cpp
     src/cli_tools.cpp src/tests_controller.cpp src/tests_model.cpp src/tests_scene.cpp src/tests_ocr.cpp src/tests_battle.cpp
-    src/tests_clips.cpp src/tests_video4.cpp src/tests_v4_final.cpp
+    src/tests_clips.cpp src/tests_video4.cpp src/tests_video5.cpp src/tests_replay5.cpp src/tests_v4_final.cpp
     src/main.cpp src/model.cpp src/graphics.cpp src/ocr.cpp src/plamo.cpp
     src/ui_translation.cpp src/app_controller.cpp src/overlay_window.cpp src/ocr_gpu_bridge.cpp
     src/settings_window.cpp src/tray_pill.cpp src/desktop.cpp src/tests.cpp src/dialog.rc)

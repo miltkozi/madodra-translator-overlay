@@ -24,6 +24,7 @@ struct TestSuite {
     void clipRegressions();
     void sceneModel();
     void storage();
+    void workerModelSwitch();
     void requests();
     void controller();
     void timing();
@@ -32,6 +33,9 @@ struct TestSuite {
     void ocr();
     void video(Ocr&);
     void video4();
+    void video5();
+    void video5Frames(Ocr&);
+    void replay5(Ocr&);
     void auditV4();
     void finalFrames(Ocr&);
     void video4Frames(Ocr&);
@@ -39,5 +43,6 @@ struct TestSuite {
     void winrtOcr();
 };
 
+bool coveredGlyphs(const Frame& source,const Frame& layer,Rect area);
 int tests();
 }

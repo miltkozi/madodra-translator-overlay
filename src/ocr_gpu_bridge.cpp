@@ -39,6 +39,18 @@ Str shortName(Str name){
         if(name.starts_with(prefix))return name.substr(prefix.size());
     return name;
 }
+constexpr OcrModel modelChoices[]{
+    {L"auto",L"자동",L"",L""},
+    {L"v6m",L"v6 Medium",L"models_v6_medium",L"v6M"},
+    {L"5s",L"Hybrid 5S",L"models_5s",L"5S"},
+    {L"v6s",L"v6 Small",L"models_v6_small",L"v6S"},
+    {L"v5",L"v5 Mobile",L"models",L"v5"}
+};
+Str modelTier(const Path& folder){
+    auto name=folder.filename().wstring();
+    for(const auto& model:modelChoices)if(model.folder==name)return Str(model.tier);
+    return {};
+}
 struct Catalog {
     std::vector<OcrChoice> entries{{L"auto",L"GPU 자동"}};
     std::map<Str,Str> aliases;
@@ -52,7 +64,7 @@ Catalog options(){
         cfg.adapter_hint="auto";
         madodra_ocr_adapter_t chosen{};
         auto previewTier=[](const madodra_ocr_adapter_t& a){
-            return ocrModels(root/L"ocr_gpu",a.index,a.vram_mib).filename()==L"models_v6_medium"?L"v6M":L"v5";
+            return modelTier(ocrModels(root/L"ocr_gpu",a.index,a.vram_mib));
         };
         if(api.select_adapter(&cfg,&chosen)==0 && chosen.index>=0){
             result[0].label+=L" ("+shortName(wide(chosen.name))+L")";
@@ -110,15 +122,34 @@ const OcrChoice& ocrChoice(const Str& current,int step){
     return current==L"cpu"?cpu:missing;
 }
 
-Path ocrModels(const Path& directory,int adapterIndex,uint64_t vramMiB){
-    auto medium=directory/L"models_v6_medium";
-    if(adapterIndex>=0 && vramMiB>=8192){
-        std::error_code ec;
-        for(auto file:{L"det.onnx",L"rec.onnx",L"dict.txt"})
-            if(!fs::is_regular_file(medium/file,ec))return directory/L"models";
-        return medium;
+const OcrModel& ocrModelChoice(std::wstring_view value,int step){
+    constexpr int count=int(std::size(modelChoices));
+    for(int i=0;i<count;++i)
+        if(modelChoices[i].value==value)return modelChoices[(i+count+step%count)%count];
+    return modelChoices[0];
+}
+Path ocrModels(const Path& directory,int adapterIndex,uint64_t vramMiB,std::wstring_view model){
+    auto value=ocrModelChoice(model).value;
+    if(value==L"auto")value=adapterIndex<0?L"v5":vramMiB>=8192?L"v6m":L"5s";
+    auto folder=directory/ocrModelChoice(value).folder;
+    std::error_code ec;
+    for(auto file:{L"det.onnx",L"rec.onnx",L"dict.txt"})
+        if(!fs::is_regular_file(folder/file,ec))return directory/L"models";
+    return folder;
+}
+
+Str previewOcrTier(const Config& cfg,const Path& directory){
+    if(cfg.ocrBackend==L"winrt" || !fs::exists(directory/L"madodra_ocr_gpu.dll"))return {};
+    const auto& device=ocrChoice(cfg.ocrBackend);
+    if(device.value.empty())return {};
+    auto model=cfg.ocrModel;
+    if(model==L"auto"){
+        for(const auto& choice:modelChoices)if(choice.tier==device.previewTier)model=choice.value;
     }
-    return directory/L"models";
+    auto folder=ocrModels(directory,device.index,0,model);
+    for(auto file:{L"det.onnx",L"rec.onnx",L"dict.txt"})
+        if(!fs::is_regular_file(folder/file))return {};
+    return modelTier(folder);
 }
 
 class OcrGpu {
@@ -129,7 +160,7 @@ class OcrGpu {
 public:
     explicit OcrGpu(const Path& directory):api(directory),boxes(256),text(65536){}
     ~OcrGpu(){if(context)api.destroy(context);}
-    Str start(const Str& backend,const Path& directory,Str& tier,const Cancel& cancelled){
+    Str start(const Str& backend,const Path& directory,const Str& model,Str& tier,const Cancel& cancelled){
         auto hint=utf(backend.starts_with(L"gpu:")?backend.substr(4):backend);
         madodra_ocr_config_t cfg=MADODRA_OCR_CONFIG_INIT;
         cfg.adapter_hint=hint.c_str();cfg.reuse_batches=1;
@@ -139,7 +170,7 @@ public:
         // Keep retries on the adapter selected above. Never switch GPUs on failure.
         cfg.adapter_index=selected.index;
         auto base=fs::absolute(directory);
-        auto models=ocrModels(base,selected.index,selected.vram_mib);
+        auto models=ocrModels(base,selected.index,selected.vram_mib,model);
         auto open=[&](const Path& folder){
             require(!cancelled(),"OCR initialization cancelled");
             auto path=utf(folder.wstring());
@@ -151,13 +182,13 @@ public:
             require(!cancelled(),"OCR initialization cancelled");
             require(api.info(session.get(),name,sizeof(name),&isGpu)==0 && (backend==L"cpu" || isGpu),"GPU session unavailable");
             Str device=isGpu?wide(name):L"ONNX (CPU)";
-            tier=folder.filename()==L"models_v6_medium"?L"v6M":L"v5";
+            tier=modelTier(folder);
             context=session.release();
             return device;
         };
-        if(models.filename()==L"models_v6_medium"){
-            auto medium=attempt([&]{return open(models);});
-            if(medium)return std::move(*medium);
+        if(models.filename()!=L"models"){
+            auto preferred=attempt([&]{return open(models);});
+            if(preferred)return std::move(*preferred);
         }
         return open(base/L"models");
     }
@@ -181,6 +212,10 @@ public:
             require(size_t(b.text_offset)+b.text_length<=text.size(),"Invalid OCR output");
             if(b.confidence<.52f || b.w<=0 || b.h<=0 || b.x<0 || b.y<0 || b.x>roi.w-b.w || b.y>roi.h-b.h)continue;
             auto s=trim(wide({text.data()+b.text_offset,b.text_length}));
+            // The hybrid recognizer occasionally returns a huge Latin
+            // background box below the skill description. It cannot be a
+            // ruby base for the smaller, valid Japanese lines above it.
+            if(ui && b.h>frame.h/5 && !japanese(s))continue;
             Rect r{roi.x+b.x,roi.y+b.y,b.w,b.h};
             Block line{(full || ui)?3:1,r,std::move(s),{},{r}};
             if(!line.ja.empty() && (!(full || ui) || cleanUiLine(line,b.confidence,viewport(frame.w,frame.h),battle)))lines.push_back(std::move(line));
@@ -189,6 +224,49 @@ public:
         removeRuby(lines);
         return lines;
     }
+    Blocks readNotice(const Frame& f,Rect r,Ocr& stats){
+        // Suppress Home artwork under the translucent mask.
+        Frame mask(r.w,r.h);
+        for(int y=0;y<r.h;++y)for(int x=0;x<r.w;++x){
+            int lum=luminance(f.pixels()[size_t(r.y+y)*f.w+r.x+x]);
+            auto value=std::clamp((lum-104)*2,0,255);
+            mask.data[size_t(y)*r.w+x]=0xff000000u|UINT32(value)*0x010101u;
+        }
+        auto rows=read(mask,mask.rect(),false,stats,true);
+        // A quest requirement with a chapter AND character can exceed
+        // the recognizer's line length. Split only a wide bottom line,
+        // at the widest inter-glyph gap near the middle.
+        Rect band{0,r.h/2,r.w,r.h*7/20};
+        int gap=0,best=0,split=0,first=r.w,last=0;
+        for(int x=0;x<r.w;++x){
+            int ink=0;
+            for(int y=band.y;y<band.bottom();++y)
+                ink+=(mask.data[size_t(y)*r.w+x]&255)>155;
+            if(ink>r.h/100){
+                first=std::min(first,x);
+                last=x;
+                gap=0;
+            }else if(++gap>best && x>r.w*44/100 && x<r.w*56/100){
+                best=gap;split=x-gap/2;
+            }
+        }
+        if(last-first>r.w*4/5 && best>=r.h/30 && split>0){
+            auto left=read(mask,{0,band.y,split,band.h},false,stats,true);
+            auto right=read(mask,{split,band.y,r.w-split,band.h},false,stats,true);
+            if(left.size()==1 && right.size()==1){
+                auto& row=left.front();
+                row.ja+=right.front().ja;
+                row.box=united(row.box,right.front().box);
+                std::erase_if(rows,[&](const Block& old){return inside(old.box,band);});
+                rows.push_back(std::move(row));
+            }
+        }
+        for(auto& b:rows){
+            b.box.x+=r.x;b.box.y+=r.y;b.lines={b.box};
+        }
+        return rows;
+    }
+
 };
 Ocr::Ocr()=default;
 Ocr::~Ocr()=default;
@@ -196,16 +274,16 @@ void Ocr::fallback(){
     gpu.reset();titleHash.reset();title.clear();tier.clear();adapter=L"Windows OCR (CPU)";
     notice=L"OCR 엔진 오류 · Windows OCR 사용 중";
 }
-void Ocr::prepare(const Str& backend,const Path& directory,Cancel cancelled){
+void Ocr::prepare(const Str& backend,const Path& directory,const Str& model,Cancel cancelled){
     if(cancelled())return;
-    requested=backend;gpu.reset();titleHash.reset();title.clear();tier.clear();engine=nullptr;failures={};notice.clear();
+    requested=backend;requestedModel=model;gpu.reset();titleHash.reset();title.clear();tier.clear();engine=nullptr;failures={};notice.clear();
     adapter=L"Windows OCR (CPU)";
     if(backend!=L"winrt"){
         auto initialized=attempt([&]{
             gpu=std::make_unique<OcrGpu>(directory);
-            adapter=gpu->start(backend,directory,tier,cancelled);
+            adapter=gpu->start(backend,directory,model,tier,cancelled);
         });
-        if(cancelled()){gpu.reset();requested.clear();tier.clear();return;}
+        if(cancelled()){gpu.reset();requested.clear();requestedModel.clear();tier.clear();return;}
         if(!initialized){fallback();return;}
     }
     notice=L"OCR 준비됨 · "+shortName(adapter);
@@ -278,10 +356,29 @@ Blocks Ocr::scanGpu(const Frame& f,Rect view,const Config& cfg,bool ui,bool skil
             }
         }else{
             auto modal=foreground(f,view);
+            if(modal.reward==RewardPanel::Opening)return {};
+            if(guideLayout(f,view)==GuideLayout::Corridor){
+                auto hud=mapHud(f,view);
+                // Exclude the moving portal, the counter and all icons from
+                // detection. Keep the native strip even on an empty read.
+                for(int i=0;i<3;++i)if(hud.pickups&(1u<<i)){
+                    int y=300+155*i;
+                    auto r=hudBox(view,170,y-61,1060,y+61);
+                    auto rows=gpu->read(f,r,false,*this,true);
+                    for(auto& b:rows)if(uiLabel(b.ja))lines.push_back(std::move(b));
+                }
+                if(hud.bubble){
+                    auto rows=gpu->read(f,pathBubble.pixels(view),false,*this,true);
+                    for(auto& b:rows)if(uiLabel(b.ja))lines.push_back(std::move(b));
+                }
+                return lines;
+            }
             auto active=modal.bounds.w || gachaMenu(f,view)?Rect{}:f.dualBubble(view);
             if(active.w){
                 lines=gpu->read(f,active,false,*this,true);
                 lines.append_range(gpu->read(f,bubbleGuide(view),false,*this,true));
+            }else if(modal.toast && !rewardToast(f,view)){
+                lines=gpu->readNotice(f,modal.bounds,*this);
             }else{
                 auto hud=SceneRouter::anchors(f,view);
                 bool battle=!modal.bounds.w && !modal.close &&
@@ -300,6 +397,24 @@ Blocks Ocr::scanGpu(const Frame& f,Rect view,const Config& cfg,bool ui,bool skil
                     std::erase_if(lines,[&](auto& old){return inside(old.box,shop);});
                     lines.push_back(std::move(b));
                     break;
+                }
+            }
+            // Re-read small text at native resolution without including
+            // the chest/book/portrait, or an adjacent countdown tile.
+            auto recover=[&](Rect area,auto accepts){
+                auto matches=[&](const Block& b){return inside(b.box,area) && accepts(b.ja);};
+                if(std::ranges::any_of(lines,matches))return;
+                auto rows=gpu->read(f,area,false,*this,true);
+                if(!std::ranges::any_of(rows,matches))return;
+                std::erase_if(lines,[&](const Block& b){return inside(b.box,area);});
+                for(auto& b:rows)if(matches(b))lines.push_back(std::move(b));
+            };
+            if(!modal.bounds.w && !modal.close){
+                if(guideLayout(f,view)==GuideLayout::Home){
+                    for(int x:{476,838})recover(hudBox(view,x,852,x+250,940),[](const Str& s){
+                        return s.starts_with(L"あと") && s.ends_with(L"日");
+                    });
+                    recover(hudBox(view,2780,1894,3168,2020),[](const Str& s){return s==L"パーティ";});
                 }
             }
             auto panel=f.speechPanel(view);
@@ -332,6 +447,7 @@ Blocks Ocr::scanGpu(const Frame& f,Rect view,const Config& cfg,bool ui,bool skil
             s=s.substr(first,s.find_last_not_of(L"◇◆+ ・")-first+1);
             if(!japanese(s) && (s.size()>24 || s.find_first_of(L"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ")==s.npos))continue;
             // The detector sometimes joins one or both nameplate diamonds.
+            repairSpeaker(s);
             int width=int(s.size())*r.h*(japanese(s)?85:46)/100;
             int mid=speaker.x+speaker.w/2;
             if(width>0 && width<r.w && mid-width/2>=r.x && mid+width/2<=r.right()){
@@ -388,7 +504,8 @@ Blocks Ocr::scanGpu(const Frame& f,Rect view,const Config& cfg,bool ui,bool skil
         }
         for(auto& line:gpu->read(plate,plate.rect(),false,*this)){
             auto& r=line.box;
-            if(!knownUiTerm(line.ja) || r.h<view.h/60 || abs(2*r.x+r.w-speaker.w)>speaker.w/3)continue;
+            repairSpeaker(line.ja);
+            if((!knownUiTerm(line.ja) && line.ja!=L"A-Q") || r.h<view.h/60 || abs(2*r.x+r.w-speaker.w)>speaker.w/3)continue;
             line.kind=0;
             r.x+=speaker.x;r.y+=speaker.y;
             int width=std::min(r.w,int(line.ja.size())*r.h*85/100);

@@ -84,7 +84,8 @@ struct AppController::Worker {
     }
 
     bool prepareOcr() {
-        if (!probe && engine.requested != cfgNow.ocrBackend && !stop()) {
+        bool changed=engine.requested!=cfgNow.ocrBackend || engine.requestedModel!=cfgNow.ocrModel;
+        if (!probe && changed && !stop()) {
             if (Clock::now() < task.prepareAfter) {
                 std::unique_lock guard(app.lock);
                 if (app.wake.wait_until(guard, task.prepareAfter, [&] { return stop(); })) return false;
@@ -94,9 +95,9 @@ struct AppController::Worker {
                 if (app.closing) return true;
                 if (app.generation == seen) return false;
                 std::lock_guard guard(app.lock);
-                return app.state.config.ocrBackend != cfgNow.ocrBackend;
+                return !app.state.config.sameOcr(cfgNow);
             };
-            engine.prepare(cfgNow.ocrBackend, root / L"ocr_gpu", cancelled);
+            engine.prepare(cfgNow.ocrBackend, root / L"ocr_gpu", cfgNow.ocrModel, cancelled);
             if (app.closing) return false;
             if (!engine.requested.empty()) app.reportOcr(engine, seen);
             if (stop()) return false;
@@ -116,7 +117,7 @@ struct AppController::Worker {
         })) return false;
         // Suppress OCR throughout a transition, but keep visible keyboard
         // prompts translated until the source strip itself disappears.
-        bool changed=s.refreshGuides(frame,view,cfgNow.story && !task.manual,cache,time);
+        bool changed=s.refreshGuides(frame,view,cfgNow.story && !task.manual && !frame.film(view),cache,time);
         if (entered || changed) {
             if (s.guides.empty()) clear(task.manual);
             else publishStory(frame,{});
@@ -179,7 +180,7 @@ struct AppController::Worker {
         autoUi = cfgNow.autoUi && !task.manual;
         storyMode = s.route == ScanRoute::Dialogue && (cfgNow.story || autoUi);
         screen = frame.hash(frame.rect(), false);
-        panel = (battle && !task.skipUi) || gachaMenu(frame, view) ? Rect{} : frame.speechPanel(view);
+        panel = (battle && !task.skipUi) || guideLayout(frame,view)==GuideLayout::Corridor || gachaMenu(frame, view) ? Rect{} : frame.speechPanel(view);
         bool panelChange = s.observePanel(frame, panel);
         bool visual = s.observeUi(frame, view, screen, now, panelChange, task.skipUi);
         bool interrupted = switched || (s.showingUi && s.discontinuity(frame, screen, false));
@@ -206,7 +207,7 @@ struct AppController::Worker {
                 clear(true);
                 return false;
             }
-            if (s.scheduleRefresh(now, interrupted, modalRefresh || rewardToast(frame, view))) clear();
+            if (s.scheduleRefresh(now, interrupted, modalRefresh || s.front.toast)) clear();
         }
         s.screen = screen;
         if (storyMode) {
@@ -364,19 +365,30 @@ struct AppController::Worker {
         }
     }
 
+    bool uiReady() const {
+        if(storyMode || s.manualStarted)return false;
+        if(task.manual)return now>=s.manualRefreshAt;
+        bool transient=s.front.toast || s.front.reward!=RewardPanel::None || s.map.active();
+        return autoUi && !task.skipUi && s.uiDue(now) && (transient || s.display.canAutoScan(now));
+    }
+
     void processUi(const Frame& frame) {
         // Never race a story typewriter with a full UI request. Skill crops
         // have their own short cooldown independent of camera motion.
-        if (storyMode || s.manualStarted || (task.manual && now < s.manualRefreshAt) ||
-            (!task.manual && (!autoUi || task.skipUi || (!s.display.canAutoScan(now) && !rewardToast(frame, view)) || !s.uiDue(now))))
-            return;
+        if (!uiReady()) return;
         s.manualStarted = task.manual;
         s.automatic.pending = false;
         s.automatic.lastStarted = now;
         if (skills) s.skills.started(now);
         auto found = recognize(frame, layout, true);
         if (stop()) return;
-        if (skills && !found->empty()) s.skills.restore(*found, view, now);
+        if (skills && !found->empty()) {
+            if (s.showingUi && s.skills.retryMissingTitle(*found,view)){
+                s.automatic.changed(now);
+                return;
+            }
+            s.skills.restore(*found, view, now);
+        }
         if (!task.manual && s.clearAfterScan(found->empty(), now)) clear();
         if (found->empty()) {
             if (task.manual) {

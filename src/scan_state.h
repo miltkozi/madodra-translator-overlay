@@ -68,6 +68,7 @@ struct StoryDisplay {
     Text displayed;
     Blocks layer;
     std::array<StoryInk,2> heads{};
+    std::vector<StoryInk> remainingLines;
     bool centered = false;
     void rememberInk(const Frame&, Rect);
     bool replaced(const Frame&) const;
@@ -119,6 +120,7 @@ struct StoryDisplay {
         if (next.empty()) {
             layer.clear();
             heads = {};
+            remainingLines.clear();
             centered = false;
             showingFilm = showingCinema = false;
         }
@@ -169,9 +171,13 @@ class UiSnapshot {
     std::vector<Box> boxes;
     Rect panel{};
     Foreground front{};
+    MapHud map{};
+    GuideLayout strip=GuideLayout::None;
     CommandSelection selected = CommandSelection::None;
+    CommandSelection underline = CommandSelection::None;
     std::optional<BannerPage> banner;
-    std::optional<Rect> party;
+    std::optional<Rect> party,collection;
+    Samples collectionInk{};
     Samples partyInk{};
     Frame::Hash screen{};
     static Samples sample(const Frame&, Rect);
@@ -180,10 +186,11 @@ class UiSnapshot {
     void begin(const Frame&, const Frame::Hash&, const Blocks&);
     void retainTranslated(const Blocks&);
     bool growth = false;
-    bool selectionChanged = false, partyChanged = false;
+    bool selectionChanged = false, partyChanged = false, collectionMoved = false;
     bool replaced = false;
     bool isBanner() const { return banner.has_value(); }
     bool newModal(const Frame&) const;
+    bool changedHud(const Frame&,UiPhase phase=UiPhase::displayed) const;
     bool speakerChanged(const Frame&) const;
     bool grew(const Frame&);
     bool stale(const Frame&, const Frame::Hash&, UiPhase, bool battle = false);
@@ -202,10 +209,13 @@ struct SkillWatch {
     bool seeded = false, emptyOnce = false;
     Clock::time_point next{};
     SkillBanner banner, ultimate;
+    GuideLayout strip=GuideLayout::None;
+    bool titleGone=false,compact=false;
     bool changed(const Frame&, Rect, Clock::time_point);
 
     void started(Clock::time_point now) { next = now + 180ms; }
 
+    bool retryMissingTitle(const Blocks&,Rect);
     void remember(const Blocks&, Rect);
     void restore(Blocks&, Rect, Clock::time_point);
 
@@ -218,7 +228,12 @@ struct SkillWatch {
 struct ScanState {
     ScanRoute route = ScanRoute::Full;
     CommandSelection command = CommandSelection::None;
+    Clock::time_point commandSettle{};
     SkillWatch skills;
+    MapHud map{};
+    Foreground front{};
+    bool hudChanged=false;
+    GuideLayout lastStrip=GuideLayout::None;
     bool selectRoute(SceneKind, bool provisional, bool manual);
     void observeStory(const Signature&, Clock::time_point, bool force);
     std::optional<NarrationScan> storyPass(Clock::time_point, int debounce, bool diamond) const;
@@ -245,7 +260,7 @@ struct ScanState {
     bool initialized = false, storyPending = false, showingUi = false, manualStarted = false;
     StoryDisplay display;
     Blocks guides;
-    Frame::Hash guideInk{};
+    GuideLayout guideStrip=GuideLayout::None;
     Clock::time_point guideCheck{}, centerStable{};
     bool centerPending=false, lowerEmpty=false;
     Clock::time_point stable{}, retry{}, manualRefreshAt{};

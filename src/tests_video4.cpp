@@ -240,8 +240,14 @@ void TestSuite::video4Frames(Ocr& session) {
         test(!rows.empty() && !misses && !falseCuts && (key!=39480 || switches>0), L"V4 banner "+std::to_wstring(key)+
             L" / HUD misses "+std::to_wstring(misses)+L" / false cuts "+std::to_wstring(falseCuts)+L" / switch deltas "+std::to_wstring(switches));
     }
+    SceneRouter router;
+    router.open(root/L"ocr_gpu");
     auto party=[&](Frame before,Frame after,Str id) {
-        auto boxes=scan(before,true);
+        router.reset();
+        auto route=routeFor(router.classify(before,before.rect()));
+        auto next=routeFor(router.classify(after,after.rect()));
+        test(route==ScanRoute::Full && next==ScanRoute::Full,L"V4 automatic party route / "+id);
+        auto boxes=session.scan(before,before.rect(),cfg,route!=ScanRoute::Dialogue,route==ScanRoute::Skills).value();
         UiSnapshot snap;
         auto view=before.rect();
         if(id.starts_with(L"25")) {

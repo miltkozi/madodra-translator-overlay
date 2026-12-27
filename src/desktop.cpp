@@ -271,7 +271,12 @@ struct Desktop {
             break;
         case ocrPrev:
         case ocrNext:
-            cfg.ocrBackend = ocrChoice(cfg.ocrBackend, id == ocrPrev ? -1 : 1).value;
+        case modelPrev:
+        case modelNext:
+            if(id==ocrPrev || id==ocrNext)
+                cfg.ocrBackend=ocrChoice(cfg.ocrBackend,id==ocrPrev?-1:1).value;
+            else
+                cfg.ocrModel=ocrModelChoice(cfg.ocrModel,id==modelPrev?-1:1).value;
             info.ocrTier.clear();
             info.ocrStatus.clear();
             notice(L"OCR 엔진 준비 중…");
@@ -331,7 +336,7 @@ struct Desktop {
             restored.cache = cfg.cache;
             restored.windowClass = cfg.windowClass;
             restored.titles = cfg.titles;
-            if (cfg.ocrBackend != restored.ocrBackend) {
+            if (!cfg.sameOcr(restored)) {
                 info.ocrTier.clear();
                 info.ocrStatus.clear();
             }

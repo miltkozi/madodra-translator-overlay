@@ -109,15 +109,17 @@ void SettingsWindow::paint(HDC dc){
         p.text({595,y,153,28},value,id==ocrPrev?13:14,ink,true);
     };
     // Keep the device name's entire column free, even at fractional DPI.
-    step(ocrPrev,113,info.ocrTier.empty()?L"OCR 엔진":L"OCR 엔진 · "+info.ocrTier,ocrChoice(cfg.ocrBackend).label);
-    step(fontPrev,146,L"글꼴",cfg.font==L"Malgun Gothic"?fontNames[2]:cfg.font);
-    step(sizeDown,179,L"글자 크기",std::to_wstring(int(std::round(cfg.scale*100)))+L"%");
-    step(opacityDown,212,L"배경 불투명도",std::to_wstring(int(std::round(cfg.opacity*100)))+L"%");
+    step(ocrPrev,112,L"OCR 엔진",ocrChoice(cfg.ocrBackend).label);
+    step(modelPrev,143,info.ocrTier.empty()?L"OCR 모델":L"OCR 모델 · "+info.ocrTier,
+         Str(ocrModelChoice(cfg.ocrModel).label));
+    step(fontPrev,174,L"글꼴",cfg.font==L"Malgun Gothic"?fontNames[2]:cfg.font);
+    step(sizeDown,205,L"글자 크기",std::to_wstring(int(std::round(cfg.scale*100)))+L"%");
+    step(opacityDown,236,L"배경 불투명도",std::to_wstring(int(std::round(cfg.opacity*100)))+L"%");
     int shade=int((1-cfg.opacity)*62);
-    p.panel({438,246,342,43},RGB(17+shade,20+shade,32+shade),9);
-    p.text({442,246,334,43},L"우리, 내일도 함께하자.",int(17*cfg.scale),ink,true,true,cfg.font.c_str());
-    toggle(cinema,{434,297,349,32},L"시네마틱 검은 띠 자동 보정",cfg.cinematic);
-    toggle(visible,{434,329,349,32},key(visible,L"오버레이 숨기기"),info.hidden);
+    p.panel({438,269,342,36},RGB(17+shade,20+shade,32+shade),9);
+    p.text({442,269,334,36},L"우리, 내일도 함께하자.",int(17*cfg.scale),ink,true,true,cfg.font.c_str());
+    toggle(cinema,{434,309,349,29},L"시네마틱 검은 띠 자동 보정",cfg.cinematic);
+    toggle(visible,{434,339,349,29},key(visible,L"오버레이 숨기기"),info.hidden);
     p.panel({24,392,776,142},card,15);
     p.text({44,402,165,32},L"용어집과 캐시",17,ink,false,true);
     label(45,428,190,L"일본어 원문");label(319,428,194,L"한국어 번역");

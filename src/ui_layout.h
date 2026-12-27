@@ -2,8 +2,11 @@
 #include "core.h"
 
 namespace md {
+inline constexpr bool supportedView(int width,int height){return width>=320 && height>=180;}
 inline constexpr double cinemaShift = .061, cinemaSampleY = .911;
 inline constexpr Roi narrationBand{.18,.40,.64,.20};
+inline constexpr Roi pickupBand{.044,.103,.238,.224};
+inline constexpr Roi pathBubble{.33,.632,.405,.086};
 inline constexpr Roi stoneBand{0,.088,.28,.10};
 inline constexpr Roi bannerHeading{.59,.145,.27,.105};
 inline constexpr Roi bannerBody{.55,.26,.35,.20};
@@ -19,6 +22,10 @@ inline Rect bubbleGuide(Rect v) {
     return {v.x + v.w / 2, top, v.w - v.w / 2, v.bottom() - top};
 }
 
+// Native coordinates for the keyboard HUD scale independently of the OCR model.
+inline Rect hudBox(Rect view,int x,int y,int right,int bottom) {
+    return Roi{x/3840.,y/2160.,(right-x)/3840.,(bottom-y)/2160.}.pixels(view);
+}
 inline constexpr std::array<Roi, 2> skillAreas{{{.28, .12, .44, .12}, {.60, .78, .38, .14}}};
 
 inline bool inside(Rect box, Rect bounds) {
@@ -26,11 +33,19 @@ inline bool inside(Rect box, Rect bounds) {
     return x >= bounds.x && x < bounds.right() && y >= bounds.y && y < bounds.bottom();
 }
 
+Rect speakerCaption(const Frame&,Rect,Rect,std::wstring_view);
+inline bool actionBanner(Rect r,Rect view) {
+    return inside(r,hudBox(view,2900,1240,3800,1540)) && r.h<=view.h/16;
+}
+inline bool bookCaption(std::wstring_view text) {
+    return text.starts_with(L"もう何も恐くない") || text.starts_with(L"記憶の光（") ||
+           text.starts_with(L"記憶の光(");
+}
 // Apply the same bounds to the detected ink, its erasure mask and text.
 inline Rect safeCaption(Rect r, int kind, Rect view, bool reward) {
     int center = view.x + view.w/2;
     if (kind == 0 && std::abs(r.x + r.w/2 - center) <= view.w/24) {
-        int half = std::min(r.w/2, view.w*62/1000);
+        int half = std::min(r.w/2, view.w*58/1000);
         if (half > 0) { r.x = center-half; r.w = 2*half; }
     }
     if (kind == 3 && reward && inside(r, stoneBand.pixels(view))) {

@@ -4,25 +4,107 @@
 #include "tests.h"
 
 namespace md {
-bool importsSafe() {
-    auto base = reinterpret_cast<const BYTE*>(GetModuleHandleW(nullptr));
-    auto pe =
-        reinterpret_cast<const IMAGE_NT_HEADERS*>(base + reinterpret_cast<const IMAGE_DOS_HEADER*>(base)->e_lfanew);
-    auto dir = pe->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
-    auto lib = reinterpret_cast<const IMAGE_IMPORT_DESCRIPTOR*>(base + dir.VirtualAddress);
-    constexpr std::string_view blocked[] = {"OpenProcess",    "ReadProcessMemory",  "WriteProcessMemory",
-                                            "VirtualAllocEx", "CreateRemoteThread", "SetWindowsHookEx",
-                                            "SendInput",      "keybd_event",        "mouse_event"};
-    for (; lib->Name; ++lib) {
-        auto thunk = reinterpret_cast<const IMAGE_THUNK_DATA*>(base + lib->OriginalFirstThunk);
-        for (; thunk->u1.AddressOfData; ++thunk) {
-            if (IMAGE_SNAP_BY_ORDINAL(thunk->u1.Ordinal)) continue;
-            std::string_view fn(reinterpret_cast<const IMAGE_IMPORT_BY_NAME*>(base + thunk->u1.AddressOfData)->Name);
-            for (auto name : blocked)
-                if (fn == name || (name == "SetWindowsHookEx" && fn.starts_with(name))) return false;
-        }
+namespace {
+// Map shipped images without running their initializers. Check both thunk
+// tables, resolving ordinal imports against the actual export name table.
+struct Image {
+    HMODULE handle;
+    const BYTE* base;
+    explicit Image(const Path& path):
+        handle(LoadLibraryExW(path.c_str(),nullptr,LOAD_LIBRARY_AS_IMAGE_RESOURCE)),
+        base(reinterpret_cast<const BYTE*>(reinterpret_cast<uintptr_t>(handle)&~uintptr_t(3))){
+        winrt::check_pointer(handle);
     }
-    return true;
+    Image(const Image&)=delete;
+    ~Image(){FreeLibrary(handle);}
+    template<class T>const T* at(size_t offset)const{return reinterpret_cast<const T*>(base+offset);}
+    DWORD directory(int index)const{
+        auto pe=at<IMAGE_NT_HEADERS>(at<IMAGE_DOS_HEADER>(0)->e_lfanew);
+        require(pe->Signature==IMAGE_NT_SIGNATURE && pe->OptionalHeader.Magic==IMAGE_NT_OPTIONAL_HDR64_MAGIC,
+                "Expected a PE32+ image");
+        return pe->OptionalHeader.DataDirectory[index].VirtualAddress;
+    }
+};
+
+std::string exportName(const char* module,DWORD ordinal){
+    auto local=root/L"ocr_gpu"/module;
+    wchar_t system[MAX_PATH]{};
+    require(GetSystemDirectoryW(system,MAX_PATH)!=0,"Missing system directory");
+    Image image(fs::exists(local)?local:Path(system)/module);
+    auto rva=image.directory(IMAGE_DIRECTORY_ENTRY_EXPORT);
+    require(rva!=0,"Ordinal import has no export directory");
+    auto dir=image.at<IMAGE_EXPORT_DIRECTORY>(rva);
+    auto indices=image.at<WORD>(dir->AddressOfNameOrdinals);
+    auto namesByIndex=image.at<DWORD>(dir->AddressOfNames);
+    for(DWORD i=0;i<dir->NumberOfNames;++i)
+        if(indices[i]+dir->Base==ordinal)return image.at<char>(namesByIndex[i]);
+    throw std::runtime_error("Unresolved ordinal import");
+}
+
+void checkImports(const Path& file){
+    Image image(file);
+    constexpr std::string_view blocked[]{"OpenProcess","ReadProcessMemory","WriteProcessMemory","VirtualAllocEx",
+        "CreateRemoteThread","SetWindowsHookEx","SendInput","keybd_event","mouse_event","InjectTouchInput",
+        "InjectSyntheticPointerInput"};
+    unsigned normal=0,delay=0,ordinals=0;
+    auto inspect=[&](DWORD dll,DWORD table,unsigned& count){
+        require(table!=0,"Missing import name table");
+        auto module=image.at<char>(dll);
+        for(auto t=image.at<IMAGE_THUNK_DATA>(table);t->u1.AddressOfData;++t){
+            ++count;
+            std::string fn;
+            if(IMAGE_SNAP_BY_ORDINAL(t->u1.Ordinal)){
+                auto ordinal=DWORD(IMAGE_ORDINAL(t->u1.Ordinal));
+                fn=exportName(module,ordinal);
+                output(wide(module)+L" #"+std::to_wstring(ordinal)+L" -> "+wide(fn));
+                ++ordinals;
+            }else fn=image.at<IMAGE_IMPORT_BY_NAME>(t->u1.AddressOfData)->Name;
+            for(auto name:blocked)require(!fn.starts_with(name),"Forbidden PE import");
+        }
+    };
+    if(auto rva=image.directory(IMAGE_DIRECTORY_ENTRY_IMPORT))
+        for(auto d=image.at<IMAGE_IMPORT_DESCRIPTOR>(rva);d->Name;++d)
+            inspect(d->Name,d->OriginalFirstThunk?d->OriginalFirstThunk:d->FirstThunk,normal);
+    if(auto rva=image.directory(IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT))
+        for(auto d=image.at<IMAGE_DELAYLOAD_DESCRIPTOR>(rva);d->DllNameRVA;++d){
+            require((d->Attributes.AllAttributes&1)!=0,"Unsupported delay import");
+            inspect(d->DllNameRVA,d->ImportNameTableRVA,delay);
+        }
+    output(file.filename().wstring()+L" normal="+std::to_wstring(normal)+L" delay="+std::to_wstring(delay)+
+           L" ordinals="+std::to_wstring(ordinals));
+}
+}
+void TestSuite::workerModelSwitch(){
+    // Run the real worker without attaching a game or starting the server.
+    // Its status can only change when prepareOcr has actually finished.
+    if(ocrModels(root/L"ocr_gpu",0,4096,L"5s").filename()!=L"models_5s"){
+        output(L"SKIP  worker switch / Hybrid 5S unavailable");
+        return;
+    }
+    AppController controller;
+    controller.cfg.cache=(scratch/L"worker-model.json").wstring();
+    controller.cfg.ocrBackend=L"auto";
+    controller.cfg.ocrModel=L"v5";
+    controller.startThread(nullptr,false);
+    auto readyTier=[&](const Str& wanted){
+        auto until=Clock::now()+40s;
+        Str note,tier,status;
+        while(Clock::now()<until){
+            controller.take(note,tier,status);
+            if(tier==wanted && status.contains(wanted))return true;
+            std::this_thread::sleep_for(30ms);
+        }
+        return false;
+    };
+    bool first=readyTier(L"v5");
+    controller.cfg.ocrModel=L"5s";
+    controller.update({},false,false);
+    Str message,tier,status;
+    controller.take(message,tier,status);
+    bool invalidated=tier.empty() && status.empty();
+    bool switched=readyTier(L"5S");
+    controller.shutdown();
+    test(first && invalidated && switched,L"Worker replaces v5 with 5S on the same backend and drops the old badge");
 }
 
 void TestSuite::storage() {
@@ -37,6 +119,44 @@ void TestSuite::storage() {
              L"8192 MiB and above selects v6M");
         test(ocrModels(base, 1, 8191) == mobile && ocrModels(base, -1, 16384) == mobile,
              L"CPU and smaller GPUs select v5");
+        Config preview;
+        preview.ocrBackend=L"winrt";preview.ocrModel=L"v6m";
+        test(previewOcrTier(preview).empty(),L"Windows OCR preview has no model badge");
+        preview.ocrBackend=L"cpu";preview.ocrModel=L"v6s";
+        fs::create_directories(mobile);
+        for(auto name:{L"det.onnx",L"rec.onnx",L"dict.txt"})saveFile(mobile/name,L"fixture");
+        saveFile(base/L"madodra_ocr_gpu.dll",L"metadata only");
+        test(previewOcrTier(preview,base)==L"v5",L"Missing requested model previews actual v5 fallback");
+        test(ocrModels(base,0,8192,L"5s")==mobile && ocrModels(base,0,8192,L"v6s")==mobile,
+             L"Absent explicit OCR models fall back to v5");
+        for(auto folder:{L"models_5s",L"models_v6_small"}){
+            fs::create_directories(base/folder);
+            for(auto file:{L"det.onnx",L"rec.onnx",L"dict.txt"})saveFile(base/folder/file,L"fixture");
+        }
+        test(ocrModels(base,1,4096)==base/L"models_5s" && ocrModels(base,1,8192)==medium &&
+             ocrModels(base,-1,0)==mobile,L"OCR Auto selects 5S, v6M or CPU v5");
+        test(ocrModels(base,0,4096,L"v6m")==medium && ocrModels(base,0,16384,L"5s")==base/L"models_5s" &&
+             ocrModels(base,0,4096,L"v6s")==base/L"models_v6_small" && ocrModels(base,0,16384,L"v5")==mobile,
+             L"OCR model override independent of GPU capacity");
+        Config selected,loaded;
+        auto file=scratch/L"model.json";
+        bool ok=ocrModelChoice(L"auto",-1).value==L"v5" && ocrModelChoice(L"v5",1).value==L"auto";
+        selected.ocrBackend=L"gpu#1";
+        for(auto value:{L"auto",L"v6m",L"5s",L"v6s",L"v5"}){
+            selected.ocrModel=value;
+            selected.save(file);
+            loaded.load(file);
+            ok&=loaded.sameOcr(selected);
+            loaded.ocrModel=ocrModelChoice(value,1).value;
+            ok&=!loaded.sameOcr(selected);
+        }
+        test(ok,L"Model selector roundtrip, wrap and reload on model-only changes");
+        for(auto json:{L"{}",LR"({"ocr_model":"unknown"})"}){
+            saveFile(file,json);
+            loaded.ocrModel=L"5s";
+            loaded.load(file);
+            test(loaded.ocrModel==L"auto",Str(L"Legacy or invalid OCR model defaults to auto / ")+json);
+        }
     }
     {
         bool roundtrip = copy.ocrBackend == L"auto" && !validBackend(L"gpu#-1") && !validBackend(L"gpu:");
@@ -199,7 +319,20 @@ void TestSuite::requests() {
     for (UINT32 i = 0; i < m.Size(); ++i) ok &= str(m.GetObjectAt(i), L"role") == ((i % 2) ? L"assistant" : L"user");
     test(ok && body.GetNamedBoolean(L"cache_prompt") && body.GetNamedArray(L"stop").Size() == 2,
          L"Plamo payload / rolling history (cache only)");
-    test(importsSafe(), L"PE imports / forbidden APIs");
+    wchar_t exe[32768]{};
+    GetModuleFileNameW(nullptr,exe,DWORD(std::size(exe)));
+    std::vector<Path> shipped{exe};
+    if(fs::exists(root/L"ocr_gpu")){
+        for(auto& item:fs::recursive_directory_iterator(root/L"ocr_gpu")){
+            auto ext=item.path().extension().wstring();
+            if(!_wcsicmp(ext.c_str(),L".dll") || !_wcsicmp(ext.c_str(),L".exe"))shipped.push_back(item.path());
+        }
+    }else output(L"SKIP  OCR runtime PE audit / ocr_gpu absent");
+    for(auto& file:shipped){
+        auto checked=attempt([&]{checkImports(file);});
+        test(checked.has_value(),L"PE normal and delay imports / "+file.filename().wstring()+
+             (checked?Str{}:L" / "+checked.error().message));
+    }
     test(stripSpeaker(L"오전 10:30", L"まどか", L"마도카") == L"오전 10:30" &&
              stripSpeaker(L"마도카： 오전 10:30", L"まどか", L"마도카") == L"오전 10:30" &&
              !attempt([] { stripSpeaker(L"마도카:", L"まどか", L"마도카"); }),

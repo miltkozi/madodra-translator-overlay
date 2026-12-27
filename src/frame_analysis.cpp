@@ -1,5 +1,35 @@
-#include "ui_layout.h"
+#include "scene_router.h"
 namespace md {
+// Plate stars sit just outside a symmetric gap. Find the shared empty
+// columns between the last glyph and each star, including letterboxed A-Q.
+Rect speakerCaption(const Frame& frame,Rect view,Rect box,std::wstring_view name){
+    auto r=safeCaption(box,0,view,false);
+    int mid=view.x+view.w/2;
+    if(r.x+r.right()!=2*mid || name.empty() || !r.h)return r;
+    int expected=name==L"A-Q"?72:40*int(std::min<size_t>(name.size(),6));
+    int half=r.w/2;
+    int center=r.y+r.h/2,dy=std::max(1,view.h/100);
+    int gap=0,longest=0;
+    bool sawInk=false;
+    for(int d=std::max(1,MulDiv(expected-14,view.w,3840));d<=MulDiv(expected+42,view.w,3840);++d){
+        int ink=0;
+        for(int y=std::max(view.y,center-dy);y<std::min(view.bottom(),center+dy);++y){
+            auto row=frame.pixels().data()+size_t(y)*frame.w+mid;
+            ink+=luminance(row[-d])>158 || luminance(row[d-1])>158;
+        }
+        sawInk|=ink>dy/6;
+        gap=ink>dy/6?0:gap+1;
+        if(gap>longest){
+            longest=gap;
+            // A tight OCR crop may stop inside the first and last kana.
+            // The gap bounds both the erasure and the translated caption.
+            half=std::min(view.w*58/1000,d-gap/2);
+        }
+    }
+    if(!sawInk || longest<std::max(1,view.w/384) || (!japanese(name) && name!=L"A-Q"))
+        half=std::min(r.w/2,MulDiv(expected+12,view.w,3840));
+    return {mid-half,r.y,2*half,r.h};
+}
 bool Frame::film(Rect v)const{
     if(v.h<100 || v.w<200)return false;
     // The video player has two deep, black letterbox bars. Require a non-black image between them.
@@ -45,6 +75,9 @@ Rect Frame::dualBubble(Rect view)const{
 }
 Rect Frame::speechPanel(Rect view)const{
     if(view.h<180)return {};
+    // Pale bedroom walls also match the cream fill. A full dialogue
+    // keyboard strip cannot belong to a floating map bubble.
+    if(guideLayout(*this,view)==GuideLayout::Story)return {};
     if(auto active=dualBubble(view);active.w)return active;
     // Floating dialogue has a nearly uniform cream surface, with the portrait
     // at the outer edge. Inspect the text area even if OCR found no words yet.
@@ -65,6 +98,28 @@ Rect Frame::speechPanel(Rect view)const{
         if(cream>=300)return r;
     }
     return {};
+}
+unsigned Frame::pickupRows(Rect v)const{
+    // The chest, book and portrait all have bright outlines within the
+    // same dark square. Check each row separately while the stack scrolls.
+    unsigned rows=0;
+    for(int i=0;i<3;++i){
+        int y=300+i*155;
+        auto icon=hudBox(v,74,y-35,161,y+36);
+        int gold=0,dark=0,midtones=0;
+        for(int j=0;j<16;++j)for(int k=0;k<20;++k){
+            auto p=pixels()[size_t(icon.y+j*icon.h/16)*w+icon.x+k*icon.w/20];
+            gold+=(p>>16&255)>174 && (p>>8&255)>155 && (p&255)+10<(p>>16&255);
+            dark+=luminance(p)<126;
+            midtones+=luminance(p)<163;
+        }
+        // The open-book toast has a translucent beige fill over white
+        // clouds. Confirm a dense gold outline and a long title there.
+        bool book=gold>=36 && midtones>=202 && strokeCount(hudBox(v,605,y-34,928,y+35))>=14;
+        if(gold>=18 && (dark>=130 || book) && strokeCount(hudBox(v,185,y-34,610,y+35))>=14)
+            rows|=1u<<i;
+    }
+    return rows;
 }
 int Frame::strokeCount(Rect r)const{
     // Count local text-scale edges rather than brightness. A flat patch
@@ -94,14 +149,31 @@ bool Frame::cinema(Rect v)const{
     }
     return dark>=30;
 }
-Frame::Hash Frame::hash(Rect r,bool text)const{
+namespace {
+// Keep flat highlights below the stroke threshold even when the entire
+// backdrop is brighter than 175. Scale the shadow search to the viewport.
+int textSample(const UINT32* p,int lum,int dx,int dy){
+    if(lum<=172)return 0;
+    int low=std::min({luminance(p[-dx]),luminance(p[dx]),luminance(p[-dy]),luminance(p[dy])});
+    // Grade both brightness and edge strength. A one-level change near
+    // the old 48-point cutoff must not switch an entire glyph on or off.
+    int light=std::min(16,lum-172);
+    return light*(14+std::clamp(lum-low,0,46))/16;
+}
+}
+Frame::Hash Frame::hash(Rect r,bool text,bool outline)const{
     Hash result{};int n=0;
+    const auto dataView=pixels();
+    const int radius=std::max(1,std::min(w/640,h/360));
     for(int j=0;j<24;++j)for(int i=0;i<96;++i){
         int value=0;
         for(int dy:{1,3})for(int dx:{1,3}){
             int x=r.x+(4*i+dx)*r.w/384,y=r.y+(4*j+dy)*r.h/96;
-            auto p=pixels()[y*w+x];int lum=luminance(p);
-            value+=text?(lum>175?60:0):lum/4;
+            auto p=dataView.data()+size_t(y)*w+x;
+            int lum=luminance(*p);
+            if(!text)value+=lum/4;
+            else if(!outline)value+=lum>175?60:0;
+            else value+=textSample(p,lum,std::min({radius,x,w-1-x}),std::min({radius,y,h-1-y})*w);
         }
         result[n++]=uint8_t(value);
     }

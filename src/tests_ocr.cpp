@@ -125,7 +125,7 @@ void TestSuite::video(Ocr& session) {
             }
         }
         saveFile(dir / L"router-frames.txt", report);
-    }
+    }else output(L"SKIP  optional Video 2 frames / MADODRA_VIDEO_V2 unset");
 }
 
 void TestSuite::ocr() {
@@ -155,7 +155,7 @@ void TestSuite::ocr() {
                  L"Dynamic PP-OCR " + session.tier + L" / " + session.adapter);
             auto verify = [&](Str filename, bool ui, std::initializer_list<Str> expected) {
                 Path path = root / L"refs/jp" / filename;
-                if (!fs::exists(path)) return;
+                if (!fs::exists(path)) {output(L"SKIP  missing OCR fixture / "+filename);return;}
                 auto image = Frame::load(path);
                 auto area = viewport(image.w, image.h);
                 auto layout = cfg.layout(!ui && image.cinema(area), !ui && image.film(area));
@@ -216,7 +216,9 @@ void TestSuite::ocr() {
                     L"0％の確率で裂傷(40%/2ターン)を付与し、"});
             video(session);
             video4Frames(session);
+            video5Frames(session);
             if (GetEnvironmentVariableW(L"MADODRA_VIDEO_V4",nullptr,0)) finalFrames(session);
+            else output(L"SKIP  optional Video 4 frames / MADODRA_VIDEO_V4 unset");
             session.prepare(L"cpu");
             auto cpu = session.scan(f, view, cfg, false);
             test(session.accelerated() && session.tier == L"v5" && session.adapter == L"ONNX (CPU)" && cpu &&
@@ -225,7 +227,8 @@ void TestSuite::ocr() {
             session.prepare(L"winrt");
             test(!session.accelerated() && session.tier.empty() && session.adapter.contains(L"Windows"),
                  L"Switch to Windows OCR releases session");
-        }
+            workerModelSwitch();
+        }else output(L"SKIP  GPU OCR and replay cases / runtime or GPU absent");
     }
 }
 
@@ -301,7 +304,7 @@ void TestSuite::winrtOcr() {
         }
         for (auto id : {L"220450", L"221233", L"221123", L"220048"}) {
             auto path = refs / (Str(L"스크린샷 2026-12-26 ") + id + L".png");
-            if (!fs::exists(path)) continue;
+            if (!fs::exists(path)) {output(L"SKIP  missing WinRT fixture / "+path.filename().wstring());continue;}
             auto text = inspect(Frame::load(path), Str(id) == L"221123" || Str(id) == L"220048");
             test(Str(id) == L"221123"   ? text.contains(L"ソウル・サルベーション\n五十鈴れん")
                  : Str(id) == L"220048" ? text.contains(L"デイリーミッションを")

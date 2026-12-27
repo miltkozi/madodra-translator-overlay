@@ -17,6 +17,41 @@ struct Hud {
         return hits;
     }
     bool key(int x)const{return bright(x,1030,24,30)>25;}
+    bool keys(std::initializer_list<int> xs)const{
+        return std::ranges::all_of(xs,[&](int x){return key(x);});
+    }
+    bool cap(int x)const{
+        // Keycap fill stays near white over even the brightest cinematic.
+        return bright(x,1030,24,30,220)>29;
+    }
+    GuideLayout layout()const{
+        using enum GuideLayout;
+        if(!supportedView(v.w,v.h))return None;
+        // At low resolutions a keycap spans only a few averaged pixels.
+        // Require the separate mouse glyph beside R even on small clients:
+        // party menus and upgrade dialogs share both outer caps.
+        int movieLum=v.h<=360?208:220;
+        auto movieKey=[&](int x){return bright(x,1030,24,30,movieLum)>(v.h<=360?23:29);};
+        if(movieKey(1745) && movieKey(1540) && bright(1600,1030,24,30,movieLum)>20 &&
+           !movieKey(1400) && !movieKey(1137))return movieKey(1300)?Cinema:PauseOnly;
+        if(keys({395,650,842,1059,1687}))return Home;
+        if(keys({842,1116,1358,1611,1745}))return Corridor;
+        if(keys({1137,1360})){
+            if(keys({645,902}))return Story;
+            if(keys({1515,1765}) && f.cinema(v))return ShortStory;
+        }
+        if(!key(1745) || key(1137))return None;
+
+        // Space and I survive both targeting variants. The raised BS/Esc
+        // cap distinguishes them from the Tab layout even on a lone enemy.
+        if(keys({957,1237,1400,1611})){
+            if(key(420))return Tab;
+            if(key(727))return SingleTab;
+            if(bright(1780,860,90,34)>26)return key(650)?Target:SingleTarget;
+        }
+        if(cap(1400) && cap(1611) && cap(1745) && !cap(957))return Battle;
+        return None;
+    }
     bool episodeDrawer()const{
         // The episode list keeps the map keys. Its narrow right border
         // stays bright against both gutters across most of the list.
@@ -30,7 +65,16 @@ struct Hud {
         }
         return hits>=16;
     }
-    bool ring(int x,int y)const{
+    bool underline(int x,int y)const{
+        int count=0;
+        for(int i=x-70;i<=x+70;i+=4){
+            int peak=0;
+            for(int d=-3;d<=3;++d)peak=std::max(peak,lum(i,y+d));
+            count+=peak>157 && peak>lum(i,y-6)+32;
+        }
+        return count>=28;
+    }
+    bool ring(int x,int y,bool compact=false)const{
         // Sample the glowing rim (radius 100), not the bright icon or the
         // stage behind it. Both inactive buttons shrink to radius ~67.
         constexpr int offsets[]{100,92,71,38,0,-38,-71,-92,-100,-92,-71,-38,0,38,71,92};
@@ -40,6 +84,11 @@ struct Hud {
                 auto scale=[&](int d){return (d*radius+(d<0?-50:50))/100;};
                 return lum(x+scale(offsets[i]),y+scale(offsets[(i+4)%16]));
             };
+            if(compact){
+                int rim=std::max({sample(65),sample(66),sample(67),sample(68),sample(69)});
+                if(rim>sample(61)+30 && ++hits>=9)return true;
+                continue;
+            }
             int peak=std::max({sample(98),sample(100),sample(102)});
             if(peak>158 && peak>std::max(sample(72),sample(132))+30 && ++hits>=6)return true;
         }
@@ -76,27 +125,119 @@ struct Hud {
         for(int y=150;y<720;y+=72)rows+=bright(36,y-24,78,52,150)>=6;
         return rows>=3;
     }
-    bool noticeEdge(int y)const{
+    bool rule(int y,int contrast)const{
         int hits=0;
         for(int x=200;x<1720;x+=48){
             int peak=0;
             for(int j=-2;j<=2;++j)peak=std::max(peak,lum(x,y+j));
             int side=std::max(lum(x,y-6),lum(x,y+6));
-            hits+=side<75 && peak>side+14;
+            hits+=peak>side+contrast;
         }
-        return hits>=23;
+        return hits>=21;
+    }
+    bool notice()const{
+        if(!rule(426,7) || !rule(623,7))return false;
+        // Exclude menu rules without a dark translucent surface and dense
+        // lettering in the center. A fading panel loses both cues.
+        int dark=0,edges=0;
+        for(int y=459;y<592;y+=4)for(int x=545;x<1375;x+=8){
+            auto l=lum(x,y);
+            dark+=l<128;
+            edges+=l>162 && l-lum(x+3,y)>48;
+        }
+        return dark>2100 && edges>26;
+    }
+    bool memoryResult()const{
+        // Sharp Result wordmark plus a book/portrait. The blurred copy
+        // behind a reward lacks both edges.
+        auto edges=[&](int x,int y,int w,int h){
+            int n=0;
+            for(int j=y;j<y+h;j+=3)for(int i=x;i<x+w;i+=3)
+                n+=abs(lum(i,j)-lum(i+2,j))>56;
+            return n;
+        };
+        int quiet=0;
+        for(int x:{112,1808})for(int y=220;y<870;y+=31)quiet+=abs(lum(x,y)-64)<42;
+        return quiet>=35 && edges(820,98,280,84)>74 && edges(483,378,49,46)>10;
+    }
+    int openingTitle()const{
+        // The limit-break plaque expands vertically around y=523. Track
+        // the top rail and verify its opposite before accepting a title.
+        for(int x:{344,1576}){
+            int peak=0;
+            for(int y=182;y<=444;y+=2)peak=std::max(peak,lum(x,y));
+            if(peak<108)return 0;
+        }
+        for(int y=442;y>=181;y-=3){
+            if(lum(410,y)<lum(410,y-6)+17 && lum(410,y+1)<lum(410,y-6)+17)continue;
+            if(rule(y,18) && (rule(1042-y,18) || rule(1045-y,18)) &&
+               bright(830,y+45,260,68,160)>3)return y+82;
+        }
+        return 0;
     }
 };
 }
+// The thin rule follows the selected action before its ring finishes resizing.
+CommandSelection underlinedCommand(const Frame& f,Rect v){
+    Hud h{f,v};
+    if(h.underline(1582,762))return CommandSelection::Attack;
+    if(h.underline(1777,675))return CommandSelection::Skill;
+    return CommandSelection::None;
+}
+bool compactCommands(const Frame& f,Rect v){
+    Hud h{f,v};
+    return h.ring(1582,886,true) && h.ring(1778,798,true);
+}
 CommandSelection commandSelection(const Frame& f,Rect v){
     Hud h{f,v};
+    auto strip=h.layout();
+    if(strip==GuideLayout::Tab || strip==GuideLayout::SingleTab){
+        if(auto command=underlinedCommand(f,v);command!=CommandSelection::None)return command;
+    }
     if(h.ring(1582,886))return CommandSelection::Attack;
     if(h.ring(1778,798))return CommandSelection::Skill;
     return CommandSelection::None;
 }
+GuideLayout guideLayout(const Frame& f,Rect v){
+    return Hud{f,v}.layout();
+}
 bool storyKeys(const Frame& f,Rect v){
+    auto layout=guideLayout(f,v);
+    return layout==GuideLayout::Story || layout==GuideLayout::ShortStory;
+}
+bool MapHud::changed(const MapHud& other)const{
+    if(pickups!=other.pickups || path!=other.path || bubble!=other.bubble)return true;
+    for(size_t i=0;i<ink.size();++i){
+        if(i==3?!bubble:!(pickups&(1u<<i)))continue;
+        int cells=0;
+        for(size_t j=0;j<ink[i].size();++j)
+            if(abs(ink[i][j]-other.ink[i][j])>=90 && ++cells>=10)return true;
+    }
+    return false;
+}
+MapHud mapHud(const Frame& f,Rect v){
+    MapHud result;
+    if(!supportedView(v.w,v.h))return result;
     Hud h{f,v};
-    return v.w>=640 && h.key(645) && h.key(902) && h.key(1137) && h.key(1360);
+    if(h.layout()==GuideLayout::Corridor){
+        // Require two keycaps on dark backplates and the cream speech surface.
+        result.bubble=h.bright(668,680,650,90)>32 && h.bright(753,836,193,54)<27 &&
+                      h.bright(748,700,450,41)>35;
+        if(result.bubble){
+            if(h.bright(1579,368,30,31)>27 && h.bright(1579,443,30,31)>27)
+                result.path=PathChoice::Pair;
+            result.ink[3]=f.hash(hudBox(v,1300,1416,2790,1510),true,false);
+        }
+        result.pickups=f.pickupRows(v);
+        for(int i=0;i<3;++i)if(result.pickups&(1u<<i)){
+            int y=300+155*i;
+            result.ink[i]=f.hash(hudBox(v,178,y-32,895,y+33),true,false);
+        }
+    }else if(h.bright(622,447,29,31)>27 && h.bright(675,447,29,31)>27 &&
+             h.bright(659,445,9,34)<10 && h.keys({403,700,1183,1730})){
+        result.path=PathChoice::Single;
+    }
+    return result;
 }
 bool gachaMenu(const Frame& f,Rect v){
     if(v.w<320 || v.h<180)return false;
@@ -125,9 +266,22 @@ Foreground foreground(const Frame& f,Rect v){
     if(rewardToast(f,v))return {stoneBand.pixels(v),true,false};
     Hud h{f,v};
     // Unlock notices have a pair of long, fine rules across the dim mask.
-    if(h.noticeEdge(426) && h.noticeEdge(623))
-        return {Roi{.155,.392,.690,.19}.pixels(v),true,false};
-    bool close=h.close();
+    if(h.notice())
+        return {hudBox(v,634,869,3206,1231),true,false};
+    // No close button on these rewards. The title rail and the lower rail
+    // remain at distinct heights even over a blurred, still-visible Result.
+    auto layout=guideLayout(f,v);
+    if(layout==GuideLayout::Corridor || layout==GuideLayout::Home)return {};
+    bool next=h.cap(1790) && h.bright(1844,1030,60,30,160)>3;
+    if(h.rule(177,27) && h.rule(868,27))
+        return {hudBox(v,845,330,2995,2017),false,false,RewardPanel::Limit,0,next};
+    if(h.rule(161,32) && h.rule(888,32))
+        return {hudBox(v,845,308,2995,2017),false,false,RewardPanel::Player,0,next};
+    const bool close=h.close();
+    if(!close && layout==GuideLayout::None && h.memoryResult())
+        return {hudBox(v,850,540,2995,2040),false,false,RewardPanel::Result,0,next};
+    if(auto y=h.openingTitle())
+        return {hudBox(v,1560,2*y-100,2280,2*y+100),false,false,RewardPanel::Opening,y};
     int rails=0;
     for(int y=172;y<890;y+=30){
         int a=h.lum(262,y),b=h.lum(1656,y);
@@ -150,7 +304,7 @@ Foreground foreground(const Frame& f,Rect v){
     return {{},false,close};
 }
 bool transition(const Frame& f,Rect v){
-    if(f.whiteout(v))return !rewardToast(f,v);
+    if(f.whiteout(v))return !rewardToast(f,v) && !actionStrip(guideLayout(f,v));
     if(v.w<=0 || v.h<=0)return false;
     Hud h{f,v};int lit=0;
     for(int y=0;y<40;++y)for(int x=0;x<64;++x)
@@ -160,13 +314,24 @@ bool transition(const Frame& f,Rect v){
 SceneKind SceneRouter::anchors(const Frame& f,Rect v){
     using enum SceneKind;
     if(transition(f,v))return Transition;
+    auto layout=guideLayout(f,v);
+    if(layout==GuideLayout::Corridor)return MapExplore;
+    if(layout==GuideLayout::Cinema || layout==GuideLayout::PauseOnly)return BattleAction;
     auto modal=foreground(f,v);
     if(modal.close || modal.bounds.w || gachaMenu(f,v))return MenuPopup;
     Hud h{f,v};
     // I/V/B/N + Space on the hub and W/S + I + R on the map overlap
     // combat's right-hand keys. Check the complete strips first.
-    if(h.key(395) && h.key(650) && h.key(842) && h.key(1059) && h.key(1687))return MenuPopup;
-    if(h.key(842) && h.key(1116) && h.key(1358) && h.key(1611) && h.key(1745))return MapExplore;
+    switch(layout){
+    case GuideLayout::Home:return MenuPopup;
+    case GuideLayout::Tab:case GuideLayout::SingleTab:return BattleCommand;
+    case GuideLayout::SingleTarget:case GuideLayout::Target:return BattleCommand;
+    default:break;
+    }
+    if(mapHud(f,v).path==PathChoice::Single)return MapExplore;
+    // An open quest party panel adds W/Up and Q/E to the underlying
+    // map shortcuts. A visible D branch takes precedence above.
+    if(h.keys({100,160,403,700,875,910,1183,1730}))return MenuPopup;
     bool battleKeys=h.key(1400) && h.key(1745);
     // Tab moves from x=410 to 716 when Q/E disappears. Space and I
     // stay put, including during ultimate targeting (Q/E without Tab).
@@ -178,9 +343,6 @@ SceneKind SceneRouter::anchors(const Frame& f,Rect v){
         return controls || commandSelection(f,v)!=CommandSelection::None ? BattleCommand : BattleAction;
     }
     if(keyboard)return BattleAction;
-    // Ultimate cinematics hide the queue and party, but retain skip, auto
-    // and pause caps in a different pattern from dialogue controls.
-    if(h.key(1300) && h.key(1540) && h.key(1600) && h.key(1745) && !h.key(1137))return BattleAction;
     if(f.speechPanel(v).w)return MapExplore;
     if((h.key(378) && h.key(957) && h.key(1745) && h.bright(20,8,695,210,125)>=2) ||
        (h.key(1340) && h.key(1420) && h.key(1720) && h.key(1800) && !h.key(1137)))

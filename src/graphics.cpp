@@ -323,19 +323,24 @@ bool draw(Frame& dst,const Frame& src,const Blocks& blocks,const Config& cfg,Rec
     std::vector<UINT32> inks;
     int strip=view.y+view.h*dialogueLimit/1000;
     bool reward=rewardToast(src,view);
+    auto caption=[&](const Block& b,Rect r){
+        return b.kind==0?speakerCaption(src,view,r,b.ja):safeCaption(r,b.kind,view,reward);
+    };
     auto tight=[&](const Block& b,Rect r) {
         // The battlefield ultimate caption sits directly beside its hotkey.
-        return b.kind==3 && (guideRow(r,view) || b.ja==L"必殺技" ||
+        return b.kind==3 && (b.clipped || guideRow(r,view) || b.ja==L"必殺技" || b.battleBanner ||
+                             bookCaption(b.ja) || inside(r,pickupBand.pixels(view)) ||
+                             b.ja.ends_with(L"へ向かう") || b.ja==L"キャンセル" ||
                              (reward && inside(r,stoneBand.pixels(view))));
     };
     for(auto& b:blocks){
-        auto box=safeCaption(b.box,b.kind,view,reward);
+        auto box=caption(b,b.box);
         if(box.w<=0 || box.h<=0)return false;
         bool guide=tight(b,box);
         int limit=b.kind==1 && !cfg.subtitles?strip:dst.h;
         auto rgb=backdrop(src,box,guide);
         auto erase=[&](Rect r){
-            r=safeCaption(r,b.kind,view,reward);
+            r=caption(b,r);
             if(!r.w)return;
             feather(dst,src,r,r==box?rgb:backdrop(src,r,guide),b.kind==1,cfg.opacity,guide || b.kind==0,limit);
         };
@@ -346,7 +351,7 @@ bool draw(Frame& dst,const Frame& src,const Blocks& blocks,const Config& cfg,Rec
     Canvas c(dst);bool ok=true;size_t i=0;
     bool banner=gachaMenu(src,view);
     for(auto& b:blocks){
-        auto r=safeCaption(b.box,b.kind,view,reward);bool story=b.kind<2;
+        auto r=caption(b,b.box);bool story=b.kind<2;
         int height=b.lines.empty()?r.h:b.lines.front().h;
         bool guide=b.kind==3 && guideRow(r,view);
         if(guide)height=std::min(height,std::max(8,view.h/42));
@@ -375,7 +380,9 @@ bool draw(Frame& dst,const Frame& src,const Blocks& blocks,const Config& cfg,Rec
             ok&=c.text({r.x,r.y,r.w,top},b.ja,L"Yu Gothic UI",height*.63f,(ink&0xffffff)|0xd0000000);
             r.y+=top;r.h-=top;
         }
-        const double em=height*1.07*cfg.scale*(b.kind==1 ? .87 : 1.);
+        const double ratio=b.kind==0 ? .80 : b.kind==1 ? .93 :
+                           b.battleBanner ? .76 : 1.07;
+        const double em=height*cfg.scale*ratio;
         ok&=c.text(r,b.ko,cfg.font,float(em),ink,b.kind!=4 && (story || banner || b.lines.size()<2),b.kind==0);
         if(clipped || bounded)c.unclip();
     }

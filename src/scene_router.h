@@ -4,6 +4,8 @@ namespace md {
 enum class SceneKind { Story, BattleCommand, BattleAction, MapExplore, MenuPopup, Transition, Unknown };
 enum class CommandSelection { None, Attack, Skill };
 CommandSelection commandSelection(const Frame&, Rect);
+CommandSelection underlinedCommand(const Frame&,Rect);
+bool compactCommands(const Frame&,Rect);
 enum class ScanRoute { Pause, Dialogue, Commands, Skills, Map, Full };
 constexpr ScanRoute routeFor(SceneKind kind,bool manual=false){
     if(kind==SceneKind::Transition)return ScanRoute::Pause;
@@ -16,16 +18,39 @@ constexpr ScanRoute routeFor(SceneKind kind,bool manual=false){
     default:return ScanRoute::Full;
     }
 }
+enum class GuideLayout { None, Story, ShortStory, Home, Cinema, Target, SingleTarget, Corridor, Battle, PauseOnly, Tab, SingleTab };
+GuideLayout guideLayout(const Frame&,Rect);
+inline bool actionStrip(GuideLayout strip){
+    return strip==GuideLayout::Cinema || strip==GuideLayout::PauseOnly || strip==GuideLayout::Battle;
+}
+enum class RewardPanel { None, Limit, Player, Opening, Result };
 struct Foreground {
     Rect bounds{};
     bool toast=false;
     bool close=false;
+    RewardPanel reward=RewardPanel::None;
+    int titleY=0;
+    bool advance=false;
+    bool changed(const Foreground& other) const{
+        return advance!=other.advance || toast!=other.toast || reward!=other.reward || titleY!=other.titleY ||
+               (toast && bounds!=other.bounds);
+    }
 };
 Foreground foreground(const Frame&,Rect);
 bool transition(const Frame&,Rect);
 bool rewardToast(const Frame&, Rect);
 bool gachaMenu(const Frame&, Rect);
 bool storyKeys(const Frame&, Rect);
+enum class PathChoice { None, Single, Pair };
+struct MapHud {
+    unsigned pickups=0;
+    PathChoice path=PathChoice::None;
+    bool bubble=false;
+    std::array<Frame::Hash,4> ink{};
+    bool changed(const MapHud&) const;
+    bool active() const{return pickups || bubble || path!=PathChoice::None;}
+};
+MapHud mapHud(const Frame&,Rect);
 struct Prediction {
     SceneKind kind=SceneKind::Unknown;
     float confidence=0;

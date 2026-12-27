@@ -29,7 +29,7 @@ Result<Target> discover(const Config& cfg,HWND previous){
         s.found=w;return FALSE;
     },reinterpret_cast<LPARAM>(&search));
     HWND w=search.found;RECT r{};POINT origin{};
-    if(!w || !GetClientRect(w,&r) || r.right<320 || r.bottom<180 || !ClientToScreen(w,&origin))
+    if(!w || !GetClientRect(w,&r) || !supportedView(r.right,r.bottom) || !ClientToScreen(w,&origin))
         return std::unexpected(Error{L"게임 대기 중"});
     return Target{w,{origin.x,origin.y,r.right,r.bottom},GetDpiForWindow(w)};
 }
@@ -60,7 +60,7 @@ void AppController::warn(Str s,unsigned id){
 }
 void AppController::update(Target game,bool active,bool manual,bool skipUi){
     std::lock_guard guard(lock);
-    auto prepareAfter=cfg.ocrBackend!=state.config.ocrBackend?Clock::now()+300ms:state.prepareAfter;
+    auto prepareAfter=!cfg.sameOcr(state.config)?Clock::now()+300ms:state.prepareAfter;
     state={cfg,game,active,manual,skipUi,prepareAfter};++generation;reply.reset();wake.notify_all();
 }
 void AppController::toggleServer(){
@@ -78,9 +78,9 @@ void AppController::publish(Reply r){
 }
 void AppController::reportOcr(Ocr& engine,unsigned id){
     std::lock_guard guard(lock);
-    activeBackend=engine.requested;activeTier=engine.tier;
+    activeBackend=engine.requested;activeModel=engine.requestedModel;activeTier=engine.tier;
     activeStatus=engine.accelerated()?engine.notice:L"Windows OCR (CPU)";
-    if(id==generation && activeBackend==state.config.ocrBackend){
+    if(id==generation && currentOcr()){
         message=std::move(engine.notice);noteGeneration=id;
     }
     engine.notice.clear();
@@ -88,8 +88,8 @@ void AppController::reportOcr(Ocr& engine,unsigned id){
 }
 std::optional<Reply> AppController::take(Str& msg,Str& tier,Str& status){
     std::lock_guard guard(lock);
-    tier=activeBackend==state.config.ocrBackend?activeTier:Str{};
-    status=activeBackend==state.config.ocrBackend?activeStatus:Str{};
+    tier=currentOcr()?activeTier:Str{};
+    status=currentOcr()?activeStatus:Str{};
     if(!noteGeneration || noteGeneration==generation)msg.swap(message);
     else message.clear();
     return std::exchange(reply,std::nullopt);

@@ -65,6 +65,9 @@ void TestSuite::workerRegressions() {
         Frame modal(1920, 1080);
         std::fill(modal.data.begin(), modal.data.end(), 0xff181824);
         for (int y : {426, 623}) std::fill_n(modal.data.begin() + y * modal.w + 175, 1575, 0xffdddddd);
+        test(!foreground(modal,modal.rect()).toast,L"Parallel rules without text are not a notice");
+        for(int x=600;x<1320;x+=12)for(int y=484;y<572;++y)
+            std::fill_n(modal.data.begin()+y*modal.w+x,4,0xffeeeeee);
         bool waiting = true, cleared = false;
         auto result = attempt([&] {
             auto hud = SceneRouter::anchors(modal, modal.rect());

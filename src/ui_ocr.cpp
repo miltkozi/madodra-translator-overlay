@@ -41,10 +41,46 @@ void recoverTail(const Frame& f,Rect view,Block& b){
         b.ja+=c;b.box=united(b.box,cell);b.lines.push_back(cell);
     }
 }
+void inset(Block& b,int left){
+    if(left<=b.box.x || left>=b.box.right())return;
+    b.box.w=b.box.right()-left;
+    b.box.x=left;
+    b.lines={b.box};
+}
+void stripIcon(Block& b){
+    auto& s=b.ja;
+    using V=std::wstring_view;
+    if(s.size()<2)return;
+    auto rest=V(s).substr(1);
+    size_t count=0;
+    if(V(L"Xx滋孤A").contains(s.front()) && rest==L"推奨")count=1;
+    if(V(L"スAč路").contains(s.front()) && (rest==L"パーティ" || rest==L"パーテイ")){
+        s.back()=L'ィ';count=1;
+    }
+    if(s==L"+バトル情報" || s==L"☆シールド")count=1;
+    // A book or memory icon contributes one cell even when decoded as two letters.
+    for(V prefix:{L"目j",L"目",L"日",L"田",L"(",L"（",L")",L"）",L"図 ",L"() ",L"()",L"(）"}){
+        if(!s.starts_with(prefix))continue;
+        auto title=V(s).substr(prefix.size());
+        if(title.starts_with(L"もう何も恐くない") || title.starts_with(L"記憶の光"))count=prefix.size();
+    }
+    if(!count)return;
+    s.erase(0,count);
+    if(s.starts_with(L"記憶の光")){
+        std::erase(s,L' ');
+        std::replace(s.begin(),s.end(),L'(',L'（');
+        std::replace(s.begin(),s.end(),L')',L'）');
+    }
+    inset(b,b.box.x+b.box.w/int(s.size()+1));
+}
 }
 bool cleanUiLine(Block& b,float confidence,Rect view,bool battle){
     auto& s=b.ja;
     if(s.empty() || (s.size()>=3 && s.find_first_not_of(L"Xx")==s.npos))return false;
+    if(s==L"房法少女アふマギカ")return false;
+    repairLabel(s);
+    stripIcon(b);
+    if(s==L"パテ" && supportedView(view.w,view.h) && inside(b.box,hudBox(view,2780,1894,3168,2020)))s=L"パーティ";
     if(protectedCommand(s))return true;
     if(s.size()>=4 && s.front()>=0x3400 && s.front()<=0x9fff){
         auto end=s.find_first_not_of(s.front());
@@ -56,12 +92,6 @@ bool cleanUiLine(Block& b,float confidence,Rect view,bool battle){
     if(s.size()<=5)for(size_t i=1;i+1<s.size();++i)
         if(latin(s[i]) && phonetic(s[i-1]) && phonetic(s[i+1]))return false;
     if(battle && view.w && b.box.h*1000>view.h*65 && inside(b.box,Roi{0,.24,1.,.54}.pixels(view)))return false;
-    if(s==L"ャンセル")s=L"キャンセル";
-    if(s==L"瓜殺技")s=L"必殺技";
-    if(s==L"ćパーテ" || s==L"ćパーティ" || s==L"ムパーテ")s=L"パーティ";
-    if(s==L"孤推奨")s=L"推奨";
-    if(s==L"がチャ")s=L"ガチャ";
-    if(s==L"マギアガチ")s=L"マギアガチャ";
     if(s.size()<=2 && confidence<.92f){
         auto r=b.box;
         bool square=r.h>0 && 100*r.w>=65*r.h && 100*r.w<=155*r.h;
@@ -71,21 +101,209 @@ bool cleanUiLine(Block& b,float confidence,Rect view,bool battle){
     }
     if(s.starts_with(L"路") && s.find_first_not_of(L"0123456789,",1)==s.npos)return false;
     if(s.contains(L'灶') || (confidence<.65f && s.size()<=6 && std::ranges::all_of(s,[](auto c){return c>=0x4e00 && c<=0x9fff;})))return false;
-    if(s.size()>1 && std::wstring_view(L"スAč路").contains(s.front()) && s.substr(1)==L"パーテイ")s.back()=L'ィ';
-    if(s.size()>=2 && ((std::wstring_view(L"Xx滋").contains(s.front()) && s.substr(1)==L"推奨") ||
-        (std::wstring_view(L"スAč路").contains(s.front()) && s.substr(1)==L"パーティ") || s==L"+バトル情報" ||
-        s==L"☆シールド")){
-        int skip=b.box.w/int(s.size());
-        b.box.x+=skip;b.box.w-=skip;b.lines={b.box};s.erase(0,1);
-    }
-    if(s==L"ヘルプ°")s.pop_back();
-    if(s==L"わか与ない…" || s==L"わか与ない")s[2]=L'ら';
-    if(s==L"単体攻擊" || s==L"通常攻擊")s.back()=L'撃';
-    if(s==L"ガ\"チャ")s=L"ガチャ";
-    if(s==L"バフノデバフ")s=L"バフ / デバフ";
-    if(s==L"AreaBossポイントにフいて")s=L"AreaBossポイントについて";
-    if(s.starts_with(L"メインクェスト「"))s[4]=L'エ';
     return true;
+}
+namespace {
+void fitAction(Block& b,Rect view){
+    auto r=b.box;
+    if(!actionBanner(r,view) || b.ja.contains(L'\n') || !japanese(b.ja))return;
+    // Centers of the attack, ultimate and battle-skill rings. Every
+    // element uses the same prefix cell, including monochrome status icons.
+    int y=MulDiv(r.y+r.h/2-view.y,2160,view.h);
+    int center=y<1360?3554:y<1450?3244:3164;
+    if(abs(MulDiv(r.x+r.w/2-view.x,3840,view.w)-center)>138)return;
+    if((b.ja==L"パリ" || b.ja==L"バリ") && y<1360){
+        b.ja=L"バリア";
+        b.box=hudBox(view,3499,1272,3680,1344);
+        b.lines={b.box};
+    }
+    // Ignore trailing sparkles before computing the width. A leading
+    // glyph is removable only for an unambiguous complete action name.
+    while(!b.ja.empty() && std::wstring_view(L"°☆✦◇").contains(b.ja.back()))b.ja.pop_back();
+    // Only trim a decoration when the OCR box reaches the icon cell and
+    // the remaining text is a complete action. Never remove a kana/kanji.
+    for(std::wstring_view label:{L"単体攻撃",L"全体攻撃",L"隣接攻撃",L"バリア",L"シールド",
+                                 L"スピードアップ",L"被ダメカット",L"被ダメアップ",L"攻撃力アップ",L"MP回復",L"HP回復",L"全回復",L"裂傷"}){
+        if(b.ja==label)break;
+        if(b.ja.size()!=label.size()+1 || !b.ja.ends_with(label) ||
+           !std::wstring_view(L"☆✦◇◆◎◯○°").contains(b.ja.front()))continue;
+        int iconEnd=view.x+MulDiv(center+16-int(label.size())*28,view.w,3840);
+        if(r.x<iconEnd && r.right()>iconEnd+r.h)b.ja=label;
+        break;
+    }
+    int width=0;
+    for(wchar_t c:b.ja)width+=c<128?41:56;
+    if(width>480)return;
+    int left=view.x+MulDiv(center+32-width/2,view.w,3840);
+    inset(b,left);
+    b.clipped=true;
+    b.battleBanner=true;
+}
+void countdown(Block& b){
+    auto& s=b.ja;
+    if(!s.starts_with(L"あと") || !s.ends_with(L"日") || s.size()<4 || s.size()>6)return;
+    auto days=s.substr(2,s.size()-3);
+    for(auto& ch:days){
+        if(ch>=L'０' && ch<=L'９')ch=wchar_t(ch-L'０'+L'0');
+        if(ch<L'0' || ch>L'9')return;
+    }
+    b.ko=days+L"일 남음";
+}
+// In a reward layout the left cell is an icon. Accept only a bounded
+// OCR prefix and strip repeated fragments after an episode number.
+void rewardText(Str& s){
+    for(std::wstring_view start:{L"もう何も恐くない",L"戦う使命を課された者たち",L"ふたりきりの病室で"}){
+        auto pos=s.find(start);
+        if(pos>3 || s.find_first_not_of(L"目j田日密宙！!E空宅 ")<pos)continue;
+        s.erase(0,pos);
+        if(auto ep=s.find(L"Episode");ep!=Str::npos){
+            auto end=s.find_first_not_of(L"0123456789",ep+7);
+            if(end!=Str::npos && end>ep+7 && s.find_first_not_of(L"者たち",end)==Str::npos)s.resize(end);
+        }else if(s.ends_with(L"者たち者たち"))s.resize(s.size()-3);
+        break;
+    }
+}
+
+void pickup(const Frame& f,Block& b,Rect v){
+    inset(b,v.x+MulDiv(176,v.w,3840));
+    b.clipped=true;
+    rewardText(b.ja);
+    if(b.ja.starts_with(L"巴ェンハンスグロウ"))b.ja.replace(0,2,L"エ");
+    if(b.ja.starts_with(L"ェンハンスグロウ"))b.ja.front()=L'エ';
+    for(std::wstring_view item:{L"A-Qチップ",L"エンハンスグロウ"}){
+        auto pos=b.ja.find(item);
+        if(pos==Str::npos)continue;
+        auto digits=b.ja.substr(pos+item.size());
+        auto first=digits.find_first_not_of(L"×xX*＊ ");
+        if(first==Str::npos || digits.find_first_not_of(L"0123456789",first)!=Str::npos)continue;
+        auto count=digits.substr(first);
+        b.ja=Str(item)+L"×"+count;
+        // The detector sometimes includes the quantity in its transcription
+        // but stops the box at ×. Measure the last bright column on this row.
+        int mid=b.box.y+b.box.h/2;
+        int half=std::max(2,MulDiv(30,v.h,2160)),right=b.box.right();
+        for(int x=b.box.x;x<v.x+MulDiv(924,v.w,3840);++x){
+            int hits=0;
+            for(int y=mid-half;y<=mid+half;++y)hits+=luminance(f.pixels()[size_t(y)*f.w+x])>175;
+            if(hits>=std::max(1,half/8))right=std::max(right,x+std::max(2,half/4));
+        }
+        b.box.w=right-b.box.x;
+        b.lines={b.box};
+        auto label=glossaryLabel(Str(item));
+        if(!label.empty())b.ko=label+L" × "+count;
+    }
+}
+void homeCaptions(Blocks& rows,Rect v){
+    static constexpr std::wstring_view noise[]{
+        L"レイ",L"ヨッ",L"ョッフ",L"プレ",L"まどか人で力",L"まどか半力",L"まどがん半力",L"迎8",L"ガチ"
+    };
+    auto logo=hudBox(v,2880,455,3560,686);
+    auto center=hudBox(v,620,858,3210,1230);
+    std::erase_if(rows,[&](const Block& b){
+        if(inside(b.box,logo) || std::ranges::find(noise,b.ja)!=std::end(noise))return true;
+        // The unlock text can remain faintly detectable after its panel
+        // is gone. A fresh Home pass must never resurrect it.
+        return inside(b.box,center) && (b.ja.contains(L"メインクエスト") || b.ja.contains(L"個目") ||
+               b.ja.contains(L"記憶の窓") || b.ja.contains(L"解放") || b.box.w>v.w/4);
+    });
+    for(auto& b:rows){
+        countdown(b);
+        if((b.ja==L"ころの器" || b.ja==L"こころの器") &&
+           inside(b.box,hudBox(v,3190,1400,3540,1550))){
+            b.ja=L"こころの器";
+            b.ko=L"마음의 그릇";
+            b.box=hudBox(v,3242,1448,3480,1508);
+            b.lines={b.box};
+            b.clipped=true;
+        }
+        if(b.ja==L"限定キオクピックアッ")b.ja+=L'プ';
+        if(b.ja.starts_with(L"3章スタ") && inside(b.box,hudBox(v,2770,670,3600,890)))b.ja=L"3章スタート";
+        if(!b.ja.ends_with(L"受取") || b.ja.find_first_not_of(L"F日 ")!=b.ja.size()-2)continue;
+        b.ja=L"受取";b.ko=L"수령";b.clipped=true;
+        inset(b,b.box.right()-MulDiv(123,v.w,3840));
+    }
+}
+void corridorCaptions(const Frame& f,Rect v,Blocks& rows){
+    auto counter=hudBox(v,0,0,966,182);
+    std::erase_if(rows,[&](const Block& b){
+        return inside(b.box,counter) && b.ja.contains(L'/') && iswdigit(b.ja.back());
+    });
+    for(auto& b:rows){
+        if(inside(b.box,pickupBand.pixels(v)))pickup(f,b,v);
+        if(inside(b.box,pathBubble.pixels(v))){
+            std::replace(b.ja.begin(),b.ja.end(),L'·',L'・');
+            if(b.ja.ends_with(L"感じる・・"))b.ja+=L'・';
+        }
+    }
+}
+void resultCaptions(const Frame& f,Rect v,Blocks& rows,RewardPanel panel){
+    auto column=hudBox(v,852,562,2880,1210);
+    for(auto& b:rows){
+        if(b.ja.starts_with(L"記憶の光") && inside(b.box,column) && b.box.x<v.x+v.w*3/10){
+            inset(b,v.x+MulDiv(1008,v.w,3840));
+            b.clipped=true;
+        }
+        if(b.ja==L"プレイヤーLv.UP")b.ja=L"プレイヤーLv. UP";
+        bool memory=b.ja.contains(L"戦う使命") || b.ja.contains(L"もう何も恐くない") ||
+                    b.ja.contains(L"ふたりきりの病室で");
+        if(memory && inside(b.box,pickupBand.pixels(v)))pickup(f,b,v);
+        if(!inside(b.box,column))continue;
+        if(panel!=RewardPanel::Result && !(memory && b.box.x<v.x+v.w*3/10))continue;
+        bool heading=b.ja.contains(L"記憶の光");
+        if(!heading)rewardText(b.ja);
+        inset(b,v.x+MulDiv(heading?1008:1070,v.w,3840));
+        b.clipped=true;
+    }
+}
+// The two command labels use the same center throughout the Tab
+// animation. Once the measured baseline is near its resting position,
+// recover the full width even if the last kana fell outside the OCR box.
+void commandCaption(Block& b,Rect v,CommandSelection selected){
+    bool skill=b.ja==L"戦闘スキル" || b.ja==L"戦闘ス";
+    if((!skill && b.ja!=L"通常攻撃") || selected==CommandSelection::None)return;
+    bool large=skill==(selected==CommandSelection::Skill);
+    int cx=skill?3554:3164;
+    int cy=skill?(large?1739:1695):(large?1933:1880);
+    auto r=b.box;
+    if(abs(MulDiv(r.x+r.w/2-v.x,3840,v.w)-cx)>70 ||
+       abs(MulDiv(r.y+r.h/2-v.y,2160,v.h)-cy)>17)return;
+    int half=skill?(large?164:108):(large?132:92);
+    int pad=large?39:33;
+    b.box=hudBox(v,cx-half,cy-pad,cx+half,cy+pad);
+    b.lines={b.box};
+    b.clipped=true;
+    if(skill)b.ja=L"戦闘スキル";
+    b.ko=skill?L"전투 스킬":L"일반 공격";
+}
+void battleCaptions(const Frame& f,Blocks& rows,Rect v,GuideLayout layout){
+    // A disappearing tooltip can remain legible to the recognizer after
+    // its white text has faded below readable contrast.
+    std::erase_if(rows,[&](const Block& b){
+        if(!inside(b.box,skillAreas[0].pixels(v)) || !b.ja.contains(L"ダメージ"))return false;
+        auto ink=f.hash(b.box,true,false);
+        return std::ranges::count_if(ink,[](auto value){return value>=120;})<20;
+    });
+    if(layout==GuideLayout::Target || layout==GuideLayout::SingleTarget)
+        std::erase_if(rows,[&](const Block& b){return b.box.x<v.x+v.w/2 && (b.ja==L"国3" || b.ja==L"国３");});
+    auto selected=layout==GuideLayout::Tab || layout==GuideLayout::SingleTab?
+        underlinedCommand(f,v):CommandSelection::None;
+    for(auto& b:rows){
+        commandCaption(b,v,selected);
+        if(b.ja==L"戦闘ス" && inside(b.box,hudBox(v,3340,1540,3820,1850)))b.ja=L"戦闘スキル";
+        fitAction(b,v);
+    }
+}
+}
+void finishUi(const Frame& f,Rect v,Blocks& rows,bool skills){
+    auto layout=guideLayout(f,v);
+    if(!skills){
+        auto front=foreground(f,v);
+        if(layout==GuideLayout::Home && !front.bounds.w)homeCaptions(rows,v);
+        else if(layout==GuideLayout::Corridor)corridorCaptions(f,v,rows);
+        else if(SceneRouter::anchors(f,v)==SceneKind::BattleCommand)battleCaptions(f,rows,v,layout);
+        else resultCaptions(f,v,rows,front.reward);
+    }
+    applyHudCaptions(f,v,rows,skills);
 }
 void filterForeground(const Frame& f,Rect view,Blocks& lines){
     // The star between the Main Quest logo and MAIN STORY is sometimes
@@ -97,9 +315,12 @@ void filterForeground(const Frame& f,Rect view,Blocks& lines){
                    (b.box.h>view.h/7 && inside(b.box,Roi{.31,.20,.38,.24}.pixels(view))));
         });
     }
+    if(guideLayout(f,view)==GuideLayout::Corridor)return;
     auto modal=foreground(f,view);
     if(modal.bounds.w){
         std::erase_if(lines,[&](const Block& b){
+            // The top of the notice crop grazes the dim Home countdown.
+            if(modal.toast && b.ja.starts_with(L"あと") && b.ja.ends_with(L"日"))return true;
             return !inside(b.box,modal.bounds) && (modal.toast || !guideRow(b.box,view));
         });
         return;
@@ -187,11 +408,18 @@ void arrangeUi(const Frame& f,Rect view,Blocks& lines){
     Blocks groups;
     auto hud=SceneRouter::anchors(f,view);
     bool battle=hud==SceneKind::BattleCommand || hud==SceneKind::BattleAction;
+    bool corridor=guideLayout(f,view)==GuideLayout::Corridor;
     for(auto& line:lines){
         Rect r=line.box;
         if(line.ja.empty())continue;
         if(!line.ko.empty() || guideRow(r,view)){groups.push_back(std::move(line));continue;}
         if(!cleanUiLine(line,1.f,view,battle))continue;
+        if((battle && actionBanner(r,view)) || bookCaption(line.ja) ||
+           (line.ja.contains(L"戦う使命") || line.ja.contains(L"もう何も恐くない")) ||
+           (corridor && inside(r,pickupBand.pixels(view)))){
+            if(uiLabel(line.ja))groups.push_back(std::move(line));
+            continue;
+        }
         r=line.box;
         if(line.lines.empty())line.lines.push_back(r);
         Block* match=nullptr;

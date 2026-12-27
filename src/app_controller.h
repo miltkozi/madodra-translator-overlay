@@ -26,7 +26,10 @@ class AppController{
     std::condition_variable wake;
     State state;
     std::optional<Reply> reply;
-    Str message,activeBackend,activeTier,activeStatus;
+    Str message,activeBackend,activeModel,activeTier,activeStatus;
+    bool currentOcr()const{
+        return activeBackend==state.config.ocrBackend && activeModel==state.config.ocrModel;
+    }
     unsigned noteGeneration=0;
     std::atomic_bool closing=false,clearRequested=false;
     enum class Intent{idle,start,stop};

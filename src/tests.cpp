@@ -13,6 +13,7 @@ int tests() {
     suite.clipRegressions();
     suite.timing();
     suite.video4();
+    suite.video5();
     suite.auditV4();
     suite.controller();
     suite.storage();

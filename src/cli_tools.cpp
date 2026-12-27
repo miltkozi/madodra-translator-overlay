@@ -105,7 +105,7 @@ int cli(const std::vector<Str>& args, const Config& cfg) {
         require(args.size() == 2, "Specify output PNG");
         Status info;
         SettingsWindow settings(cfg, info);
-        info.ocrTier = ocrChoice(cfg.ocrBackend).previewTier;
+        info.ocrTier = previewOcrTier(cfg);
         settings.preview(args[1], 144);
         return 0;
     }
@@ -152,7 +152,7 @@ int cli(const std::vector<Str>& args, const Config& cfg) {
     auto before = videoMemory();
     auto t = Clock::now();
     Ocr engine;
-    engine.prepare(backend);
+    engine.prepare(backend,root/L"ocr_gpu",cfg.ocrModel);
     num(summary, L"ocr_init_ms", ms(t));
     t = Clock::now();
     auto result = engine.scan(f, view, layout, ui);
