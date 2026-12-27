@@ -1,0 +1,345 @@
+#include "tests.h"
+
+namespace md {
+void fixture(const Path& path, bool ui) {
+    Frame f(1600, 900);
+    for (int y = 0; y < f.h; ++y)
+        for (int x = 0; x < f.w; ++x) {
+            double glow = std::exp(-std::pow((x - 820.) / 650, 2) - std::pow((y - 210.) / 440, 2));
+            int l = int(glow * 100 + 21);
+            f.data[y * f.w + x] = 0xff000000 | ((l + 8) << 16) | ((l + 7) << 8) | (l + 41);
+        }
+    Canvas c(f);
+    for (int i = 0; i < 11; ++i) {
+        int x = 60 + i * 146;
+        c.panel({x, 60, 116, 732}, 0x20242a40, 0x48e6d6ae, 58);
+        c.panel({x + 10, 75, 96, 706}, 0x15fff9e5, 0x40e6d6ae, 48);
+    }
+    for (int i = 0; i < 200; ++i) {
+        int d = 1 + i % 5;
+        c.panel({(i * 971) % 1600, (i * 83) % 900, d, d}, 0x60fff7cf, 0, 2);
+    }
+    auto jp = [&](Rect r, Str s, float size, UINT32 color = 0xfff8f6ed) {
+        require(c.text(r, s, L"Yu Gothic UI", size, color), "Fixture text overflow");
+    };
+    if (ui) {
+        c.panel({70, 52, 1460, 796}, 0xb0111424, 0x80d7c7a3, 20);
+        jp({430, 88, 740, 68}, L"魔法少女の記憶", 42);
+        const Str cards[] = {L"メインクエスト", L"魔法少女", L"イベント", L"ショップ", L"ミッション", L"プレゼント"};
+        for (int i = 0; i < 6; ++i) {
+            int x = 127 + (i % 3) * 460, y = 214 + i / 3 * 247;
+            c.panel({x, y, 426, 211}, 0xcf303349, 0x88d1bc96, 16);
+            c.panel({x + 181, y + 26, 64, 64}, 0x40414263, 0xffecd6a0, 32);
+            c.panel({x + 194, y + 39, 38, 38}, 0x608c88b1, 0xffe7d8b7, 19);
+            c.panel({x + 18, y + 117, 390, 73}, i % 2 ? 0xffe4dccc : 0xff27283b, 0x80d3bb94, 36);
+            jp({x + 18, y + 117, 390, 73}, cards[i], 34, i % 2 ? 0xff222333 : 0xfff6f7fb);
+        }
+        jp({600, 730, 400, 58}, L"編成を変更する", 31);
+    } else {
+        c.panel({0, 17, 586, 60}, 0xdf151721, 0, 5);
+        jp({35, 18, 460, 55}, L"魔法少女の記憶", 33);
+        for (int i = 0; i < 370; ++i) {
+            int a = std::min(220, i * 2);
+            c.panel({0, 530 + i, 1600, 1}, (UINT32(a) << 24) | 0x090b15, 0, 0);
+        }
+        c.panel({535, 687, 122, 1}, 0x99edd6ac, 0, 0);
+        c.panel({943, 687, 122, 1}, 0x99edd6ac, 0, 0);
+        jp({500, 656, 600, 61}, L"鹿目まどか", 33);
+        jp({286, 711, 1028, 62}, L"私には大切な友達がいます。", 39);
+        jp({286, 774, 1028, 62}, L"一緒に帰りましょう。", 39);
+    }
+    c.finish();
+    f.save(path);
+}
+
+void TestSuite::video(Ocr& session) {
+    bubbleReplay(session);
+    wchar_t video[MAX_PATH]{};
+    auto videoLength = GetEnvironmentVariableW(L"MADODRA_VIDEO_V2", video, MAX_PATH);
+    if (videoLength && videoLength < MAX_PATH) {
+        SceneRouter deployed;
+        deployed.open(root / L"ocr_gpu");
+        Str report;
+        for (auto part : {L"a", L"b", L"c", L"d"}) {
+            auto folder = Path(video) / (Str(L"v2_") + part) / L"frames_4k";
+            for (auto& item : fs::directory_iterator(folder)) {
+                if (item.path().extension() != L".png") continue;
+                auto id = item.path().stem().wstring();
+                auto shot = Frame::load(item.path());
+                auto area = viewport(shot.w, shot.h);
+                auto begin = Clock::now();
+                auto hud = SceneRouter::anchors(shot, area);
+                auto elapsed = ms(begin);
+                auto front = foreground(shot, area);
+                auto pred = deployed.infer(shot, area);
+                deployed.reset();
+                deployed.combine(hud, pred);
+                auto routed = deployed.combine(hud, pred);
+                report += id + L" " + std::to_wstring(int(hud)) + L" " + std::to_wstring(front.bounds.w) + L" " +
+                          std::to_wstring(elapsed) + L" " + std::to_wstring(pred ? int(pred->kind) : -1) + L" " +
+                          std::to_wstring(pred ? pred->confidence : 0) + L" " + std::to_wstring(int(routed)) + L"\n";
+                if (id == L"1232") test(hud == SceneKind::Story, L"v2 story 1232");
+                if (id == L"1315") test(hud == SceneKind::BattleCommand, L"v2 command 1315");
+                if (id == L"2367") test(hud == SceneKind::BattleAction, L"v2 action 2367");
+                if (id == L"2419") test(hud == SceneKind::BattleAction, L"v2 ultimate 2419");
+                if (id == L"0932" || id == L"2024") test(routed == SceneKind::MenuPopup, L"v2 party menu " + id);
+                if (id == L"k082") test(routed == SceneKind::MenuPopup, L"v2 gift menu glint k082");
+                if (id == L"k153" || id == L"1632" || id == L"2010") test(front.bounds.w > 0, L"v2 modal " + id);
+                if (!std::wstring_view(L"k050 k592 k316 0932 1009 1210 1276 1461 1632 2024 2268 2297").contains(id))
+                    continue;
+                if (id == L"1210" && shot.w == 3840 && shot.h == 2160) {
+                    Blocks dual{{3, {541, 354, 514, 90}, L"キンギンザイホウ", {}},
+                                {3, {2723, 357, 586, 80}, L"どこでそんな言葉を", {}}};
+                    filterForeground(shot, area, dual);
+                    test(dual.size() == 1 && dual.front().box.x > area.w / 2,
+                         L"v2 dual 1210 equally confident lines");
+                }
+                auto result = session.scan(shot, area, cfg, true, id == L"1276");
+                Str all;
+                if (result)
+                    for (auto& b : *result) all += L"[" + b.ja + L"]";
+                report += all + L"\n";
+                saveFile(dir / L"router-frames.txt", report);
+                bool validFrame = result && !all.empty();
+                if (id == L"1210")
+                    validFrame &= hud == SceneKind::MapExplore && all.contains(L"どこでそんな言葉を") &&
+                                  all.contains(L"覚えてきたのかな？") && !all.contains(L"キンギン") &&
+                                  !all.contains(L"マンカン");
+                if (id == L"2297")
+                    validFrame &=
+                        front.toast && all.contains(L"メイン") && !all.contains(L"戦闘") && !all.contains(L"スギル");
+                if (id == L"k592")
+                    validFrame &= !all.contains(L"灶") && !all.contains(L"XXX") && !all.contains(L"路103");
+                if (id == L"1461")
+                    validFrame &= front.close && all.contains(L"美樹さやか") && !all.contains(L"美樹寸");
+                if (id == L"k050") validFrame &= all.contains(L"回強化する") && !all.contains(L"回強化す]");
+                if (id == L"1009")
+                    validFrame &= all.contains(L"ナマエのセンタク") && !all.contains(L"ナマエのセンタ]");
+                if (id == L"1276") validFrame &= hud == SceneKind::BattleAction && all.contains(L"ダメージ");
+                if (id == L"2268") validFrame &= all.contains(L"サークル・オブ・ファイア\n伊吹れいら");
+                if (id == L"2024") validFrame &= all.contains(L"[パーティ]") && !all.contains(L"čパーテ");
+                if (id == L"2024" || id == L"0932" || id == L"2268")
+                    validFrame &= !all.contains(L"スパーティ") && result &&
+                                  std::ranges::count_if(*result, [](auto& b) { return b.lines.size() == 2; }) >= 5;
+                test(validFrame, L"v2 OCR " + id);
+            }
+        }
+        saveFile(dir / L"router-frames.txt", report);
+    }
+}
+
+void TestSuite::ocr() {
+    test(clean(L"魔 法 少 女") == L"魔法少女" && clean(L"MP +10%") == L"MP +10%" && !japanese(L"123!"),
+         L"Japanese cleanup");
+    test(!uiLabel(L"十・") && !uiLabel(L"☆十。") && uiLabel(L"次") && uiLabel(L"魔法少女"),
+         L"Single glyph after punctuation removal");
+    Blocks ruby = {
+        {3, {20, 10, 51, 12}, L"まほう", {}}, {3, {145, 10, 51, 12}, L"別", {}}, {3, {18, 25, 85, 31}, L"魔法", {}}};
+    removeRuby(ruby);
+    test(ruby.size() == 2 && ruby[0].ja == L"別", L"Ruby height ratio and x-overlap");
+    fixture(dir / L"story.png", false);
+    fixture(dir / L"menu.png", true);
+    auto f = Frame::load(dir / L"story.png");
+    auto view = f.rect();
+    {
+        Ocr session;
+        session.prepare(L"auto", scratch / L"absent");
+        auto fallback = session.scan(f, view, cfg, false);
+        test(!session.accelerated() && session.notice.contains(L"Windows") && fallback && !fallback->empty(),
+             L"Missing OCR runtime falls back to real Windows Japanese OCR");
+        if (fs::exists(root / L"ocr_gpu/madodra_ocr_gpu.dll") && ocrChoices().size() > 2) {
+            wchar_t testBackend[128]{};
+            auto n=GetEnvironmentVariableW(L"MADODRA_TEST_OCR",testBackend,128);
+            session.prepare(n && n<128 ? testBackend : L"auto");
+            test(session.accelerated() && !session.tier.empty(),
+                 L"Dynamic PP-OCR " + session.tier + L" / " + session.adapter);
+            auto verify = [&](Str filename, bool ui, std::initializer_list<Str> expected) {
+                Path path = root / L"refs/jp" / filename;
+                if (!fs::exists(path)) return;
+                auto image = Frame::load(path);
+                auto area = viewport(image.w, image.h);
+                auto layout = cfg.layout(!ui && image.cinema(area), !ui && image.film(area));
+                auto first = session.scan(image, area, layout, ui);
+                bool good = session.accelerated() && first && (first->empty() == (expected.size() == 0));
+                if (first)
+                    for (auto& value : expected) good &= std::ranges::find(*first, value, &Block::ja) != first->end();
+                test(good, L"PP-OCR " + session.tier + L" " + filename + (ui ? L" UI" : L" story"));
+                if (good && ui && image.w == 3840 && image.h == 2160 &&
+                    (filename.ends_with(L"220500.png") || filename.ends_with(L"221050.png"))) {
+                    using Range = std::pair<int, int>;
+                    std::vector<Range> keys =
+                        filename.ends_with(L"220500.png")
+                            ? std::vector<Range>{{1266, 1460}, {1762, 1965}, {2267, 2626},
+                                                 {2689, 2765}, {3015, 3202}, {3503, 3667}}
+                            : std::vector<Range>{{818, 940},   {1296, 1442}, {1909, 2103}, {2462, 2538},
+                                                 {2788, 3147}, {3210, 3286}, {3481, 3557}};
+                    for (auto& b : *first) b.ko = L"번역";
+                    Frame layer(image.w, image.h);
+                    bool cleanBar = draw(layer, image, *first, layout, area);
+                    for (auto [left, right] : keys)
+                        for (int y = 2050; y < 2150; ++y)
+                            for (int x = left; x < right; ++x) cleanBar &= layer.data[size_t(y) * layer.w + x] == 0;
+                    test(cleanBar, L"No keycap, AUTO or mouse pixel touched / " + filename);
+                }
+                if (good && !first->empty()) {
+                    // A new episode heading can occupy the last recognition batch on the first pass.
+                    auto second = session.scan(image, area, layout, ui);
+                    auto start = Clock::now();
+                    auto cached = session.scan(image, area, layout, ui);
+                    test(second && cached && StoryDisplay::identity(*first) == StoryDisplay::identity(*second) &&
+                             StoryDisplay::identity(*first) == StoryDisplay::identity(*cached) && session.reused > 0,
+                         L"Stable OCR batch reuse " + std::to_wstring(ms(start)) + L" ms");
+                }
+            };
+            verify(L"live-cutscene-wakatta.jpg", false, {L"milt", L"わかった"});
+            verify(L"live-cutscene-aq2.jpg", false, {L"A-Q", L"記憶の光を集めて\n何か感じることはあったかい？"});
+            verify(L"live-cutscene-aq.jpg", false, {L"A-Q", L"記憶の光が\nだいぶ集まってきたみたいだね"});
+            verify(L"live-bubble-aq.jpg", false, {});
+            verify(L"live-bubble-aq.jpg", true, {L"ある程度\n記憶の光が集まったみたいだね"});
+            verify(L"live-result-katakana.jpg", true,
+                   {L"インビジブル・アサシン\n加賀見まさら", L"ルクス☆マギカ\n鹿目まどか",
+                    L"キラ盛りビーム\n綾野梨花", L"ソウル・サルベーション\n五十鈴れん",
+                    L"このはのキオク\n静海このは"});
+            verify(L"live-pictura-rankup.jpg", true,
+                   {L"ピュエラピクトゥーラ Rank UP", L"獲得報酬", L"画面をタップして次へ", L"次へ"});
+            verify(L"스크린샷 2026-12-26 220500.png", false,
+                   {L"美樹さやか", L"え〜っ!?\n何それ？", L"夢の中で逢った、ような… Episode5"});
+            for (auto id : {L"220450", L"221233", L"221050", L"221052", L"221056"})
+                verify(Str(L"스크린샷 2026-12-26 ") + id + L".png", false, {});
+            verify(L"스크린샷 2026-12-26 221050.png", true, {L"ターゲット変更", L"倍速", L"スキル切替"});
+            verify(L"스크린샷 2026-12-26 220500.png", true,
+                   {L"会話ログ", L"UI非表示", L"早送り", L"スキップ", L"次へ"});
+            verify(L"live-cutscene-aq2.jpg", true, {L"早送り", L"スキップ", L"次へ"});
+            verify(L"스크린샷 2026-12-26 221316.png", true,
+                   {L"Lv.1 | 消費SP 1", L"閉じる",
+                    L"敵単体に120％の無属性ダメージを与え、隣接する敵に\n90％の無属性ダメージを与える。\n攻撃対象に10"
+                    L"0％の確率で裂傷(40%/2ターン)を付与し、"});
+            video(session);
+            video4Frames(session);
+            if (GetEnvironmentVariableW(L"MADODRA_VIDEO_V4",nullptr,0)) finalFrames(session);
+            session.prepare(L"cpu");
+            auto cpu = session.scan(f, view, cfg, false);
+            test(session.accelerated() && session.tier == L"v5" && session.adapter == L"ONNX (CPU)" && cpu &&
+                     !cpu->empty(),
+                 L"ONNX CPU backend runs Japanese OCR without DirectML");
+            session.prepare(L"winrt");
+            test(!session.accelerated() && session.tier.empty() && session.adapter.contains(L"Windows"),
+                 L"Switch to Windows OCR releases session");
+        }
+    }
+}
+
+void TestSuite::winrtOcr() {
+    auto f = Frame::load(dir / L"story.png");
+    auto view = f.rect();
+    auto h = f.hash(view, false);
+    test(!Frame::changed(h, f.hash(view, false), false) &&
+             Frame::changed(h, Frame::load(dir / L"menu.png").hash(view, false), false),
+         L"Change detector");
+    {
+        Frame large(3840, 2160);
+        std::fill(large.data.begin(), large.data.end(), 0xff303040);
+        auto beginHash = Clock::now();
+        auto sample = large.hash(cfg.regions[1].pixels(large.rect()), true);
+        auto elapsed = ms(beginHash);
+        auto band = large.data.begin() + int(.911 * large.h) * large.w;
+        std::fill_n(band, large.w, 0xff040404);
+        test(large.cinema(large.rect()) && sample.front() == 0 && cfg.layout(true).regions[0].y < .68,
+             L"4K cinema / ROI hash " + std::to_wstring(elapsed) + L" ms");
+        Canvas canvas(large);
+        canvas.text({700, 300, 900, 128}, L"魔法少女の記憶", L"Yu Gothic UI", 76, 0xfff6f7fb);
+        canvas.finish();
+        Ocr largeOcr;
+        auto before = Clock::now();
+        auto found = largeOcr.scan(large, large.rect(), cfg, true);
+        test(found && std::ranges::any_of(
+                          *found, [](auto& b) { return b.ja.contains(L"魔法") && b.box.x > 700 && b.box.y >= 300; }),
+             L"4K to 1080p UI OCR + native coordinates " + std::to_wstring(ms(before)) + L" ms");
+    }
+    Ocr ocr;
+    auto read = ocr.scan(f, view, cfg, false);
+    {
+        auto refs = root / L"refs/jp";
+        auto inspect = [&](const Frame& image, bool ui) {
+            auto v = viewport(image.w, image.h);
+            auto conf = cfg.layout(!ui && image.cinema(v), !ui && image.film(v));
+            conf.autoUi = true;
+            auto result = ocr.scan(image, v, conf, ui);
+            require(bool(result), "Live OCR regression failed");
+            Str text;
+            for (auto& b : *result) text += b.ja + L"\n";
+            return text;
+        };
+        if (fs::exists(refs / L"live-result-katakana.jpg")) {
+            auto text = inspect(Frame::load(refs / L"live-result-katakana.jpg"), true);
+            bool all = true;
+            for (auto pair :
+                 {L"インビジブル・アサシン\n加賀見まさら", L"ルクス☆マギカ\n鹿目まどか", L"キラ盛りビーム\n綾野梨花",
+                  L"ソウル・サルベーション\n五十鈴れん", L"このはのキオク\n静海このは"})
+                all &= text.contains(pair);
+            test(all, L"Result titles and names / ソウル・サルベーション");
+        }
+        if (fs::exists(refs / L"live-bubble-aq.jpg")) {
+            auto image = Frame::load(refs / L"live-bubble-aq.jpg");
+            test(inspect(image, false).empty(), L"Map floor does not hijack story");
+            test(inspect(image, true).contains(L"ある程度\n記憶の光が集まったみたいだね"),
+                 L"A-Q light bubble / two full lines");
+            auto partialFrame = image;
+            auto r = image.speechPanel(image.rect());
+            for (int y = r.y; y < r.bottom(); ++y)
+                for (int x = r.x + r.w / 4; x < r.right(); ++x) partialFrame.data[y * image.w + x] = 0xffe4ddd3;
+            UiSnapshot snap;
+            snap.begin(partialFrame, partialFrame.hash(image.rect(), false),
+                       {{3, Roi{.628, .21, .049, .028}.pixels(image.rect()), L"記憶の", {}}});
+            test(snap.grew(image), L"Real thin bubble strokes beyond partial OCR bounds");
+        }
+        if (fs::exists(refs / L"live-cutscene-aq.jpg")) {
+            auto image = Frame::load(refs / L"live-cutscene-aq.jpg");
+            test(image.cinema(image.rect()) && !image.film(image.rect()) &&
+                     inspect(image, false) == L"A-Q\n記憶の光が\nだいぶ集まってきたみたいだね\n",
+                 L"Thin letterbox / A-Q / wide-spaced dialogue");
+        }
+        for (auto id : {L"220450", L"221233", L"221123", L"220048"}) {
+            auto path = refs / (Str(L"스크린샷 2026-12-26 ") + id + L".png");
+            if (!fs::exists(path)) continue;
+            auto text = inspect(Frame::load(path), Str(id) == L"221123" || Str(id) == L"220048");
+            test(Str(id) == L"221123"   ? text.contains(L"ソウル・サルベーション\n五十鈴れん")
+                 : Str(id) == L"220048" ? text.contains(L"デイリーミッションを")
+                                        : text.empty(),
+                 Str(L"4K map / small captions ") + id);
+        }
+    }
+    Str detected;
+    if (read)
+        for (auto& b : *read) detected += b.ja + L" ";
+    else
+        detected = read.error().message;
+    test(detected.find(L"まどか") != Str::npos && detected.find(L"大切") != Str::npos &&
+             detected.find(L"一緒") != Str::npos,
+         L"WinRT ja OCR  " + detected);
+    auto withoutDialogue = f;
+    std::fill(withoutDialogue.data.begin() + 600 * f.w, withoutDialogue.data.end(), 0xff141723);
+    auto empty = ocr.scan(withoutDialogue, view, cfg, false);
+    auto off = cfg;
+    off.episode = false;
+    auto disabled = ocr.scan(f, view, off, false);
+    auto hasTitle = [](auto& value) {
+        return value && std::ranges::any_of(*value, [](auto& b) { return b.kind == 4; });
+    };
+    test(hasTitle(read) && empty && empty->empty() && disabled && !hasTitle(disabled),
+         L"Episode title gated on dialogue / setting");
+    auto menuCfg = cfg;
+    menuCfg.autoUi = true;
+    auto menuStory = ocr.scan(Frame::load(dir / L"menu.png"), view, menuCfg, false);
+    test(menuStory && menuStory->empty(), L"Bottom menu action does not enable story or title in automatic mode");
+    if (read && !read->empty()) {
+        cfg.original = true;
+        for (auto& b : *read)
+            if (b.kind == 1)
+                b.ko = L"소중한 친구들과 함께라면 어떤 일이 있어도 괜찮을 거예요.\n힘들 때도 서로 도와주기로 "
+                       L"약속했어요.\n이제 우리 모두 집으로 돌아가요.\n내일도 다시 만나요.";
+        Frame layer(f.w, f.h);
+        test(draw(layer, f, *read, cfg), L"DirectWrite 4-line fit + Japanese");
+    }
+}
+}

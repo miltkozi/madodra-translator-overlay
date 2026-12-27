@@ -1,0 +1,12 @@
+build/
+ocr_gpu/
+qa/
+refs/
+*.exe
+*.dll
+*.pdb
+*.tmp
+build-log.txt
+config.json
+cache.json
+cache.json.*

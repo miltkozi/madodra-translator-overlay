@@ -1,0 +1,52 @@
+#pragma once
+#include "core.h"
+
+namespace md {
+inline constexpr double cinemaShift = .061, cinemaSampleY = .911;
+inline constexpr Roi narrationBand{.18,.40,.64,.20};
+inline constexpr Roi stoneBand{0,.088,.28,.10};
+inline constexpr Roi bannerHeading{.59,.145,.27,.105};
+inline constexpr Roi bannerBody{.55,.26,.35,.20};
+inline constexpr Roi bannerCards{.40,.835,.38,.08};
+inline constexpr int guideStart = 935, dialogueLimit = 938, guideInkTop = 951, guideInkEnd = 993; // per mille
+
+inline bool guideRow(Rect r, Rect v) {
+    return r.y >= v.y + v.h * guideStart / 1000 && r.y < v.bottom();
+}
+
+inline Rect bubbleGuide(Rect v) {
+    int top = v.y + v.h * guideStart / 1000;
+    return {v.x + v.w / 2, top, v.w - v.w / 2, v.bottom() - top};
+}
+
+inline constexpr std::array<Roi, 2> skillAreas{{{.28, .12, .44, .12}, {.60, .78, .38, .14}}};
+
+inline bool inside(Rect box, Rect bounds) {
+    auto x = box.x + box.w / 2, y = box.y + box.h / 2;
+    return x >= bounds.x && x < bounds.right() && y >= bounds.y && y < bounds.bottom();
+}
+
+// Apply the same bounds to the detected ink, its erasure mask and text.
+inline Rect safeCaption(Rect r, int kind, Rect view, bool reward) {
+    int center = view.x + view.w/2;
+    if (kind == 0 && std::abs(r.x + r.w/2 - center) <= view.w/24) {
+        int half = std::min(r.w/2, view.w*62/1000);
+        if (half > 0) { r.x = center-half; r.w = 2*half; }
+    }
+    if (kind == 3 && reward && inside(r, stoneBand.pixels(view))) {
+        int left = std::max(r.x, view.x+(view.w*43+999)/1000);
+        r.w = std::max(0,r.right()-left);
+        r.x = left;
+    }
+    return r;
+}
+
+inline Rect united(Rect a, Rect b) {
+    int x = std::min(a.x, b.x), y = std::min(a.y, b.y);
+    return {x, y, std::max(a.right(), b.right()) - x, std::max(a.bottom(), b.bottom()) - y};
+}
+
+inline int luminance(UINT32 pixel) {
+    return int((pixel >> 16 & 255) * 3 + (pixel >> 8 & 255) * 6 + (pixel & 255)) / 10;
+}
+}

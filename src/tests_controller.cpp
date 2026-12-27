@@ -1,0 +1,472 @@
+#include "settings_window.h"
+#include "overlay_window.h"
+#include "tray_pill.h"
+#include "tests.h"
+
+namespace md {
+void TestSuite::workerRegressions() {
+    using enum SceneKind;
+    const auto now = Clock::time_point{} + 10s;
+    for (bool provisional : {false, true}) {
+        Frame frame(1280, 720);
+        const auto view = frame.rect();
+        const auto lower = skillAreas[1].pixels(view);
+        auto fillBand = [&](Rect r, uint32_t color) {
+            for (int y = r.y; y < r.bottom(); ++y)
+                std::fill_n(frame.data.begin() + y * frame.w + r.x, r.w, color);
+        };
+        fillBand(skillAreas[0].pixels(view), 0xffffffff);
+        fillBand(lower, 0xffffffff);
+        SceneRouter router;
+        ScanState state;
+        state.showingUi = true;
+        state.reset();
+        bool skip = true;
+        auto tick = [&](Clock::time_point t) {
+            auto kind = provisional ? router.combine(Unknown, Prediction{BattleAction, .98f})
+                                    : router.combine(BattleAction, {});
+            state.selectRoute(kind, router.provisional(), false);
+            auto hash = frame.hash(view, false);
+            state.observeUi(frame, view, hash, t, false, skip);
+            state.screen = hash;
+            state.initialized = true;
+        };
+        tick(now);
+        const bool seeded = skip && state.skills.seeded && router.provisional() == provisional &&
+                            state.skills.baseline[0] == frame.hash(skillAreas[0].pixels(view), true) &&
+                            state.skills.baseline[1] == frame.hash(lower, true);
+        tick(now + 100ms);
+        tick(now + 500ms);
+        const bool held = skip && state.route == ScanRoute::Skills;
+        fillBand({lower.x + 20, lower.y + 14, 125, 25}, 0xff141414);
+        tick(now + 600ms);
+        test(seeded && held && !skip && state.automatic.pending,
+             provisional ? L"Dismissed skills survive provisional Full and classifier settling"
+                         : L"Dismissed skills seed both bright bands until a real change");
+        if (provisional) {
+            state.reset();
+            router.reset();
+            skip = true;
+            fillBand(skillAreas[0].pixels(view), 0xff121212);
+            fillBand(lower, 0xff121212);
+            tick(now + 700ms);
+            const bool heldDark = skip && state.skills.seeded && state.skills.baseline[1] == Frame::Hash{};
+            fillBand({lower.x + 20, lower.y + 14, 125, 25}, 0xffffffff);
+            tick(now + 800ms);
+            test(heldDark && !skip && state.automatic.pending,
+                 L"Zero ink is a valid baseline for a new skill during classifier settling");
+        }
+    }
+    {
+        ScanState state;
+        state.route = ScanRoute::Dialogue;
+        state.display.commit({{1, L"またね"}}, now);
+        state.display.layer = {{1, {500, 800, 200, 64}, L"またね", L"또 봐"}};
+        Frame modal(1920, 1080);
+        std::fill(modal.data.begin(), modal.data.end(), 0xff181824);
+        for (int y : {426, 623}) std::fill_n(modal.data.begin() + y * modal.w + 175, 1575, 0xffdddddd);
+        bool waiting = true, cleared = false;
+        auto result = attempt([&] {
+            auto hud = SceneRouter::anchors(modal, modal.rect());
+            if (state.dismissForModal(hud, now, [&] { cleared = waiting && state.display.layer.empty(); }))
+                throw std::runtime_error("Request cancelled");
+        });
+        waiting = false;
+        auto handled = attempt([&] { return state.acceptStory(result); });
+        test(!result && cleared && handled && !*handled && !state.acceptStory(Result<void>{}) &&
+                 !state.display.inStory() && !state.display.canAutoScan(now + 899ms) &&
+                 state.display.canAutoScan(now + 900ms),
+             L"In-flight modal clears immediately and rejects both cancellation errors and late subtitles");
+        state.route = ScanRoute::Dialogue;
+        test(!attempt([&] { return state.acceptStory(result); }), L"Ordinary story errors still surface");
+    }
+    {
+        ScanState state;
+        state.route = ScanRoute::Skills;
+        state.showingUi = true;
+        state.skills.remember({{3, {550, 114, 200, 30}, L"ペネトランスサジッタ", L"기술"}}, {0, 0, 1280, 720});
+        bool held = !state.clearAfterScan(true, now) && state.showingUi && state.automatic.pending;
+        state.automatic.pending = false;
+        bool recovered = !state.clearAfterScan(false, now + 180ms) && state.showingUi;
+        bool retry = !state.clearAfterScan(true, now + 360ms) && state.showingUi;
+        state.automatic.changed(now + 460ms);
+        test(held && recovered && retry && state.clearAfterScan(true, now + 540ms) && !state.showingUi &&
+                 !state.skills.banner.displayed && !state.automatic.pending,
+             L"Skills clear on two consecutive empty refreshes, never on one miss");
+    }
+}
+
+void TestSuite::timing() {
+    {
+        Config defaults;
+        saveFile(scratch / L"default.json", L"{}");
+        defaults.load(scratch / L"default.json");
+        test(cfg.debounce == 210 && copy.debounce == 210 && defaults.debounce == 210 &&
+                 !storyReady(150ms, 210, false) && !storyReady(209ms, 210, false) && storyReady(210ms, 210, false) &&
+                 !storyReady(59ms, 210, true) && storyReady(60ms, 210, true),
+             L"Story wrap pause / 210 ms debounce / 60 ms advance marker");
+        saveFile(scratch / L"default.json", LR"({"debounce_ms":325})");
+        defaults.load(scratch / L"default.json");
+        test(defaults.debounce == 325, L"Custom story debounce survives reload");
+        Frame white(1280, 720);
+        std::fill(white.data.begin(), white.data.end(), 0xfff2f2f2);
+        std::fill(white.data.begin() + 650 * white.w, white.data.end(), 0xff141414);
+        auto area = white.rect();
+        FlashGate gate;
+        int clears = 0, scans = 0;
+        auto tick = [&] {
+            if (!gate.suppress(white.whiteout(area), [&] { ++clears; })) ++scans;
+        };
+        tick();
+        tick();
+        test(gate.paused && clears == 1 && scans == 0 && !white.hasAdvanceDiamond(area, false) &&
+                 !white.hasAdvanceDiamond(area, true),
+             L"White flash ignores footer, clears once and suspends scanning");
+        Ocr idle;
+        auto suppressed = idle.scan(white, area, cfg, true);
+        test(suppressed && suppressed->empty(), L"No UI OCR on full-screen flash");
+        for (int y = 0; y < white.h; ++y) std::fill_n(white.data.begin() + y * white.w, 100, 0xff101010);
+        bool mostlyWhite = white.whiteout(area);
+        for (int y = 0; y < white.h; ++y) std::fill_n(white.data.begin() + y * white.w, 120, 0xff101010);
+        tick();
+        test(mostlyWhite && !gate.paused && scans == 1 && clears == 1, L"92 percent whiteout threshold and resume");
+        SkillBanner banner;
+        auto now = Clock::now();
+        Block complete{3, {550, 114, 180, 29}, L"ペネトランスサジッタ", L"페네트란스 사지타"};
+        auto check = [&](Str part, int y = 114, std::chrono::milliseconds elapsed = 0ms) {
+            banner.remember({complete}, area);
+            banner.detached(now);
+            Blocks detected = {{3, {550, y, 51, 29}, part, {}}};
+            return banner.restore(detected, area, now + elapsed) && detected[0].ja == complete.ja &&
+                   detected[0].ko == complete.ko && detected[0].box == complete.box;
+        };
+        test(check(L"ペネ") && check(L"トランス") && !check(L"ペネ", 350) && !check(L"別の技") &&
+                 !check(L"ペネ", 114, 1501ms),
+             L"Keep complete skill banner only for aligned short-lived fragments");
+        complete.ja = L"全体被ダメージダウン";
+        test(check(L"全体被ダメージダウ") && !check(L"体被ダメージダウン"),
+             L"Strict banner prefix vs 75 percent interior cutoff");
+        Blocks lastSkill{{3, {812, 598, 353, 33}, L"サークル・オブ・ファイア", L"서클 오브 파이어"}};
+        banner.remember(lastSkill, area, true);
+        Blocks partialSkill{{3, {812, 598, 188, 33}, L"サークル・オブ", {}}};
+        test(banner.restore(partialSkill, area, now, true) && partialSkill.front().ja == lastSkill.front().ja,
+             L"router preserve lower-right ultimate prefix");
+        Blocks corrections = {{3, {}, L"クェスト\nキォク\n与ぇる", {}},
+                              {1, {}, L"キォクを与ぇる", {}},
+                              {0, {}, L"鹿目詢子", {}},
+                              {3, {}, L"メインクェスト", {}}};
+        normalizeGlossary(corrections);
+        test(corrections[0].ja == L"クエスト\nキオク\n与える" && corrections[1].ja == L"キォクを与ぇる" &&
+                 corrections[2].ja == L"鹿目詢子" && corrections[3].ja == L"メインクエスト",
+             L"UI-only small kana and 鹿目詢子");
+        if (fs::exists(glossary)) {
+            GlossaryMatcher namesFromDisk(readFile(glossary));
+            test(namesFromDisk.normalize(L"鹿目詢了", true) == L"鹿目詢子",
+                 L"Junko correction from installed glossary");
+        }
+    }
+    {
+        auto verifyDiamond = [&](const Path& file, bool expected, bool cinema) {
+            auto image = Frame::load(file);
+            auto view = viewport(image.w, image.h);
+            bool seen = image.hasAdvanceDiamond(view, cinema);
+            bool ok = expected ? (seen && image.cinema(view) == cinema && !image.whiteout(view))
+                               : (!seen && !image.hasAdvanceDiamond(view, !cinema));
+            test(ok, (expected ? L"Advance marker present / " : L"No false advance marker / ") +
+                         file.filename().wstring());
+        };
+        for (auto file :
+             {L"스크린샷 2026-12-26 220500.png", L"live-cutscene-aq.jpg", L"live-cutscene-aq2.jpg",
+              L"live-cutscene-wakatta.jpg", L"스크린샷 2026-12-26 221050.png", L"live-pictura-rankup.jpg"}) {
+            auto path = root / L"refs/jp" / file;
+            if (fs::exists(path)) {
+                auto name = std::wstring_view(file);
+                verifyDiamond(path, name.contains(L"220500") || name.contains(L"cutscene"),
+                              name.contains(L"cutscene"));
+            }
+        }
+        wchar_t frames[32768]{};
+        auto n = GetEnvironmentVariableW(L"MADODRA_VIDEO_QA", frames, DWORD(std::size(frames)));
+        if (n && n < std::size(frames)) {
+            for (auto part : {L"video_a", L"video_b", L"video_c"}) {
+                auto directory = Path(frames) / part / L"frames_4k";
+                for (auto& entry : fs::directory_iterator(directory)) {
+                    if (entry.path().extension() != L".png") continue;
+                    auto id = entry.path().stem().wstring();
+                    verifyDiamond(entry.path(), id == L"a1526" || id == L"b311" || id == L"b348" || id == L"b391",
+                                  id == L"a1526");
+                }
+            }
+        }
+    }
+}
+
+void TestSuite::controller() {
+    {
+        GlossaryMatcher matcher(
+            L"美樹さやか => 미키 사야카\n暁美ほむら => 아케미 호무라\n鹿目まどか => 카나메 마도카\n"
+            L"キュゥべえ => 큐베\nキュウベえ => 큐베\nキュゥベえ => 큐베\n夏目あかり => a\n夏目あおり => b");
+        test(matcher.normalize(L"美樹寸やか\n美樹マやか\n暁美ほむち", true) ==
+                     L"美樹さやか\n美樹さやか\n暁美ほむら" &&
+                 matcher.normalize(L"夏目あまり", true) == L"夏目あまり",
+             L"Unique glossary names / ambiguous match rejected");
+        Str source = L"美樹寸やかと暁美ほむち、鹿目まど.、キュゥベえ、キュウベえ";
+        Str expected = L"美樹さやかと暁美ほむら、鹿目まどか、キュゥべえ、キュゥべえ";
+        test(matcher.normalize(source, false) == expected &&
+                 matcher.normalize(L"美樹さんが本を読み、階層を上がる。", false) ==
+                     L"美樹さんが本を読み、階層を上がる。" &&
+                 matcher.normalize(L"キュウベえ", true) == L"キュゥべえ",
+             L"Glossary kana aliases / safe in prose");
+        Blocks real = {{0, {}, L"美樹寸やか", {}}, {3, {}, source, {}}};
+        if (fs::exists(glossary)) {
+            normalizeGlossary(real);
+            auto start = Clock::now();
+            for (int i = 0; i < 1000; ++i) {
+                real[1].ja = source;
+                normalizeGlossary(real);
+            }
+            test(real[0].ja == L"美樹さやか" && real[1].ja == expected,
+                 L"Installed glossary / microseconds per pair " + std::to_wstring(ms(start)));
+        }
+        OcrFailures errors;
+        auto now = Clock::now();
+        test(!errors.failed(now, false) && errors.retry > now && !errors.failed(now + 200ms, false) &&
+                 errors.failed(now + 600ms, false) && OcrFailures{}.failed(now, true),
+             L"Transient OCR backoff / bounded retry / device loss");
+        AutoScan timer;
+        timer.empty(now);
+        bool pending = timer.pending;
+        timer.pending = false;
+        timer.empty(now + 1s);
+        test(pending && !timer.pending, L"Empty auto scan has one bounded follow-up");
+        auto game = reinterpret_cast<HWND>(UINT_PTR(1)), pill = reinterpret_cast<HWND>(UINT_PTR(2));
+        auto other = reinterpret_cast<HWND>(UINT_PTR(3));
+        test(ownsEscape(game, game, pill, nullptr) && ownsEscape(pill, game, pill, nullptr) &&
+                 !ownsEscape(other, game, pill, nullptr) && !ownsEscape(nullptr, game, pill, nullptr),
+             L"Keep visible never grants Esc to settings or another foreground app");
+        Frame frame(1600, 900), layer(1600, 900);
+        std::fill(frame.data.begin(), frame.data.end(), 0xff181824);
+        Rect r{350, 850, 1200, 44};
+        Blocks guide = {{3, r, L"110 会話ログ R 0 AUTO T 早送り Y O スキップ", {}}};
+        splitGuides(frame, frame.rect(), guide);
+        test(guide.size() == 3 && guide[0].ja == L"会話ログ" && guide[1].ja == L"早送り" &&
+                 guide[2].ja == L"スキップ" && guide[0].box.x > r.x && guide[1].box.x > guide[0].box.right(),
+             L"Split key-guide badges from captions");
+        Rect textBox{580, 790, 440, 58};
+        auto drawn = draw(layer, frame, {{1, textBox, L"会話", L"대화", {textBox}}}, cfg);
+        test(drawn && std::none_of(layer.data.begin() + frame.w * (frame.h * 938 / 1000), layer.data.end(),
+                                   [](auto p) { return p != 0; }),
+             L"Story glyphs and backdrop stop above the footer");
+        test(floorLabel(L"第3階層", {730, 835, 140, 45}, frame.rect()) && !floorLabel(L"次の階層", r, frame.rect()) &&
+                 !floorLabel(L"第3階層", {50, 835, 140, 45}, frame.rect()),
+             L"Floor marker restricted to centered numeric footer");
+    }
+    {
+
+        StoryDisplay display;
+        auto now = Clock::now();
+        Blocks line = {{0, {2, 4, 40, 20}, L"milt", {}}, {1, {5, 40, 72, 32}, L"わかった", {}}};
+        display.commit(StoryDisplay::identity(line), now);
+        line[1].box.x += 5;
+        line[1].ko = L"알겠어";
+        test(display.inspect(StoryDisplay::identity(line)) == StoryDisplay::Action::keep &&
+                 !display.canAutoScan(now + 3s),
+             L"Identical subtitle ignores background movement without clearing or retranslating");
+        line[1].ja += L"！";
+        test(display.inspect(StoryDisplay::identity(line)) == StoryDisplay::Action::replace && display.inStory() &&
+                 display.inspect({}) == StoryDisplay::Action::clear,
+             L"New story atomically replaces previous layer, only empty OCR clears");
+        display.commit({}, now);
+        display.reset(true, now + 100ms);
+        test(!display.canAutoScan(now + 899ms) && display.canAutoScan(now + 900ms),
+             L"Story exit suppresses auto UI for 900 ms");
+        display.reset(false, now);
+        test(display.canAutoScan(now), L"New HWND clears previous story cooldown");
+        display.commit(StoryDisplay::identity(line), now);
+        display.layer = line;
+        bool first = display.confirmEmpty(true);
+        line[1].box.y += 80;
+        test(first && !display.confirmEmpty(true) && display.moved(line),
+             L"Confirm an empty story and refresh moved subtitles");
+    }
+    {
+        bool armed = false;
+        int activeKeys = 0;
+        auto conflict = [&](int id, int) {
+            if (id == enter) return false;
+            ++activeKeys;
+            return true;
+        };
+        auto release = [&] { --activeKeys; };
+        bool rolledBack = !armKeys(true, armed, conflict, release) && !armed && activeKeys == 0;
+        bool shown = armKeys(false, armed, conflict, release) && armed && activeKeys == 1;
+        release();
+        armed = false;
+        test(rolledBack && shown && !activeKeys, L"Editor conflict rollback / visible scan Esc ownership");
+        int tries = 0;
+        bool recovered = retryPresent([&] { return ++tries == 3; });
+        tries = 0;
+        test(recovered && !retryPresent([&] {
+                 ++tries;
+                 return false;
+             }) &&
+                 tries == 3,
+             L"Bounded layered-window retries");
+    }
+}
+
+void TestSuite::snapshots() {
+    Frame::Hash dark{}, changed{};
+    std::fill_n(changed.begin(), 67, uint8_t{160});
+    test(Frame::changed(dark, changed, false), L"67-cell menu transition");
+    {
+        // Existing strokes and the entire original OCR rectangle remain identical.
+        for (bool light : {false, true}) {
+            Frame start(960, 540);
+            std::fill(start.data.begin(), start.data.end(), light ? 0xffe7e0d5u : 0xff19191au);
+            Rect box{210, 110, 72, 24};
+            auto type = [&](Frame& dest, int x, int y) {
+                for (int j = 0; j < 24; ++j)
+                    for (int i = 0; i < 96; ++i)
+                        if ((i / 4 + j / 4) % 3 == 0)
+                            dest.data[(y + j) * dest.w + x + i] = light ? 0xff333333u : 0xffeeeeeeu;
+            };
+            type(start, box.x - 24, box.y);
+            UiSnapshot snap;
+            snap.begin(start, start.hash(start.rect(), false), {{3, box, L"記憶の", {}}});
+            auto right = start, below = start;
+            type(right, box.right() + 2, box.y);
+            type(below, box.x, box.bottom() + 10);
+            test(!snap.grew(start) && !snap.grew(right) && !snap.grew(start) && !snap.grew(right) &&
+                     snap.stale(right, right.hash(right.rect(), false), UiPhase::autoRequest) && !snap.grew(start) &&
+                     !snap.grew(below) && snap.stale(below, below.hash(below.rect(), false), UiPhase::displayed),
+                 light ? L"Light speech panel grows right and below" : L"Dark result panel grows right and below");
+        }
+    }
+    {
+        Frame scene(960, 480);
+        std::fill(scene.data.begin(), scene.data.end(), 0xff202020);
+        Rect r{710, 405, 180, 32};
+        for (int y = r.y; y < r.bottom(); ++y)
+            for (int x = r.x; x < r.right(); ++x)
+                if ((x / 5 + y / 6) % 3 == 0) scene.data[y * scene.w + x] = 0xffeeeeee;
+        Blocks items = {{3, r, L"倍速", L"배속"}};
+        UiSnapshot snapshot;
+        auto original = scene.hash(scene.rect(), false);
+        snapshot.begin(scene, original, items);
+        Frame animated = scene;
+        // 15% of the image moves, including the top of the usual dialogue ROI.
+        for (int y = 164; y < 404; ++y) std::fill_n(animated.data.begin() + y * scene.w + 320, 288, 0xffaaaaaa);
+        auto moving = animated.hash(animated.rect(), false);
+        AutoScan timer;
+        auto start = Clock::now();
+        timer.changed(start);
+        for (int i = 1; i <= 3; ++i)
+            if (Frame::changed(original, moving, false)) timer.changed(start + 100ms * i);
+        test(timer.due(start + 400ms) && !snapshot.stale(animated, moving, UiPhase::manualRequest) &&
+                 !snapshot.stale(animated, moving, UiPhase::autoRequest) &&
+                 !snapshot.stale(animated, moving, UiPhase::displayed),
+             L"15% center animation preserves Alt+A timer, requests and visible HUD");
+        for (int y = r.y; y < r.bottom(); ++y)
+            std::fill_n(animated.data.begin() + y * scene.w + r.x, r.w, 0xff202020);
+        auto closed = animated.hash(animated.rect(), false);
+        timer.pending = false;
+        if (snapshot.stale(animated, closed, UiPhase::displayed)) timer.changed(start + 400ms);
+        test(timer.due(start + 800ms) && snapshot.stale(animated, closed, UiPhase::autoRequest) &&
+                 !snapshot.stale(animated, closed, UiPhase::manualRequest),
+             L"Popup closes / rescan armed / manual translation finishes");
+        for (int j = 0; j < 4; ++j) items.push_back({3, {50 + 100 * j, 40, 72, 20}, L"味方", {}});
+        snapshot.begin(scene, original, items);
+        test(snapshot.stale(animated, closed, UiPhase::displayed),
+             L"One changed label out of five invalidates the HUD");
+        Rect firstLine{120, 140, 360, 24}, shortLine{120, 168, 72, 24};
+        snapshot.begin(scene, original, {{3, {120, 140, 360, 52}, L"長い一行目\n短い", {}, {firstLine, shortLine}}});
+        auto typed = scene;
+        for (int y = 168; y < 192; ++y)
+            for (int x = 192; x < 284; ++x)
+                if ((x / 4 + y / 4) % 3 == 0) typed.data[y * scene.w + x] = 0xffeeeeee;
+        test(!snapshot.grew(typed) && snapshot.grew(typed),
+             L"Short second baseline grows inside original grouped box");
+        std::fill(animated.data.begin(), animated.data.end(), 0xffeeeeee);
+        auto cut = animated.hash(animated.rect(), false);
+        test(snapshot.stale(animated, cut, UiPhase::manualRequest) &&
+                 snapshot.stale(animated, cut, UiPhase::autoRequest) &&
+                 snapshot.stale(animated, cut, UiPhase::displayed),
+             L"Full scene cut dismisses manual and automatic scans");
+    }
+    {
+        auto shot = [](Str id) { return root / L"refs/jp" / (L"스크린샷 2026-12-26 " + id + L".png"); };
+        if (fs::exists(shot(L"221050")) && fs::exists(shot(L"221052")) && fs::exists(shot(L"221056"))) {
+            auto first = Frame::load(shot(L"221050")), second = Frame::load(shot(L"221052")),
+                 third = Frame::load(shot(L"221056"));
+            auto a = first.hash(first.rect(), false), b = second.hash(second.rect(), false),
+                 d = third.hash(third.rect(), false);
+            Ocr engine;
+            UiSnapshot snapshot;
+            auto commands = engine.scan(first, first.rect(), cfg, true);
+            auto hud = engine.scan(second, second.rect(), cfg, true);
+            require(commands && !commands->empty() && hud && !hud->empty(), "Missing 4K battle labels");
+            snapshot.begin(first, a, *commands);
+            test(!snapshot.stale(second, b, UiPhase::manualRequest) && snapshot.stale(second, b, UiPhase::displayed),
+                 L"221050 to 221052: changed turn commands dismiss only after manual request");
+            snapshot.begin(second, b, *hud);
+            test(!Frame::changed(b, d, false) && !snapshot.stale(third, d, UiPhase::autoRequest) &&
+                     !snapshot.stale(third, d, UiPhase::manualRequest) &&
+                     !snapshot.stale(third, d, UiPhase::displayed),
+                 L"221052 to 221056: camera motion preserves detected battle labels");
+        }
+    }
+}
+
+void TestSuite::overlay() {
+    auto hd = viewport(1280, 720);
+    auto name = cfg.regions[0].pixels(hd);
+    test(hitRegion(cfg, hd, name.x + name.w / 2, name.y + name.h / 2) == 0, L"720p speaker drag with choices off");
+    Config overlap = cfg;
+    overlap.choices = true;
+    int sx = name.x + name.w / 2, sy = name.y + name.h / 2;
+    test(hitRegion(overlap, hd, sx, sy) == 0 && hitRegion(overlap, hd, sx, sy, 0, true) == 2 &&
+             hitRegion(overlap, hd, sx, sy, 2, true) == 0 && hitRegion(overlap, hd, name.x, name.y, 2) == 0,
+         L"720p choices on / speaker priority / cycle / resize");
+    overlap.cinematic = false;
+    test(!overlap.layout(true, true).subtitles && overlap.layout(true).regions[0].y == cfg.regions[0].y,
+         L"Disable both cinematic adjustments");
+    auto edited = cfg;
+    auto draft = edited.layout(true);
+    draft.regions[0].x += .01;
+    storeRegions(edited, draft, true);
+    test(edited.regions[0].y == cfg.regions[0].y && edited.regions[1].y == cfg.regions[1].y,
+         L"Cinematic edit preserves unchanged axes");
+    AutoScan gate;
+    auto t = Clock::now();
+    gate.changed(t);
+    bool stable = !gate.due(t + 169ms) && gate.due(t + 170ms);
+    gate.lastStarted = t;
+    test(!cfg.autoUi && stable && !gate.due(t + 899ms) && gate.due(t + 900ms),
+         L"Auto UI default off / stability / cooldown");
+    Status info;
+    SettingsWindow settings(cfg, info);
+    {
+        SettingsWindow hidden(cfg, info);
+        hidden.createHidden(GetModuleHandleW(nullptr));
+        DWORD affinity = 0;
+        test(showSettingsMessage() != 0 && !IsWindowVisible(hidden.window) &&
+                 GetWindowDisplayAffinity(hidden.window, &affinity) && affinity == WDA_EXCLUDEFROMCAPTURE,
+             L"Shortcut settings path protected before show");
+    }
+    info.ocrTier = ocrChoice(cfg.ocrBackend).previewTier;
+    for (unsigned dpi : {96, 120, 144}) settings.preview(dir / (L"settings-" + std::to_wstring(dpi) + L".png"), dpi);
+    for (auto& device : ocrChoices())
+        if (device.index >= 0 && device.previewTier == L"v6M") {
+            Config large = cfg;
+            large.ocrBackend = device.value;
+            Status status;
+            status.ocrTier = device.previewTier;
+            SettingsWindow largeSettings(large, status);
+            for (unsigned dpi : {96, 120, 144})
+                largeSettings.preview(dir / (L"settings-v6M-" + std::to_wstring(dpi) + L".png"), dpi);
+            break;
+        }
+    test(Frame::load(dir / L"settings-144.png").w == 1236, L"Settings layout at 100/125/150 percent DPI");
+}
+}

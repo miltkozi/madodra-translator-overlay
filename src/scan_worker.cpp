@@ -1,0 +1,508 @@
+#include "app_controller.h"
+
+namespace md {
+// Only the worker thread owns these resources. Its lifetime is nested in
+// the COM apartment, and all UI messages carry the current generation.
+struct AppController::Worker {
+    AppController& app;
+    const Config& initial;
+    bool probe;
+    Server server;
+    Cache cache;
+    Ocr engine;
+    History history;
+    SceneRouter router;
+    unsigned seen = 0;
+    State task;
+    Config& cfgNow = task.config;
+    ScanState s;
+    Clock::time_point nextHealth = Clock::now(), now{};
+    Rect region{}, view{}, panel{};
+    Config layout;
+    SceneKind scene = SceneKind::Unknown;
+    bool skills = false, battle = false, cinema = false, autoUi = false, storyMode = false;
+    Frame::Hash screen{};
+
+    Worker(AppController& owner, const Config& config, bool probing)
+        : app(owner), initial(config), probe(probing), server(config.host),
+          cache(root / config.cache, 20000, probing) {
+        if (probe) return;
+        router.open(root / L"ocr_gpu");
+        if (!cache.writable)
+            app.warn(L"캐시를 안전하게 읽지 못했습니다. 이번 실행에서는 디스크에 저장하지 않습니다.");
+        else if (cache.recovered)
+            app.warn(L"손상된 캐시를 건너뛰고 새 캐시로 시작합니다.");
+    }
+
+    bool stop() const { return app.closing || app.generation != seen || app.clearRequested || app.busy(); }
+
+    int pollMs() const {
+        // Existing installations saved 100 ms as their original default.
+        if (!task.active || task.target.window != GetForegroundWindow()) return std::max(100, cfgNow.poll);
+        return cfgNow.poll == 100 ? 40 : cfgNow.poll;
+    }
+
+    void serviceServer() {
+        auto action = app.pending.load();
+        if (!probe && (Clock::now() >= nextHealth || action != Intent::idle)) {
+            // A target/focus change cancels translations, never a server intent.
+            auto exiting = [&] { return app.closing.load(); };
+            bool explicitAction = action != Intent::idle;
+            if (action == Intent::stop) server.shutdown();
+            auto cancelled = [&] { return exiting() || (!explicitAction && app.busy()); };
+            bool alive = server.healthy(cancelled);
+            if (cancelled()) return;
+            if (!alive && action == Intent::start) {
+                auto started = attempt([&] {
+                    server.launch(initial, exiting);
+                    auto deadline = Clock::now() + 60s;
+                    while (!exiting() && server.ownsJob() && Clock::now() < deadline) {
+                        if (server.healthy(exiting)) {
+                            alive = true;
+                            break;
+                        }
+                        std::this_thread::sleep_for(100ms);
+                    }
+                    if (!alive && !exiting()) alive = server.healthy(exiting);
+                    require(alive || exiting(), "관리 서버 시작 실패 · 실행 환경을 확인하세요.");
+                });
+                if (!started) {
+                    server.shutdown();
+                    app.warn(started.error().message);
+                }
+            }
+            if (explicitAction || alive != app.online) {
+                s.reset();
+                app.publish({seen, {}, {}, task.manual});
+            }
+            app.online = alive;
+            app.owned = server.ownsJob();
+            if (explicitAction) app.pending = Intent::idle;
+            nextHealth = Clock::now() + (alive ? 5s : 2s);
+            PostMessageW(app.receiver, ready, 0, 0);
+        }
+    }
+
+    bool prepareOcr() {
+        if (!probe && engine.requested != cfgNow.ocrBackend && !stop()) {
+            if (Clock::now() < task.prepareAfter) {
+                std::unique_lock guard(app.lock);
+                if (app.wake.wait_until(guard, task.prepareAfter, [&] { return stop(); })) return false;
+            }
+            app.warn(L"OCR 엔진 준비 중…", seen);
+            auto cancelled = [&] {
+                if (app.closing) return true;
+                if (app.generation == seen) return false;
+                std::lock_guard guard(app.lock);
+                return app.state.config.ocrBackend != cfgNow.ocrBackend;
+            };
+            engine.prepare(cfgNow.ocrBackend, root / L"ocr_gpu", cancelled);
+            if (app.closing) return false;
+            if (!engine.requested.empty()) app.reportOcr(engine, seen);
+            if (stop()) return false;
+        }
+
+        return !stop();
+    }
+
+    bool pauseFrame(bool paused, const Frame& frame) {
+        auto time=Clock::now();
+        bool entered=false;
+        if (!s.flash.suppress(paused,[&] {
+            entered=true;
+            if (task.skipUi && s.initialized && transition(frame,view)) task.skipUi=false;
+            router.reset();
+            s.reset();
+        })) return false;
+        // Suppress OCR throughout a transition, but keep visible keyboard
+        // prompts translated until the source strip itself disappears.
+        bool changed=s.refreshGuides(frame,view,cfgNow.story && !task.manual,cache,time);
+        if (entered || changed) {
+            if (s.guides.empty()) clear(task.manual);
+            else publishStory(frame,{});
+        }
+        return true;
+    }
+
+    bool flash(const Frame& source) { return pauseFrame(transition(source,view),source); }
+
+    void clear(bool dismiss = false) {
+        if (s.showingUi && skills) s.skills.detached(Clock::now());
+        app.publish({seen, {}, {}, dismiss});
+        s.showingUi = false;
+    }
+
+    bool modalInterrupted(SceneKind hud) {
+        return s.dismissForModal(hud, Clock::now(), [&] {
+            router.reset();
+            clear();
+        });
+    }
+
+    bool storyLayoutChanged(const Frame& fresh) {
+        if (!cfgNow.cinematic) return false;
+        bool film = fresh.film(view), letterbox = fresh.cinema(view);
+        if (film == layout.subtitles && (film || letterbox == cinema)) return false;
+        auto time = Clock::now();
+        if (s.expireStoryLayout(film, letterbox, time)) clear();
+        s.storyPending = true;
+        s.stable = time;
+        return true;
+    }
+
+    void publishStory(const Frame& frame, const Blocks& text) {
+        Blocks combined = text;
+        combined.append_range(s.guides);
+        if (combined.empty()) return clear();
+        app.publish({seen, region, render(frame, combined)});
+        s.showingUi = false;
+    }
+
+    bool retireLine(const Frame& frame, Clock::time_point time) {
+        if (!s.display.replaced(frame)) return false;
+        s.display.commit({}, time);
+        s.storyPending = true;
+        s.stable = time;
+        publishStory(frame, {});
+        return true;
+    }
+
+    bool classifyFrame(const Frame& frame) {
+        scene = router.classify(frame, view);
+        bool switched = s.selectRoute(scene, router.provisional(), task.manual);
+        if (pauseFrame(s.route==ScanRoute::Pause, frame)) return false;
+        skills = s.route == ScanRoute::Skills;
+        battle = skills || s.route == ScanRoute::Commands;
+        cinema = cfgNow.cinematic && frame.cinema(view);
+        layout = cfgNow.layout(cinema, cfgNow.cinematic && frame.film(view));
+        if (s.expireStoryLayout(layout.subtitles, cinema, now)) clear();
+        autoUi = cfgNow.autoUi && !task.manual;
+        storyMode = s.route == ScanRoute::Dialogue && (cfgNow.story || autoUi);
+        screen = frame.hash(frame.rect(), false);
+        panel = (battle && !task.skipUi) || gachaMenu(frame, view) ? Rect{} : frame.speechPanel(view);
+        bool panelChange = s.observePanel(frame, panel);
+        bool visual = s.observeUi(frame, view, screen, now, panelChange, task.skipUi);
+        bool interrupted = switched || (s.showingUi && s.discontinuity(frame, screen, false));
+        bool modalRefresh = !interrupted && s.showingUi && s.route == ScanRoute::Full && s.ui.newModal(frame);
+        bool sceneChange = !s.initialized || interrupted || visual || modalRefresh;
+        if (!storyMode) {
+            s.storyPending = s.centerPending = s.lowerEmpty = false;
+            if (s.display.inStory() || !s.guides.empty()) {
+                s.guides.clear();
+                clear();
+                s.display.commit({}, now);
+            }
+        }
+        if (sceneChange) {
+            if (modalRefresh || (!interrupted && (s.interiorRefresh || (s.showingUi && s.ui.isBanner()))))
+                s.manualStarted = false;
+            if (task.manual && s.manualStarted) {
+                if (!interrupted && s.showingUi && ((panelChange && panel.w) || s.ui.growth)) {
+                    s.manualStarted = false;
+                    // Delay OCR, not capture. A speaker change must still clear the old panel.
+                    s.manualRefreshAt = now + 400ms;
+                    return false;
+                }
+                clear(true);
+                return false;
+            }
+            if (s.scheduleRefresh(now, interrupted, modalRefresh || rewardToast(frame, view))) clear();
+        }
+        s.screen = screen;
+        if (storyMode) {
+            bool updateGuides=s.refreshGuides(frame,view,cfgNow.story && !layout.subtitles,cache,now);
+            bool retired = retireLine(frame, now);
+            if (!retired && updateGuides) publishStory(frame, s.display.layer);
+            s.observeStory(storyHashes(frame,view,layout),now,!s.initialized || switched || retired);
+            if (router.provisional() && !s.storyPending) {
+                s.storyPending=true;
+                s.stable=now;
+            }
+        }
+        s.initialized = true;
+
+        return true;
+    }
+
+    Result<Blocks> recognize(const Frame& source, const Config& config, bool ui, NarrationScan mode=NarrationScan::Auto) {
+        auto result = engine.scan(source, view, config, ui, ui && skills, mode);
+        if (!engine.notice.empty()) app.reportOcr(engine, seen);
+        if (!result) throw std::runtime_error(utf(result.error().message));
+        return result;
+    }
+
+    bool uiCurrent(UiSnapshot& snapshot, bool& interrupted) {
+        if (stop()) return false;
+        auto fresh = Frame::capture(region);
+        if (!fresh || flash(*fresh)) return false;
+        auto hash = fresh->hash(fresh->rect(), false);
+        auto hud = SceneRouter::anchors(*fresh, view);
+        bool switched = hud != SceneKind::Unknown && routeFor(hud, task.manual) != s.route;
+        auto phase = task.manual ? UiPhase::manualRequest : UiPhase::autoRequest;
+        bool stale = snapshot.stale(*fresh, hash, phase, battle);
+        interrupted = s.discontinuity(*fresh, hash, switched, phase, &snapshot);
+        if (!interrupted && s.route == ScanRoute::Full && snapshot.newModal(*fresh)) {
+            s.manualStarted = false;
+            return false;
+        }
+        return !interrupted && !stale && !stop();
+    }
+
+    void retryUi(bool interrupted) {
+        if (stop() || s.flash.paused) return;
+        if (task.manual && (s.manualStarted || interrupted)) {
+            clear(true);
+            return;
+        }
+        if (s.scheduleRefresh(Clock::now(), interrupted, true)) clear();
+    }
+
+    bool storyCurrent(const StoryDisplay::Text& proposed, bool centered) {
+        if (stop()) return false;
+        auto fresh = Frame::capture(region);
+        if (!fresh || flash(*fresh)) return false;
+        if (storyMode) {
+            auto hud = SceneRouter::anchors(*fresh, view);
+            if (modalInterrupted(hud) || storyLayoutChanged(*fresh) || !storyAllowed(hud)) return false;
+            auto live = cfgNow.layout(cfgNow.cinematic && fresh->cinema(view), cfgNow.cinematic && fresh->film(view));
+            auto sig = storyHashes(*fresh, view, live);
+            if (fresh->speechPanel(view) != panel || different(s.story, sig, true, centered)) {
+                auto verified=recognize(*fresh,live,false,centered ? NarrationScan::Confirmed : NarrationScan::Skip);
+                if (StoryDisplay::identity(*verified) != proposed) return false;
+                s.story = sig;
+            }
+        }
+        return !stop();
+    }
+
+    Frame render(const Frame& frame, const Blocks& boxes) {
+        Frame layer(frame.w, frame.h);
+        require(draw(layer, frame, boxes, layout, view), "일부 글자를 표시할 공간이 부족합니다");
+        return layer;
+    }
+
+    void processStory(const Frame& frame) {
+        auto stable = now - s.stable;
+        bool diamond = s.storyPending && stable >= 60ms && !layout.subtitles && frame.hasAdvanceDiamond(view, cinema);
+        if (auto pass=s.storyPass(now,cfgNow.debounce,diamond)) {
+            auto found = recognize(frame, layout, false,*pass);
+            if (stop()) return;
+            bool centered=std::ranges::any_of(*found,[&](const Block& b){
+                return b.kind==1 && inside(b.box,narrationBand.pixels(view));
+            });
+            s.storyPending = false;
+            s.lowerEmpty=found->empty() || centered;
+            if (*pass==NarrationScan::Confirmed) s.centerPending=false;
+            if (found->empty() && s.display.centered && *pass==NarrationScan::Skip) {
+                s.centerPending=true;
+                return;
+            }
+            auto next = StoryDisplay::identity(*found);
+            auto action = s.display.inspect(next);
+            if (s.display.confirmEmpty(next.empty())) {
+                if (s.display.centered) {
+                    s.centerPending=true;
+                    s.centerStable=now;
+                } else {
+                    s.storyPending=true;
+                    s.stable=now;
+                }
+                return;
+            }
+            if (action == StoryDisplay::Action::keep && !next.empty() && cfgNow.story && s.display.moved(*found)) {
+                for (size_t i = 0; i < found->size(); ++i) (*found)[i].ko = s.display.layer.at(i).ko;
+                if (!storyCurrent(next,centered)) {
+                    s.initialized = false;
+                    return;
+                }
+                publishStory(frame, *found);
+                s.display.setLayer(*found, layout.subtitles, cinema);
+                s.display.rememberInk(frame, view);
+                return;
+            }
+            if (action == StoryDisplay::Action::clear) {
+                publishStory(frame, {});
+                s.display.commit({}, Clock::now());
+                s.automatic.changed(now);
+            } else if (action == StoryDisplay::Action::replace) {
+
+                s.automatic.pending = false;
+                if (!cfgNow.story) {
+                    if (s.showingUi) clear();
+                    s.display.commit(std::move(next), now);
+                    return;
+                }
+                History proposed = history;
+                PendingWrites staged;
+                auto lastSceneCheck = now;
+                bool layoutChanged = false;
+                auto cancelled = [&] {
+                    if (stop() || layoutChanged || s.flash.paused || s.route != ScanRoute::Dialogue) return true;
+                    if (ms(lastSceneCheck) >= pollMs()) {
+                        auto fresh = Frame::capture(region);
+                        lastSceneCheck = Clock::now();
+                        if (fresh && (flash(*fresh) || modalInterrupted(SceneRouter::anchors(*fresh, view)))) return true;
+                        if (fresh) layoutChanged = storyLayoutChanged(*fresh) || retireLine(*fresh, lastSceneCheck);
+                    }
+                    return layoutChanged;
+                };
+                auto result = translate(*found, server, cache, proposed, cfgNow.turns, cancelled, &staged);
+                if (stop() || layoutChanged || !s.acceptStory(result)) return;
+                if (!storyCurrent(next,centered)) {
+                    s.initialized = false;
+                    return;
+                }
+                for (auto& [key, value] : staged) cache.set(key, value);
+                app.speed = int(server.speed.load());
+                publishStory(frame, *found);
+                s.display.commit(std::move(next), Clock::now());
+                s.display.setLayer(*found, layout.subtitles, cinema);
+                s.display.rememberInk(frame, view);
+                if (!stop()) history = std::move(proposed);
+                return;
+            }
+        }
+    }
+
+    void processUi(const Frame& frame) {
+        // Never race a story typewriter with a full UI request. Skill crops
+        // have their own short cooldown independent of camera motion.
+        if (storyMode || s.manualStarted || (task.manual && now < s.manualRefreshAt) ||
+            (!task.manual && (!autoUi || task.skipUi || (!s.display.canAutoScan(now) && !rewardToast(frame, view)) || !s.uiDue(now))))
+            return;
+        s.manualStarted = task.manual;
+        s.automatic.pending = false;
+        s.automatic.lastStarted = now;
+        if (skills) s.skills.started(now);
+        auto found = recognize(frame, layout, true);
+        if (stop()) return;
+        if (skills && !found->empty()) s.skills.restore(*found, view, now);
+        if (!task.manual && s.clearAfterScan(found->empty(), now)) clear();
+        if (found->empty()) {
+            if (task.manual) {
+                app.warn(L"인식된 일본어가 없습니다.");
+                clear(true);
+            }
+            return;
+        }
+        UiAttempt scan;
+        scan.candidate.begin(frame, screen, *found);
+        // Native OCR may span several typewriter ticks. Recheck the source
+        // before making a request or reading any partial cache entry.
+        bool interrupted = false;
+        auto current = [&] { return uiCurrent(scan.current(s), interrupted); };
+        if (!current()) return retryUi(interrupted);
+        bool stale = false;
+        auto lastCheck = Clock::now();
+        auto cancelled = [&] {
+            if (stop() || stale) return true;
+            if (ms(lastCheck) >= pollMs()) {
+                stale = !current();
+                lastCheck = Clock::now();
+            }
+            return stale;
+        };
+        auto result = translateUi(
+            *found, cache,
+            [&](const Str& src, const Cancel& cancel) { return server.translate(src, {}, cancel, true); }, cancelled,
+            [&](const Blocks& readyBoxes) {
+                auto layer = render(frame, readyBoxes);
+                if (!current()) {
+                    stale = true;
+                    return;
+                }
+                lastCheck = Clock::now();
+                app.publish({seen, region, std::move(layer), false, true});
+                scan.commit(s);
+                if (skills) s.skills.remember(readyBoxes, view);
+            },
+            cfgNow.serverSlots, s.showingUi);
+        if (stop() || s.flash.paused) return;
+        if (stale) return retryUi(interrupted);
+        if (!scan.finish(s, *found, Clock::now())) clear(task.manual);
+        if (!result) app.warn(result.error().message);
+        app.speed = int(server.speed.load());
+    }
+
+    void tick() {
+        region = task.target.client;
+        view = viewport(region.w, region.h);
+        auto grab = Frame::capture(region);
+        if (!grab) throw std::runtime_error(utf(grab.error().message));
+        now = Clock::now();
+        if (!classifyFrame(*grab)) return;
+        if (storyMode)
+            processStory(*grab);
+        else
+            processUi(*grab);
+    }
+
+    void runLoop() {
+        while (!app.closing) {
+            if (app.clearRequested.exchange(false)) {
+                auto cleared = attempt([&] { cache.clear(); });
+                app.warn(cleared ? L"번역 캐시를 비웠습니다." : cleared.error().message);
+                history.clear();
+                s.reset();
+                app.publish({seen, {}, {}, task.manual});
+            }
+            if (auto saved = attempt([&] { cache.flush(); }); !saved) app.warn(saved.error().message);
+            app.count = cache.size();
+            if (seen != app.generation) {
+                router.reset();
+                std::lock_guard guard(app.lock);
+                if (app.state.target.window != task.target.window) history.clear();
+                s.reset(app.state.target.window == task.target.window);
+                seen = app.generation;
+                task = app.state;
+            }
+
+            serviceServer();
+            if (!prepareOcr()) continue;
+            if (task.active && Clock::now() >= s.retry && !stop()) {
+                auto run = attempt([&] { tick(); });
+                if (!run && !stop()) {
+                    if (engine.retryAt() != Clock::time_point{}) {
+                        // Retry the same mode without dismissing a manual request or
+                        // clearing an already displayed layer on a single bad frame.
+                        s.retry = engine.retryAt();
+                        s.manualStarted = false;
+                        if (task.manual || !s.display.inStory()) s.automatic.changed(Clock::now());
+                        if (!task.manual) s.storyPending = true;
+                        app.warn(L"OCR 프레임 재시도 중…", seen);
+                    } else {
+                        app.warn(run.error().message, seen);
+                        if (s.display.inStory())
+                            s.initialized = false;
+                        else {
+                            app.publish({seen, {}, {}, task.manual});
+                            s.reset();
+                        }
+                        s.retry = Clock::now() + 1500ms;
+                    }
+                }
+            }
+            std::unique_lock guard(app.lock);
+            auto wait = std::chrono::milliseconds(task.active ? pollMs() : 500);
+            if (task.active && s.storyPending) {
+                auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - s.stable);
+                for (auto due : {60ms, std::chrono::milliseconds(s.display.delay(cfgNow.debounce))})
+                    if (due > elapsed) wait = std::min(wait, due - elapsed);
+            }
+            if (task.active && s.centerPending && s.lowerEmpty && !s.storyPending) {
+                auto due=s.centerStable+std::chrono::milliseconds(s.display.delay(cfgNow.debounce));
+                auto left=std::chrono::duration_cast<std::chrono::milliseconds>(due-Clock::now());
+                if (left>0ms) wait=std::min(wait,left);
+            }
+            app.wake.wait_for(guard, wait, [&] { return stop(); });
+        }
+        server.shutdown();
+        cache.flush(true);
+    }
+};
+
+void AppController::loop(Config initial, bool probe) {
+    Worker worker(*this, initial, probe);
+    worker.runLoop();
+}
+}

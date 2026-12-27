@@ -1,0 +1,460 @@
+#include "app_controller.h"
+#include "overlay_window.h"
+#include "settings_window.h"
+#include "tray_pill.h"
+
+namespace md {
+namespace {
+INT_PTR CALLBACK dialog(HWND h, UINT msg, WPARAM wp, LPARAM) {
+    if (suppressMenu(msg, wp)) return TRUE;
+    if (msg == WM_INITDIALOG) {
+        if (!SetWindowDisplayAffinity(h, WDA_EXCLUDEFROMCAPTURE) || !protectEdit(GetDlgItem(h, 201)) ||
+            !protectEdit(GetDlgItem(h, 202))) {
+            EndDialog(h, -2);
+            return TRUE;
+        }
+        return TRUE;
+    }
+    if (msg != WM_COMMAND) return FALSE;
+    if ((LOWORD(wp) == IDOK || LOWORD(wp) == IDCANCEL) &&
+        (composing(GetDlgItem(h, 201)) || composing(GetDlgItem(h, 202))))
+        return TRUE;
+    if (LOWORD(wp) == IDCANCEL) {
+        EndDialog(h, 0);
+        return TRUE;
+    }
+    if (LOWORD(wp) != IDOK) return FALSE;
+    auto done =
+        attempt([&] { return appendTerm(glossary, fieldText(GetDlgItem(h, 201)), fieldText(GetDlgItem(h, 202))); });
+    if (!done || !*done)
+        SetDlgItemTextW(h, 203, done ? L"이미 등록된 원문입니다." : done.error().message.c_str());
+    else {
+        SetDlgItemTextW(h, 203, L"추가했습니다. 서버 재시작 후 새 번역부터 적용됩니다.");
+        SetDlgItemTextW(h, 201, L"");
+        SetDlgItemTextW(h, 202, L"");
+    }
+    return TRUE;
+}
+
+struct Desktop {
+    HINSTANCE instance{};
+    AppController app;
+    Config& cfg = app.cfg;
+    Status info;
+    TrayPill tray{cfg, info};
+    SettingsWindow settings{cfg, info};
+    OverlayWindow overlay;
+    Target game;
+    HWND pill{};
+    bool active = false, manual = false, modal = false, probe = false, escapeArmed = false;
+    bool uiVisible = false, deferredSettings = false;
+
+    bool focused() const { return !modal && ownsEscape(GetForegroundWindow(), game.window, pill, overlay.handle()); }
+
+    Clock::time_point boot = Clock::now(), notified{};
+    double startup = 0;
+
+    void refresh() {
+        info.busy = app.busy();
+        info.online = app.online;
+        info.owned = app.owned;
+        info.count = app.count;
+        info.speed = app.speed;
+        info.linked = game.window != nullptr;
+        info.scanning = manual || uiVisible;
+        tray.refresh();
+        settings.refresh();
+    }
+
+    void notice(Str s) {
+        info.note = std::move(s);
+        notified = Clock::now();
+        refresh();
+    }
+
+    void disarm() {
+        if (escapeArmed) UnregisterHotKey(pill, escape);
+        escapeArmed = false;
+        UnregisterHotKey(pill, enter);
+        UnregisterHotKey(pill, cycleRegion);
+    }
+
+    bool arm(bool editor) {
+        if (!focused()) {
+            disarm();
+            return !editor;
+        }
+        auto bind = [&](int id, int vk) { return RegisterHotKey(pill, id, MOD_NOREPEAT, vk) != FALSE; };
+        if (!armKeys(editor, escapeArmed, bind, [&] { UnregisterHotKey(pill, escape); })) {
+            disarm();
+            notice(L"Esc 또는 Enter가 다른 프로그램에서 사용 중입니다.");
+            return false;
+        }
+        if (editor && !bind(cycleRegion, VK_TAB)) {
+            disarm();
+            notice(L"Tab 키를 등록할 수 없습니다.");
+            return false;
+        }
+        return true;
+    }
+
+    void sync(bool skipUi = false) {
+        uiVisible = false;
+        disarm();
+        overlay.hide();
+        app.update(game, active && !info.hidden && (manual || cfg.story || cfg.autoUi), manual, skipUi);
+        refresh();
+    }
+
+    void track() {
+        auto target = discover(cfg, game.window).value_or(Target{});
+        auto front = GetForegroundWindow();
+        bool next = !modal && (ownsEscape(front, target.window, pill, overlay.handle()) ||
+                               (target.window && cfg.always && !overlay.editing && !manual));
+        if (game != target || next != active) {
+            game = target;
+            active = next;
+            if (!active) manual = false;
+            sync();
+        }
+        if (!focused() && escapeArmed)
+            disarm();
+        else if (uiVisible && focused() && !escapeArmed && !arm(false))
+            sync(true);
+        if (!info.note.empty() && ms(notified) > 8000)
+            notice({});
+        else if (info.count != app.count || info.owned != app.owned || info.online != app.online)
+            refresh();
+    }
+
+    void persist() {
+        auto saved = attempt([&] { cfg.save(root / L"config.json"); });
+        if (!saved) notice(saved.error().message);
+    }
+
+    void command(int id) {
+        if (modal) {
+            if (id == options) deferredSettings = true;
+            return;
+        }
+        switch (id) {
+        case quit:
+            DestroyWindow(pill);
+            return;
+        case options:
+            disarm();
+            settings.show(instance);
+            track();
+            return;
+        case terms: {
+            modal = true;
+            track();
+            auto result = DialogBoxParamW(instance, MAKEINTRESOURCEW(101), pill, dialog, 0);
+            modal = false;
+            track();
+            if (std::exchange(deferredSettings, false)) command(options);
+            if (result < 0) notice(L"용어 추가 창의 캡처 제외 설정에 실패했습니다.");
+            return;
+        }
+        case addTerm: {
+            if (composing(settings.src) || composing(settings.dst)) {
+                notice(L"입력 중인 글자를 확정한 뒤 추가하세요.");
+                return;
+            }
+            auto saved =
+                attempt([&] { return appendTerm(glossary, fieldText(settings.src), fieldText(settings.dst)); });
+            if (!saved || !*saved)
+                notice(saved ? L"이미 등록된 원문입니다." : saved.error().message);
+            else {
+                SetWindowTextW(settings.src, L"");
+                SetWindowTextW(settings.dst, L"");
+                notice(L"추가했습니다. 서버를 다시 시작하면 새 번역에 적용됩니다.");
+            }
+            return;
+        }
+        case openTerms: {
+            Str arg = L"\"" + glossary.wstring() + L"\"";
+            SHELLEXECUTEINFOW op{};
+            op.cbSize = sizeof(op);
+            op.fMask = SEE_MASK_FLAG_NO_UI;
+            op.lpVerb = L"open";
+            op.lpFile = L"notepad.exe";
+            op.lpParameters = arg.c_str();
+            op.nShow = SW_SHOWNORMAL;
+            if (!ShellExecuteExW(&op)) notice(L"용어집을 열 수 없습니다.");
+            return;
+        }
+        case clearCache:
+            app.clearCache();
+            manual = false;
+            sync(true);
+            return;
+        case cycleRegion:
+            if (!focused()) {
+                disarm();
+                return;
+            }
+            if (overlay.editing) overlay.cycle();
+            return;
+        case serverToggle:
+            if (app.busy()) return;
+            if (!managedEndpoint(cfg) || (app.online && !app.owned))
+                notice(L"외부 서버에 연결 중입니다. 앱에서 중지하지 않습니다.");
+            else {
+                app.toggleServer();
+                manual = false;
+                sync(true);
+            }
+            return;
+        case escape:
+            if (!escapeArmed || !focused()) {
+                disarm();
+                return;
+            }
+            manual = false;
+            sync(true);
+            return;
+        case enter:
+            if (!focused()) {
+                disarm();
+                return;
+            }
+            if (!overlay.editing) return;
+            [[fallthrough]];
+        case edit:
+        case scan:
+            if (id != scan && overlay.editing) {
+                overlay.commit(cfg);
+                persist();
+                sync();
+                return;
+            }
+            if (id == scan && (manual || uiVisible)) {
+                manual = false;
+                sync(true);
+                return;
+            }
+            if (!game.window) {
+                notice(L"게임 창을 찾을 수 없습니다.");
+                return;
+            }
+            if (GetForegroundWindow() == settings.window) {
+                settings.hide();
+                SetForegroundWindow(pill);
+            }
+            track();
+            if (!active) {
+                notice(L"게임 창을 선택한 후 다시 시도하세요.");
+                return;
+            }
+            info.hidden = false;
+            manual = id == scan;
+            if (manual) {
+                sync();
+                return;
+            }
+            uiVisible = false;
+            disarm();
+            overlay.hide();
+            app.update(game, false, false);
+            if (!arm(true)) {
+                sync();
+                return;
+            }
+            if (auto r = attempt([&] { overlay.begin(cfg, game.client); }); !r) {
+                sync();
+                notice(r.error().message);
+            }
+            return;
+        case story:
+            cfg.story = !cfg.story;
+            break;
+        case ocrPrev:
+        case ocrNext:
+            cfg.ocrBackend = ocrChoice(cfg.ocrBackend, id == ocrPrev ? -1 : 1).value;
+            info.ocrTier.clear();
+            info.ocrStatus.clear();
+            notice(L"OCR 엔진 준비 중…");
+            break;
+        case visible:
+            info.hidden = !info.hidden;
+            break;
+        case original:
+            cfg.original = !cfg.original;
+            break;
+        case choices:
+            cfg.choices = !cfg.choices;
+            break;
+        case episode:
+            cfg.episode = !cfg.episode;
+            break;
+        case cinema:
+            cfg.cinematic = !cfg.cinematic;
+            break;
+        case keep:
+            cfg.always = !cfg.always;
+            break;
+        case autoScan:
+            cfg.autoUi = !cfg.autoUi;
+            break;
+        case launchAuto:
+            if (!managedEndpoint(cfg)) {
+                notice(L"외부 주소는 자동으로 시작할 수 없습니다.");
+                return;
+            }
+            cfg.autostart = !cfg.autostart;
+            break;
+        case fontPrev:
+        case fontNext: {
+            constexpr const wchar_t* fonts[] = {L"Pretendard", L"Noto Sans KR", L"Malgun Gothic"};
+            int i = cfg.font == fonts[1] ? 1 : cfg.font == fonts[2] ? 2 : 0;
+            cfg.font = fonts[(i + (id == fontNext ? 1 : 2)) % 3];
+            break;
+        }
+        case sizeUp:
+        case sizeDown:
+            cfg.scale = std::clamp(std::round(cfg.scale * 20 + (id == sizeUp ? 1 : -1)) / 20, .8, 1.5);
+            break;
+        case opacityUp:
+        case opacityDown:
+            cfg.opacity = std::clamp(std::round(cfg.opacity * 20 + (id == opacityUp ? 1 : -1)) / 20, .1, 1.);
+            break;
+        case defaults: {
+            Config restored;
+            restored.savedEndpoint = cfg.savedEndpoint;
+            restored.savedPort = cfg.savedPort;
+            restored.serverSlots = cfg.serverSlots;
+            restored.serverCtx = cfg.serverCtx;
+            restored.keys = cfg.keys;
+            restored.host = cfg.host;
+            restored.managedPort = cfg.managedPort;
+            restored.cache = cfg.cache;
+            restored.windowClass = cfg.windowClass;
+            restored.titles = cfg.titles;
+            if (cfg.ocrBackend != restored.ocrBackend) {
+                info.ocrTier.clear();
+                info.ocrStatus.clear();
+            }
+            cfg = restored;
+            info.hidden = false;
+            notice(L"화면과 번역 설정을 기본값으로 복원했습니다.");
+            break;
+        }
+        default:
+            return;
+        }
+        manual = false;
+        persist();
+        sync();
+    }
+
+    void receive() {
+        Str msg;
+        auto reply = app.take(msg, info.ocrTier, info.ocrStatus);
+        if (!msg.empty()) notice(msg);
+        refresh();
+        if (!reply || reply->id != app.generation || !active || overlay.editing || info.hidden) return;
+        if (reply->dismiss) {
+            manual = false;
+            sync(true);
+            return;
+        }
+        if (!reply->layer.w) {
+            uiVisible = false;
+            overlay.hide();
+            disarm();
+            refresh();
+            return;
+        }
+        auto shown = attempt([&] { overlay.show(reply->rect, reply->layer); });
+        if (!shown || (reply->ui && !arm(false))) {
+            if (!shown) notice(shown.error().message);
+            manual = false;
+            sync(true);
+            return;
+        }
+        uiVisible = reply->ui;
+        if (!reply->ui) disarm();
+        refresh();
+    }
+
+    void event(UINT msg) {
+        if (msg == WM_ENDSESSION || msg == WM_DESTROY) {
+            disarm();
+            overlay.hide();
+            app.shutdown();
+            return;
+        }
+        if (msg == ready) {
+            receive();
+            return;
+        }
+        if (msg == WM_APP + 3) {
+            sync();
+            notice(L"영역을 표시하지 못해 조정을 취소했습니다.");
+            return;
+        }
+        if (probe && ms(boot) >= 3000) {
+            PROCESS_MEMORY_COUNTERS_EX infoMem{};
+            infoMem.cb = sizeof(infoMem);
+            winrt::check_bool(GetProcessMemoryInfo(
+                GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&infoMem), sizeof(infoMem)));
+            JsonObject result;
+            num(result, L"desktop_init_ms", startup);
+            num(result, L"working_set_MiB", double(infoMem.WorkingSetSize) / 1048576);
+            num(result, L"private_MiB", double(infoMem.PrivateUsage) / 1048576);
+            DWORD p = 0, o = 0;
+            GetWindowDisplayAffinity(pill, &p);
+            GetWindowDisplayAffinity(overlay.handle(), &o);
+            flag(result, L"capture_exclusion", p == WDA_EXCLUDEFROMCAPTURE && o == p);
+            output(Str(result.Stringify()));
+            PostMessageW(overlay.handle(), WM_CLOSE, 0, 0);
+            return;
+        }
+        if (!probe) track();
+    }
+
+    int run() {
+        settings.onFocus = [this] { disarm(); };
+        tray.command = settings.command = [this](int id) { command(id); };
+        tray.notice = [this](Str s) { notice(std::move(s)); };
+        tray.event = [this](UINT msg) { event(msg); };
+        tray.create(instance, probe);
+        pill = tray.handle();
+        overlay.create(instance, pill);
+        app.startThread(pill, probe);
+        SetTimer(pill, 1, 100, nullptr);
+        if (!probe) {
+            if (!cfg.autostart) PostMessageW(pill, showSettingsMessage(), 0, 0);
+            track();
+        }
+        startup = ms(boot);
+        MSG msg{};
+        while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
+            if (settings.window && msg.message == WM_KEYDOWN && !composing(msg.hwnd) &&
+                (msg.hwnd == settings.src || msg.hwnd == settings.dst)) {
+                if (msg.wParam == VK_RETURN) {
+                    command(addTerm);
+                    continue;
+                }
+                if (msg.wParam == VK_TAB) {
+                    SetFocus(msg.hwnd == settings.src ? settings.dst : settings.src);
+                    continue;
+                }
+            }
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        return int(msg.wParam);
+    }
+};
+}
+
+int desktop(HINSTANCE instance, Config cfg, bool probe) {
+    Desktop app;
+    app.instance = instance;
+    app.cfg = std::move(cfg);
+    app.probe = probe;
+    return app.run();
+}
+}

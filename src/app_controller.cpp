@@ -1,0 +1,97 @@
+#include "app_controller.h"
+#include "scene_router.h"
+namespace md {
+Result<Target> discover(const Config& cfg,HWND previous){
+    struct Search{
+        const Config& cfg;
+        HWND found{};
+        bool match(HWND w)const{
+            if(!IsWindowVisible(w) || IsIconic(w))return false;
+            wchar_t title[384]{},type[128]{};
+            if(!GetWindowTextW(w,title,384) || !GetClassNameW(w,type,128))return false;
+            if(!cfg.windowClass.empty() && cfg.windowClass!=type)return false;
+            DWORD cloaked{};
+            if(SUCCEEDED(DwmGetWindowAttribute(w,DWMWA_CLOAKED,&cloaked,sizeof(cloaked))) && cloaked)return false;
+            std::wstring_view patterns(cfg.titles);
+            while(!patterns.empty()){
+                auto split=patterns.find(L'|');auto s=patterns.substr(0,split);
+                if(!s.empty() && FindStringOrdinal(FIND_FROMSTART,title,-1,s.data(),int(s.size()),TRUE)>=0)return true;
+                if(split==patterns.npos)break;
+                patterns.remove_prefix(split+1);
+            }
+            return false;
+        }
+    } search{cfg};
+    if(previous && search.match(previous))search.found=previous;
+    else EnumWindows([](HWND w,LPARAM lp)->BOOL{
+        auto& s=*reinterpret_cast<Search*>(lp);
+        if(!s.match(w))return TRUE;
+        s.found=w;return FALSE;
+    },reinterpret_cast<LPARAM>(&search));
+    HWND w=search.found;RECT r{};POINT origin{};
+    if(!w || !GetClientRect(w,&r) || r.right<320 || r.bottom<180 || !ClientToScreen(w,&origin))
+        return std::unexpected(Error{L"게임 대기 중"});
+    return Target{w,{origin.x,origin.y,r.right,r.bottom},GetDpiForWindow(w)};
+}
+
+
+void AppController::startThread(HWND handle,bool probe){
+    receiver=handle;state.config=cfg;
+    if(!probe && cfg.autostart && managedEndpoint(cfg))pending=Intent::start;
+    thread=std::jthread([this,initial=cfg,probe]{
+        std::optional<Apartment> apartment;
+        try{
+            apartment.emplace();
+            auto status=attempt([&]{loop(initial,probe);});
+            if(!status)warn(status.error().message);
+        }catch(...){warn(errorText());}
+    });
+}
+AppController::~AppController(){shutdown();}
+void AppController::shutdown(){
+    if(closing.exchange(true))return;
+    wake.notify_all();
+    if(thread.joinable())thread.join();
+}
+void AppController::warn(Str s,unsigned id){
+    std::lock_guard guard(lock);
+    if(id && generation!=id)return;
+    message=std::move(s);noteGeneration=id;PostMessageW(receiver,ready,0,0);
+}
+void AppController::update(Target game,bool active,bool manual,bool skipUi){
+    std::lock_guard guard(lock);
+    auto prepareAfter=cfg.ocrBackend!=state.config.ocrBackend?Clock::now()+300ms:state.prepareAfter;
+    state={cfg,game,active,manual,skipUi,prepareAfter};++generation;reply.reset();wake.notify_all();
+}
+void AppController::toggleServer(){
+    Intent expected=Intent::idle;
+    if(!closing && pending.compare_exchange_strong(expected,owned?Intent::stop:Intent::start)){
+        wake.notify_one();
+    }
+}
+void AppController::clearCache(){clearRequested=true;wake.notify_one();}
+void AppController::publish(Reply r){
+    std::lock_guard guard(lock);
+    if(generation==r.id && !closing){
+        reply=std::move(r);PostMessageW(receiver,ready,0,0);
+    }
+}
+void AppController::reportOcr(Ocr& engine,unsigned id){
+    std::lock_guard guard(lock);
+    activeBackend=engine.requested;activeTier=engine.tier;
+    activeStatus=engine.accelerated()?engine.notice:L"Windows OCR (CPU)";
+    if(id==generation && activeBackend==state.config.ocrBackend){
+        message=std::move(engine.notice);noteGeneration=id;
+    }
+    engine.notice.clear();
+    PostMessageW(receiver,ready,0,0);
+}
+std::optional<Reply> AppController::take(Str& msg,Str& tier,Str& status){
+    std::lock_guard guard(lock);
+    tier=activeBackend==state.config.ocrBackend?activeTier:Str{};
+    status=activeBackend==state.config.ocrBackend?activeStatus:Str{};
+    if(!noteGeneration || noteGeneration==generation)msg.swap(message);
+    else message.clear();
+    return std::exchange(reply,std::nullopt);
+}
+}

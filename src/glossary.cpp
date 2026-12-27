@@ -1,0 +1,185 @@
+#include "ui_ocr.h"
+
+namespace md {
+extern std::atomic_uint glossaryVersion;
+
+namespace {
+wchar_t foldKana(wchar_t c) {
+    switch (c) {
+    case L'ベ':
+        return L'べ';
+    case L'ヘ':
+        return L'へ';
+    case L'リ':
+        return L'り';
+    case L'ウ':
+        return L'ゥ';
+    default:
+        return c;
+    }
+}
+
+bool kanji(wchar_t c) {
+    return c >= 0x3400 && c <= 0x9fff;
+}
+}
+
+GlossaryMatcher::GlossaryMatcher(const Str& text) {
+    std::wistringstream input(text);
+    std::map<Str, Str> aliases;
+    bool characters = false;
+    for (Str line; std::getline(input, line);) {
+        if (line.starts_with(L"# ===")) {
+            characters = line.contains(L"등장인물");
+            continue;
+        }
+        auto pos = line.find(L"=>");
+        if (pos == Str::npos) continue;
+        Str source = trim(line.substr(0, pos)), dest = trim(line.substr(pos + 2));
+        if (source.empty() || source.front() == L'#' || !japanese(source) || dest.empty()) continue;
+        labels.emplace(source, dest);
+        if (source.size() < 4) continue;
+        Str folded = source;
+        for (auto& c : folded) c = foldKana(c);
+        // First spelling wins only for aliases that have the same translation.
+        if (!aliases.emplace(folded + L"\n" + dest, source).second) continue;
+        starts[folded.front()].push_back(terms.size());
+        // Two kanji plus kana is also a common verb form. Only the glossary's
+        // explicit cast sections authorize unrestricted one-glyph correction.
+        bool proper = characters && kanji(source[0]) && kanji(source[1]);
+        terms.push_back({source, folded, proper});
+    }
+}
+
+Str GlossaryMatcher::normalize(Str text, bool shortLabel, bool speaker) const {
+    if (speaker && (text == L"美樹寸や" || text == L"美樹寸や加")) text[2] = L'さ';
+    // Restrict missing-glyph expansion to an unambiguous whole cast name.
+    if (speaker && text.size() >= 3 && text.size() <= 7 && !labels.contains(text)) {
+        const Term* match = nullptr;
+        for (const auto& t : terms) {
+            if (!t.properName || t.source.size() != text.size() + 1) continue;
+            size_t at = 0;
+            while (at < text.size() && text[at] == t.source[at]) ++at;
+            if (t.source.compare(at+1, Str::npos, text, at, Str::npos) != 0) continue;
+            if (match) return text;
+            match = &t;
+        }
+        if (match) return match->source;
+    }
+    if (speaker && text == L"エイミ" && labels.contains(L"エイミー")) return L"エイミー";
+    if (speaker && text == L"暁美ほむ５" && labels.contains(L"暁美ほむら")) return L"暁美ほむら";
+    if (text == L"ャンセル") text = L"キャンセル";
+    for (size_t i = 0; i < text.size(); ++i) {
+        auto tail = std::wstring_view(text).substr(i);
+        if (tail.starts_with(L"ほむち") && !tail.starts_with(L"ほむちゃ")) text[i+2] = L'ら';
+        if (tail.starts_with(L"瓜殺技")) text[i] = L'必';
+        if (tail.starts_with(L"寸やか") || tail.starts_with(L"寸あか")) {
+            text[i] = L'さ';
+            text[i+1] = L'や';
+        }
+        if (tail.starts_with(L"暁美マん") || tail.starts_with(L"暁美丈ん") || tail.starts_with(L"暁美文ん")) text[i+2] = L'さ';
+        if ((!tail.starts_with(L"まやか") && !tail.starts_with(L"みやか")) || tail.starts_with(L"まやかし")) continue;
+        bool surname = i >= 2 && text.compare(i-2, 2, L"美樹") == 0;
+        if (surname || (speaker && text.size() == 3) || tail.substr(3).starts_with(L"ちゃん") ||
+            tail.starts_with(L"まやかさん")) text[i] = L'さ';
+    }
+    for (size_t i = 0; i < text.size();) {
+        auto end = text.find(L'\n', i);
+        if (end == Str::npos) end = text.size();
+        // Match a whole UI caption. Never expand small kana globally in speech.
+        if (shortLabel && (!i || text[i - 1] == L'\n')) {
+            const auto line = std::wstring_view(text).substr(i, end - i);
+            if (line == L"クェスト" || line == L"キォク" || line == L"与ぇる") {
+                text[i + 1] = line.front() == L'ク' ? L'エ' : line.front() == L'キ' ? L'オ' : L'え';
+                i = end;
+                continue;
+            }
+            if (line.contains(L"クェスト") || line.contains(L"キォク")) {
+                Str candidate(line);
+                for (auto part : {L"クェスト", L"キォク"}) {
+                    auto pos = candidate.find(part);
+                    if (pos != Str::npos) candidate[pos + 1] = part[0] == L'ク' ? L'エ' : L'オ';
+                }
+                if (std::ranges::find(terms, candidate, &Term::source) != terms.end()) {
+                    text.replace(i, line.size(), candidate);
+                    i = end;
+                    continue;
+                }
+            }
+        }
+        bool whole = shortLabel && (!i || text[i - 1] == L'\n') && end - i >= 4 && end - i <= 8;
+        const Term* best = nullptr;
+        int score = -1;
+        bool tied = false;
+        auto consider = [&](const Term& term) {
+            const auto& word = term.source;
+            size_t n = word.size();
+            if (n > end - i) return;
+            int diff = 0;
+            size_t mismatch = 0;
+            for (size_t j = 0; j < n; ++j)
+                if (foldKana(text[i + j]) != term.folded[j]) {
+                    if (++diff > 1) return;
+                    mismatch = j;
+                }
+            if (diff) {
+                auto number = [](wchar_t c) { return (c >= L'0' && c <= L'9') || (c >= L'０' && c <= L'９'); };
+                if (text[i+mismatch]==L'ち' && i+mismatch+1<end && text[i+mismatch+1]==L'ゃ') return;
+                if (number(word[mismatch]) || number(text[i + mismatch])) return;
+            }
+            bool name = whole && n == end - i && term.properName;
+            if (diff && !name) {
+                if (mismatch < 2 || !kanji(word[0]) || !kanji(word[1])) return;
+                auto a = text[i + mismatch], b = word[mismatch];
+                if (!((b == L'さ' && (a == L'寸' || a == L'マ' || a == L'才')) || (b == L'ら' && a == L'ち') ||
+                      (b == L'か' && (a == L'.' || a == L'刻' || a == L'カ'))))
+                    return;
+            }
+            int rank = int(n) * 3 + (diff ? 0 : text.compare(i, n, word) == 0 ? 2 : 1);
+            if (rank > score) {
+                score = rank;
+                best = &term;
+                tied = false;
+            } else if (rank == score && best->source != word)
+                tied = true;
+        };
+        if (whole) {
+            for (auto& t : terms) consider(t);
+        } else if (auto it = starts.find(foldKana(text[i])); it != starts.end())
+            for (auto k : it->second) consider(terms[k]);
+        if (best && !tied) {
+            text.replace(i, best->source.size(), best->source);
+            i += best->source.size();
+        } else
+            ++i;
+    }
+    return text;
+}
+
+static const GlossaryMatcher& currentGlossary() {
+    thread_local unsigned loaded = 0;
+    thread_local GlossaryMatcher matcher;
+    auto version = glossaryVersion.load();
+    if (version != loaded) {
+        auto update = attempt([] { return GlossaryMatcher(readFile(glossary)); });
+        if (update) matcher = std::move(*update);
+        loaded = version;
+    }
+    return matcher;
+}
+
+bool knownUiTerm(const Str& word) {
+    return currentGlossary().labels.contains(word);
+}
+
+Str glossaryLabel(const Str& word) {
+    const auto& mapping = currentGlossary().labels;
+    auto it = mapping.find(word);
+    return it == mapping.end() ? Str{} : it->second;
+}
+
+void normalizeGlossary(Blocks& blocks) {
+    auto& matcher = currentGlossary();
+    for (auto& b : blocks) b.ja = matcher.normalize(std::move(b.ja), b.kind == 0 || b.kind == 3, b.kind == 0);
+}
+}
