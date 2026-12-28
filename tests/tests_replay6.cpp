@@ -15,7 +15,7 @@ void playStoryCut(TestSuite& suite,Ocr& engine,const Str& tier,const StoryCut& c
     router.open(root/L"ocr_gpu");
     ScanState state;
     auto& display=state.display;
-    int first=0,second=0,headings=0,badBody=0,badTitle=0;
+    int first=0,second=0,headings=0,badBody=0,badTitle=0,partialPreroll=0;
     bool routed=true,seenFade=false;
     Str log;
     auto start=Clock::time_point{}+10s;
@@ -38,11 +38,12 @@ void playStoryCut(TestSuite& suite,Ocr& engine,const Str& tier,const StoryCut& c
         state.observeStory(storyHashes(f,v,layout),now,!state.initialized || switched || retired);
         state.initialized=true;
         if(router.provisional() && !state.storyPending){
-            state.storyPending=true;
-            state.stable=now;
+            state.dirtyStory(now);
         }
         if(auto pass=state.storyPass(f,v,layout,cinema,now)){
             auto rows=engine.scan(f,v,layout,false,false,*pass).value();
+            if(i<0 && cut.id==L"C03a")for(const auto& row:rows)
+                partialPreroll+=row.kind==1 && row.ja!=cut.first;
             display.preserveTitle(f,rows,now);
             log+=L"\nscan "+std::to_wstring(i);
             for(auto& b:rows)log+=L" | "+b.ja;
@@ -108,6 +109,7 @@ void playStoryCut(TestSuite& suite,Ocr& engine,const Str& tier,const StoryCut& c
     }
     auto label=cut.id+L" "+tier;
     saveFile(suite.scratch/(L"publication-"+label+L".txt"),log);
+    if(cut.id==L"C03a")suite.test(!partialPreroll,L"V6 C03a preroll partial scans "+std::to_wstring(partialPreroll)+L" "+tier);
     suite.test(routed && first>=20 && (cut.second.empty() || second>=20) && !badBody,
                L"V6 complete published bodies "+label+L" invalid "+std::to_wstring(badBody));
     suite.test(!badTitle && (cut.heading.empty()?headings==0:headings>=80 && seenFade),

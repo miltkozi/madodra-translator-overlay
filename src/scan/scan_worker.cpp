@@ -156,17 +156,18 @@ struct AppController::Worker {
         if (film == layout.subtitles && (film || letterbox == cinema)) return false;
         auto time = Clock::now();
         if (s.expireStoryLayout(film, letterbox, time)) clear();
-        s.storyPending = true;
-        s.stable = time;
+        s.dirtyStory(time);
         return true;
     }
 
-    void publishStory(const Frame& frame, const Blocks& text) {
+    bool publishStory(const Frame& frame, const Blocks& text) {
         Blocks combined = text;
         combined.append_range(s.guides);
-        if (combined.empty()) return clear();
-        app.publish({seen, region, render(frame, combined)});
+        if (combined.empty()) { clear(); return false; }
+        auto layer=render(frame,combined);
+        if(stop() || !app.publish({seen,region,std::move(layer)}))return false;
         s.showingUi = false;
+        return true;
     }
 
     bool retireLine(const Frame& frame, Clock::time_point time) {
@@ -236,8 +237,7 @@ struct AppController::Worker {
             if (!retired && (retireHeading(frame,now) || updateGuides)) publishStory(frame, s.display.layer);
             s.observeStory(storyHashes(frame,view,layout),now,!s.initialized || switched || retired);
             if (router.provisional() && !s.storyPending) {
-                s.storyPending=true;
-                s.stable=now;
+                s.dirtyStory(now);
             }
         }
         s.initialized = true;
@@ -251,6 +251,7 @@ struct AppController::Worker {
         if (!result) throw std::runtime_error(utf(result.error().message));
         if(ui){
             s.filterFadingNotice(*result,view,now);
+            if(!skills)splitResultLabels(source,view,*result);
             if(s.showingUi && s.route==ScanRoute::Full)s.ui.stabilizeExchangeHeading(source,view,*result);
         }else{
             if(!config.subtitles)s.display.filterFilmEcho(source,*result,now);
@@ -288,28 +289,42 @@ struct AppController::Worker {
         if (s.scheduleRefresh(Clock::now(), interrupted, true)) clear();
     }
 
-    bool storyCurrent(const Frame& source, Blocks& proposed, bool centered) {
-        if (stop()) return false;
+    std::optional<Frame> storyCurrent(const PendingTitles& source, Blocks& proposed, bool centered) {
+        if (stop()) return {};
         auto fresh = Frame::capture(region);
-        if (!fresh || flash(*fresh)) return false;
+        if (!fresh || flash(*fresh)) return {};
         if (storyMode) {
             auto hud = SceneRouter::anchors(*fresh, view);
-            if (modalInterrupted(hud) || storyLayoutChanged(*fresh) || !storyAllowed(hud)) return false;
+            if (modalInterrupted(hud) || storyLayoutChanged(*fresh) || !storyAllowed(hud)) return {};
             auto stamp=Clock::now();
             if(retireHeading(*fresh,stamp))publishStory(*fresh,s.display.layer);
             if(s.display.validatePendingTitle(source,*fresh,proposed,stamp)){
                 engine.clearTitle();
-                if(proposed.empty())return false;
+                if(proposed.empty())return {};
             }
             auto live = storyLayout(cfgNow,*fresh,view);
             auto sig = storyHashes(*fresh, view, live);
             if (fresh->speechPanel(view) != panel || different(s.story, sig, true, centered)) {
-                auto verified=recognize(*fresh,live,false,centered ? NarrationScan::Confirmed : NarrationScan::Skip);
-                if (StoryDisplay::identity(*verified) != StoryDisplay::identity(proposed)) return false;
-                s.story = sig;
+                auto mode=centered ? NarrationScan::Confirmed : NarrationScan::Skip;
+                auto verified=recognize(*fresh,live,false,mode);
+                if (StoryDisplay::identity(*verified) != StoryDisplay::identity(proposed)) return {};
+                s.acceptVerified(sig,mode);
             }
         }
-        return !stop();
+        if(stop())return {};
+        return std::move(*fresh);
+    }
+
+    bool publishVerified(const PendingTitles& titles,Blocks& rows,bool centered){
+        auto live=storyCurrent(titles,rows,centered);
+        if(!live || !publishStory(*live,rows)){
+            s.initialized=false;
+            return false;
+        }
+        s.display.commit(StoryDisplay::identity(rows),Clock::now());
+        s.display.setLayer(rows,layout.subtitles,cinema);
+        s.display.rememberInk(*live,view);
+        return true;
     }
 
     Frame render(const Frame& frame, const Blocks& boxes) {
@@ -331,14 +346,7 @@ struct AppController::Worker {
             auto action = s.display.inspect(next);
             if (action == StoryDisplay::Action::keep && !next.empty() && cfgNow.story && s.display.moved(*found)) {
                 for (size_t i = 0; i < found->size(); ++i) (*found)[i].ko = s.display.layer.at(i).ko;
-                if (!storyCurrent(frame,*found,centered)) {
-                    s.initialized = false;
-                    return;
-                }
-                publishStory(frame, *found);
-                s.display.commit(StoryDisplay::identity(*found),now);
-                s.display.setLayer(*found, layout.subtitles, cinema);
-                s.display.rememberInk(frame, view);
+                publishVerified(snapshotTitles(frame,*found),*found,centered);
                 return;
             }
             if (action == StoryDisplay::Action::clear) {
@@ -354,6 +362,8 @@ struct AppController::Worker {
                     s.display.commit(std::move(next), now);
                     return;
                 }
+                // Even the first cancellation poll may recapture into frame.dib.
+                auto titles=snapshotTitles(frame,*found);
                 History proposed = history;
                 PendingWrites staged;
                 auto lastSceneCheck = now;
@@ -373,17 +383,17 @@ struct AppController::Worker {
                 };
                 auto result = translate(*found, server, cache, proposed, cfgNow.turns, cancelled, &staged);
                 if (stop() || layoutChanged || !s.acceptStory(result)) return;
-                if (!storyCurrent(frame,*found,centered)) {
-                    s.initialized = false;
-                    return;
+                if(!publishVerified(titles,*found,centered) || stop())return;
+                // Only a rendered, generation-accepted layer can populate the
+                // cache. A title may have expired while its body was in flight.
+                for(const auto& [key,value]:staged){
+                    if(key.starts_with(L"ui|") && std::ranges::none_of(*found,[&](const Block& b){
+                        return b.kind!=1 && std::wstring_view(key).substr(3)==b.ja;
+                    }))continue;
+                    cache.set(key,value);
                 }
-                for (auto& [key, value] : staged) cache.set(key, value);
                 app.speed = int(server.speed.load());
-                publishStory(frame, *found);
-                s.display.commit(StoryDisplay::identity(*found), Clock::now());
-                s.display.setLayer(*found, layout.subtitles, cinema);
-                s.display.rememberInk(frame, view);
-                if (!stop()) history = std::move(proposed);
+                history = std::move(proposed);
                 return;
             }
         }
@@ -508,7 +518,7 @@ struct AppController::Worker {
                         s.retry = engine.retryAt();
                         s.manualStarted = false;
                         if (task.manual || !s.display.inStory()) s.automatic.changed(Clock::now());
-                        if (!task.manual) s.storyPending = true;
+                        if (!task.manual) s.dirtyStory(Clock::now());
                         app.warn(L"OCR 프레임 재시도 중…", seen);
                     } else {
                         app.warn(run.error().message, seen);

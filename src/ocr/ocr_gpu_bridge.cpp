@@ -236,6 +236,7 @@ private:
     }
 public:
     void recoverRubyBase(const Frame& f,Rect band,Blocks& rows,Ocr& stats){
+        recoverRubyKana(f,band,rows,[&](const Frame& frame,Rect r){return wideStory(frame,r,stats);});
         // Recognition can split the base on either side of a large ruby
         // span, dropping punctuation in the gap. Retry the wider detector
         // only for split lines and require one box spanning both fragments.
@@ -466,7 +467,7 @@ Blocks Ocr::scanGpu(const Frame& f,Rect view,const Config& cfg,bool ui,bool skil
             }
         }else{
             auto modal=foreground(f,view);
-            if(guideLayout(f,view)==GuideLayout::Corridor){
+            if(!modal.toast && guideLayout(f,view)==GuideLayout::Corridor){
                 auto hud=mapHud(f,view);
                 // Exclude the moving portal, the counter and all icons from
                 // detection. Keep the native strip even on an empty read.
@@ -486,6 +487,11 @@ Blocks Ocr::scanGpu(const Frame& f,Rect view,const Config& cfg,bool ui,bool skil
             if(active.w){
                 lines=gpu->read(f,active,false,*this,true);
                 lines.append_range(gpu->read(f,bubbleGuide(view),false,*this,true));
+            }else if(modal.toast && modal.reward!=RewardPanel::None){
+                lines=gpu->read(f,modal.bounds,true,*this,true);
+                auto stones=stoneBand.pixels(view);
+                std::erase_if(lines,[&](const Block& b){return inside(b.box,stones);});
+                lines.append_range(gpu->read(f,stones,false,*this,true));
             }else if(modal.toast && !rewardToast(f,view)){
                 lines=gpu->readNotice(f,modal.bounds,*this);
             }else{
@@ -575,8 +581,8 @@ Blocks Ocr::scanGpu(const Frame& f,Rect view,const Config& cfg,bool ui,bool skil
             s=s.substr(first,s.find_last_not_of(L"◇◆+ ・")-first+1);
             // Remove plate diamonds before validating the Latin alphabet.
             repairSpeaker(s);
-            if(!japanese(s) && !latinSpeaker(s))continue;
-            int width=int(s.size())*r.h*(japanese(s)?85:46)/100;
+            if(!japanese(s) && !latinSpeaker(s) && !unknownSpeaker(s))continue;
+            int width=int(s.size())*r.h*(japanese(s) || unknownSpeaker(s)?85:46)/100;
             int mid=speaker.x+speaker.w/2;
             if(width>0 && width<r.w && mid-width/2>=r.x && mid+width/2<=r.right()){
                 row.box={mid-width/2,r.y,width,r.h};row.lines={row.box};
@@ -636,15 +642,13 @@ Blocks Ocr::scanGpu(const Frame& f,Rect view,const Config& cfg,bool ui,bool skil
             });
             for(auto& row:headings){
                 row.kind=4;
-                replaceOnce(row.ja,L"……Episode",L"… Episode");
-                replaceOnce(row.ja,L"…Episode",L"… Episode");
             }
             return headings;
         });
     };
     if(!body){
         if(result.empty() && !name && !cfg.subtitles && allowNarration(mode,f,view))
-            result=readNarration(f,view,[&](const Frame& frame,Rect r){return gpu->read(frame,r,false,*this);});
+            result=readNarration(f,view,[&](const Frame& frame,Rect r){return gpu->wideStory(frame,r,*this);});
         if(storyKeys(f,view))appendTitle(true);
         return result;
     }
@@ -675,7 +679,7 @@ Blocks Ocr::scanGpu(const Frame& f,Rect view,const Config& cfg,bool ui,bool skil
             break;
         }
     }
-    if(!name && !cinematic && !cfg.subtitles && body->lines.size()==1 &&
+    if(!name && !cinematic && !cfg.subtitles && body->lines.size()==1 && !storyKeys(f,view) &&
        body->ja.find_first_of(L"。、！？」…!?")==Str::npos)return result;
     if(name)result.insert(result.begin(),std::move(*name));
     result.insert(result.begin()+(name?1:0),std::move(*body));

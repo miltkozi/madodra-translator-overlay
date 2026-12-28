@@ -21,6 +21,7 @@ Result<void> translateUi(Blocks& blocks,Cache& cache,LabelRequest ask,Cancel sto
         // visible layer. Keep progressive rendering for the initial scan.
         if((!replacing || tasks.empty()) && !visible.empty() && render && !stop())render(visible);
         if(tasks.empty() || stop())return;
+        std::ranges::stable_sort(tasks,[](const Task& a,const Task& b){return a.text.size()>b.text.size();});
         struct Finished{size_t i;Result<Str> result;};
         std::mutex mutex;std::condition_variable cv;
         std::vector<Finished> done;

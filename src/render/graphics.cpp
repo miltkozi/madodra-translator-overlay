@@ -27,10 +27,43 @@ com_ptr<IWICImagingFactory> wic(){
     check_hresult(CoCreateInstance(CLSID_WICImagingFactory,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(factory.put())));
     return factory;
 }
+struct DrawingSurface{
+    int width,height;
+    com_ptr<IWICBitmap> bitmap;
+    com_ptr<ID2D1RenderTarget> target;
+    com_ptr<ID2D1SolidColorBrush> brush;
+
+    DrawingSurface(int w,int h,IWICImagingFactory* factory,ID2D1Factory* d2d):width(w),height(h){
+        check_hresult(factory->CreateBitmap(w,h,GUID_WICPixelFormat32bppPBGRA,WICBitmapCacheOnLoad,bitmap.put()));
+        auto props=D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_SOFTWARE,
+            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM,D2D1_ALPHA_MODE_PREMULTIPLIED),96,96);
+        check_hresult(d2d->CreateWicBitmapRenderTarget(bitmap.get(),props,target.put()));
+        check_hresult(target->CreateSolidColorBrush(D2D1::ColorF(0u),brush.put()));
+        target->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+    }
+    void upload(const Frame& f){
+        WICRect area{0,0,width,height};
+        com_ptr<IWICBitmapLock> lock;
+        check_hresult(bitmap->Lock(&area,WICBitmapLockWrite,lock.put()));
+        UINT stride{},bytes{};
+        BYTE* dest{};
+        check_hresult(lock->GetStride(&stride));
+        check_hresult(lock->GetDataPointer(&bytes,&dest));
+        if(stride==UINT(width)*4)memcpy(dest,f.data.data(),f.data.size()*4);
+        else for(int y=0;y<height;++y)memcpy(dest+y*stride,f.data.data()+y*width,width*4);
+    }
+};
 struct Types {
+    com_ptr<IWICImagingFactory> imaging=wic();
     com_ptr<ID2D1Factory> d2d;
     com_ptr<IDWriteFactory> dw;
     com_ptr<IDWriteFontCollection> fonts;
+    std::unique_ptr<DrawingSurface> idle;
+    std::unique_ptr<DrawingSurface> acquire(int w,int h){
+        if(idle && idle->width==w && idle->height==h)return std::move(idle);
+        idle.reset();
+        return std::make_unique<DrawingSurface>(w,h,imaging.get(),d2d.get());
+    }
     Types(){
         check_hresult(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED,d2d.put()));
         check_hresult(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED,__uuidof(IDWriteFactory),reinterpret_cast<IUnknown**>(dw.put())));
@@ -83,19 +116,19 @@ void present(HWND wnd,Rect r,const Frame& f){
 }
 Frame Frame::load(const Path& file){
     com_ptr<IWICBitmapDecoder> dec;com_ptr<IWICBitmapFrameDecode> page;com_ptr<IWICFormatConverter> conv;
-    check_hresult(wic()->CreateDecoderFromFilename(file.c_str(),nullptr,GENERIC_READ,WICDecodeMetadataCacheOnLoad,dec.put()));
+    check_hresult(types().imaging->CreateDecoderFromFilename(file.c_str(),nullptr,GENERIC_READ,WICDecodeMetadataCacheOnLoad,dec.put()));
     check_hresult(dec->GetFrame(0,page.put()));UINT w0{},h0{};check_hresult(page->GetSize(&w0,&h0));
     Frame f(w0,h0);
-    check_hresult(wic()->CreateFormatConverter(conv.put()));
+    check_hresult(types().imaging->CreateFormatConverter(conv.put()));
     check_hresult(conv->Initialize(page.get(),GUID_WICPixelFormat32bppPBGRA,WICBitmapDitherTypeNone,nullptr,0,WICBitmapPaletteTypeCustom));
     check_hresult(conv->CopyPixels(nullptr,w0*4,w0*h0*4,reinterpret_cast<BYTE*>(f.data.data())));
     return f;
 }
 void Frame::save(const Path& file)const{
     com_ptr<IWICStream> stream;com_ptr<IWICBitmapEncoder> enc;com_ptr<IWICBitmapFrameEncode> page;
-    check_hresult(wic()->CreateStream(stream.put()));
+    check_hresult(types().imaging->CreateStream(stream.put()));
     check_hresult(stream->InitializeFromFilename(file.c_str(),GENERIC_WRITE));
-    check_hresult(wic()->CreateEncoder(GUID_ContainerFormatPng,nullptr,enc.put()));
+    check_hresult(types().imaging->CreateEncoder(GUID_ContainerFormatPng,nullptr,enc.put()));
     check_hresult(enc->Initialize(stream.get(),WICBitmapEncoderNoCache));
     check_hresult(enc->CreateNewFrame(page.put(),nullptr));check_hresult(page->Initialize(nullptr));
     check_hresult(page->SetSize(w,h));
@@ -103,35 +136,31 @@ void Frame::save(const Path& file)const{
     check_hresult(page->WritePixels(h,w*4,w*h*4,(BYTE*)data.data()));
     check_hresult(page->Commit());check_hresult(enc->Commit());
 }
+// Lease the thread's surface so nested canvases never alias. A failed
+// draw discards its target. Apartment releases the idle slot before COM.
 struct Canvas::Impl{
     Frame& f;
-    Surface surface;
-    com_ptr<ID2D1DCRenderTarget> target;
-    com_ptr<ID2D1SolidColorBrush> brush;
+    std::unique_ptr<DrawingSurface> surface;
+    ID2D1RenderTarget* target;
     bool active=false;
-    Impl(Frame& frame):f(frame),surface(f.w,f.h){
-        memcpy(surface.bits,f.data.data(),f.data.size()*4);
-        auto props=D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_SOFTWARE,
-            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM,D2D1_ALPHA_MODE_PREMULTIPLIED),96,96);
-        check_hresult(types().d2d->CreateDCRenderTarget(&props,target.put()));
-        RECT r=f.rect().native();check_hresult(target->BindDC(surface.dc,&r));
-        check_hresult(target->CreateSolidColorBrush(D2D1::ColorF(0u),brush.put()));
-        target->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
-        target->BeginDraw();active=true;
-        target->Clear(D2D1::ColorF(0,0.f));
-        // A DC render target has no guaranteed initial contents.
-        com_ptr<ID2D1Bitmap> base;
-        auto bp=D2D1::BitmapProperties(props.pixelFormat);
-        check_hresult(target->CreateBitmap(D2D1::SizeU(f.w,f.h),f.data.data(),f.w*4,bp,base.put()));
-        target->DrawBitmap(base.get());
+    Impl(Frame& frame):f(frame),surface(types().acquire(f.w,f.h)),target(surface->target.get()){
+        surface->upload(f);
+        target->BeginDraw();
+        active=true;
     }
-    auto ink(UINT32 c){brush->SetColor(D2D1::ColorF(c&0xffffff,float(c>>24)/255));return brush.get();}
+    auto ink(UINT32 c){
+        surface->brush->SetColor(D2D1::ColorF(c&0xffffff,float(c>>24)/255));
+        return surface->brush.get();
+    }
 };
 Canvas::Canvas(Frame& f):p(std::make_unique<Impl>(f)){}
 Canvas::~Canvas(){if(p->active)p->target->EndDraw();}
 void Canvas::finish(){
-    p->active=false;check_hresult(p->target->EndDraw());GdiFlush();
-    memcpy(p->f.data.data(),p->surface.bits,p->f.data.size()*4);
+    p->active=false;
+    check_hresult(p->target->EndDraw());
+    auto& f=p->f;
+    check_hresult(p->surface->bitmap->CopyPixels(nullptr,f.w*4,UINT(f.data.size()*4),reinterpret_cast<BYTE*>(f.data.data())));
+    types().idle=std::move(p->surface);
 }
 void Canvas::clip(Rect r){
     p->target->PushAxisAlignedClip(D2D1::RectF(float(r.x),float(r.y),float(r.right()),float(r.bottom())),D2D1_ANTIALIAS_MODE_ALIASED);
@@ -325,10 +354,67 @@ static void feather(Frame& dst,const Frame& src,Rect b,UINT32 rgb,bool dialogue,
         d=v;
     }
 }
+namespace {
+struct CaptionInk{
+    UINT32 color=0xfff6f7fb;
+    int span=0;
+    int margin=INT_MAX;
+};
+
+CaptionInk sampleLabel(const Frame& f,Rect box,int background){
+    if(background>145)return {0xff1c1e26};
+    int gold=0,total=0,run=0,span=0;
+    const int threshold=std::max(164,background+44);
+    for(int y=std::max(0,box.y);y<std::min(f.h,box.bottom());++y){
+        int count=0,warm=0;
+        auto row=f.pixels().data()+size_t(y)*f.w;
+        for(int x=std::max(0,box.x);x<std::min(f.w,box.right());++x){
+            auto p=row[x];
+            if(luminance(p)<threshold)continue;
+            int r=p>>16&255,g=p>>8&255,b=p&255;
+            warm+=r>=190 && g>=168 && r-b>=28 && g-b>=18 && r>=g;
+            ++count;
+        }
+        // Thin outliers and the long progress rule below a name are not glyphs.
+        if(count>=std::max(2,box.w/75) && count*4<box.w*3){
+            gold+=warm;
+            span=std::max(span,++run);
+            total+=count;
+        }else run=0;
+    }
+    CaptionInk ink;
+    if(gold>=10 && gold*2>total)ink.color=0xfff2e0a8;
+    if(span>=box.h/3)ink.span=span;
+    return ink;
+}
+}
+
+// OCR groups these pairs for text recovery. Translate each line separately
+// so a reply without a line break cannot flatten the two original styles.
+void splitResultLabels(const Frame& f,Rect v,Blocks& rows){
+    for(size_t i=0;i<rows.size();++i){
+        auto& b=rows[i];
+        if(b.kind!=3 || b.lines.size()!=2 || !b.ko.empty() || b.box.x<v.x+v.w/2)continue;
+        auto split=b.ja.find(L'\n');
+        if(split==Str::npos || split==0 || split+1>=b.ja.size())continue;
+        auto a=b.lines[0],z=b.lines[1];
+        if(z.y<=a.y || abs(a.x-z.x)>a.h || z.y-a.bottom()>a.h/2)continue;
+        if(sampleLabel(f,a,luminance(backdrop(f,a))).color!=0xfff2e0a8 ||
+           sampleLabel(f,z,luminance(backdrop(f,z))).color!=0xfff6f7fb)continue;
+        Block name{3,z,b.ja.substr(split+1),{},{z}};
+        b.ja.resize(split);
+        b.box=a;
+        b.lines={a};
+        rows.insert(rows.begin()+i+1,std::move(name));
+        ++i;
+    }
+}
+
 bool draw(Frame& dst,const Frame& src,const Blocks& blocks,const Config& cfg,Rect view){
     if(blocks.empty())return true;
     if(!view.w)view=viewport(src.w,src.h);
-    std::vector<UINT32> inks;
+    std::vector<CaptionInk> inks;
+    inks.reserve(blocks.size());
     int strip=view.y+view.h*dialogueLimit/1000;
     bool reward=rewardToast(src,view);
     auto caption=[&](const Block& b,Rect r){
@@ -364,7 +450,17 @@ bool draw(Frame& dst,const Frame& src,const Blocks& blocks,const Config& cfg,Rec
         if(b.lines.empty())erase(b.box);else for(auto r:b.lines)erase(r);
         if(b.kind==1)for(auto ruby:b.ruby)erase(ruby);
         int lum=luminance(rgb);
-        inks.push_back(lum>145?0xff1c1e26:0xfff6f7fb);
+        CaptionInk ink{lum>145?0xff1c1e26u:0xfff6f7fbu};
+        if(b.kind==3 && lum<=145){
+            ink=sampleLabel(src,box,lum);
+            if(b.lines.size()<=1)for(const auto& other:blocks){
+                auto a=other.box;
+                if(other.kind!=3 || &other==&b || a.right()<=box.x || a.x>=box.right())continue;
+                int gap=std::max(a.y-box.bottom(),box.y-a.bottom());
+                if(gap>=-box.h/3 && gap<=box.h/2)ink.margin=std::min(ink.margin,std::max(0,gap/2));
+            }
+        }
+        inks.push_back(ink);
     }
     Canvas c(dst);bool ok=true;size_t i=0;
     bool banner=gachaMenu(src,view);
@@ -375,6 +471,7 @@ bool draw(Frame& dst,const Frame& src,const Blocks& blocks,const Config& cfg,Rec
         if(guide)height=std::min(height,std::max(8,view.h/42));
         bool clipped=tight(b,r) || b.kind==0;
         bool description=banner && b.kind==3 && inside(r,bannerBody.pixels(view));
+        const auto& sampled=inks[i++];
         int margin=std::max(2,height/4);
         if(b.kind==1){
             auto zone=inside(b.box,narrationBand.pixels(view)) ? narrationBand.pixels(view) : cfg.regions[1].pixels(view);
@@ -387,9 +484,10 @@ bool draw(Frame& dst,const Frame& src,const Blocks& blocks,const Config& cfg,Rec
             r.x=band.x;r.w=band.w;
         }else if(!clipped){
             r.x-=std::min(margin,r.x);r.w=std::min(src.w-r.x,r.w+margin*2);
+            margin=std::min(margin,sampled.margin);
             r.y-=std::min(margin,r.y);r.h=std::min(src.h-r.y,r.h+margin*2);
         }
-        auto ink=inks[i++];
+        auto ink=sampled.color;
         bool bounded=b.kind==1 && !cfg.subtitles;
         if(bounded)c.clip({0,0,dst.w,strip});
         if(clipped)c.clip(r);
@@ -403,7 +501,9 @@ bool draw(Frame& dst,const Frame& src,const Blocks& blocks,const Config& cfg,Rec
         }
         const double ratio=b.kind==0 ? .80 : b.kind==1 ? .93 :
                            b.battleBanner ? .76 : 1.07;
-        const double em=height*cfg.scale*ratio;
+        double em=height*cfg.scale*ratio;
+        if(sampled.span && sampled.margin!=INT_MAX)
+            em=std::min(em,sampled.span*cfg.scale*(ink==0xfff2e0a8?1.10:1.0));
         ok&=c.text(r,b.ko,cfg.font,float(em),ink,style);
         if(clipped || bounded)c.unclip();
     }

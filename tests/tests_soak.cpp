@@ -21,7 +21,7 @@ void textChecks(TestSuite& suite){
     repairSpeaker(speaker);
     repairDialogue(prose);
     suite.test(speaker==L"凪星そらな" && prose==L"凪星之ら" &&
-               stripSpeaker(L"나기세 소라나：어떻게 된 거야?",L"凪星之ら：",L"どういうこと？")==L"어떻게 된 거야?",
+               stripSpeaker(L"나기보시 소라나：어떻게 된 거야?",L"凪星之ら：",L"どういうこと？")==L"어떻게 된 거야?",
                L"V6 soak canonical speaker echo, plate-only repair");
     Str diving=L"ダイビシグの時間、スカイダイビシグ、ダイビシグスーツ";
     repairDialogue(diving);
@@ -101,12 +101,23 @@ void delayedTitle(TestSuite& suite,Ocr& engine,const Str& tier){
     display.rememberInk(live,v);
     auto t=Clock::time_point{}+10s;
     auto original=pending;
-    bool stayed=!display.validatePendingTitle(live,live,pending,t);
+    auto titles=snapshotTitles(live,pending);
+    bool stayed=!display.validatePendingTitle(titles,live,pending,t);
+    // Simulate capture() reusing a borrowed DIB, without a previously
+    // displayed title that could mask the lost source baseline.
+    Frame borrowed;
+    borrowed.w=live.w;borrowed.h=live.h;borrowed.dib=live.pixels();
+    auto snapshot=snapshotTitles(borrowed,original);
+    auto rows=original;
+    std::ranges::copy(gone.data,live.data.begin());
+    StoryDisplay clean;
+    suite.test(clean.validatePendingTitle(snapshot,borrowed,rows,t) && !hasText(rows,L"Episode") && hasText(rows,L"でもさ"),
+               L"V7 title snapshot survives borrowed DIB reuse "+tier);
     bool retired=display.retireTitle(gone,t+100ms);
-    bool removed=display.validatePendingTitle(live,gone,pending,t+200ms);
+    bool removed=display.validatePendingTitle(titles,gone,pending,t+200ms);
     suite.test(stayed && retired && removed && pending.size()+1==original.size() &&
                hasText(pending,L"でもさ") && !hasText(pending,L"Episode") &&
-               display.validatePendingTitle(live,gone,original,t+1200ms),
+               display.validatePendingTitle(titles,gone,original,t+1200ms),
                L"V6 delayed translation cannot restore a retired title "+tier);
 }
 

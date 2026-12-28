@@ -38,7 +38,7 @@ class AppController{
     void loop(Config,bool);
     void warn(Str,unsigned id=0);
     void reportOcr(Ocr&,unsigned);
-    void publish(Reply);
+    bool publish(Reply);
 public:
     Config cfg;
     std::atomic_uint generation=1;

@@ -217,6 +217,7 @@ void TestSuite::ocr() {
             video(session);
             video4Frames(session);
             video6(session);
+            video7(session);
             video5Frames(session);
             if (GetEnvironmentVariableW(L"MADODRA_VIDEO_V4",nullptr,0)) finalFrames(session);
             else output(L"SKIP  optional Video 4 frames / MADODRA_VIDEO_V4 unset");

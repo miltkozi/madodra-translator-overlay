@@ -7,6 +7,36 @@ bool has(const Blocks& rows,std::wstring_view word){
     return std::ranges::any_of(rows,[&](const Block& b){return b.ja.contains(word);});
 }
 
+// During the return to Result the outgoing plaque overlaps the book.
+// Isolate the bright incoming line and recover the actual episode number.
+void recoverBook(const Frame& f,Rect v,Blocks& rows,const ReadRegion& read){
+    auto area=hudBox(v,1060,732,2120,864);
+    auto hit=std::ranges::find_if(rows,[&](const Block& b){
+        return inside(b.box,area) && b.ja.contains(L"Episode") && !numberedEpisode(b.ja);
+    });
+    if(hit==rows.end())return;
+    auto panel=foreground(f,v).reward;
+    if(panel!=RewardPanel::Limit && panel!=RewardPanel::Result)return;
+    Frame mask(area.w,area.h);
+    for(int y=0;y<area.h;++y)for(int x=0;x<area.w;++x){
+        auto px=f.pixels()[size_t(area.y+y)*f.w+area.x+x];
+        auto value=std::clamp((luminance(px)-150)*5,0,255);
+        mask.data[size_t(y)*area.w+x]=0xff000000u|UINT32(value)*0x010101u;
+    }
+    for(auto& row:read(mask,mask.rect())){
+        repairEpisode(row.ja);
+        if(row.confidence<.9f || !numberedEpisode(row.ja) || !japanese(row.ja) ||
+           !hit->ja.contains(row.ja.substr(0,3)))continue;
+        row.kind=3;
+        row.box.x+=area.x;
+        row.box.y+=area.y;
+        row.lines={row.box};
+        row.clipped=true;
+        *hit=std::move(row);
+        return;
+    }
+}
+
 // The formation dropdown is translucent. Its gold subsection heading
 // and the black text of the last visible card share a detection band.
 void recoverFormation(const Frame& f,Rect v,Blocks& rows,const ReadRegion& read){
@@ -208,6 +238,7 @@ void recoverBattle(const Frame& f,Rect v,Blocks& rows,const ReadRegion& read){
 
 void recoverUiRegions(const Frame& f,Rect v,Blocks& rows,const ReadRegion& read){
     if(!supportedView(v.w,v.h))return;
+    recoverBook(f,v,rows,read);
     recoverFormation(f,v,rows,read);
     recoverBattle(f,v,rows,read);
 }

@@ -51,6 +51,23 @@ void stripIcon(Block& b){
     auto& s=b.ja;
     using V=std::wstring_view;
     if(s.size()<2)return;
+    constexpr V label=L"限界突破Lv";
+    if(s.starts_with(label)){
+        size_t end=label.size()+(s.starts_with(L"限界突破Lv.")?1:0);
+        auto suffix=V(s).substr(end);
+        auto icons=std::ranges::count_if(suffix,[](wchar_t c){return V(L"Xx×").contains(c);});
+        // Some recognizers omit the icons but still return their full box.
+        // A GPU row can pass this filter again during UI grouping.
+        if((!b.clipped && suffix.empty() && b.box.w>6*b.box.h) || (icons>=2 && suffix.find_first_not_of(L"Xx× 　")==V::npos)){
+            // Latin Lv. takes about one and a half cells. Each butterfly
+            // occupies more than a full em, including its spacing.
+            s.resize(end);
+            b.box.w=std::max(1,b.box.w*11/(11+3*(icons?int(icons):5)));
+            b.lines={b.box};
+            b.clipped=true;
+        }
+        return;
+    }
     auto rest=V(s).substr(1);
     size_t count=0;
     if(V(L"Xx滋孤A").contains(s.front()) && rest==L"推奨")count=1;
@@ -189,6 +206,13 @@ void pickup(const Frame& f,Block& b,Rect v){
     inset(b,v.x+MulDiv(176,v.w,3840));
     b.clipped=true;
     rewardText(b.ja);
+    // A truncated Episode pickup uses a three-dot suffix. CTC often
+    // collapses the adjacent identical marks into one.
+    if(auto ep=b.ja.rfind(L"Episod");ep!=Str::npos && ep+6<b.ja.size() &&
+       b.ja.find_first_not_of(L".…",ep+6)==Str::npos){
+        while(ep && (b.ja[ep-1]==L' ' || b.ja[ep-1]==L'　'))--ep;
+        b.ja.replace(ep,Str::npos,L"Episod...");
+    }
     if(b.ja.starts_with(L"巴ェンハンスグロウ"))b.ja.replace(0,2,L"エ");
     if(b.ja.starts_with(L"ェンハンスグロウ"))b.ja.front()=L'エ';
     for(std::wstring_view item:{L"A-Qチップ",L"エンハンスグロウ"}){
@@ -270,6 +294,13 @@ void resultCaptions(const Frame& f,Rect v,Blocks& rows,RewardPanel panel){
             key.erase(key.size()-8,1);
             b.ko=glossaryLabel(key);
         }
+        // The outgoing limit-break plaque can overlap the incoming book
+        // and portrait on the first Result frame. Drop its level suffix.
+        if(panel==RewardPanel::Limit && inside(b.box,column)){
+            if(b.ja.starts_with(L"もう何も恐くなEpisode"))b.ja.insert(7,L"い");
+            auto suffix=b.ja.find(L"界突破Lv.");
+            if(suffix!=Str::npos && b.ja.starts_with(L"戦う使命を課された者たち"))b.ja.resize(suffix);
+        }
         bool memory=b.ja.contains(L"戦う使命") || b.ja.contains(L"もう何も恐くない") ||
                     b.ja.contains(L"ふたりきりの病室で");
         if(memory && inside(b.box,pickupBand.pixels(v)))pickup(f,b,v);
@@ -325,7 +356,7 @@ void finishUi(const Frame& f,Rect v,Blocks& rows,bool skills){
     if(!skills){
         auto front=foreground(f,v);
         if(layout==GuideLayout::Home && !front.bounds.w)homeCaptions(rows,v);
-        else if(layout==GuideLayout::Corridor)corridorCaptions(f,v,rows);
+        else if(layout==GuideLayout::Corridor && !front.toast)corridorCaptions(f,v,rows);
         else if(SceneRouter::anchors(f,v)==SceneKind::BattleCommand)battleCaptions(f,rows,v,layout);
         else resultCaptions(f,v,rows,front.reward);
     }
@@ -371,12 +402,13 @@ void filterForeground(const Frame& f,Rect view,Blocks& lines){
                    inside(b.box,hudBox(view,2000,200,3700,1510));
         });
     }
-    if(guideLayout(f,view)==GuideLayout::Corridor)return;
     auto modal=foreground(f,view);
+    if(!modal.toast && guideLayout(f,view)==GuideLayout::Corridor)return;
     if(modal.bounds.w){
         std::erase_if(lines,[&](const Block& b){
             // The top of the notice crop grazes the dim Home countdown.
             if(modal.toast && b.ja.starts_with(L"あと") && b.ja.ends_with(L"日"))return true;
+            if(modal.toast && modal.reward!=RewardPanel::None && inside(b.box,stoneBand.pixels(view)))return false;
             return !inside(b.box,modal.bounds) && (modal.toast || !guideRow(b.box,view));
         });
         return;

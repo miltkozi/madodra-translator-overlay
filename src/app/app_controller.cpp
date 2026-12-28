@@ -70,11 +70,11 @@ void AppController::toggleServer(){
     }
 }
 void AppController::clearCache(){clearRequested=true;wake.notify_one();}
-void AppController::publish(Reply r){
+bool AppController::publish(Reply r){
     std::lock_guard guard(lock);
-    if(generation==r.id && !closing){
-        reply=std::move(r);PostMessageW(receiver,ready,0,0);
-    }
+    if(generation!=r.id || closing || !PostMessageW(receiver,ready,0,0))return false;
+    reply=std::move(r);
+    return true;
 }
 void AppController::reportOcr(Ocr& engine,unsigned id){
     std::lock_guard guard(lock);

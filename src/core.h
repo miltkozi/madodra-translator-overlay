@@ -153,7 +153,7 @@ struct Frame{
     unsigned pickupRows(Rect)const;
     void save(const Path&)const;
     using Hash=std::array<uint8_t,96*24>;
-    Hash hash(Rect,bool text,bool outline=true,bool color=false)const;
+    Hash hash(Rect,bool text,bool outline=true,bool color=false,bool pill=false)const;
     Hash episodeHash(Rect)const;
     Hash narrationHash(Rect r)const{return hash(r,true,true,true);}
     static bool changed(const Hash&,const Hash&,bool text);
@@ -178,9 +178,11 @@ class GlossaryMatcher{
     struct Term{Str source,folded;bool properName;};
     std::vector<Term> terms;
     std::map<Str,Str> labels;
+    std::vector<Str> speakers;
     std::unordered_map<wchar_t,std::vector<size_t>> starts;
 public:
     explicit GlossaryMatcher(const Str& text={});
+    Str speakerMatch(const Str&,bool* ambiguous=nullptr)const;
     Str normalize(Str text,bool shortLabel,bool speaker=false)const;
 };
 void normalizeGlossary(Blocks&);
@@ -293,6 +295,7 @@ public:
 };
 Blocks storyGuides(const Frame&, Rect, Cache* = nullptr);
 Str glossaryLabel(const Str&);
+Str fuzzySpeakerMatch(const Str&);
 using History=std::deque<std::pair<Str,Str>>;
 JsonObject payload(const Str&,const History&,bool ui=false);
 bool managedEndpoint(const Config&);
@@ -317,8 +320,10 @@ public:
 };
 using Progress=std::function<void(const Blocks&)>;
 using LabelRequest=std::function<Str(const Str&,const Cancel&)>;
+using StoryRequest=std::function<Str(const Str&,const History&,const Cancel&,bool)>;
 using PendingWrites=std::vector<std::pair<Str,Str>>;
 Result<void> translateUi(Blocks&,Cache&,LabelRequest,Cancel,Progress={},unsigned slots=4,bool replacing=false);
+Result<void> translateStory(Blocks&,const StoryRequest&,Cache&,History&,int,Cancel,PendingWrites* staged=nullptr);
 Result<void> translate(Blocks&,Server&,Cache&,History&,int,Cancel,PendingWrites* staged=nullptr);
 int cli(const std::vector<Str>&,const Config&);
 int desktop(HINSTANCE,Config,bool probe=false);

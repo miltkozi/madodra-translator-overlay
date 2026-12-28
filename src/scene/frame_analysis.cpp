@@ -110,7 +110,7 @@ bool Frame::movie(Rect v)const{
     if(!cap(2886) || !cap(3386) || !cap(3476) || cap(3080) || cap(2280))return false;
     int dark=0;
     for(int y:{20,80,920,934})for(int i=1;i<=24;++i)
-        dark+=luminance(pixels()[size_t(v.y+v.h*y/1000)*w+v.x+v.w*i/25])<14;
+        dark+=luminance(pixels()[size_t(v.y+v.h*y/1000)*w+v.x+v.w*i/25])<(y>900?32:14);
     return dark>=93 && strokeCount(hudBox(v,2950,2060,3320,2135))>=12 &&
            strokeCount(hudBox(v,3570,2060,3810,2135))>=12;
 }
@@ -294,7 +294,7 @@ Frame::Hash Frame::episodeHash(Rect r)const{
     signature.front()=hits>=16?255:0;
     return signature;
 }
-Frame::Hash Frame::hash(Rect r,bool text,bool outline,bool color)const{
+Frame::Hash Frame::hash(Rect r,bool text,bool outline,bool color,bool pill)const{
     Hash result{};int n=0;
     const auto dataView=pixels();
     const int radius=std::max(1,std::min(w/640,h/360));
@@ -308,6 +308,11 @@ Frame::Hash Frame::hash(Rect r,bool text,bool outline,bool color)const{
             else if(!outline)value+=lum>175?60:0;
             else{
                 int sx=std::min({radius,x,w-1-x}),sy=std::min({radius,y,h-1-y})*w;
+                // A bright subtitle stroke is surrounded by the dark pill.
+                // Sparkles outside it can have edges but no dark surround.
+                if(pill && (lum<=172 ||
+                   (luminance(p[-sx])<135)+(luminance(p[sx])<135)+
+                   (luminance(p[-sy])<135)+(luminance(p[sy])<135)<2))continue;
                 int ink=textSample(p,lum,sx,sy);
                 if(color && coloredInk(*p)){
                     int low=std::min({luminance(p[-sx]),luminance(p[sx]),luminance(p[-sy]),luminance(p[sy])});

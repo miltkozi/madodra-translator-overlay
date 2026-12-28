@@ -76,6 +76,7 @@ add_executable(MadodraTests WIN32
     tests/tests_video4.cpp
     tests/tests_video5.cpp
     tests/tests_video6.cpp
+    tests/tests_video7.cpp
 )
 set_target_properties(MadodraTests PROPERTIES CXX_STANDARD 23 CXX_STANDARD_REQUIRED YES CXX_EXTENSIONS OFF)
 set_property(TARGET MadodraTests PROPERTY MSVC_RUNTIME_LIBRARY MultiThreaded)

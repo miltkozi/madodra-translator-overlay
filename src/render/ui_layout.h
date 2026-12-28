@@ -7,6 +7,7 @@ inline constexpr double cinemaShift = .061, cinemaSampleY = .911;
 inline constexpr Roi narrationBand{.14,.31,.72,.38};
 inline constexpr Roi movieBand{.14,.75,.72,.15};
 Config storyLayout(const Config&,const Frame&,Rect);
+void splitResultLabels(const Frame&,Rect,Blocks&);
 inline constexpr Roi pickupBand{.044,.103,.238,.224};
 inline constexpr Roi pathBubble{.33,.632,.405,.086};
 inline constexpr Roi stoneBand{0,.088,.28,.10};

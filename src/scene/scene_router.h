@@ -28,7 +28,7 @@ inline bool battleStrip(GuideLayout strip){
     using enum GuideLayout;
     return actionStrip(strip) || strip==Target || strip==SingleTarget || strip==Tab || strip==SingleTab;
 }
-enum class RewardPanel { None, Limit, Player, Opening, Result };
+enum class RewardPanel { None, Limit, Player, Opening, Result, Stats };
 struct Foreground {
     Rect bounds{};
     bool toast=false;

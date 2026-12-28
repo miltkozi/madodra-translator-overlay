@@ -121,7 +121,39 @@ void commandButtons(Blocks& rows,Rect v){
         rows.push_back({3,r,slot.ja,slot.ko,{r},true});
     }
 }
+// Keep erasure and text inside the value slots. The 5S detector can
+// include both stages and their arrow in a single horizontal box.
+void liberationCaptions(Blocks& rows,Rect v){
+    const auto left=hudBox(v,1550,878,1856,1004),right=hudBox(v,1984,878,2290,1004);
+    auto place=[](Block& b,Rect r){
+        b.box=r;
+        b.lines={r};
+        b.clipped=b.singleLine=true;
+    };
+    const auto initial=rows.size();
+    for(size_t i=0;i<initial;++i){
+        auto& b=rows[i];
+        if(b.ja==L"攻撃力")place(b,hudBox(v,2130,1080,2376,1170));
+        else if(b.ja==L"防御力")place(b,hudBox(v,730,1246,974,1336));
+        else if(inside(b.box,united(left,right)) && b.ja.contains(L"段階")){
+            auto end=b.ja.find(L"段階")+2;
+            if(b.ja.find(L"段階",end)==Str::npos){
+                place(b,b.box.x+b.box.w/2<v.x+v.w/2?left:right);
+                continue;
+            }
+            auto start=b.ja.find_first_of(L"0123456789０１２３４５６７８９",end);
+            if(start==Str::npos)continue;
+            Block after{3,right,b.ja.substr(start),{}};
+            place(after,right);
+            b.ja.resize(end);
+            b.ko.clear();
+            place(b,left);
+            rows.push_back(std::move(after));
+        }
+    }
+}
 void rewardCaptions(Blocks& rows,const Frame& f,Rect v,const Foreground& front){
+    if(front.reward==RewardPanel::Stats)liberationCaptions(rows,v);
     // The intro contains a single moving plaque. Never combine its title
     // with the blurred result or the outgoing stat table.
     bool opening=front.reward==RewardPanel::Opening;
@@ -166,7 +198,7 @@ void rewardCaptions(Blocks& rows,const Frame& f,Rect v,const Foreground& front){
         {1570,2270,L"画面をタップして次へ",L"화면을 탭하여 다음으로",1950,2040},
         {3684,3810,L"次へ",L"다음",2051,2142}
     };
-    addSlots(rows,f,v,std::span(advance).subspan(limit?0:result?1:2,1),nullptr,true);
+    addSlots(rows,f,v,std::span(advance).subspan(limit || front.toast || front.reward==RewardPanel::Stats?0:result?1:2,1),nullptr,true);
     if(front.advance)addSlots(rows,f,v,std::span(advance).last(1));
 }
 
@@ -205,6 +237,7 @@ void applyHudCaptions(const Frame& f,Rect v,Blocks& rows,bool skills){
         return;
     }
     auto front=foreground(f,v);
+    if(front.toast && layout==GuideLayout::Corridor)return;
     if(front.reward!=RewardPanel::None && layout!=GuideLayout::Corridor){
         rewardCaptions(rows,f,v,front);
         return;

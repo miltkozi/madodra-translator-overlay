@@ -18,6 +18,7 @@ int tests() {
     suite.controller();
     suite.storage();
     suite.requests();
+    suite.v7Units();
     suite.snapshots();
     suite.overlay();
     suite.ocr();

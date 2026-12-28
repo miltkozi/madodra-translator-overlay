@@ -34,6 +34,29 @@ bool uiLabel(std::wstring_view s){
     if(significant==1)return glyph==L'戻' || glyph==L'次' || glyph==L'前';
     return significant<=3;
 }
+void recoverRubyKana(const Frame& f,Rect band,Blocks& rows,const ReadRegion& read){
+    // Wide tracking after punctuation can swallow repeated kana in a
+    // single box. Retry just that baseline, keeping its original ruby.
+    for(auto& row:rows){
+        if(row.ruby.empty())continue;
+        auto at=row.ja.find_first_of(L"！？!?");
+        if(at==Str::npos || at+1>=row.ja.size() || !std::wstring_view(L"～〜~").contains(row.ja[at+1]))continue;
+        auto r=row.box;
+        int pad=std::min({r.h*3/2,r.x-band.x,band.right()-r.right()});
+        auto retry=read(f,{r.x-pad,r.y,r.w+2*pad,r.h});
+        if(retry.size()!=1)continue;
+        auto& text=retry.front().ja;
+        std::erase(text,L'　');
+        std::erase(text,L' ');
+        auto original=std::wstring_view(row.ja);
+        if(text.size()<=original.size() || text.size()>original.size()+4 ||
+           !text.starts_with(original.substr(0,at+1)) || !text.ends_with(original.substr(at+1)))continue;
+        auto added=std::wstring_view(text).substr(at+1,text.size()-original.size());
+        if(std::ranges::all_of(added,[](wchar_t c){return c>=L'ぁ' && c<=L'ヺ';}))
+            row.ja=std::move(text);
+    }
+}
+
 void removeRuby(Blocks& lines){
     std::vector<bool> skip(lines.size());
     for(size_t i=0;i<lines.size();++i){
@@ -75,6 +98,43 @@ static void normalizeSorana(Str& s){
         size_t j=0;
         while(j<std::size(glyphs) && glyphs[j].contains(s[i+j]))++j;
         if(j==std::size(glyphs))s.replace(i,j,L"凪星そらな");
+    }
+}
+bool unknownSpeaker(std::wstring_view s){
+    return s.size()>=2 && s.size()<=4 && s.find_first_not_of(L"?？")==s.npos;
+}
+// Spaced question marks can be decoded together with both plate ornaments
+// as kanji or ellipses. Verify repeated hooks and detached dots on the plate.
+void recoverUnknownSpeaker(const Frame& f,Rect v,Rect band,Blocks& rows){
+    auto body=std::ranges::find(rows,1,&Block::kind);
+    if(v.h<540 || body==rows.end() || inside(body->box,narrationBand.pixels(v)))return;
+    auto name=std::ranges::find(rows,0,&Block::kind);
+    if(name!=rows.end() && (unknownSpeaker(name->ja) || knownUiTerm(name->ja) || latinSpeaker(name->ja)))return;
+    int mid=v.x+v.w/2,cy=band.y+band.h/2;
+    int pitch=MulDiv(79,v.w,3840),half=MulDiv(43,v.h,2160);
+    if(mid-2*pitch<band.x || mid+2*pitch>band.right() || cy-half<band.y || cy+half>=band.bottom())return;
+    auto ink=[&](int x,int y){return luminance(f.pixels()[size_t(y)*f.w+x])>164;};
+    for(int n:{4,3,2}){
+        bool valid=true;
+        for(int i=0;i<n && valid;++i){
+            int center=mid+(2*i+1-n)*pitch/2;
+            int top=0,gap=0,dot=0,sides=0;
+            for(int y=cy-half;y<=cy+half;++y){
+                int count=0;
+                for(int x=-pitch/3;x<=pitch/3;++x)count+=ink(center+x,y);
+                sides+=ink(center-pitch*2/5,y)+ink(center+pitch*2/5,y);
+                if(y<cy)top+=count;
+                else if(y<cy+half/2 && !count)++gap;
+                else if(gap && count)dot+=count;
+            }
+            valid=top>half && gap>0 && dot>=half/3 && dot<half*3 && sides<=2;
+        }
+        if(!valid)continue;
+        Rect box{mid-n*pitch/2,cy-half,n*pitch,2*half};
+        Block plate{0,box,Str(size_t(n),L'？'),{},{box}};
+        if(name==rows.end())rows.insert(rows.begin(),std::move(plate));
+        else *name=std::move(plate);
+        return;
     }
 }
 bool latinSpeaker(std::wstring_view s){
@@ -141,7 +201,8 @@ void repairDialogue(Str& s){
     }
     static constexpr Correction common[]{
         {L"名ブけて…",L"名づけて…"},
-        {L"～っ！？",L"〜っ!?"},{L"シーカーß",L"シーカーβ"},{L"無慈悲1に",L"無慈悲に"},
+        {L"～っ！？",L"〜っ!?"},{L"～っ!？",L"〜っ!?"},{L"～っ!?",L"〜っ!?"},{L"～っ！?",L"〜っ!?"},
+        {L"シーカーß",L"シーカーβ"},{L"無慈悲1に",L"無慈悲に"},
         {L"それが起まるのなら",L"それが起きるのなら"},{L"新しくでき方、",L"新しくできた、"},
         {L"魚方ちが",L"魚たちが"},{L"面の皮の厚すを",L"面の皮の厚さを"},
         {L"願Ｕの形を知っ方",L"願いの形を知った"},{L"素敵な人になれた５",L"素敵な人になれたら"},
@@ -176,6 +237,9 @@ bool numberedEpisode(View text){
     return end==text.npos || (end>start && View(L" \t　.…。").contains(text[end]));
 }
 void repairEpisode(Str& s){
+    // The narrow heading pass sometimes drops the i before a number.
+    if(auto typo=s.find(L"Epsode");typo!=Str::npos && typo+6<s.size() &&
+       View(L"0123456789０１２３４５６７８９").contains(s[typo+6]))s.insert(typo+2,L"i");
     auto pos=episodeNumber(s);
     if(pos==s.npos)return;
     auto end=s.find_first_not_of(L"0123456789lI",pos);
@@ -184,6 +248,17 @@ void repairEpisode(Str& s){
     // The detector may confuse either digit of 11. Leave words such as
     // EpisodeIntro alone by checking the complete token first.
     for(;pos<end;++pos)if(s[pos]==L'l' || s[pos]==L'I')s[pos]=L'1';
+    // Keep the title identity stable when fading strokes introduce a gap.
+    // A genuine ellipsis retains one separator before the episode marker.
+    if(!numberedEpisode(s))return;
+    auto marker=s.find(L"Episode");
+    auto prev=s.find_last_not_of(L" 　\t",marker?marker-1:0);
+    if(!marker || prev==Str::npos)return;
+    if(jp(s[prev]))s.erase(prev+1,marker-prev-1);
+    else if(s[prev]==L'…'){
+        while(prev && s[prev-1]==L'…')--prev;
+        s.replace(prev,marker-prev,L"… ");
+    }
 }
 void repairSkillCost(Str& s){
     if(!s.starts_with(L"Lv."))return;
@@ -208,6 +283,11 @@ void repairLabel(Str& s){
     normalizeSorana(s);
     repairSkillCost(s);
     repairEpisode(s);
+    if(s.starts_with(L"条件")){
+        auto party=s.find_first_not_of(L" 　",2);
+        if(party!=Str::npos && party>2 && View(s).substr(party).starts_with(L"パーティ"))
+            s.erase(2,party-2);
+    }
     static constexpr Correction words[]{
         {L"防御カアップ",L"防御力アップ"},
         {L"クェストRankは",L"クエストRankは"},{L"クェエストRankは",L"クエストRankは"},
@@ -221,6 +301,7 @@ void repairLabel(Str& s){
         {L"画面をタッ・プして次へ",L"画面をタップして次へ"},{L"推獎",L"推奨"}
     };
     static constexpr Correction exactLabels[]{
+        {L"プリズムオープ",L"プリズムオーブ"},
         {L"次ヘ",L"次へ"},{L"SPが常ません",L"SPが足りません"},{L"SPが常りません",L"SPが足りません"},
         {L"SPが足女ません",L"SPが足りません"},{L"SPが足かません",L"SPが足りません"},
         {L"SPが足ません",L"SPが足りません"},
@@ -438,6 +519,31 @@ bool clockLine(View s){
     return digit(s[0]) && digit(s[1]) && digit(s[3]) && digit(s[4]) &&
            (s[0]-L'0')*10+s[1]-L'0'<24 && s[3]<L'6';
 }
+// Validate language and centering only after the detector's horizontal
+// fragments have been assembled, independently for each contrast pass.
+Blocks joinNarration(Blocks pieces){
+    std::ranges::sort(pieces,{},[](const Block& b){return b.box.x;});
+    Blocks rows;
+    auto latin=[](wchar_t c){return (c>=L'a' && c<=L'z') || (c>=L'A' && c<=L'Z');};
+    for(auto& part:pieces){
+        if(part.ja.empty())continue;
+        auto r=part.box;
+        auto it=std::ranges::find_if(rows,[&](const Block& row){
+            auto a=row.box;
+            int h=std::min(r.h,a.h),gap=r.x-a.right();
+            return gap>=-h/3 && gap<=2*h && abs(2*(a.y-r.y)+a.h-r.h)<=h*2/3;
+        });
+        if(it==rows.end()){rows.push_back(std::move(part));continue;}
+        if(latin(it->ja.back()) && latin(part.ja.front()))it->ja+=L' ';
+        it->ja+=part.ja;
+        it->box=united(it->box,r);
+        it->lines={it->box};
+        it->ruby.append_range(part.ruby);
+        it->confidence=std::min(it->confidence,part.confidence);
+    }
+    std::ranges::sort(rows,{},[](const Block& row){return row.box.y;});
+    return rows;
+}
 bool narrationRow(const Block& b,Rect v){
     auto r=b.box;
     return (japanese(b.ja) || clockLine(b.ja)) && r.h>=v.h/50 && r.h<=v.h/12 &&
@@ -497,7 +603,7 @@ Blocks readNarration(const Frame& f,Rect v,const ReadRegion& read){
     auto band=narrationBand.pixels(v);
     auto samples=f.hash(band,false);
     if(std::ranges::count_if(samples,[](int l){return l>160;})>int(samples.size())/9)
-        return narration(read(f,band),v);
+        return narration(joinNarration(read(f,band)),v);
     Frame mask(band.w,band.h);
     bool black=std::ranges::count_if(samples,[](int l){return l<20;})>int(samples.size())/2;
     for(int y=0;y<band.h;++y)for(int x=0;x<band.w;++x){
@@ -516,7 +622,7 @@ Blocks readNarration(const Frame& f,Rect v,const ReadRegion& read){
     }
     // Classify centered ruby only after matching both passes, since the
     // mask may merge the reading into a taller detection than the original.
-    return narration(reconcileRows(read(f,band),std::move(lines),v),v);
+    return narration(reconcileRows(joinNarration(read(f,band)),joinNarration(std::move(lines)),v),v);
 }
 Blocks narration(Blocks lines, Rect view) {
     removeCenteredRuby(lines);

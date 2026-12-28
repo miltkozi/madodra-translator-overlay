@@ -176,6 +176,7 @@ void TestSuite::auditV4() {
 
 void TestSuite::finalFrames(Ocr& engine) {
     auto qa=dir/L"v4-final", frames=qa/L"fixtures";
+    if(!fs::exists(frames/L"3961.3.png"))frames=root/L"build/qa/v4-final/fixtures";
     if(!fs::exists(frames/L"3961.3.png"))return;
     auto load=[&](const Str& key){return Frame::load(frames/(key+L".png"));};
     {
@@ -260,7 +261,7 @@ void TestSuite::finalFrames(Ocr& engine) {
                     scans[2]+=frame>=529 && frame<570;
                 }else scans[0]+=frame>=423 && frame<503;
             }
-            saveFile(qa/(L"lower-"+std::to_wstring(start)+L".txt"),log);
+            saveFile(scratch/(L"lower-"+std::to_wstring(start)+L".txt"),log);
             test(scans[0] && (start==1827 || (scans[1] && scans[2])),
                  L"C3/C4 replay lower timer scan opportunities / "+std::to_wstring(start)+L" / "+
                  std::to_wstring(scans[0])+L" "+std::to_wstring(scans[1])+L" "+std::to_wstring(scans[2]));

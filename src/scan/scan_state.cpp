@@ -235,12 +235,12 @@ bool UiSnapshot::stale(const Frame& f, const Frame::Hash& hash, UiPhase phase, b
         auto controls = Roi{.48,.54,.51,.24}.pixels(view);
         for (const auto& box : boxes) {
             if (!inside(box.region,controls)) continue;
-            // The translucent fill can change by >100 luminance levels
-            // without disturbing the bright text. Count stroke crossings.
+            // A flare can push the translucent fill above 218. Count only
+            // crossings of the near-white cores of the control lettering.
             auto fresh = sample(f,box.region);
             int crossings=0;
             for (size_t i=0;i<fresh.size();++i) {
-                if ((box.samples[i]>=218 && fresh[i]<185) || (fresh[i]>=218 && box.samples[i]<185))
+                if ((box.samples[i]>=238 && fresh[i]<185) || (fresh[i]>=238 && box.samples[i]<185))
                     if (++crossings>=9) return true;
             }
         }
@@ -447,7 +447,9 @@ void StoryDisplay::rememberInk(const Frame& frame, Rect view) {
 bool StoryDisplay::retireTitle(const Frame& f,Clock::time_point now){
     // Retire the vanished heading without waiting for the typewriter
     // debounce or clearing the unchanged speaker and dialogue beneath it.
-    if(!title.lost(f))return false;
+    // A bounded scan may seed the title during fade-in. Retire at the
+    // visible fade edge even when that first sample was slightly dim.
+    if(!title.lost(f,45))return false;
     std::erase_if(layer,[](const Block& b){return b.kind==4;});
     retiredTitle=std::exchange(title,TitleInk{});
     titleRetry=now+800ms;
@@ -480,6 +482,7 @@ Signature storyHashes(const Frame& f, Rect view, const Config& cfg) {
     for (size_t i = 0; i < 4; ++i) {
         if ((i == 2 && !cfg.choices) || (i == 3 && !cfg.episode)) continue;
         auto r = cfg.regions[i].pixels(view);
+        if(cfg.subtitles && i!=1)continue;
         if (i != 1) {
             sig[i] = i==3?f.episodeHash(r):f.hash(r,true);
             continue;
@@ -487,10 +490,10 @@ Signature storyHashes(const Frame& f, Rect view, const Config& cfg) {
         for (int j = 0; j < 4; ++j) {
             int x = j % 2 ? r.w / 2 : 0, y = j / 2 ? r.h / 2 : 0;
             int width = j % 2 ? r.w - x : r.w / 2, height = j / 2 ? r.h - y : r.h / 2;
-            sig[j ? 3 + j : 1] = f.hash({r.x + x, r.y + y, width, height}, true);
+            sig[j ? 3 + j : 1] = f.hash({r.x + x, r.y + y, width, height}, true,true,false,cfg.subtitles);
         }
     }
-    sig[7] = f.narrationHash(narrationBand.pixels(view));
+    if(!cfg.subtitles)sig[7] = f.narrationHash(narrationBand.pixels(view));
     return sig;
 }
 
@@ -508,11 +511,18 @@ bool different(const Signature& a, const Signature& b, bool title, bool center) 
         // Ignore a few shimmering pixels around the speaker and title.
         if (i==0 || i==3) {
             if(i==3 && title && a[i].front()!=b[i].front())return true;
-            if ((i==0 || title) && changedCells(a[i],b[i])>42) return true;
+            // With no gold ink in either title sample, these cells are scenery.
+            if ((i==0 || (title && a[i].front())) && changedCells(a[i],b[i])>42) return true;
         } else if (Frame::changed(a[i], b[i], true)) return true;
         else if ((i==1 || (i>=4 && i<=6)) && dialogueInkChanged(a[i],b[i])) return true;
     }
     return false;
+}
+
+void ScanState::acceptVerified(const Signature& next,NarrationScan mode){
+    // A lower-only OCR retry never examined the center. Leave its accepted
+    // baseline intact so the next observation can detect an arriving title.
+    std::copy_n(next.begin(),next.size()-(mode==NarrationScan::Skip),story.begin());
 }
 
 void ScanState::observeStory(const Signature& next, Clock::time_point now, bool force) {
@@ -521,8 +531,16 @@ void ScanState::observeStory(const Signature& next, Clock::time_point now, bool 
     if (lower) {
         bracketUntil={};
         display.emptyOnce=false;
-        stable=now;
-        storyPending=true;
+        dirtyStory(now);
+        // Keep the growth deadline through balanced churn as glyphs move
+        // into place. Only a clear loss of ink cancels it early.
+        int added=0,lost=0;
+        for(int i:{1,4,5,6})for(size_t k=0;k<story[i].size();++k){
+            added+=!story[i][k] && next[i][k];
+            lost+=story[i][k] && !next[i][k];
+        }
+        if(lost>=5 && lost>added*2)lastGrowth={};
+        else if(added>=5 && added>lost*2 && !force)lastGrowth=now;
         lowerEmpty=false;
     }
     if (center) {
@@ -532,8 +550,9 @@ void ScanState::observeStory(const Signature& next, Clock::time_point now, bool 
     }
     // Accumulate sub-threshold changes against the last accepted title
     // signature instead of continually moving the baseline with each tick.
-    auto baseline=story[3];
+    auto baseline=story[3],middle=story[7];
     story=next;
+    if(!center)story[7]=middle;
     if(!force && baseline.front()==next[3].front() && changedCells(baseline,next[3])<=42)
         story[3]=baseline;
 }
@@ -547,6 +566,11 @@ Clock::time_point ScanState::nextStoryWake(Clock::time_point captured, const Con
         // the independent empty-frame confirmation interval.
         bool probe = !display.emptyOnce && !layout.subtitles && captured < stable + diamondSettle;
         auto due = stable + storyDelay(delay, probe, layout.subtitles && !display.emptyOnce);
+        if(!display.emptyOnce){
+            if(layout.subtitles)due=std::min(due,firstDirty+subtitleCap);
+            else if(stable>firstDirty && captured<firstDirty+diamondCap)due=std::min(due,firstDirty+diamondCap);
+            else due=std::min(due,std::max(firstDirty+dialogueCap,lastGrowth+std::chrono::milliseconds(delay)));
+        }
         if (captured < due) return due;
     } else if (centerPending && lowerEmpty) {
         auto due = centerStable + std::chrono::milliseconds(delay);
@@ -558,7 +582,10 @@ Clock::time_point ScanState::nextStoryWake(Clock::time_point captured, const Con
 std::optional<NarrationScan> ScanState::storyPass(Clock::time_point now, int debounce, bool diamond, bool subtitles) const {
     const int delay=display.delay(debounce);
     if(storyPending && !diamond && now<bracketUntil)return {};
-    if (storyPending && !storyReady(now-stable,delay,diamond && !display.emptyOnce,subtitles && !display.emptyOnce)) return {};
+    const auto cap=subtitles?subtitleCap:diamond?diamondCap:dialogueCap;
+    bool typing=!diamond && !subtitles && now-lastGrowth<std::chrono::milliseconds(delay);
+    if (storyPending && (display.emptyOnce || typing || now-firstDirty<cap) &&
+        !storyReady(now-stable,delay,diamond && !display.emptyOnce,subtitles && !display.emptyOnce)) return {};
     // The joint pass still reads the lower band first. Only a confirmed
     // empty lower band permits the independent center timer to drive a scan.
     if (centerPending && (storyPending || lowerEmpty) && storyReady(now-centerStable,delay,false))
@@ -570,7 +597,7 @@ std::optional<NarrationScan> ScanState::storyPass(Clock::time_point now, int deb
 std::optional<NarrationScan> ScanState::storyPass(const Frame& frame,Rect view,const Config& layout,
                                                    bool cinema,Clock::time_point now)const{
     bool diamond=storyPending && !display.emptyOnce && !layout.subtitles &&
-                 now-stable>=diamondSettle && frame.hasAdvanceDiamond(view,cinema);
+                 (now-stable>=diamondSettle || now-firstDirty>=diamondCap) && frame.hasAdvanceDiamond(view,cinema);
     return storyPass(now,layout.debounce,diamond,layout.subtitles);
 }
 
@@ -588,8 +615,7 @@ bool ScanState::acceptStoryRead(const Blocks& rows,bool centered,NarrationScan p
         centerPending=true;
         centerStable=now;
     }else{
-        storyPending=true;
-        stable=now;
+        dirtyStory(now);
     }
     return false;
 }
@@ -690,7 +716,7 @@ bool ScanState::observePanel(const Frame& frame, Rect next) {
 }
 
 void ScanState::filterFadingNotice(Blocks& rows,Rect view,Clock::time_point now)const{
-    if(now>=noticeFadeUntil || route!=ScanRoute::Full || front.toast || front.bounds.w || front.close)return;
+    if(now>=noticeFadeUntil || (route!=ScanRoute::Full && route!=ScanRoute::Map) || front.toast || front.bounds.w || front.close)return;
     // At half opacity the rails have vanished, but OCR can still read
     // a fragment of the outgoing notice as a regular menu label.
     auto center=hudBox(view,634,869,3206,1231);
@@ -710,9 +736,9 @@ bool ScanState::observeUi(const Frame& frame, Rect view, const Frame::Hash& hash
     hudChanged=(!skipUi || initialized) && (map.changed(nextMap) || front.changed(nextFront) ||
         ((corridor || lastStrip==GuideLayout::Corridor) && strip!=lastStrip));
     lastStrip=strip;
-    if(route==ScanRoute::Full && front.toast && !nextFront.toast && front.bounds!=stoneBand.pixels(view))
+    if(front.toast && !nextFront.toast && front.reward==RewardPanel::None && front.bounds!=stoneBand.pixels(view))
         noticeFadeUntil=now+500ms;
-    if(nextFront.toast || route!=ScanRoute::Full)noticeFadeUntil={};
+    if(nextFront.toast || (route!=ScanRoute::Full && route!=ScanRoute::Map))noticeFadeUntil={};
     front=nextFront;
     map=nextMap;
     // A moving portal is not a new command. During dismissal the map
@@ -792,8 +818,7 @@ bool ScanState::retireLine(const Frame& frame,Clock::time_point now){
         display.remainingLines.clear();
         display.centered=false;
     }
-    storyPending=true;
-    stable=now;
+    dirtyStory(now);
     return true;
 }
 
@@ -803,8 +828,7 @@ bool ScanState::expireStoryLayout(bool film, bool cinema, Clock::time_point now)
     if(display.showingFilm && !film)display.filmExitUntil=now+3s;
     display.commit({}, now);
     bracketUntil={};
-    storyPending = true;
-    stable = now;
+    dirtyStory(now);
     return true;
 }
 

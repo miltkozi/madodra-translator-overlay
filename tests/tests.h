@@ -35,6 +35,9 @@ struct TestSuite {
     void video4();
     void video5();
     void video6(Ocr&);
+    void video7(Ocr&);
+    void video7(Ocr&,const Str&);
+    void v7Units();
     void soak(Ocr&,const Str&);
     void video5Frames(Ocr&);
     void replay5(Ocr&);

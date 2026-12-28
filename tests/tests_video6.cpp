@@ -315,11 +315,12 @@ constexpr ShopCell shopCells[]{
     {3446,1500,L"プリズムストーン",L"残り400回",L"남은 횟수 400회"}
 };
 
-Rect glyphBounds(const Frame& layer,Rect box){
+Rect glyphBounds(const Frame& layer,Rect box,bool count){
     int left=box.right(),top=box.bottom(),right=box.x,bottom=box.y;
     for(int y=box.y;y<box.bottom();++y)for(int x=box.x;x<box.right();++x){
         auto px=layer.pixels()[size_t(y)*layer.w+x];
-        if(px!=0xfff6f7fb && px!=0xff1c1e26)continue;
+        // The six count labels use champagne ink on the dark inventory grid.
+        if(count ? px!=0xfff2e0a8 : (px!=0xfff6f7fb && px!=0xff1c1e26))continue;
         left=std::min(x,left);right=std::max(x+1,right);
         top=std::min(y,top);bottom=std::max(y+1,bottom);
     }
@@ -353,7 +354,7 @@ struct ShopReplay {
             }
             const auto& b=*it;
             auto r=b.box;
-            if(layer.w)ink[slot]=glyphBounds(layer,r);
+            if(layer.w)ink[slot]=glyphBounds(layer,r,count);
             auto g=ink[slot];
             if(!initial[slot].w)initial[slot]=g;
             bool ok=b.ja==(count?cell.count:cell.name) && !b.ko.empty() &&
@@ -946,7 +947,7 @@ void TestSuite::video6(Ocr& engine){
     test(contains6(speech,L"凪星さん") && contains6(speech,L"凪星そらな"),L"V6 Sorana in dialogue");
     for(Str v:{L"屈星之了な",L"屈星之ちな",L"屈星之5な",L"屈星そちな",L"鳳星そちな",L"風星そちな",L"凪星そちな"}){
         repairSpeaker(v);
-        test(v==L"凪星そらな" && glossaryLabel(v)==L"나기세 소라나",L"V6 Sorana OCR and glossary");
+        test(v==L"凪星そらな" && glossaryLabel(v)==L"나기보시 소라나",L"V6 Sorana OCR and glossary");
     }
     for(Str edge:{L"あ・",L"＆",L"☆",L"の",L"タ",L"ベト",L"「",L"》",L"<+",L"*"}){
         auto name=edge+L"エリュー・アリアドネ・ミクニ多";

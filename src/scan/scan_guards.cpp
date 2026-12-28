@@ -89,15 +89,22 @@ void StoryDisplay::filterFilmEcho(const Frame& f,Blocks& rows,Clock::time_point 
     });
 }
 
-bool StoryDisplay::validatePendingTitle(const Frame& source,const Frame& live,Blocks& rows,Clock::time_point now)const{
+PendingTitles snapshotTitles(const Frame& source,const Blocks& rows){
+    PendingTitles titles;
+    for(const auto& row:rows)if(row.kind==4)titles.emplace_back().remember(source,row);
+    return titles;
+}
+
+bool StoryDisplay::validatePendingTitle(const PendingTitles& source,const Frame& live,Blocks& rows,Clock::time_point now)const{
     // The final capture is authoritative even when its coarse signature
     // matches. Keep a completed body while dropping an expired heading.
     return std::erase_if(rows,[&](const Block& row){
         if(row.kind!=4)return false;
         if(now<titleRetry && retiredTitle.matches(row.ja) && retiredTitle.lost(live,65))return true;
-        TitleInk baseline;
-        baseline.remember(source,row);
-        return baseline.lost(live) || (title.matches(row.ja) && title.lost(live));
+        if(title.matches(row.ja) && title.lost(live))return true;
+        return std::ranges::any_of(source,[&](const TitleInk& baseline){
+            return baseline.matches(row.ja) && baseline.lost(live);
+        });
     })!=0;
 }
 
@@ -105,6 +112,7 @@ bool ScanState::holdIncomplete(const Blocks& rows,bool unmarked,Clock::time_poin
     if(!unmarked || bracketUntil!=Clock::time_point{})return false;
     if(!std::ranges::any_of(rows,[](const Block& b){return b.kind==1 && unclosedDialogue(b.ja);}))return false;
     bracketUntil=now+200ms;
+    if(!storyPending)firstDirty=now;
     storyPending=true;
     return true;
 }

@@ -136,7 +136,7 @@ struct Hud {
         for(int y=150;y<720;y+=72)rows+=bright(36,y-24,78,52,150)>=6;
         return rows>=3;
     }
-    bool rule(int y,int contrast)const{
+    bool rule(int y,int contrast,int minimum=21)const{
         int hits=0;
         for(int x=200;x<1720;x+=48){
             int peak=0;
@@ -144,7 +144,7 @@ struct Hud {
             int side=std::max(lum(x,y-6),lum(x,y+6));
             hits+=peak>side+contrast;
         }
-        return hits>=21;
+        return hits>=minimum;
     }
     int rowMean(int y,int left,int right)const{
         int sum=0;
@@ -174,7 +174,7 @@ struct Hud {
             if(above-top>21 && below-bottom>16 && top<112 && bottom<112 && ink>baseline+14 &&
                noticeEdges())return true;
         }
-        if(!rule(426,7) || !rule(623,7))return false;
+        if(!rule(426,7,20) || !rule(623,7,20))return false;
         // Exclude menu rules without a dark translucent surface and dense
         // lettering in the center. A fading panel loses both cues.
         int dark=0,edges=0;
@@ -315,36 +315,54 @@ bool gachaMenu(const Frame& f,Rect v){
 bool rewardToast(const Frame& f,Rect v){
     if(v.w<320 || v.h<180)return false;
     Hud h{f,v};
-    if(h.lum(215,119)>=120 || h.lum(210,88)<210 || h.lum(210,207)<210)return false;
+    if(h.lum(215,119)>=120)return false;
     int dark=0,ink=0;
     for(int x=94;x<410;x+=5){
         dark+=h.lum(x,119)<120;
         dark+=h.lum(x,181)<120;
         for(int y=135;y<168;y+=3)ink+=h.lum(x,y)>165;
     }
-    return dark>=110 && ink>=12 && ink<360;
+    if(dark<110 || ink<12 || ink>=360)return false;
+    if(h.lum(210,88)>=210 && h.lum(210,207)>=210)return true;
+    // Over a dim reward panel, require the gem and both rows independently.
+    int pink=0;
+    for(int y=134;y<168;y+=2)for(int x=44;x<78;x+=2){
+        auto p=h.at(x,y);
+        int r=p>>16&255,g=p>>8&255,b=p&255;
+        pink+=r>175 && b>150 && r-g>22 && b-g>16;
+    }
+    return pink>=60 && h.bright(92,114,209,27,151)>=3 && h.bright(92,151,240,28,151)>=3;
 }
 Foreground foreground(const Frame& f,Rect v){
     if(v.w<320 || v.h<180)return {};
-    if(rewardToast(f,v))return {stoneBand.pixels(v),true,false};
+    bool stone=rewardToast(f,v);
     Hud h{f,v};
     // Unlock notices have a pair of long, fine rules across the dim mask.
-    if(h.notice())
+    if(!stone && h.notice())
         return {hudBox(v,634,869,3206,1231),true,false};
     // No close button on these rewards. The title rail and the lower rail
     // remain at distinct heights even over a blurred, still-visible Result.
     auto layout=guideLayout(f,v);
-    if(layout==GuideLayout::Corridor || layout==GuideLayout::Home)return {};
+    Foreground toast{stoneBand.pixels(v),true,false};
+    if(layout==GuideLayout::Corridor || layout==GuideLayout::Home)return stone?toast:Foreground{};
     bool next=h.cap(1790) && h.bright(1844,1030,60,30,160)>3;
     const bool close=h.close();
     if(!close && h.rule(177,27) && h.rule(868,27))
-        return {hudBox(v,845,330,2995,2017),false,false,RewardPanel::Limit,0,next};
-    if(!close && h.rule(161,32) && h.rule(888,32))
-        return {hudBox(v,845,308,2995,2017),false,false,RewardPanel::Player,0,next};
+        return {hudBox(v,537,330,3303,2017),stone,false,RewardPanel::Limit,0,next};
+    if(!close && (h.rule(161,32) || (stone && h.rule(157,25))) && h.rule(888,32))
+        return {hudBox(v,537,308,3303,2017),stone,false,RewardPanel::Player,0,next};
+    if(stone)return toast;
+    // The completed stat plaque has symmetric rails too, but its advance
+    // keys are already live. Keep its full table and footer in the crop.
+    if(!close && next && h.rule(247,18) && (h.rule(796,18) || h.rule(800,18)))
+        return {hudBox(v,537,460,3303,2110),false,false,RewardPanel::Stats,0,true};
     if(!close && layout==GuideLayout::None && h.memoryResult())
         return {hudBox(v,850,540,2995,2040),false,false,RewardPanel::Result,0,next};
-    if(auto y=close?0:h.openingTitle())
+    if(auto y=close || next?0:h.openingTitle())
         return {hudBox(v,840,2*y-100,3000,2*y+100),false,false,RewardPanel::Opening,y};
+    // Promotional footage can briefly draw two dark rails behind the
+    // fixed gacha controls. A real dialog still has its own close button.
+    if(!close && gachaMenu(f,v))return {};
     int rails=0;
     for(int y=172;y<890;y+=30){
         int a=h.lum(262,y),b=h.lum(1656,y);
@@ -380,7 +398,7 @@ SceneKind SceneRouter::anchors(const Frame& f,Rect v){
     if(f.movie(v))return Story;
     if(transition(f,v))return Transition;
     auto layout=guideLayout(f,v);
-    if(layout==GuideLayout::Corridor)return MapExplore;
+    if(layout==GuideLayout::Corridor)return Hud{f,v}.notice()?MenuPopup:MapExplore;
     if(layout==GuideLayout::Cinema || layout==GuideLayout::PauseOnly)return BattleAction;
     auto modal=foreground(f,v);
     if(modal.close || modal.bounds.w || gachaMenu(f,v))return MenuPopup;

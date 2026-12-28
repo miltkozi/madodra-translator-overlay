@@ -297,11 +297,19 @@ Result<Blocks> Ocr::scan(const Frame& f,Rect view,const Config& cfg,bool ui,bool
             std::erase_if(*result,[](const Block& b){return b.kind==0;});
             result->insert(result->begin(),Block{0,r,L"A-Q",{}, {r}});
         }
+        if(!ui && !cfg.subtitles && storyKeys(f,view))
+            recoverUnknownSpeaker(f,view,cfg.regions[0].pixels(view),*result);
         bool reward = ui && rewardToast(f,view);
         for (auto& b : *result) {
-            if(b.kind==1)repairDialogue(b.ja);
+            if(b.kind==1){
+                // WinRT confuses the isolated initial お with あ on this
+                // short plate. Restrict the repair to the entire utterance.
+                if(!gpu && b.ja==L"あまえは" && storyKeys(f,view))b.ja=L"おまえは";
+                repairDialogue(b.ja);
+            }
             if(b.kind==0){
                 repairSpeaker(b.ja);
+                if(unknownSpeaker(b.ja))b.ko=b.ja;
                 b.box=speakerCaption(f,view,b.box,b.ja);
                 b.lines={b.box};
             }
@@ -383,7 +391,10 @@ Result<Blocks> Ocr::scanRaw(const Frame& f,Rect view,const Config& cfg,bool ui,b
                 for(auto& b:read(f,r,false,false)){repair(b.ja,true);cropped.push_back(std::move(b));}
             };
             if(skills)for(auto roi:skillAreas)crop(roi.pixels(view));
-            else crop(modal.bounds);
+            else{
+                crop(modal.bounds);
+                if(modal.reward!=RewardPanel::None)crop(stoneBand.pixels(view));
+            }
             arrangeUi(f,view,cropped);return cropped;
         }
         if(!modal.bounds.w && panel.w && f.dualBubble(view).w){
@@ -560,7 +571,7 @@ Result<Blocks> Ocr::scanRaw(const Frame& f,Rect view,const Config& cfg,bool ui,b
             }
             if(i==1 && row.ja.ends_with(L"…"))a.w=std::min(r.right()-a.x,a.w+a.h/2);
             if(a.h<std::max(5,view.h/70) || a.h>view.h/12)continue;
-            if(!japanese(row.ja) && !(i==0 && latinSpeaker(row.ja)))continue;
+            if(!japanese(row.ja) && !(i==0 && (latinSpeaker(row.ja) || unknownSpeaker(row.ja))))continue;
             if(cfg.subtitles && !subtitleCandidate(f,view,row))continue;
             if(i==1 && !cfg.subtitles && !uiLabel(row.ja) && row.ja.find_first_of(L"！？。…!?")==Str::npos)continue;
             if(!b.ja.empty())b.ja+=L'\n';
@@ -581,12 +592,12 @@ Result<Blocks> Ocr::scanRaw(const Frame& f,Rect view,const Config& cfg,bool ui,b
         bool centered=std::abs(2*(last.x-view.x)+last.w-view.w)<view.w/5;
         bool floor=tail.contains(L"階層") || (tail.find_first_of(L"第弟")!=Str::npos &&
             tail.find_first_of(L"0123456789０１２３４５６７８９")!=Str::npos);
-        if(bottom && centered && tail.size()<=10 && (floor || (blocks.size()==1 && last.w<view.w/6 &&
+        if(bottom && centered && tail.size()<=10 && (floor || (blocks.size()==1 && !storyKeys(f,view) && last.w<view.w/6 &&
             tail.find_first_of(L"。、！？」…!?")==Str::npos && dialogue.box.y>view.y+view.h*84/100)))return Blocks{};
     }
     // A lone button at the bottom of a menu must not enable episode OCR.
     // In a speakerless scene accept multi-line narration and punctuated dialogue.
-    if(blocks.size()==1 && blocks[0].kind==1 && blocks[0].lines.size()==1 &&
+    if(blocks.size()==1 && !storyKeys(f,view) && blocks[0].kind==1 && blocks[0].lines.size()==1 &&
        !inside(blocks[0].box,narrationBand.pixels(view)) &&
        blocks[0].ja.find_first_of(L"。、！？」…!?")==Str::npos && !cfg.subtitles && !(cfg.cinematic && f.cinema(view))){
         if(cfg.autoUi)return Blocks{};

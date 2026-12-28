@@ -37,7 +37,8 @@ GlossaryMatcher::GlossaryMatcher(const Str& text) {
         if (pos == Str::npos) continue;
         Str source = trim(line.substr(0, pos)), dest = trim(line.substr(pos + 2));
         if (source.empty() || source.front() == L'#' || !japanese(source) || dest.empty()) continue;
-        labels.emplace(source, dest);
+        if(!labels.emplace(source, dest).second)continue;
+        if(characters && source.size()>=4)speakers.push_back(source);
         if (source.size() < 4) continue;
         Str folded = source;
         for (auto& c : folded) c = foldKana(c);
@@ -49,22 +50,51 @@ GlossaryMatcher::GlossaryMatcher(const Str& text) {
         bool proper = characters && kanji(source[0]) && kanji(source[1]);
         terms.push_back({source, folded, proper});
     }
+    // Event cast members can be registered alongside UI terms. Require
+    // either both name components or a separate alias before a middle dot.
+    for(const auto& [key,value]:labels){
+        if(key.size()<4)continue;
+        auto dot=key.find(L'・');
+        bool alias=dot!=Str::npos && labels.contains(key.substr(0,dot));
+        // An event surname and given name can be separate glossary entries.
+        if(kanji(key[0]) && kanji(key[1]) && key[2]>=L'ぁ' && key[2]<=L'ゖ')
+            alias=labels.contains(key.substr(0,2)) && labels.contains(key.substr(2));
+        if(alias && std::ranges::find(speakers,key)==speakers.end())speakers.push_back(key);
+    }
+}
+
+Str GlossaryMatcher::speakerMatch(const Str& text,bool* ambiguous)const{
+    if(ambiguous)*ambiguous=false;
+    if(text.size()<=3 || labels.contains(text) || !japanese(text))return text;
+    const size_t limit=text.size()<7?1:2;
+    size_t best=limit+1;
+    const Str* match=nullptr;
+    std::vector<size_t> cost(text.size()+1);
+    for(const auto& candidate:speakers){
+        if(candidate.size()>text.size()+limit || text.size()>candidate.size()+limit)continue;
+        for(size_t j=0;j<cost.size();++j)cost[j]=j;
+        for(auto c:candidate){
+            size_t diagonal=cost[0]++;
+            for(size_t j=1;j<cost.size();++j){
+                auto prior=cost[j];
+                cost[j]=std::min({prior+1,cost[j-1]+1,diagonal+(c!=text[j-1])});
+                diagonal=prior;
+            }
+        }
+        if(cost.back()<best){best=cost.back();match=&candidate;}
+        else if(cost.back()==best)match=nullptr;
+    }
+    if(ambiguous)*ambiguous=best<=limit && !match;
+    return match?*match:text;
 }
 
 Str GlossaryMatcher::normalize(Str text, bool shortLabel, bool speaker) const {
     if (speaker && (text == L"美樹寸や" || text == L"美樹寸や加")) text[2] = L'さ';
-    // Restrict missing-glyph expansion to an unambiguous whole cast name.
-    if (speaker && text.size() >= 3 && text.size() <= 7 && !labels.contains(text)) {
-        const Term* match = nullptr;
-        for (const auto& t : terms) {
-            if (!t.properName || t.source.size() != text.size() + 1) continue;
-            size_t at = 0;
-            while (at < text.size() && text[at] == t.source[at]) ++at;
-            if (t.source.compare(at+1, Str::npos, text, at, Str::npos) != 0) continue;
-            if (match) return text;
-            match = &t;
-        }
-        if (match) return match->source;
+    if(speaker){
+        if(labels.contains(text))return text;
+        bool ambiguous=false;
+        auto match=speakerMatch(text,&ambiguous);
+        if(ambiguous || match!=text)return match;
     }
     if (speaker && text == L"エイミ" && labels.contains(L"エイミー")) return L"エイミー";
     if (speaker && text == L"暁美ほむ５" && labels.contains(L"暁美ほむら")) return L"暁美ほむら";
@@ -166,6 +196,10 @@ static const GlossaryMatcher& currentGlossary() {
         loaded = version;
     }
     return matcher;
+}
+
+Str fuzzySpeakerMatch(const Str& ocrName){
+    return currentGlossary().speakerMatch(ocrName);
 }
 
 bool knownUiTerm(const Str& word) {

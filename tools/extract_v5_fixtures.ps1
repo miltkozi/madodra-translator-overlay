@@ -1,5 +1,5 @@
 # Optional lossless V5 source frames for the production transition regressions.
-param([Parameter(Mandatory)][string]$Video)
+param([Parameter(Mandatory)][string]$Video, [switch]$ArchivedAv1)
 $ErrorActionPreference = 'Stop'
 $folder = Join-Path $PSScriptRoot '../build/qa/v5-replay'
 New-Item -ItemType Directory -Path $folder -Force | Out-Null
@@ -8,7 +8,11 @@ function Export-ReplayFrames([int]$Cut,[string]$Start,[int[]]$Frames) {
     $missing = @($Frames | Where-Object { -not (Test-Path -LiteralPath (Join-Path $folder ($prefix + ('{0:000}.png' -f $_)))) })
     if (!$missing.Count) { return }
     $expr = ($missing | ForEach-Object { 'eq(n\,' + $_ + ')' }) -join '+'
-    $filter = "fps=30:start_time=0:round=up,select=$expr,scale=in_color_matrix=bt709:in_range=tv:out_range=pc,format=rgb24"
+    # The archived 30 fps AV1 transcode lags the original replay clock.
+    # Align to the first changed underline (C03), first Result crossfade (C08)
+    # and the switch to the narrow plate (C11). Keep original IDs on disk.
+    $offset = if (!$ArchivedAv1) { 0 } elseif ($Cut -eq 11) { 2 } else { 1 }
+    $filter = "fps=30:start_time=0:round=up,trim=start_frame=$offset,select=$expr,scale=in_color_matrix=bt709:in_range=tv:out_range=pc,format=rgb24"
     $temp = Join-Path $folder ([guid]::NewGuid().ToString())
     ffmpeg -nostdin -v error -n -threads 4 -ss $Start -i $Video -an -sn -vf $filter -fps_mode passthrough -frames:v $missing.Count -compression_level 1 -threads 2 -start_number 0 "$temp-%d.png"
     if ($LASTEXITCODE) { throw "V5 extraction failed on cut $Cut" }

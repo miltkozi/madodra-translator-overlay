@@ -322,6 +322,8 @@ void TestSuite::requests() {
     wchar_t exe[32768]{};
     GetModuleFileNameW(nullptr,exe,DWORD(std::size(exe)));
     std::vector<Path> shipped{exe};
+    auto overlayImage=root/L"build/MadodraOverlay.exe";
+    if(fs::exists(overlayImage))shipped.push_back(overlayImage);
     if(fs::exists(root/L"ocr_gpu")){
         for(auto& item:fs::recursive_directory_iterator(root/L"ocr_gpu")){
             auto ext=item.path().extension().wstring();

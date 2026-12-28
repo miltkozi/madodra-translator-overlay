@@ -4,6 +4,9 @@
 namespace md {
 inline constexpr auto diamondSettle = 35ms;
 inline constexpr auto subtitleSettle = 60ms;
+inline constexpr auto diamondCap = 120ms;
+inline constexpr auto subtitleCap = 100ms;
+inline constexpr auto dialogueCap = 420ms;
 
 inline auto storyDelay(int debounce, bool diamond, bool subtitles) {
     if (subtitles) return subtitleSettle;
@@ -72,6 +75,11 @@ struct StoryInk {
     bool lost(const Frame&,bool checkContrast=false) const;
 };
 
+// Capture only title stroke pairs before the next desktop capture reuses
+// the worker's DIB. The samples contain no pointers into the frame.
+using PendingTitles=std::vector<TitleInk>;
+PendingTitles snapshotTitles(const Frame&,const Blocks&);
+
 struct StoryDisplay {
     enum class Action { keep, replace, clear };
     using Text = std::vector<std::pair<int, Str>>;
@@ -84,7 +92,7 @@ struct StoryDisplay {
     Clock::time_point titleRetry{},filmExitUntil{};
     std::optional<Block> lastSubtitle;
     void filterFilmEcho(const Frame&,Blocks&,Clock::time_point) const;
-    bool validatePendingTitle(const Frame&,const Frame&,Blocks&,Clock::time_point) const;
+    bool validatePendingTitle(const PendingTitles&,const Frame&,Blocks&,Clock::time_point) const;
     void rememberInk(const Frame&, Rect);
     bool replaced(const Frame&) const;
     bool retireTitle(const Frame&, Clock::time_point now=Clock::now());
@@ -273,6 +281,12 @@ struct ScanState {
     bool hudChanged=false;
     GuideLayout lastStrip=GuideLayout::None;
     bool selectRoute(SceneKind, bool provisional, bool manual);
+    void dirtyStory(Clock::time_point now){
+        if(!storyPending){firstDirty=now;lastGrowth={};}
+        storyPending=true;
+        stable=now;
+    }
+    void acceptVerified(const Signature&,NarrationScan);
     void observeStory(const Signature&, Clock::time_point, bool force);
     std::optional<NarrationScan> storyPass(Clock::time_point, int debounce, bool diamond, bool subtitles = false) const;
     std::optional<NarrationScan> storyPass(const Frame&,Rect,const Config&,bool cinema,Clock::time_point) const;
@@ -305,7 +319,7 @@ struct ScanState {
     GuideLayout guideStrip=GuideLayout::None;
     Clock::time_point guideCheck{}, centerStable{};
     bool centerPending=false, lowerEmpty=false;
-    Clock::time_point stable{}, retry{}, manualRefreshAt{};
+    Clock::time_point firstDirty{}, lastGrowth{}, stable{}, retry{}, manualRefreshAt{};
     Signature story{};
     Frame::Hash screen{};
     Rect panel{};
