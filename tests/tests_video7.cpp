@@ -1,4 +1,7 @@
 #include "tests.h"
+#include "scan_state.h"
+#include "ui_ocr.h"
+#include "test_frames.h"
 
 namespace md {
 namespace {
@@ -301,14 +304,16 @@ void TestSuite::video7(Ocr& engine){
         return;
     }
     auto backend=engine.requested,model=engine.requestedModel;
+    ReplayFrames replay(L"V7",328);
     for(Str tier:{L"5s",L"v6m"}){
         engine.prepare(backend,root/L"ocr_gpu",tier);
-        video7(engine,tier);
+        video7(engine,tier,replay);
     }
+    replay.report();
     engine.prepare(backend,root/L"ocr_gpu",model);
 }
 
-void TestSuite::video7(Ocr& engine,const Str& tier){
+void TestSuite::video7(Ocr& engine,const Str& tier,ReplayFrames& replay){
     auto folder=root/L"build/qa/v7";
     auto check=[&](bool ok,Str label){test(ok,L"V7 "+label+L" "+tier);};
     check(engine.tier==(tier==L"5s"?L"5S":L"v6M"),L"active OCR tier");
@@ -389,8 +394,12 @@ void TestSuite::video7(Ocr& engine,const Str& tier){
         engine.clearTitle();
         int first=-1,lost=0,scans=0;
         auto start=Clock::time_point{}+10s,now=start;
+        std::vector<Path> files;
+        for(int i=0;i<lengths[cut];++i)files.push_back(folder/cuts[cut]/(std::to_wstring(i)+L".png"));
+        replay.sequence(std::move(files));
         for(int i=0;i<lengths[cut];++i){
-            auto f=Frame::load(folder/cuts[cut]/(std::to_wstring(i)+L".png"));
+            auto owner=replay.next();
+            const auto& f=*owner;
             auto v=f.rect();
             require(v.w==3840 && v.h==2160,"V7 requires native frames");
             auto layout=storyLayout(cfg,f,v);
@@ -425,8 +434,12 @@ void TestSuite::video7(Ocr& engine,const Str& tier){
         check(contains7(scan(f,true),notice) && !contains7(scan(g,true),L"解放"),L"corridor notice JPEG pair");
         ScanState s;
         bool skip=false,visible=false,retired=false,stale=false;
+        std::vector<Path> files;
+        for(int i=0;i<=180;++i)files.push_back(folder/L"bonus"/(std::to_wstring(i)+L".png"));
+        replay.sequence(std::move(files));
         for(int i=0;i<=180;++i){
-            auto frame=Frame::load(folder/L"bonus"/(std::to_wstring(i)+L".png"));
+            auto owner=replay.next();
+            const auto& frame=*owner;
             auto v=frame.rect();
             auto now=Clock::time_point{}+10s+i*1000ms/30;
             auto hash=frame.hash(v,false);

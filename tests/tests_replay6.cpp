@@ -1,4 +1,4 @@
-#include "tests.h"
+#include "video6.h"
 
 namespace md {
 namespace {
@@ -10,7 +10,7 @@ struct StoryCut {
 
 // Drive the worker's actual timers and publication decisions on the source
 // clock. Keep one OCR engine across cuts, as in the live QA replay.
-void playStoryCut(TestSuite& suite,Ocr& engine,const Str& tier,const StoryCut& cut){
+void playStoryCut(TestSuite& suite,Ocr& engine,const Str& tier,const StoryCut& cut,ReplayFrames& replay){
     SceneRouter router;
     router.open(root/L"ocr_gpu");
     ScanState state;
@@ -69,9 +69,13 @@ void playStoryCut(TestSuite& suite,Ocr& engine,const Str& tier,const StoryCut& c
     // 25 ms poll and intervening worker deadlines as the QA driver.
     constexpr int preroll=36;
     auto nextTick=start;
+    std::vector<Path> files;
+    for(int i=0;i<cut.length+preroll;++i)
+        files.push_back(suite.dir/(L"v6-"+cut.id)/(std::to_wstring(i)+L".png"));
+    replay.sequence(std::move(files));
     for(int i=-preroll;i<cut.length;++i){
-        auto file=suite.dir/(L"v6-"+cut.id)/(std::to_wstring(i+preroll)+L".png");
-        auto f=Frame::load(file);
+        auto owner=replay.next();
+        const auto& f=*owner;
         require(f.w==3840 && f.h==2160,"Expected native story replay");
         auto layout=storyLayout(suite.cfg,f,f.rect());
         while((nextTick-start)*30<std::chrono::seconds(i+preroll+1)){
@@ -117,7 +121,7 @@ void playStoryCut(TestSuite& suite,Ocr& engine,const Str& tier,const StoryCut& c
 }
 }
 
-void TestSuite::replayStory6(Ocr& engine,const Str& tier){
+void TestSuite::replayStory6(Ocr& engine,const Str& tier,ReplayFrames& replay){
     if(!fs::exists(dir/L"v6-C03b/125.png")){
         recordSkip(L"V6 story publication replay / tools/extract_v6_fixtures.ps1");
         return;
@@ -125,16 +129,16 @@ void TestSuite::replayStory6(Ocr& engine,const Str& tier){
     engine.clearTitle();
     playStoryCut(*this,engine,tier,{L"C02",180,76,121,
         L"でもさ、せっかくなんだし\n願い事は、何か考えておきなさい",
-        L"せっかく…、ですかね\nやっぱり",L"もう何も恐くないEpisode11"});
+        L"せっかく…、ですかね\nやっぱり",L"もう何も恐くないEpisode11"},replay);
     playStoryCut(*this,engine,tier,{L"C03a",150,51,115,
         L"じゃじゃじゃじゃぁぁぁぁん！",L"見て！かっこいいでしょっ！\nにひひっ！",
-        L"ボクとあの子の火星ぶらり旅Episode2"});
+        L"ボクとあの子の火星ぶらり旅Episode2"},replay);
     playStoryCut(*this,engine,tier,{L"C03b",90,60,0,
-        L"名づけて…\n擬像遷移！どど～ん！",L"",L""});
+        L"名づけて…\n擬像遷移！どど～ん！",L"",L""},replay);
 
     // Exercise the cache itself, without a worker reset at the source jump.
     auto frame=[&](const Str& cut,int i){
-        return Frame::load(dir/(L"v6-"+cut)/(std::to_wstring(i+36)+L".png"));
+        return *replay.get(dir/(L"v6-"+cut)/(std::to_wstring(i+36)+L".png"));
     };
     auto scan=[&](const Frame& f){
         return engine.scan(f,f.rect(),storyLayout(cfg,f,f.rect()),false).value();

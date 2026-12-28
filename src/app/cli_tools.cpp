@@ -4,7 +4,7 @@
 #include <dxgi1_4.h>
 
 namespace md {
-int tests();
+int tests(std::span<const Str>);
 int previewKind(double value) {
     require(std::isfinite(value) && value>=0 && value<=4 && std::trunc(value)==value, "Invalid label type");
     return static_cast<int>(value);
@@ -123,7 +123,7 @@ void mock(Blocks& blocks) {
 }
 
 int cli(const std::vector<Str>& args, const Config& cfg) {
-    if (args[0] == L"--self-test") return tests();
+    if (args[0] == L"--self-test") return tests(std::span<const Str>(args).subspan(1));
     if (args[0] == L"--test-settings-gui") {
         require(args.size() == 2 || args.size() == 3, "Specify output PNG and optional DPI");
         unsigned dpi = args.size() == 3 ? std::stoul(args[2]) : 144;

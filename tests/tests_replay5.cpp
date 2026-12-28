@@ -1,4 +1,6 @@
 #include "tests.h"
+#include "scan_state.h"
+#include "ui_ocr.h"
 namespace md {
 // Check the Japanese pixels in an independently measured native region,
 // including the edges that a truncated OCR rectangle would leave untouched.

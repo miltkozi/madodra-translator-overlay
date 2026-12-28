@@ -2,6 +2,8 @@
 #include "overlay_window.h"
 #include "tray_pill.h"
 #include "tests.h"
+#include "app_controller.h"
+#include "ui_ocr.h"
 
 namespace md {
 namespace {

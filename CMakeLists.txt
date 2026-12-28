@@ -66,6 +66,8 @@ add_executable(MadodraTests WIN32
     src/app/main.cpp
     src/app/dialog.rc
     tests/tests.cpp
+    tests/test_frames.cpp
+    tests/test_scaling.cpp
     tests/tests_battle.cpp
     tests/tests_clips.cpp
     tests/tests_controller.cpp
@@ -79,8 +81,14 @@ add_executable(MadodraTests WIN32
     tests/tests_video4.cpp
     tests/tests_video5.cpp
     tests/tests_video6.cpp
+    tests/tests_video6_menu.cpp
+    tests/tests_video6_scales.cpp
     tests/tests_video7.cpp
     tests/tests_video8.cpp
+    tests/tests_video8_bench.cpp
+    tests/tests_video8_frames.cpp
+    tests/tests_video8_popups.cpp
+    tests/tests_video8_sweeps.cpp
 )
 set_target_properties(MadodraTests PROPERTIES CXX_STANDARD 23 CXX_STANDARD_REQUIRED YES CXX_EXTENSIONS OFF)
 set_property(TARGET MadodraTests PROPERTY MSVC_RUNTIME_LIBRARY MultiThreaded)

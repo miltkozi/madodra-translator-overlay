@@ -1,4 +1,6 @@
 #include "tests.h"
+#include "scan_state.h"
+#include "ui_ocr.h"
 #include "cli_tools.h"
 
 namespace md {

@@ -1,5 +1,8 @@
 #include "cli_tools.h"
 #include "tests.h"
+#include "scan_state.h"
+#include "ui_ocr.h"
+#include "test_frames.h"
 
 namespace md {
 void TestSuite::sceneModel() {
@@ -150,7 +153,8 @@ void TestSuite::sceneModel() {
                                                               {L"스크린샷 2026-12-26 221050.png", BattleCommand}}) {
             Path path = root / L"refs/jp" / file;
             if (!hasFixture(path)) continue;
-            auto ref = Frame::load(path);
+            auto owner = fixtureFrame(path);
+            const auto& ref = *owner;
             auto crop = viewport(ref.w, ref.h);
             test(SceneRouter::anchors(ref, crop) == expected && deployed.classify(ref, crop) == expected,
                  L"router HUD " + file);

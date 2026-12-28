@@ -2,6 +2,9 @@
 #include "overlay_window.h"
 #include "tray_pill.h"
 #include "tests.h"
+#include "app_controller.h"
+#include "ui_ocr.h"
+#include "test_frames.h"
 
 namespace md {
 void TestSuite::workerRegressions() {
@@ -473,8 +476,8 @@ void TestSuite::snapshots() {
     {
         auto shot = [](Str id) { return root / L"refs/jp" / (L"스크린샷 2026-12-26 " + id + L".png"); };
         if (hasFixture(shot(L"221050")) && hasFixture(shot(L"221052")) && hasFixture(shot(L"221056"))) {
-            auto first = Frame::load(shot(L"221050")), second = Frame::load(shot(L"221052")),
-                 third = Frame::load(shot(L"221056"));
+            auto first = *fixtureFrame(shot(L"221050")), second = *fixtureFrame(shot(L"221052")),
+                 third = *fixtureFrame(shot(L"221056"));
             auto a = first.hash(first.rect(), false), b = second.hash(second.rect(), false),
                  d = third.hash(third.rect(), false);
             Ocr engine;

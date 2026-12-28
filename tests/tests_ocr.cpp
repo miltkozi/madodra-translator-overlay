@@ -1,4 +1,7 @@
 #include "tests.h"
+#include "scan_state.h"
+#include "ui_ocr.h"
+#include "test_frames.h"
 
 namespace md {
 void fixture(const Path& path, bool ui) {
@@ -128,7 +131,42 @@ void TestSuite::video(Ocr& session) {
     }else recordSkip(L"optional Video 2 frames / MADODRA_VIDEO_V2 unset");
 }
 
+void TestSuite::ocrFixtures(){
+    fixture(dir / L"story.png", false);
+    fixture(dir / L"menu.png", true);
+}
+
 void TestSuite::ocr() {
+    auto runVideo6=[&](Ocr& session){
+        const bool ranSoak=(selected(L"ocr") || selected(L"ocr.video6")) && video6(session);
+        // Explicit soak selection remains independent of the external V6
+        // keyframes. Do not duplicate the checks or skips from auditModels.
+        if(ranSoak || filters.empty() || !selected(L"ocr.soak"))return;
+        const auto backend=session.requested,model=session.requestedModel;
+        ReplayFrames replay(L"soak",77);
+        for(Str tier:{L"5s",L"v6m"}){
+            session.prepare(backend,root/L"ocr_gpu",tier);
+            test(session.accelerated() && session.tier==(tier==L"5s"?L"5S":L"v6M"),L"Active soak tier "+tier);
+            soak(session,tier,replay);
+        }
+        replay.report();
+        session.prepare(backend,root/L"ocr_gpu",model);
+    };
+    if(!selected(L"ocr")){
+        if(!fs::exists(root/L"ocr_gpu/madodra_ocr_gpu.dll") || ocrChoices().size()<=2){
+            recordSkip(L"GPU OCR and replay cases / runtime or GPU absent");
+            return;
+        }
+        wchar_t requestedBackend[128]{};
+        auto length=GetEnvironmentVariableW(L"MADODRA_TEST_OCR",requestedBackend,128);
+        Str backend=length && length<128?requestedBackend:L"auto";
+        Ocr session;
+        session.prepare(backend);
+        test(session.accelerated() && !session.tier.empty(),L"Dynamic PP-OCR "+session.tier+L" / "+session.adapter);
+        runVideo6(session);
+        if(selected(L"ocr.video7"))video7(session);
+        return;
+    }
     test(clean(L"魔 法 少 女") == L"魔法少女" && clean(L"MP +10%") == L"MP +10%" && !japanese(L"123!"),
          L"Japanese cleanup");
     test(!uiLabel(L"十・") && !uiLabel(L"☆十。") && uiLabel(L"次") && uiLabel(L"魔法少女"),
@@ -137,8 +175,7 @@ void TestSuite::ocr() {
         {3, {20, 10, 51, 12}, L"まほう", {}}, {3, {145, 10, 51, 12}, L"別", {}}, {3, {18, 25, 85, 31}, L"魔法", {}}};
     removeRuby(ruby);
     test(ruby.size() == 2 && ruby[0].ja == L"別", L"Ruby height ratio and x-overlap");
-    fixture(dir / L"story.png", false);
-    fixture(dir / L"menu.png", true);
+    ocrFixtures();
     auto f = Frame::load(dir / L"story.png");
     auto view = f.rect();
     {
@@ -156,7 +193,7 @@ void TestSuite::ocr() {
             auto verify = [&](Str filename, bool ui, std::initializer_list<Str> expected) {
                 Path path = root / L"refs/jp" / filename;
                 if (!fs::exists(path)) {recordSkip(L"missing OCR fixture / "+filename);return;}
-                auto image = Frame::load(path);
+                auto image = *fixtureFrame(path);
                 auto area = viewport(image.w, image.h);
                 auto layout = cfg.layout(!ui && image.cinema(area), !ui && image.film(area));
                 auto first = session.scan(image, area, layout, ui);
@@ -216,7 +253,7 @@ void TestSuite::ocr() {
                     L"0％の確率で裂傷(40%/2ターン)を付与し、"});
             video(session);
             video4Frames(session);
-            video6(session);
+            runVideo6(session);
             video7(session);
             video5Frames(session);
             if (GetEnvironmentVariableW(L"MADODRA_VIDEO_V4",nullptr,0)) finalFrames(session);
@@ -235,6 +272,7 @@ void TestSuite::ocr() {
 }
 
 void TestSuite::winrtOcr() {
+    if(!selected(L"ocr"))ocrFixtures();
     auto f = Frame::load(dir / L"story.png");
     auto view = f.rect();
     auto h = f.hash(view, false);
@@ -276,7 +314,7 @@ void TestSuite::winrtOcr() {
             return text;
         };
         if (hasFixture(refs / L"live-result-katakana.jpg")) {
-            auto text = inspect(Frame::load(refs / L"live-result-katakana.jpg"), true);
+            auto text = inspect(*fixtureFrame(refs / L"live-result-katakana.jpg"), true);
             bool all = true;
             for (auto pair :
                  {L"インビジブル・アサシン\n加賀見まさら", L"ルクス☆マギカ\n鹿目まどか", L"キラ盛りビーム\n綾野梨花",
@@ -285,7 +323,7 @@ void TestSuite::winrtOcr() {
             test(all, L"Result titles and names / ソウル・サルベーション");
         }
         if (hasFixture(refs / L"live-bubble-aq.jpg")) {
-            auto image = Frame::load(refs / L"live-bubble-aq.jpg");
+            auto image = *fixtureFrame(refs / L"live-bubble-aq.jpg");
             test(inspect(image, false).empty(), L"Map floor does not hijack story");
             test(inspect(image, true).contains(L"ある程度\n記憶の光が集まったみたいだね"),
                  L"A-Q light bubble / two full lines");
@@ -299,7 +337,7 @@ void TestSuite::winrtOcr() {
             test(snap.grew(image), L"Real thin bubble strokes beyond partial OCR bounds");
         }
         if (hasFixture(refs / L"live-cutscene-aq.jpg")) {
-            auto image = Frame::load(refs / L"live-cutscene-aq.jpg");
+            auto image = *fixtureFrame(refs / L"live-cutscene-aq.jpg");
             test(image.cinema(image.rect()) && !image.film(image.rect()) &&
                      inspect(image, false) == L"A-Q\n記憶の光が\nだいぶ集まってきたみたいだね\n",
                  L"Thin letterbox / A-Q / wide-spaced dialogue");
@@ -307,7 +345,7 @@ void TestSuite::winrtOcr() {
         for (auto id : {L"220450", L"221233", L"221123", L"220048"}) {
             auto path = refs / (Str(L"스크린샷 2026-12-26 ") + id + L".png");
             if (!fs::exists(path)) {recordSkip(L"missing WinRT fixture / "+path.filename().wstring());continue;}
-            auto text = inspect(Frame::load(path), Str(id) == L"221123" || Str(id) == L"220048");
+            auto text = inspect(*fixtureFrame(path), Str(id) == L"221123" || Str(id) == L"220048");
             test(Str(id) == L"221123"   ? text.contains(L"ソウル・サルベーション\n五十鈴れん")
                  : Str(id) == L"220048" ? text.contains(L"デイリーミッションを")
                                         : text.empty(),

@@ -1,4 +1,4 @@
-#include "tests.h"
+#include "video6.h"
 
 namespace md {
 namespace {
@@ -92,8 +92,9 @@ void postScroll(TestSuite& suite,const Frame& f,const Blocks& rows,const Str& ti
                std::to_wstring(missed)+L" of "+std::to_wstring(ink));
 }
 
-void delayedTitle(TestSuite& suite,Ocr& engine,const Str& tier){
-    auto live=Frame::load(suite.dir/L"v6-C02/66.png"),gone=Frame::load(suite.dir/L"v6-C02/158.png");
+void delayedTitle(TestSuite& suite,Ocr& engine,const Str& tier,ReplayFrames& replay){
+    // Private pixels are deliberately overwritten to exercise borrowed DIB reuse.
+    auto live=*replay.get(suite.dir/L"v6-C02/66.png"),gone=*replay.get(suite.dir/L"v6-C02/158.png");
     auto v=live.rect();
     auto pending=engine.scan(live,v,storyLayout(suite.cfg,live,v),false).value();
     StoryDisplay display;
@@ -240,7 +241,7 @@ void checkAdvanceScale(TestSuite& suite,Ocr& engine,const Frame& frame,const Str
     }
 }
 
-void replayTyping(TestSuite& suite,Ocr& engine,const Str& tier,const Path& folder,int width){
+void replayTyping(TestSuite& suite,Ocr& engine,const Str& tier,const Path& folder,int width,ReplayFrames& replay){
     if(!fs::exists(folder/L"map-74.png")){
         suite.recordSkip(L"Map typing frames / tools/extract_soak_fixtures.ps1");
         return;
@@ -254,9 +255,14 @@ void replayTyping(TestSuite& suite,Ocr& engine,const Str& tier,const Path& folde
     Str log;
     // Advance the real controller clock at 25 ms, including polls that
     // see the same source frame. Check the quiet interval before row two.
+    std::vector<Path> files;
+    for(int i=0;i<=74;++i)files.push_back(folder/(L"map-"+std::to_wstring(i)+L".png"));
+    replay.sequence(std::move(files));
     for(int i=0;i<=74;++i){
-        auto f=Frame::load(folder/(L"map-"+std::to_wstring(i)+L".png"));
-        if(width!=f.w)f=scaled6(f,width);
+        auto owner=replay.next();
+        Frame reduced;
+        if(width!=owner->w)reduced=scaled6(*owner,width);
+        const Frame& f=reduced.w?reduced:*owner;
         auto v=f.rect();
         auto hash=f.hash(v,false);
         while((next-start)*30<std::chrono::seconds(i+1)){
@@ -357,7 +363,7 @@ void filmExit(TestSuite& suite,const Path& path){
 }
 }
 
-void TestSuite::soak(Ocr& engine,const Str& tier){
+void TestSuite::soak(Ocr& engine,const Str& tier,ReplayFrames& replay){
     auto folder=dir/L"soak";
     if(!fs::exists(folder/L"53999.png")){
         recordSkip(L"V6 soak frames / tools/extract_soak_fixtures.ps1");
@@ -367,7 +373,7 @@ void TestSuite::soak(Ocr& engine,const Str& tier){
         textChecks(*this);
         filmExit(*this,folder);
     }
-    if(hasFixture(dir/L"v6-C02/158.png"))delayedTitle(*this,engine,tier);
+    if(hasFixture(dir/L"v6-C02/158.png"))delayedTitle(*this,engine,tier,replay);
     Str log;
     auto scan=[&](const Frame& f,int id,bool ui=true){
         auto v=f.rect();
@@ -377,7 +383,7 @@ void TestSuite::soak(Ocr& engine,const Str& tier){
             L" "+std::to_wstring(b.box.w)+L"x"+std::to_wstring(b.box.h)+L"]";
         return rows;
     };
-    auto load=[&](int id){return Frame::load(folder/(std::to_wstring(id)+L".png"));};
+    auto load=[&](int id){return *fixtureFrame(folder/(std::to_wstring(id)+L".png"));};
     const auto now=Clock::time_point{}+10s;
     if(hasFixture(dir/L"4285.png")){
         auto f=Frame::load(dir/L"4285.png");
@@ -472,6 +478,6 @@ void TestSuite::soak(Ocr& engine,const Str& tier){
              L"V6 soak rank description expires with heading "+tier);
     }
     saveFile(scratch/(L"soak-"+tier+L".txt"),log);
-    for(int width:{320,3840})replayTyping(*this,engine,tier,folder,width);
+    for(int width:{320,3840})replayTyping(*this,engine,tier,folder,width,replay);
 }
 }

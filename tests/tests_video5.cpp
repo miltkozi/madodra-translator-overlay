@@ -1,4 +1,7 @@
 #include "tests.h"
+#include "scan_state.h"
+#include "ui_ocr.h"
+#include "test_frames.h"
 
 namespace md {
 namespace {
@@ -16,7 +19,7 @@ Frame load5(const Str& id){
     auto folder=recordings()/(L"v5_"+id.substr(0,1))/L"keyframes";
     for(auto& item:fs::directory_iterator(folder)){
         if(item.path().extension()!=L".png" || !item.path().stem().wstring().starts_with(id.substr(1)))continue;
-        auto f=Frame::load(item.path());
+        auto f=*fixtureFrame(item.path());
         require(f.w==3840 && f.h==2160,"Expected a native V5 fixture");
         return f;
     }
