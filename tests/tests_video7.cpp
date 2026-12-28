@@ -156,6 +156,142 @@ void TestSuite::v7Units(){
     Canvas again(second);again.finish();
     test(first.data[50*640+50] && std::ranges::all_of(second.data,[](UINT32 p){return !p;}),
          L"V7 nested and reused canvas never retains old alpha");
+
+    // V7.1 soak hotfix regression unit tests
+    for(Str sp:{L"SPが常りきせん",L"SPが足かきせん",L"SPが足きせん",L"SPが足常女きせん"}){
+        auto actual=sp;repairLabel(actual);
+        test(actual==L"SPが足りません",L"V7.1 SP shortage kisen repair "+sp);
+    }
+    for(Str keep:{L"SPが減りません",L"SPが戻りません"}){
+        auto actual=keep;repairLabel(actual);
+        test(actual==keep,L"V7.1 keep legitimate SP sentence "+keep);
+    }
+    {
+        Str enh=L"エハンスグロウ",gacha=L"無料ガチ",match=L"プレイヤーマッ";
+        repairLabel(enh);repairLabel(gacha);repairLabel(match);
+        test(enh==L"エンハンスグロウ" && gacha==L"無料ガチャ" && match==L"プレイヤーマッチ",
+             L"V7.1 exchange and home OCR repairs");
+    }
+    {
+        // White party card strip bordered by dark artwork above and dark power bar below.
+        Frame card(640,360);
+        std::fill(card.data.begin(),card.data.end(),0xff303440u);
+        for(int y=140;y<220;++y)for(int x=80;x<320;++x)card.data[size_t(y)*card.w+x]=0xffecececu;
+        Block b{3,{120,141,160,78},L"粛清天使\n入名クシュ",L"숙청천사\n이리나 쿠슈",{{120,141,160,36},{120,181,160,38}}};
+        Frame layer(640,360);
+        test(draw(layer,card,{b},cfg) && inkHeight(layer,b.box,0xff1c1e26)>=20 &&
+             inkHeight(layer,b.box,0xfff6f7fb)==0,L"V7.1 white party card strip uses dark ink");
+        // Dark interior flanked by bright ornaments must stay white ink.
+        Frame darkBox(640,360);
+        std::fill(darkBox.data.begin(),darkBox.data.end(),0xff282c36u);
+        for(int y=140;y<220;++y){
+            for(int x=110;x<120;++x)darkBox.data[size_t(y)*darkBox.w+x]=0xfff0f0f0u;
+            for(int x=280;x<290;++x)darkBox.data[size_t(y)*darkBox.w+x]=0xfff0f0f0u;
+        }
+        Frame darkLayer(640,360);
+        test(draw(darkLayer,darkBox,{b},cfg) && inkHeight(darkLayer,b.box,0xfff6f7fb)>=20 &&
+             inkHeight(darkLayer,b.box,0xff1c1e26)==0,L"V7.1 dark multiline box with bright flanks stays light ink");
+    }
+    {
+        // Standalone gold Result title keeps uniform ink height even when its paired name is missing.
+        Frame bg(640,360);
+        std::fill(bg.data.begin(),bg.data.end(),0xff282a30u);
+        Rect titleBox{360,120,220,20},nameBox{360,142,140,18};
+        for(int y=124;y<136;++y)for(int x=370;x<560;x+=3)bg.data[size_t(y)*bg.w+x]=0xfff2e0a8u;
+        for(int y=146;y<156;++y)for(int x=370;x<480;x+=3)bg.data[size_t(y)*bg.w+x]=0xfff6f7fbu;
+        Block solo{3,titleBox,L"ディスクリート・レーザー",L"디스크리트 레이저",{titleBox}};
+        Block mate{3,nameBox,L"栗根こころ",L"쿠리네 코코로",{nameBox}};
+        Frame lone(640,360),paired(640,360);
+        bool ok=draw(lone,bg,{solo},cfg) && draw(paired,bg,{solo,mate},cfg);
+        int hSolo=inkHeight(lone,titleBox,0xfff2e0a8),hPair=inkHeight(paired,titleBox,0xfff2e0a8);
+        test(ok && hSolo>=6 && abs(hSolo-hPair)<=2,L"V7.1 standalone gold Result title ink height "+
+             std::to_wstring(hSolo)+L"/"+std::to_wstring(hPair));
+    }
+    {
+        // Multi-line centered narration retires when line 2 disappears, keeps saturated red line 2, and ignores mild gap brightening.
+        Frame a(1280,720),b(1280,720),c(1280,720),red(1280,720);
+        std::fill(a.data.begin(),a.data.end(),0xff141620u);
+        std::fill(b.data.begin(),b.data.end(),0xff141620u);
+        std::fill(c.data.begin(),c.data.end(),0xffa8a8a8u);
+        std::fill(red.data.begin(),red.data.end(),0xff101014u);
+        Rect l1{360,280,560,42},l2{420,340,440,42};
+        for(int y=l1.y+8;y<l1.bottom()-8;++y)for(int x=l1.x+8;x<l1.right()-8;x+=3){
+            a.data[size_t(y)*a.w+x]=0xffffffffu;b.data[size_t(y)*b.w+x]=0xffffffffu;
+            c.data[size_t(y)*c.w+x]=0xffffffffu;red.data[size_t(y)*red.w+x]=0xffffffffu;
+        }
+        for(int y=l2.y+8;y<l2.bottom()-8;++y)for(int x=l2.x+8;x<l2.right()-8;x+=3){
+            a.data[size_t(y)*a.w+x]=0xffffffffu;c.data[size_t(y)*c.w+x]=0xffffffffu;
+            red.data[size_t(y)*red.w+x]=0xffdc2828u;
+        }
+        StoryDisplay sd,sdRed;
+        Block nar{1,united(l1,l2),L"一行目\n二行目",L"첫줄\n둘째줄",{l1,l2}};
+        sd.setLayer({nar},false,false);sd.rememberInk(a,a.rect());
+        sdRed.setLayer({nar},false,false);sdRed.rememberInk(red,red.rect());
+        test(!sd.replaced(a) && !sd.replaced(c) && sd.replaced(b) && !sdRed.replaced(red),
+             L"V7.1 centered narration retires on swapped line 2 and keeps saturated color");
+    }
+    {
+        // UiSnapshot::stale rejects uniform-210 disappearance, quarter shift, and 190->40 mid-luminance loss,
+        // while preserving intact white strokes with mild background dust fluctuation.
+        Frame base(640,360),flat210(640,360),midLoss(640,360),distLoss(640,360),dust(640,360);
+        std::fill(base.data.begin(),base.data.end(),0xff282828u);
+        std::fill(flat210.data.begin(),flat210.data.end(),0xffd2d2d2u);
+        Rect r{100,100,192,48};
+        // Solid white block covers UiSnapshot::sample rows (102+4j) cleanly.
+        for(int y=108;y<140;++y)for(int x=104;x<140;++x)base.data[size_t(y)*base.w+x]=0xfff8f8f8u;
+        midLoss=base;
+        for(int y=104;y<144;++y)for(int x=244;x<288;++x){
+            base.data[size_t(y)*base.w+x]=0xffbebebeu; // lum 190
+            midLoss.data[size_t(y)*midLoss.w+x]=0xff282828u; // lum 40
+        }
+        // Distributed 190->40 loss across all four quarters (below per-quarter 16%, above global veto).
+        Frame distBase(640,360);
+        std::fill(distBase.data.begin(),distBase.data.end(),0xff282828u);
+        for(int y=108;y<140;++y)for(int x=104;x<140;++x)distBase.data[size_t(y)*distBase.w+x]=0xfff8f8f8u;
+        distLoss=distBase;
+        for(int q=0;q<4;++q)for(int y=140;y<148;++y)for(int x=100+q*48;x<100+q*48+36;++x){
+            distBase.data[size_t(y)*distBase.w+x]=0xffbebebeu;
+            distLoss.data[size_t(y)*distLoss.w+x]=0xff282828u;
+        }
+        // Background dust shift (40->110 across 18 samples/quarter = 72 global > 12% strokesChanged)
+        // actually reaches stableProductInk() and is suppressed because white ink stays intact.
+        dust=distBase;
+        for(int q=0;q<4;++q)for(int y=100;y<108;++y)for(int x=100+q*48;x<100+q*48+36;++x)
+            dust.data[size_t(y)*dust.w+x]=0xff6e6e6eu; // lum 110
+        UiSnapshot snap,distSnap;
+        Blocks rows{{3,r,L"ジャッジメントアース",L"저지먼트 어스",{r}}};
+        auto h0=base.hash(base.rect(),false),hd=distBase.hash(distBase.rect(),false);
+        snap.begin(base,h0,rows);
+        distSnap.begin(distBase,hd,rows);
+        test(snap.stale(flat210,flat210.hash(flat210.rect(),false),UiPhase::displayed,false) &&
+             snap.stale(midLoss,h0,UiPhase::displayed,false) &&
+             distSnap.stale(distLoss,hd,UiPhase::displayed,false) &&
+             !distSnap.stale(dust,hd,UiPhase::displayed,false),
+             L"V7.1 stableProductInk rejects uniform-210, local and distributed 190->40 loss while surviving dust");
+    }
+    {
+        // Home recovery without bottom keycaps cleans logo/chapter, but preserves Shop mixed-page evidence.
+        Frame blank(1920,1080);
+        Blocks rows{
+            {3,hudBox(blank.rect(),2917,494,3534,637),L"法少そにマ力",{}},
+            {3,hudBox(blank.rect(),3028,726,3284,794),L"3章スター",{}},
+            {3,hudBox(blank.rect(),492,862,704,929),L"あと17日",{}},
+            {3,hudBox(blank.rect(),244,1914,440,1997),L"光の間",{}},
+            {3,hudBox(blank.rect(),1276,1938,1508,2005),L"ユニオン",{}}
+        };
+        finishUi(blank,blank.rect(),rows,false);
+        auto ep=std::ranges::find(rows,L"3章スタート",&Block::ja);
+        auto cd=std::ranges::find(rows,L"あと17日",&Block::ja);
+        Blocks shopHome{
+            {3,hudBox(blank.rect(),1200,920,2600,1020),L"時間限定パック販売中",{}},
+            {3,hudBox(blank.rect(),244,1914,440,1997),L"光の間",{}},
+            {3,hudBox(blank.rect(),1276,1938,1508,2005),L"ユニオン",{}}
+        };
+        finishUi(blank,blank.rect(),shopHome,false);
+        test(!contains7(rows,L"法少そにマ力") && ep!=rows.end() && cd!=rows.end() && cd->ko==L"17일 남음" &&
+             contains7(shopHome,L"時間限定"),
+             L"V7.1 Home recovery cleans logo without erasing Shop mixed-page evidence");
+    }
 }
 
 void TestSuite::video7(Ocr& engine){

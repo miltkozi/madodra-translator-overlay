@@ -188,16 +188,42 @@ static bool strokesChanged(const auto& before, const auto& after) {
            std::ranges::any_of(quarters, [](int count) { return count * 100 >= 144 * 16; });
 }
 
-// White price and product lettering is opaque but the panel is not.
-// Require the same sparse strokes in both directions, so a moved label
-// or a changed digit still invalidates a grid cell during scrolling.
+// White price and product lettering is opaque even when background art or
+// dust particles move behind it. Require intact bright strokes, preserved
+// contrast against dark background pixels, and no localized quarter shift.
 static bool stableProductInk(const auto& before,const auto& after){
-    int ink=0,changed=0;
+    int ink=0,changed=0,dark=0;
+    int64_t inkBefore=0,inkAfter=0,darkBefore=0,darkAfter=0,darkDelta=0;
     for(size_t i=0;i<before.size();++i){
-        ink+=before[i]>=220;
+        if(before[i]>=220){
+            ++ink;
+            inkBefore+=before[i];
+            inkAfter+=after[i];
+        }else if(before[i]<=165){
+            ++dark;
+            darkBefore+=before[i];
+            darkAfter+=after[i];
+            darkDelta+=std::abs(int(after[i])-before[i]);
+        }
         if((before[i]>=220 && after[i]<200) || (after[i]>=220 && before[i]<200))++changed;
     }
-    return ink>=12 && ink<int(before.size())/3 && changed<=1;
+    if(ink<12 || ink>=int(before.size())/3 || dark<48 || changed>1)return false;
+    int baseContrast=int(inkBefore/ink-darkBefore/dark);
+    int curContrast=int(inkAfter/ink-darkAfter/dark);
+    if(curContrast<55 || curContrast*100<baseContrast*60)return false;
+    if(darkDelta>=int64_t(dark)*45)return false;
+    int darkShift=int((darkAfter-darkBefore)/dark);
+    int midLost=0;
+    std::array<int,4> quarters{};
+    for(size_t i=0;i<before.size();++i){
+        if(before[i]>=220)continue;
+        bool midDrop=before[i]>=166 && before[i]-int(after[i])>=45;
+        midLost+=midDrop;
+        if(midDrop || std::abs(int(after[i])-before[i]-darkShift)>50)
+            ++quarters[i%48/12];
+    }
+    if(midLost>=8)return false;
+    return std::ranges::none_of(quarters,[](int count){return count*100>=144*16;});
 }
 
 void UiSnapshot::stabilizeExchangeHeading(const Frame& f,Rect view,Blocks& rows)const{
@@ -288,8 +314,10 @@ bool UiSnapshot::stale(const Frame& f, const Frame::Hash& hash, UiPhase phase, b
         if(dirty)continue;
         auto current=sample(f,box.region);
         if(!strokesChanged(box.samples,current))continue;
-        if(exchangeGrid && inside(box.region,hudBox(view,1600,396,3840,1890)) &&
-           stableProductInk(box.samples,current))continue;
+        if(!cut && ((phase==UiPhase::displayed && !front.toast && !battle) ||
+           (exchangeGrid && inside(box.region,hudBox(view,1600,396,3840,1890))))){
+            if(stableProductInk(box.samples,current))continue;
+        }
         dirty=true;
         changedLabels.push_back(box.index);
         ++changed;
@@ -436,6 +464,10 @@ void StoryDisplay::rememberInk(const Frame& frame, Rect view) {
                 }
                 for(size_t i=1;i<b.lines.size();++i)
                     remainingLines.push_back({b.lines[i],frame.hash(b.lines[i],true)});
+            }else{
+                for(size_t i=1;i<b.lines.size();++i){
+                    remainingLines.push_back({b.lines[i],frame.narrationHash(b.lines[i])});
+                }
             }
             r.w = std::min(r.w, 3 * r.h);
         }
@@ -473,7 +505,7 @@ void StoryDisplay::preserveTitle(const Frame& f,Blocks& rows,Clock::time_point n
 
 bool StoryDisplay::replaced(const Frame& frame) const {
     return heads[0].lost(frame) || heads[1].lost(frame,centered) ||
-           std::ranges::any_of(remainingLines,[&](const StoryInk& line){return line.lost(frame);});
+           std::ranges::any_of(remainingLines,[&](const StoryInk& line){return line.lost(frame,centered);});
 }
 
 // Four dialogue quadrants keep a single newly typed kana visible in a wide ROI.
@@ -753,11 +785,13 @@ bool ScanState::observeUi(const Frame& frame, Rect view, const Frame::Hash& hash
     if (route == ScanRoute::Commands) {
         auto next = commandSelection(frame, view);
         if (next != CommandSelection::None) {
-            tab = command != CommandSelection::None && next != command;
+            bool entered = command == CommandSelection::None;
+            tab = !entered && next != command;
             command = next;
-            // The underline swaps before the two buttons finish resizing.
-            // Keep the immediate scan, then sample the settled captions once.
-            if(tab && !skipUi)commandSettle=now+100ms;
+            // The underline swaps before the two buttons finish resizing, and
+            // entering Commands also expands the selected ring. Keep the
+            // immediate scan, then sample the settled captions once.
+            if((tab || entered) && !skipUi)commandSettle=now+100ms;
         }
     }
     bool settled=commandSettle!=Clock::time_point{} && now>=commandSettle;

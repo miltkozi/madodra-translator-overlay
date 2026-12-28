@@ -351,11 +351,15 @@ Foreground foreground(const Frame& f,Rect v){
         return {hudBox(v,537,330,3303,2017),stone,false,RewardPanel::Limit,0,next};
     if(!close && (h.rule(161,32) || (stone && h.rule(157,25))) && h.rule(888,32))
         return {hudBox(v,537,308,3303,2017),stone,false,RewardPanel::Player,0,next};
+    // Completed stat/level-up plaques have symmetric rails and live advance
+    // keys. Keep their full table, footer, and any concurrent dark gem toast.
+    if(!close && next){
+        if(h.rule(110,18) && h.rule(934,18))
+            return {hudBox(v,537,200,3303,2110),stone,false,RewardPanel::Stats,0,true};
+        if(h.rule(247,18) && (h.rule(796,18) || h.rule(800,18)))
+            return {hudBox(v,537,460,3303,2110),stone,false,RewardPanel::Stats,0,true};
+    }
     if(stone)return toast;
-    // The completed stat plaque has symmetric rails too, but its advance
-    // keys are already live. Keep its full table and footer in the crop.
-    if(!close && next && h.rule(247,18) && (h.rule(796,18) || h.rule(800,18)))
-        return {hudBox(v,537,460,3303,2110),false,false,RewardPanel::Stats,0,true};
     if(!close && layout==GuideLayout::None && h.memoryResult())
         return {hudBox(v,850,540,2995,2040),false,false,RewardPanel::Result,0,next};
     if(auto y=close || next?0:h.openingTitle())

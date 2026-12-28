@@ -393,7 +393,11 @@ Result<Blocks> Ocr::scanRaw(const Frame& f,Rect view,const Config& cfg,bool ui,b
             if(skills)for(auto roi:skillAreas)crop(roi.pixels(view));
             else{
                 crop(modal.bounds);
-                if(modal.reward!=RewardPanel::None)crop(stoneBand.pixels(view));
+                if(modal.reward!=RewardPanel::None){
+                    auto stones=stoneBand.pixels(view);
+                    std::erase_if(cropped,[&](const Block& b){return inside(b.box,stones);});
+                    crop(stones);
+                }
             }
             arrangeUi(f,view,cropped);return cropped;
         }

@@ -355,7 +355,21 @@ void finishUi(const Frame& f,Rect v,Blocks& rows,bool skills){
     auto layout=guideLayout(f,v);
     if(!skills){
         auto front=foreground(f,v);
-        if(layout==GuideLayout::Home && !front.bounds.w)homeCaptions(rows,v);
+        auto navBand=hudBox(v,80,1860,3780,2040);
+        int navHits=0;
+        bool shopEvidence=false;
+        for(const auto& b:rows){
+            if(inside(b.box,navBand)){
+                navHits+=b.ja==L"光の間" || b.ja==L"ユニオン" || b.ja==L"プレイヤーマッチ" ||
+                         b.ja==L"ショップ" || b.ja==L"ガチャ" || b.ja==L"パーティ" || b.ja==L"クエスト";
+                shopEvidence|=b.ja.contains(L"利用規約") || b.ja.contains(L"特商法") || b.ja.contains(L"資金決済法");
+            }
+            shopEvidence|=inside(b.box,hudBox(v,900,540,3140,1200)) &&
+                          (b.ja.contains(L"時間限定") || b.ja.contains(L"販売期間"));
+        }
+        bool homeNav=!front.bounds.w && !front.close && !shopEvidence && navHits>=2 &&
+                     std::ranges::any_of(rows,[&](const Block& b){return b.ja==L"光の間" && inside(b.box,navBand);});
+        if((layout==GuideLayout::Home || homeNav) && !front.bounds.w && !shopEvidence)homeCaptions(rows,v);
         else if(layout==GuideLayout::Corridor && !front.toast)corridorCaptions(f,v,rows);
         else if(SceneRouter::anchors(f,v)==SceneKind::BattleCommand)battleCaptions(f,rows,v,layout);
         else resultCaptions(f,v,rows,front.reward);

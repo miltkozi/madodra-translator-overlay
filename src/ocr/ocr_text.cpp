@@ -288,7 +288,13 @@ void repairLabel(Str& s){
         if(party!=Str::npos && party>2 && View(s).substr(party).starts_with(L"パーティ"))
             s.erase(2,party-2);
     }
+    if(s.starts_with(L"SPが") && (s.ends_with(L"ません") || s.ends_with(L"きせん")) && s.size()>=7 && s.size()<=10){
+        auto mid=View(s).substr(3,s.size()-6);
+        if((mid.front()==L'足' || mid.front()==L'常') && mid.find_first_not_of(L"足常女りか")==View::npos)
+            s=L"SPが足りません";
+    }
     static constexpr Correction words[]{
+        {L"エハンスグロウ",L"エンハンスグロウ"},
         {L"防御カアップ",L"防御力アップ"},
         {L"クェストRankは",L"クエストRankは"},{L"クェエストRankは",L"クエストRankは"},
         {L"覚えてまたのかな？",L"覚えてきたのかな？"},
@@ -302,9 +308,8 @@ void repairLabel(Str& s){
     };
     static constexpr Correction exactLabels[]{
         {L"プリズムオープ",L"プリズムオーブ"},
-        {L"次ヘ",L"次へ"},{L"SPが常ません",L"SPが足りません"},{L"SPが常りません",L"SPが足りません"},
-        {L"SPが足女ません",L"SPが足りません"},{L"SPが足かません",L"SPが足りません"},
-        {L"SPが足ません",L"SPが足りません"},
+        {L"無料ガチ",L"無料ガチャ"},{L"プレイヤーマッ",L"プレイヤーマッチ"},
+        {L"次ヘ",L"次へ"},
         {L"ィベントの切替",L"イベントの切替"},{L"ィべントの切替",L"イベントの切替"},
         {L"ストーリーイベントi",L"ストーリーイベント"},
         {L"ジストーリーイベント",L"ストーリーイベント"},{L"ボーナスー覧",L"ボーナス一覧"},

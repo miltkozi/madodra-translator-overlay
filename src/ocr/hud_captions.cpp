@@ -124,6 +124,7 @@ void commandButtons(Blocks& rows,Rect v){
 // Keep erasure and text inside the value slots. The 5S detector can
 // include both stages and their arrow in a single horizontal box.
 void liberationCaptions(Blocks& rows,Rect v){
+    if(std::ranges::none_of(rows,[](const Block& b){return b.ja==L"魔力解放";}))return;
     const auto left=hudBox(v,1550,878,1856,1004),right=hudBox(v,1984,878,2290,1004);
     auto place=[](Block& b,Rect r){
         b.box=r;
@@ -228,6 +229,47 @@ void pathCaptions(Blocks& rows,const Frame& f,Rect v,const MapHud& hud){
     if(hud.bubble)addSlots(rows,f,v,std::span(paths).subspan(hud.path==PathChoice::Pair?1:3),nullptr,true);
 }
 }
+void autoFormationElements(Blocks& rows,const Frame& f,Rect v){
+    auto attr=std::ranges::find_if(rows,[&](const Block& b){
+        return b.ja==L"属性" && inside(b.box,hudBox(v,440,560,720,1260));
+    });
+    if(attr==rows.end() || std::ranges::none_of(rows,[](const Block& b){return b.ja==L"自動編成の対象" || b.ja==L"<自動編成>";}))return;
+    static constexpr struct { int x, dy; const wchar_t* ja; const wchar_t* ko; } elements[]{
+        {795,235,L"火",L"화염"},{1725,235,L"水",L"물"},{2660,235,L"木",L"나무"},
+        {795,515,L"光",L"빛"},{1725,515,L"闇",L"어둠"},{2660,515,L"無",L"무"}
+    };
+    auto hasGlyphInk=[&](Rect box){
+        if(box.w<3 || box.h<3 || box.x<0 || box.y<0 || box.right()>f.w || box.bottom()>f.h)return false;
+        int stepY=std::max(1,box.h/16),stepX=std::max(1,box.w/16);
+        int lit=0,total=0,litRows=0,litCols=0;
+        std::vector<uint8_t> cols(size_t(box.w),0);
+        for(int y=box.y;y<box.bottom();y+=stepY){
+            bool rowLit=false;
+            auto row=f.pixels().data()+size_t(y)*f.w;
+            for(int x=box.x;x<box.right();x+=stepX){
+                bool bright=luminance(row[x])>165;
+                lit+=bright;++total;
+                if(bright){rowLit=true;cols[size_t(x-box.x)]=1;}
+            }
+            litRows+=rowLit;
+        }
+        for(auto c:cols)litCols+=c;
+        int minRows=std::clamp(box.h/8,2,4),minCols=std::clamp(box.w/10,2,4);
+        return total>0 && lit*100>=total*2 && lit*100<=total*55 && litRows>=minRows && litCols>=minCols;
+    };
+    const int baseY=MulDiv(attr->box.y-v.y,2160,v.h);
+    for(const auto& e:elements){
+        int top=baseY+e.dy,bottom=top+90;
+        if(top<380 || bottom>1620)continue;
+        auto glyphProbe=hudBox(v,e.x+8,top+10,e.x+92,bottom-10);
+        if(!hasGlyphInk(glyphProbe))continue;
+        auto r=hudBox(v,e.x,top,e.x+160,bottom);
+        std::erase_if(rows,[&](const Block& b){
+            return b.ja.size()<=2 && inside(b.box,hudBox(v,e.x-15,top-8,e.x+175,bottom+8));
+        });
+        rows.push_back({3,r,e.ja,e.ko,{r},true});
+    }
+}
 void applyHudCaptions(const Frame& f,Rect v,Blocks& rows,bool skills){
     auto layout=guideLayout(f,v);
     auto fixed=battleSlots(layout);
@@ -243,10 +285,18 @@ void applyHudCaptions(const Frame& f,Rect v,Blocks& rows,bool skills){
         return;
     }
     if((front.bounds.w || front.close) && layout!=GuideLayout::Corridor){
+        autoFormationElements(rows,f,v);
         splitGuides(f,v,rows);
         return;
     }
-    if(layout==GuideLayout::Home)fixed=home;
+    if(layout==GuideLayout::None)autoFormationElements(rows,f,v);
+    bool shopEvidence=layout==GuideLayout::Home && std::ranges::any_of(rows,[&](const Block& b){
+        return (inside(b.box,hudBox(v,80,1860,3780,2040)) &&
+                (b.ja.contains(L"利用規約") || b.ja.contains(L"特商法") || b.ja.contains(L"資金決済法"))) ||
+               (inside(b.box,hudBox(v,900,540,3140,1200)) &&
+                (b.ja.contains(L"時間限定") || b.ja.contains(L"販売期間")));
+    });
+    if(layout==GuideLayout::Home && !shopEvidence)fixed=home;
     if(layout==GuideLayout::Corridor)fixed=corridor;
     // Bubble dialogue reuses the observatory shortcuts without the bars.
     // Anchor to their native slots when OCR merges fast-forward and skip.
@@ -262,7 +312,7 @@ void applyHudCaptions(const Frame& f,Rect v,Blocks& rows,bool skills){
         if(targeting)addSlots(rows,f,v,ultimate);
         if(layout==GuideLayout::Tab || layout==GuideLayout::SingleTab)
             addSlots(rows,f,v,std::span(tabs).subspan(layout==GuideLayout::SingleTab?1:0,1));
-        if(layout==GuideLayout::Home)addSlots(rows,f,v,homeTiles);
+        if(layout==GuideLayout::Home && !shopEvidence)addSlots(rows,f,v,homeTiles);
     }else splitGuides(f,v,rows);
     auto hud=mapHud(f,v);
     if(layout==GuideLayout::Corridor || hud.path==PathChoice::Single)pathCaptions(rows,f,v,hud);

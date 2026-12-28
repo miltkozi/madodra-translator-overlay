@@ -198,25 +198,61 @@ bool Canvas::text(Rect r,const Str& s,const Str& face,float size,UINT32 color,Te
     return false;
 }
 // Retain the middle third on each channel to reject strokes and sparkles.
-static UINT32 backdrop(const Frame& f,Rect b,bool guide=false){
+static bool brightInterior(const Frame& f,Rect b){
+    std::vector<int> lums;
+    lums.reserve(96);
+    auto pixels=f.pixels();
+    for(int j=0;j<8;++j){
+        int y=std::clamp(b.y+(2*j+1)*b.h/16,0,f.h-1);
+        for(int i=0;i<12;++i){
+            int x=std::clamp(b.x+(2*i+1)*b.w/24,0,f.w-1);
+            lums.push_back(luminance(pixels[size_t(y)*f.w+x]));
+        }
+    }
+    if(lums.empty())return false;
+    auto mid=lums.begin()+lums.size()/2;
+    std::nth_element(lums.begin(),mid,lums.end());
+    return *mid>=195;
+}
+static UINT32 backdrop(const Frame& f,Rect b,bool guide=false,bool cardStrip=false){
     if(b.w<=0 || b.h<=0)return 0x191a21;
-    std::array<std::vector<int>,3> samples;
-    auto add=[&](int x,int y){
+    std::array<std::vector<int>,3> samples,lateral;
+    int vertLum=0,vertN=0,latLum=0,latN=0;
+    auto add=[&](std::array<std::vector<int>,3>& dst,int& lumSum,int& lumCount,int x,int y){
         if(x<0 || y<0 || x>=f.w || y>=f.h)return;
         auto v=f.pixels()[y*f.w+x];
         if(guide && (x<b.x || luminance(v)>145))return;
-        for(int c=0;c<3;++c)samples[c].push_back((v>>(c*8))&255);
+        for(int c=0;c<3;++c)dst[c].push_back((v>>(c*8))&255);
+        lumSum+=luminance(v);
+        ++lumCount;
     };
     for(int d=2;d<=4;++d){
-        for(int x=b.x;x<b.right();++x){add(x,b.y-d);add(x,b.bottom()+d-1);}
+        for(int x=b.x;x<b.right();++x){
+            add(samples,vertLum,vertN,x,b.y-d);
+            add(samples,vertLum,vertN,x,b.bottom()+d-1);
+        }
         // Give lateral margins comparable weight even for long, shallow labels.
         for(int i=0;i<std::clamp(b.w/b.h,1,12);++i)
-            for(int y=b.y;y<b.bottom();++y){add(b.x-d,y);add(b.right()+d-1,y);}
+            for(int y=b.y;y<b.bottom();++y){
+                add(samples,latLum,latN,b.x-d,y);
+                add(samples,latLum,latN,b.right()+d-1,y);
+                if(i==0){
+                    int dummyLum=0,dummyN=0;
+                    add(lateral,dummyLum,dummyN,b.x-d,y);
+                    add(lateral,dummyLum,dummyN,b.right()+d-1,y);
+                }
+            }
     }
     if(guide && samples[0].empty())return backdrop(f,b);
+    // A multi-line card title can span the full height of a white strip while
+    // dark artwork and a power bar sit immediately above and below it.
+    const bool whiteStrip=cardStrip && !guide && b.w<f.w/2 && vertN>0 && latN>0 &&
+                          latLum>=latN*195 && vertLum<vertN*150 && !lateral[0].empty() &&
+                          brightInterior(f,b);
+    auto& chosen=whiteStrip?lateral:samples;
     UINT32 rgb=0;
     for(int c=0;c<3;++c){
-        auto& v=samples[c];if(v.empty())return f.pixels()[size_t(b.y)*f.w+b.x]&0xffffff;
+        auto& v=chosen[c];if(v.empty())return f.pixels()[size_t(b.y)*f.w+b.x]&0xffffff;
         std::sort(v.begin(),v.end());size_t n=v.size()/3;int sum=0;
         for(size_t i=n;i<v.size()-n;++i)sum+=v[i];
         rgb|=UINT32(sum/(v.size()-2*n))<<(8*c);
@@ -441,11 +477,12 @@ bool draw(Frame& dst,const Frame& src,const Blocks& blocks,const Config& cfg,Rec
         bool guide=tight(b,box);
         int limit=b.kind==1 && !cfg.subtitles?strip:dst.h;
         bool darkGuide=b.kind==3 && (guideRow(box,view) || darkPickup(box));
-        auto rgb=backdrop(src,box,darkGuide);
+        bool cardStrip=b.kind==3 && b.lines.size()>1 && !darkGuide;
+        auto rgb=backdrop(src,box,darkGuide,cardStrip);
         auto erase=[&](Rect r){
             r=caption(b,r);
             if(!r.w)return;
-            feather(dst,src,r,r==box?rgb:backdrop(src,r,darkGuide),b.kind==1,cfg.opacity,guide || b.kind==0,limit);
+            feather(dst,src,r,r==box?rgb:backdrop(src,r,darkGuide,cardStrip),b.kind==1,cfg.opacity,guide || b.kind==0,limit);
         };
         if(b.lines.empty())erase(b.box);else for(auto r:b.lines)erase(r);
         if(b.kind==1)for(auto ruby:b.ruby)erase(ruby);
@@ -502,7 +539,9 @@ bool draw(Frame& dst,const Frame& src,const Blocks& blocks,const Config& cfg,Rec
         const double ratio=b.kind==0 ? .80 : b.kind==1 ? .93 :
                            b.battleBanner ? .76 : 1.07;
         double em=height*cfg.scale*ratio;
-        if(sampled.span && sampled.margin!=INT_MAX)
+        bool resultGold=ink==0xfff2e0a8 && b.kind==3 && b.lines.size()<=1 &&
+                        b.box.x>=view.x+view.w/2 && b.box.h*100<=view.h*6;
+        if(sampled.span && (sampled.margin!=INT_MAX || resultGold))
             em=std::min(em,sampled.span*cfg.scale*(ink==0xfff2e0a8?1.10:1.0));
         ok&=c.text(r,b.ko,cfg.font,float(em),ink,style);
         if(clipped || bounded)c.unclip();
