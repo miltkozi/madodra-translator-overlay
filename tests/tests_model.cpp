@@ -78,7 +78,7 @@ void TestSuite::workerModelSwitch(){
     // Run the real worker without attaching a game or starting the server.
     // Its status can only change when prepareOcr has actually finished.
     if(ocrModels(root/L"ocr_gpu",0,4096,L"5s").filename()!=L"models_5s"){
-        output(L"SKIP  worker switch / Hybrid 5S unavailable");
+        recordSkip(L"worker switch / Hybrid 5S unavailable");
         return;
     }
     AppController controller;
@@ -323,13 +323,13 @@ void TestSuite::requests() {
     GetModuleFileNameW(nullptr,exe,DWORD(std::size(exe)));
     std::vector<Path> shipped{exe};
     auto overlayImage=root/L"build/MadodraOverlay.exe";
-    if(fs::exists(overlayImage))shipped.push_back(overlayImage);
+    if(hasFixture(overlayImage))shipped.push_back(overlayImage);
     if(fs::exists(root/L"ocr_gpu")){
         for(auto& item:fs::recursive_directory_iterator(root/L"ocr_gpu")){
             auto ext=item.path().extension().wstring();
             if(!_wcsicmp(ext.c_str(),L".dll") || !_wcsicmp(ext.c_str(),L".exe"))shipped.push_back(item.path());
         }
-    }else output(L"SKIP  OCR runtime PE audit / ocr_gpu absent");
+    }else recordSkip(L"OCR runtime PE audit / ocr_gpu absent");
     for(auto& file:shipped){
         auto checked=attempt([&]{checkImports(file);});
         test(checked.has_value(),L"PE normal and delay imports / "+file.filename().wstring()+
@@ -354,7 +354,8 @@ void TestSuite::requests() {
     custom.host = L"http://127.0.0.1:18555";
     bool connectOnly = !managedEndpoint(custom);
     custom.managedPort = 18555;
-    test(connectOnly && managedEndpoint(custom), L"Explicit managed port match required");
+    test(connectOnly && !managedEndpoint(custom) && !attempt([&]{Server rejected(custom.host);}) &&
+         !attempt([&]{serverArguments(custom);}) && managedEndpoint(cfg), L"Server and managed port allowlist");
     test(!attempt([] { validateEndpoint(L"http://127.0.0.1:8081"); }) &&
              !attempt([] { validateEndpoint(L"http://127.0.0.1:8080"); }),
          L"Port guard (offline)");

@@ -4,7 +4,7 @@
 namespace md {
 inline constexpr bool supportedView(int width,int height){return width>=320 && height>=180;}
 inline constexpr double cinemaShift = .061, cinemaSampleY = .911;
-inline constexpr Roi narrationBand{.14,.31,.72,.38};
+inline constexpr Roi narrationBand{.14,.26,.72,.48};
 inline constexpr Roi movieBand{.14,.75,.72,.15};
 Config storyLayout(const Config&,const Frame&,Rect);
 void splitResultLabels(const Frame&,Rect,Blocks&);
@@ -12,7 +12,7 @@ inline constexpr Roi pickupBand{.044,.103,.238,.224};
 inline constexpr Roi pathBubble{.33,.632,.405,.086};
 inline constexpr Roi stoneBand{0,.088,.28,.10};
 inline constexpr Roi bannerHeading{.59,.145,.27,.105};
-inline constexpr Roi bannerBody{.55,.26,.35,.20};
+inline constexpr Roi bannerBody{.55,.26,.35,.155};
 inline constexpr Roi bannerCards{.40,.835,.38,.08};
 inline constexpr int guideStart = 935, dialogueLimit = 938, guideInkTop = 951, guideInkEnd = 993; // per mille
 
@@ -49,9 +49,10 @@ inline TextStyle captionStyle(const Block& b,const Frame& f,Rect v,const Config&
     if(b.kind==0)return TextStyle::Speaker;
     if(b.singleLine)return TextStyle::SingleLine;
     if(b.kind==1){
-        if(cfg.subtitles || inside(b.box,narrationBand.pixels(v)) || f.cinema(v))return TextStyle::Centered;
+        if(cfg.subtitles || b.narration || f.cinema(v))return TextStyle::Centered;
         return TextStyle::Dialogue;
     }
+    if(b.leading)return TextStyle::Leading;
     return b.kind==4 || (!banner && b.lines.size()>1)?TextStyle::Leading:TextStyle::Ui;
 }
 inline bool actionBanner(Rect r,Rect view) {

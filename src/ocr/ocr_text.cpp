@@ -107,7 +107,7 @@ bool unknownSpeaker(std::wstring_view s){
 // as kanji or ellipses. Verify repeated hooks and detached dots on the plate.
 void recoverUnknownSpeaker(const Frame& f,Rect v,Rect band,Blocks& rows){
     auto body=std::ranges::find(rows,1,&Block::kind);
-    if(v.h<540 || body==rows.end() || inside(body->box,narrationBand.pixels(v)))return;
+    if(v.h<540 || body==rows.end() || body->narration)return;
     auto name=std::ranges::find(rows,0,&Block::kind);
     if(name!=rows.end() && (unknownSpeaker(name->ja) || knownUiTerm(name->ja) || latinSpeaker(name->ja)))return;
     int mid=v.x+v.w/2,cy=band.y+band.h/2;
@@ -295,7 +295,8 @@ void repairLabel(Str& s){
     }
     static constexpr Correction words[]{
         {L"エハンスグロウ",L"エンハンスグロウ"},
-        {L"防御カアップ",L"防御力アップ"},
+        {L"防御カアップ",L"防御力アップ"},{L"防御カダウン",L"防御力ダウン"},
+        {L"タワイ開催中",L"タワー開催中"},
         {L"クェストRankは",L"クエストRankは"},{L"クェエストRankは",L"クエストRankは"},
         {L"覚えてまたのかな？",L"覚えてきたのかな？"},
         {L"ガ\"チャ",L"ガチャ"},{L"攻擊力",L"攻撃力"},
@@ -307,9 +308,11 @@ void repairLabel(Str& s){
         {L"画面をタッ・プして次へ",L"画面をタップして次へ"},{L"推獎",L"推奨"}
     };
     static constexpr Correction exactLabels[]{
-        {L"プリズムオープ",L"プリズムオーブ"},
+        {L"プリズムオープ",L"プリズムオーブ"},{L"ディリー",L"デイリー"},
         {L"無料ガチ",L"無料ガチャ"},{L"プレイヤーマッ",L"プレイヤーマッチ"},
-        {L"次ヘ",L"次へ"},
+        {L"キラ盛りビ下ム",L"キラ盛りビーム"},{L"キラ盛りビトム",L"キラ盛りビーム"},
+        {L"タップレて次へ",L"タップして次へ"},
+        {L"10Ptとに継続！",L"10ptごとに継続！"},{L"次ヘ",L"次へ"},
         {L"ィベントの切替",L"イベントの切替"},{L"ィべントの切替",L"イベントの切替"},
         {L"ストーリーイベントi",L"ストーリーイベント"},
         {L"ジストーリーイベント",L"ストーリーイベント"},{L"ボーナスー覧",L"ボーナス一覧"},
@@ -380,6 +383,38 @@ struct GuideGroup {
     Rect ink;
     int captionLeft;
 };
+// A mouse can be its own group, the tail after a keycap gap or the
+// first part of a caption group. Find compact bright components on the
+// strip independently of OCR endpoints and group boundaries. One missing
+// column is common inside the wheel on area-averaged clients.
+std::vector<int> guideIconEnds(const Frame& f,Rect view,int pitch){
+    std::vector<int> ends;
+    if(view.h>360)return ends;
+    int top=view.y+view.h*guideInkTop/1000,bottom=view.y+view.h*guideInkEnd/1000;
+    int start=-1,right=0,cores=0,solid=0;
+    auto pixels=f.pixels();
+    for(int x=view.x;x<view.right()+2;++x){
+        int lit=0;
+        if(x<view.right())for(int y=top;y<bottom;++y){
+            int lum=luminance(pixels[size_t(y)*f.w+x]);
+            lit+=lum>=155;
+            cores+=lum>=199;
+        }
+        if(lit){
+            if(start<0)start=x;
+            right=x+1;
+            solid+=lit*2>=bottom-top;
+        }else if(start>=0 && x>right){
+            int span=right-start;
+            if(span>=pitch-1 && span<=2*pitch && solid*4>=span && cores*7>=span*(bottom-top))
+                ends.push_back(right);
+            start=-1;
+            solid=cores=0;
+        }
+    }
+    return ends;
+}
+
 // Wide gutters separate commands. Shorter gaps after tall, dense runs
 // separate keycaps (sometimes two in a row) from the caption itself.
 std::vector<GuideGroup> guideGroups(const Frame& f,Rect view){
@@ -400,13 +435,13 @@ std::vector<GuideGroup> guideGroups(const Frame& f,Rect view){
         }else{
             auto& group=groups.back();
             int gap=x-group.ink.right();
-            if(gap>=std::max(2,view.h/270)){
+            if(gap>=std::max(2,view.h/180)){
                 if(dense>=std::max(3,view.h/140))group.captionLeft=x;
                 dense=0;
             }
             group.ink.w=x-group.ink.x+1;
         }
-        dense+=n*5>=(end-top)*2;
+        dense+=n*20>=(end-top)*11;
     }
     return groups;
 }
@@ -447,10 +482,15 @@ void splitGuides(const Frame& f,Rect view,Blocks& blocks){
     Blocks output;
     bool advance=advanceKeys(f,view,blocks);
     std::optional<std::vector<GuideGroup>> groups;
+    std::vector<int> iconEnds;
+    int pitch=std::max(2,int(std::round(view.h*.0255)));
     for(auto& b:blocks){
         if(!guideRow(b.box,view)){output.push_back(std::move(b));continue;}
         if(advance && b.box.right()>view.x+MulDiv(3016,view.w,3840))continue;
-        if(!groups)groups=guideGroups(f,view);
+        if(!groups){
+            groups=guideGroups(f,view);
+            iconEnds=guideIconEnds(f,view,pitch);
+        }
         const auto& s=b.ja;
         std::vector<std::pair<Str,size_t>> captions;
         for(size_t i=0;i<s.size();){
@@ -475,7 +515,6 @@ void splitGuides(const Frame& f,Rect view,Blocks& blocks){
             if(word==L"次" && (s.contains(L"Enter") || s.contains(L"^") || b.box.right()>view.x+view.w*97/100))word=L"次へ";
             if(uiLabel(word))captions.emplace_back(std::move(word),i);
         }
-        int pitch=std::max(2,int(std::round(view.h*.0255)));
         for(auto& [word,pos]:captions){
             int edge=b.box.x+int(pos*b.box.w/s.size());
             if(captions.size()==1)edge=b.box.right();
@@ -502,6 +541,10 @@ void splitGuides(const Frame& f,Rect view,Blocks& blocks){
                 if(group.ink.x>=right)break;
                 if(group.captionLeft>group.ink.x)left=std::max(left,group.captionLeft);
             }
+            for(int end:iconEnds){
+                if(end>right-2*pitch)break;
+                left=std::max(left,end);
+            }
             if(right-left<std::max(2,MulDiv(16,view.w,3840)))continue;
             Rect r{left,b.box.y,right-left,b.box.h};
             if(std::ranges::any_of(output,[&](auto& prev){
@@ -519,8 +562,10 @@ void splitGuides(const Frame& f,Rect view,Blocks& blocks){
 }
 namespace {
 bool clockLine(View s){
-    if(s.size()!=5 || (s[2]!=L':' && s[2]!=L'：'))return false;
     auto digit=[](wchar_t c){return c>=L'0' && c<=L'9';};
+    if(s.size()==4 && (s[1]==L':' || s[1]==L'：'))
+        return digit(s[0]) && digit(s[2]) && digit(s[3]) && s[2]<L'6';
+    if(s.size()!=5 || (s[2]!=L':' && s[2]!=L'：'))return false;
     return digit(s[0]) && digit(s[1]) && digit(s[3]) && digit(s[4]) &&
            (s[0]-L'0')*10+s[1]-L'0'<24 && s[3]<L'6';
 }
@@ -632,6 +677,7 @@ Blocks readNarration(const Frame& f,Rect v,const ReadRegion& read){
 Blocks narration(Blocks lines, Rect view) {
     removeCenteredRuby(lines);
     Block text{1,{},L"",L""};
+    text.narration=true;
     for (auto& line : lines) {
         auto r = line.box;
         if(!narrationRow(line,view))continue;

@@ -27,7 +27,7 @@ void TestSuite::sceneModel() {
                  routeFor(MapExplore) == ScanRoute::Map && routeFor(BattleCommand) == ScanRoute::Commands &&
                  routeFor(Unknown) == ScanRoute::Full,
              L"router priority / manual and automatic routes");
-        if (fs::exists(root / L"ocr_gpu/onnxruntime.dll")) {
+        if (hasFixture(root / L"ocr_gpu/onnxruntime.dll")) {
             // 384x216 ONNX Identity graph with fixed logits for MapExplore.
             // This differs from the original classifier's 224x128 input.
             constexpr unsigned char graph[]{
@@ -121,7 +121,7 @@ void TestSuite::sceneModel() {
         test(namesLexicon.normalize(log.front().ja, true) == L"美樹さやか",
              L"router conversation speaker correction");
         bool installed =
-            fs::exists(root / L"ocr_gpu/scene_cls.onnx") && fs::exists(root / L"ocr_gpu/scene_labels.txt");
+            hasFixture(root / L"ocr_gpu/scene_cls.onnx") && hasFixture(root / L"ocr_gpu/scene_labels.txt");
         auto initialVideo = videoMemory();
         SceneRouter deployed;
         if (installed) {
@@ -149,7 +149,7 @@ void TestSuite::sceneModel() {
                                                               {L"스크린샷 2026-12-26 221233.png", MenuPopup},
                                                               {L"스크린샷 2026-12-26 221050.png", BattleCommand}}) {
             Path path = root / L"refs/jp" / file;
-            if (!fs::exists(path)) continue;
+            if (!hasFixture(path)) continue;
             auto ref = Frame::load(path);
             auto crop = viewport(ref.w, ref.h);
             test(SceneRouter::anchors(ref, crop) == expected && deployed.classify(ref, crop) == expected,

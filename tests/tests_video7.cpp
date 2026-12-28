@@ -225,6 +225,7 @@ void TestSuite::v7Units(){
         }
         StoryDisplay sd,sdRed;
         Block nar{1,united(l1,l2),L"一行目\n二行目",L"첫줄\n둘째줄",{l1,l2}};
+        nar.narration=true;
         sd.setLayer({nar},false,false);sd.rememberInk(a,a.rect());
         sdRed.setLayer({nar},false,false);sdRed.rememberInk(red,red.rect());
         test(!sd.replaced(a) && !sd.replaced(c) && sd.replaced(b) && !sdRed.replaced(red),
@@ -296,7 +297,7 @@ void TestSuite::v7Units(){
 
 void TestSuite::video7(Ocr& engine){
     if(!fs::exists(root/L"build/qa/v7/bonus/180.png")){
-        output(L"SKIP  V7 / tools/extract_v7_fixtures.ps1");
+        recordSkip(L"V7 / tools/extract_v7_fixtures.ps1");
         return;
     }
     auto backend=engine.requested,model=engine.requestedModel;

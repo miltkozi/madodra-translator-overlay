@@ -130,7 +130,7 @@ bool Frame::film(Rect v)const{
     return black>=68 && lit>=3;
 }
 Rect Frame::dualBubble(Rect view)const{
-    if(view.h<180)return {};
+    if(view.h<180 || foreground(*this,view).close)return {};
     // Require both a cream panel and the opposite dimmed surface.
     auto color=[&](int x,int y){
         auto p=pixels()[size_t(view.y+view.h*y/1000)*w+view.x+view.w*x/1000];
@@ -159,7 +159,7 @@ Rect Frame::dualBubble(Rect view)const{
     return Roi{start/1000.,.125,(end-start)/1000.,.142}.pixels(view);
 }
 Rect Frame::speechPanel(Rect view)const{
-    if(view.h<180)return {};
+    if(view.h<180 || foreground(*this,view).close)return {};
     // Pale bedroom walls also match the cream fill. A full dialogue
     // keyboard strip cannot belong to a floating map bubble.
     if(guideLayout(*this,view)==GuideLayout::Story)return {};
@@ -186,9 +186,17 @@ Rect Frame::speechPanel(Rect view)const{
 }
 Rect Frame::speechInkBounds(Rect panel)const{
     if(!panel.w)return panel;
+    auto v=viewport(w,h);
+    // dualBubble already traces the exact cream surface. Never extend past
+    // its inner feathered rim into moving labyrinth backgrounds.
+    if(dualBubble(v).w){
+        int trim=std::min(panel.w/6,std::max(2,v.w/80));
+        if(panel.x+panel.w/2<v.x+v.w/2)panel.w=std::max(1,panel.w-trim);
+        else{panel.x+=trim;panel.w=std::max(1,panel.w-trim);}
+        return panel;
+    }
     // The cream detector only needs the quiet end near the portrait.
     // Track the full writing area, including the last kana near the middle.
-    auto v=viewport(w,h);
     int inset=MulDiv(1460,v.w,3840);
     if(panel.x+panel.w/2<v.x+v.w/2)panel.w=std::max(panel.w,v.x+inset-panel.x);
     else{

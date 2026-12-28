@@ -3,7 +3,7 @@
 namespace md {
 void TestSuite::bubbleReplay(Ocr& session) {
     auto folder = dir / L"final-signoff";
-    if (!fs::exists(folder / L"c1-321.jpg")) return;
+    if (!hasFixture(folder / L"c1-321.jpg")) return;
     ScanState state;
     state.route = ScanRoute::Map;
     bool skip = false, cleared = false, clean = true;
@@ -136,7 +136,7 @@ void TestSuite::clipRegressions() {
     test(guides.size() == 2 && guides[0].ja == L"クイックメニュー" && guides[1].ja == guides[0].ja,
          L"Guide completes both quick-menu truncations before measuring captions");
     Path source = LR"(F:\workspace\LLM\plamo3_engine\server\glossaries\madoka_exedra.txt)";
-    if (fs::exists(glossary) && fs::exists(source)) {
+    if (hasFixture(glossary) && hasFixture(source)) {
         auto terms = readFile(glossary);
         bool ok = terms == readFile(source);
         for (auto term : {L"キオク => 기억", L"入手順 => 획득순", L"クイックメニュー => 퀵 메뉴",
@@ -161,7 +161,7 @@ void TestSuite::clipRegressions() {
          L"Cinematic shift invalidates the old story geometry");
 
     auto clips = dir / L"clips";
-    if (!fs::exists(clips / L"913.jpg")) return;
+    if (!hasFixture(clips / L"913.jpg")) return;
     auto load = [&](const Str& id) { return Frame::load(clips / (id + L".jpg")); };
     auto hud = [&](const Str& id) {
         auto f = load(id);
@@ -177,7 +177,7 @@ void TestSuite::clipRegressions() {
         if (id.starts_with(L"1212.233-")) map += hud(id) == MapExplore;
     }
     test(home == 29 && map == 33, L"Complete 15 Hz home (29) and map (33) windows avoid Skills");
-    if (fs::exists(clips / L"action-235.jpg")) {
+    if (hasFixture(clips / L"action-235.jpg")) {
         auto sample = [&](int tick) {
             auto number = std::to_wstring(1000 + tick).substr(1);
             return load(L"action-" + number);

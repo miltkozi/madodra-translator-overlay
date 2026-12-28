@@ -240,12 +240,16 @@ void pickup(const Frame& f,Block& b,Rect v){
 }
 void homeCaptions(Blocks& rows,Rect v){
     static constexpr std::wstring_view noise[]{
-        L"レイ",L"ヨッ",L"ョッフ",L"プレ",L"まどか人で力",L"まどか半力",L"まどがん半力",L"迎8",L"ガチ"
+        L"レイ",L"ヨッ",L"ョッフ",L"プレ",L"まどか人で力",L"まどか半力",L"まどがん半力",L"迎8",L"ガチ",
+        L"ほどかマキカ",L"ほどかマギカ",L"まどかマキカ"
     };
     auto logo=hudBox(v,2880,455,3560,686);
+    auto snsLogo=Roi{.035,.12,.22,.10}.pixels(v);
+    bool hasSns=std::ranges::any_of(rows,[](const Block& b){return b.ja.contains(L"公式SNS");});
     auto center=hudBox(v,620,858,3210,1230);
     std::erase_if(rows,[&](const Block& b){
         if(inside(b.box,logo) || std::ranges::find(noise,b.ja)!=std::end(noise))return true;
+        if(hasSns && inside(b.box,snsLogo) && !b.ja.contains(L"公式SNS"))return true;
         // The unlock text can remain faintly detectable after its panel
         // is gone. A fresh Home pass must never resurrect it.
         return inside(b.box,center) && (b.ja.contains(L"メインクエスト") || b.ja.contains(L"個目") ||
@@ -262,7 +266,15 @@ void homeCaptions(Blocks& rows,Rect v){
             b.clipped=true;
         }
         if(b.ja==L"限定キオクピックアッ")b.ja+=L'プ';
-        if(b.ja.starts_with(L"3章スタ") && inside(b.box,hudBox(v,2770,670,3600,890)))b.ja=L"3章スタート";
+        if(b.ja.starts_with(L"3章スタ") && inside(b.box,hudBox(v,2770,670,3600,890))){
+            b.ja=L"3章スタート";
+            // OCR can stop at タ on the translucent chapter link.
+            if(inside(b.box,hudBox(v,2990,710,3440,810))){
+                b.box=united(b.box,hudBox(v,3020,724,3420,797));
+                b.lines={b.box};
+                b.clipped=true;
+            }
+        }
         if(!b.ja.ends_with(L"受取") || b.ja.find_first_not_of(L"F日 ")!=b.ja.size()-2)continue;
         b.ja=L"受取";b.ko=L"수령";b.clipped=true;
         inset(b,b.box.right()-MulDiv(123,v.w,3840));
@@ -387,23 +399,78 @@ void finishUi(const Frame& f,Rect v,Blocks& rows,bool skills){
 }
 void filterForeground(const Frame& f,Rect view,Blocks& lines){
     // The event logo is embedded in the illustration. Keep ordinary
-    // mentions of the series and the chapter link below it translatable.
+    // mentions of the series and the chapter link below it translatable,
+    // and never erase the Mission screen's left sidebar tabs.
     auto logo=Roi{.02,.35,.21,.15}.pixels(view);
-    bool event=std::ranges::any_of(lines,[](const Block& b){
-        return b.ja.contains(L"イベントクエスト") || b.ja.contains(L"ストーリーイベント") ||
-               b.ja.contains(L"イベント報酬");
+    bool missionHeader=std::ranges::any_of(lines,[&](const Block& b){
+        return b.box.y<view.y+view.h*9/100 && b.box.x<view.x+view.w/4 && b.ja.ends_with(L"ミッション");
+    });
+    bool event=!missionHeader && std::ranges::any_of(lines,[](const Block& b){
+        return b.ja.size()<=14 &&
+               (b.ja.contains(L"イベントクエスト") || b.ja.contains(L"ストーリーイベント") ||
+                b.ja.contains(L"イベント報酬"));
     });
     std::erase_if(lines,[&](const Block& b){
         return inside(b.box,logo) && (event || b.ja.contains(L"そらな") || b.ja.contains(L"少女マギ"));
     });
-    // The star between the Main Quest logo and MAIN STORY is sometimes
-    // detected together with the long decorative rules on either side.
-    if(std::ranges::find(lines,L"メインクエスト",&Block::ja)!=lines.end()){
+    // On the Main Quest carousel, keep all stylized series logos (left,
+    // center, right) uncovered and emit a small non-erasing subtitle below
+    // the selected center series when identifiable from subtext/OCR.
+    bool mainQuest=std::ranges::any_of(lines,[&](const Block& b){
+        return b.box.y<view.y+view.h*9/100 && b.box.x<view.x+view.w/4 && b.ja.ends_with(L"メインクエスト");
+    });
+    if(mainQuest){
+        auto centerLogo=Roi{.24,.18,.52,.28}.pixels(view);
+        Str probe;
+        for(const auto& b:lines){
+            if(!inside(b.box,centerLogo))continue;
+            for(wchar_t c:b.ja)probe+=towlower(c);
+            probe+=L' ';
+        }
+        auto seriesTitle=[&](std::wstring_view p)->const wchar_t*{
+            auto token=[&](std::wstring_view word){
+                auto alnum=[](wchar_t c){return (c>=L'a' && c<=L'z') || (c>=L'0' && c<=L'9');};
+                for(auto i=p.find(word);i!=p.npos;i=p.find(word,i+1)){
+                    auto end=i+word.size();
+                    if((!i || !alnum(p[i-1])) && (end==p.size() || !alnum(p[end])))return true;
+                }
+                return false;
+            };
+            if(token(L"sorana") || token(L"our fates") || p.contains(L"そらな"))
+                return L"마법소녀 소라나☆마기카";
+            if(token(L"oriko") || p.contains(L"おりこ"))
+                return L"마법소녀 오리코☆마기카";
+            if(token(L"magia record") || (token(L"side story") && token(L"madoka")) || p.contains(L"マギアレコード"))
+                return L"마기아 레코드";
+            if(token(L"scene 0") || token(L"scene0") || p.contains(L"シーン0"))
+                return L"마법소녀 마도카☆마기카 Scene 0";
+            if(token(L"wraith") || p.contains(L"魔獣"))
+                return L"마법소녀 마도카☆마기카 [마수편]";
+            if(token(L"rebellion") || p.contains(L"叛逆"))
+                return L"마법소녀 마도카☆마기카 [신편] 반역의 이야기";
+            if(token(L"kazumi") || p.contains(L"かずみ"))
+                return L"마법소녀 카즈미☆마기카";
+            if(((token(L"tart") || token(L"darc")) && (token(L"magica") || token(L"puella"))) || p.contains(L"たると"))
+                return L"마법소녀 타르트☆마기카";
+            if(token(L"suzune") || p.contains(L"すずね"))
+                return L"마법소녀 스즈네☆마기카";
+            if(token(L"madoka") || p.contains(L"まどか"))
+                return L"마법소녀 마도카☆마기카";
+            return nullptr;
+        };
+        const wchar_t* koTitle=seriesTitle(probe);
         auto ornament=Roi{.43,.47,.14,.14}.pixels(view);
+        auto carousel=Roi{0.,.18,1.,.28}.pixels(view);
         std::erase_if(lines,[&](const auto& b){
-            return !protectedCommand(b.ja) && ((inside(b.box,ornament) && b.ja.size()<=2) ||
-                   (b.box.h>view.h/7 && inside(b.box,Roi{.31,.20,.38,.24}.pixels(view))));
+            return !b.noErase && (inside(b.box,carousel) ||
+                   (!protectedCommand(b.ja) && inside(b.box,ornament) && b.ja.size()<=2));
         });
+        if(koTitle && std::ranges::none_of(lines,&Block::noErase)){
+            auto sub=hudBox(view,1280,936,2560,1004);
+            Block badge{3,sub,koTitle,koTitle,{sub},true,false,true};
+            badge.noErase=true;
+            lines.push_back(std::move(badge));
+        }
     }
     // A party card remains visible under the translucent formation menu.
     // Reject a detector box crossing its left divider, never either side alone.
@@ -461,6 +528,7 @@ static void partyCaption(Block& b, Rect view) {
     b.lines={r};
     text=Str(L"パーティ")+number;
     b.ko=Str(L"파티 ")+number;
+    b.clipped=true;
 }
 static void eventBonus(Block& b,Rect view){
     // The E/up-arrow can be read as E, 回, or omitted from the text
@@ -529,18 +597,70 @@ static void alignExchangeRows(const Frame& f,Rect view,Blocks& lines){
         // Bound the mask by the printed product and the dark quantity rail.
         int half=productHalfWidth(f,view,x,y);
         place(*name,hudBox(view,x-half,y-42,x+half,y+42));
+        std::erase(count->ja,L' ');
+        std::erase(count->ja,L'　');
         place(*count,hudBox(view,x-180,y+93,x+180,y+155));
+    }
+}
+static void headerArrowCaption(Block& b,Rect view){
+    // Every menu header places a fixed back arrow ([↩], x=1.7..4.7%) and
+    // vertical divider (|, x=5.8%) before the page title (x>=6.8%).
+    if(b.box.y>=view.y+view.h*8/100 || b.box.bottom()>view.y+view.h*10/100)return;
+    int divider=view.x+MulDiv(246,view.w,3840); // 6.4%
+    int arrowEnd=view.x+MulDiv(192,view.w,3840); // 5.0%
+    // A clean box can still feather left across the rule on a light page.
+    if(b.box.x>divider+view.w/80 || b.box.right()<=divider+view.w/64)return;
+    if(b.box.x<arrowEnd && b.ja.size()>=3 && std::wstring_view(L"らつうっコユりち").contains(b.ja.front())){
+        auto rest=b.ja.substr(1);
+        if(!knownUiTerm(b.ja) && (knownUiTerm(rest) || rest==L"メインクエスト" || rest==L"ミッション" ||
+           rest==L"スクラッチ" || rest==L"ガチャ" || rest==L"交換所"))
+            b.ja=std::move(rest);
+    }
+    inset(b,divider);
+    b.clipped=true;
+}
+static void questRowCaption(Block& b,Rect view,bool questPanel){
+    if(!questPanel)return;
+    // Protect the left crossed-swords icon on 推奨 / パーティ and separate
+    // 推奨属性 right of the vertical | divider (matching partyCaption below).
+    int swordEnd=view.x+MulDiv(2085,view.w,3840); // 54.3%
+    int rightCol=view.x+MulDiv(2742,view.w,3840); // 71.4%
+    if(b.ja==L"推奨" && inside(b.box,Roi{.50,.39,.10,.08}.pixels(view))){
+        inset(b,swordEnd);
+        b.clipped=true;
+        return;
+    }
+    if(b.ja==L"パーティ" && inside(b.box,Roi{.50,.49,.13,.08}.pixels(view))){
+        inset(b,swordEnd);
+        b.clipped=true;
+        return;
+    }
+    if(b.ja.ends_with(L"推奨属性") && inside(b.box,Roi{.62,.39,.19,.08}.pixels(view))){
+        b.ja=L"推奨属性";
+        b.ko=L"추천 속성";
+        if(b.box.x<rightCol)inset(b,rightCol);
+        b.clipped=b.singleLine=true;
     }
 }
 static bool standaloneRow(const Block& b){
     const auto& s=b.ja;
     return b.singleLine || remainingCount(s) || s==L"必殺技" || s.ends_with(L"付与") ||
-           s.starts_with(L"条件パーティ") || s==L"スキップ" || s==L"ボーナス一覧";
+           s.starts_with(L"条件パーティ") || s==L"スキップ" || s==L"ボーナス一覧" ||
+           s==L"挑戦" || s==L"1回引く" || s==L"10回引く" || s.contains(L"確定") ||
+           s.ends_with(L"獲得まで") || (s.starts_with(L"あと") && (s.ends_with(L"時間") || s.ends_with(L"日")));
 }
 void arrangeUi(const Frame& f,Rect view,Blocks& lines){
     filterForeground(f,view,lines);
     // Only the inventory ornament is a false digit. Quantities elsewhere are real.
     const bool inventory=std::ranges::find(lines,L"入手順",&Block::ja)!=lines.end();
+    const bool mission=std::ranges::any_of(lines,[&](const Block& b){
+        return b.box.y<view.y+view.h*9/100 && b.box.x<view.x+view.w/4 && b.ja.ends_with(L"ミッション");
+    });
+    const bool questPanel=std::ranges::any_of(lines,[&](const Block& b){
+        return b.ja==L"編成" && inside(b.box,Roi{.86,.48,.12,.09}.pixels(view));
+    }) || std::ranges::any_of(lines,[&](const Block& b){
+        return b.ja==L"挑戦" && inside(b.box,Roi{.75,.79,.22,.10}.pixels(view));
+    });
     auto tab=Roi{.02,.11,.16,.09}.pixels(view);
     auto chapter=hudBox(view,160,1040,740,1260);
     for(auto& b:lines){
@@ -550,6 +670,14 @@ void arrangeUi(const Frame& f,Rect view,Blocks& lines){
             b.box=b.box.y+b.box.h/2<view.y+view.h*53/100?hudBox(view,248,1070,581,1138):
                                                           hudBox(view,248,1166,581,1234);
             b.lines={b.box};
+            b.clipped=true;
+        }
+        headerArrowCaption(b,view);
+        questRowCaption(b,view,questPanel);
+        if(mission && b.box.x<view.x+view.w*45/1000 && b.box.right()>view.x+view.w*8/100 &&
+           b.box.y>=view.y+view.h*12/100 && b.box.bottom()<=view.y+view.h*86/100){
+            // Selected left-sidebar tab includes the glowing diamond star (x=1.8..4.8%).
+            inset(b,view.x+MulDiv(192,view.w,3840));
             b.clipped=true;
         }
         eventBonus(b,view);
@@ -580,9 +708,32 @@ void arrangeUi(const Frame& f,Rect view,Blocks& lines){
         auto band=bannerBody.pixels(view);
         Block description{3,{},L"",L""};
         for(auto& row:lines){
+            // A lone kanji in the PU badge fails the ordinary UI-language
+            // filter. Keep it independent of the description and its mask.
+            if(row.ja.starts_with(L"PU率") && row.ja.size()>=5 && row.ja.size()<=7 &&
+               (row.ja.ends_with(L'%') || row.ja.ends_with(L'％')) &&
+               row.ja.find_first_not_of(L"0123456789",3)==row.ja.size()-1 &&
+               inside(row.box,Roi{.71,.407,.13,.068}.pixels(view))){
+                row.ko=L"픽업 "+row.ja.substr(3);
+                row.clipped=row.singleLine=true;
+                continue;
+            }
             if(!row.ko.empty() || !japanese(row.ja) || !inside(row.box,band))continue;
+            // A bright promo can obscure the beginning of this centered
+            // line. Reflect the right edge to cover the missing prefix.
+            if(row.ja.starts_with(L"スガチャは封入する")){
+                int left=2*(view.x+MulDiv(1395,view.w,1920))-row.box.right();
+                if(left<row.box.x && left>=band.x){
+                    row.box.w+=row.box.x-left;
+                    row.box.x=left;
+                    row.ja=L"ボーナ"+row.ja;
+                }
+            }
             if(!description.ja.empty() && row.ja.size()>3)description.ja+=L'\n';
             description.ja+=row.ja;
+            int bottom=std::min(band.bottom(),row.box.bottom());
+            row.box.y=std::max(band.y,row.box.y);
+            row.box.h=bottom-row.box.y;
             int right=std::min(band.right(),row.box.right());
             row.box.x=std::max(band.x,row.box.x);
             row.box.w=right-row.box.x;
@@ -590,7 +741,10 @@ void arrangeUi(const Frame& f,Rect view,Blocks& lines){
             description.box=description.box.w?united(description.box,row.box):row.box;
             row.ja.clear();
         }
-        if(description.box.w)lines.push_back(std::move(description));
+        if(description.box.w){
+            description.clipped=true;
+            lines.push_back(std::move(description));
+        }
     }
     alignExchangeRows(f,view,lines);
     Blocks groups;

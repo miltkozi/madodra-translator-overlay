@@ -324,6 +324,10 @@ struct Desktop {
         case opacityDown:
             cfg.opacity = std::clamp(std::round(cfg.opacity * 20 + (id == opacityUp ? 1 : -1)) / 20, .1, 1.);
             break;
+        case bgRefreshPrev:
+        case bgRefreshNext:
+            cfg.bgRefresh = (cfg.bgRefresh + (id == bgRefreshNext ? 1 : 2)) % 3;
+            break;
         case defaults: {
             Config restored;
             restored.savedEndpoint = cfg.savedEndpoint;
@@ -364,14 +368,14 @@ struct Desktop {
             sync(true);
             return;
         }
-        if (!reply->layer.w) {
+        if (!reply->layer || !reply->layer->w) {
             uiVisible = false;
             overlay.hide();
             disarm();
             refresh();
             return;
         }
-        auto shown = attempt([&] { overlay.show(reply->rect, reply->layer); });
+        auto shown = attempt([&] { overlay.show(reply->rect, *reply->layer); });
         if (!shown || (reply->ui && !arm(false))) {
             if (!shown) notice(shown.error().message);
             manual = false;

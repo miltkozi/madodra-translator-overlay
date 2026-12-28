@@ -235,7 +235,7 @@ void TestSuite::timing() {
         test(corrections[0].ja == L"クエスト\nキオク\n与える" && corrections[1].ja == L"キォクを与ぇる" &&
                  corrections[2].ja == L"鹿目詢子" && corrections[3].ja == L"メインクエスト",
              L"UI-only small kana and 鹿目詢子");
-        if (fs::exists(glossary)) {
+        if (hasFixture(glossary)) {
             GlossaryMatcher namesFromDisk(readFile(glossary));
             test(namesFromDisk.normalize(L"鹿目詢了", true) == L"鹿目詢子",
                  L"Junko correction from installed glossary");
@@ -255,7 +255,7 @@ void TestSuite::timing() {
              {L"스크린샷 2026-12-26 220500.png", L"live-cutscene-aq.jpg", L"live-cutscene-aq2.jpg",
               L"live-cutscene-wakatta.jpg", L"스크린샷 2026-12-26 221050.png", L"live-pictura-rankup.jpg"}) {
             auto path = root / L"refs/jp" / file;
-            if (fs::exists(path)) {
+            if (hasFixture(path)) {
                 auto name = std::wstring_view(file);
                 verifyDiamond(path, name.contains(L"220500") || name.contains(L"cutscene"),
                               name.contains(L"cutscene"));
@@ -273,7 +273,7 @@ void TestSuite::timing() {
                                   id == L"a1526");
                 }
             }
-        }
+        }else recordSkip(L"MADODRA_VIDEO_QA missing or too long");
     }
 }
 
@@ -294,7 +294,7 @@ void TestSuite::controller() {
                  matcher.normalize(L"キュウベえ", true) == L"キュゥべえ",
              L"Glossary kana aliases / safe in prose");
         Blocks real = {{0, {}, L"美樹寸やか", {}}, {3, {}, source, {}}};
-        if (fs::exists(glossary)) {
+        if (hasFixture(glossary)) {
             normalizeGlossary(real);
             auto start = Clock::now();
             for (int i = 0; i < 1000; ++i) {
@@ -472,7 +472,7 @@ void TestSuite::snapshots() {
     }
     {
         auto shot = [](Str id) { return root / L"refs/jp" / (L"스크린샷 2026-12-26 " + id + L".png"); };
-        if (fs::exists(shot(L"221050")) && fs::exists(shot(L"221052")) && fs::exists(shot(L"221056"))) {
+        if (hasFixture(shot(L"221050")) && hasFixture(shot(L"221052")) && hasFixture(shot(L"221056"))) {
             auto first = Frame::load(shot(L"221050")), second = Frame::load(shot(L"221052")),
                  third = Frame::load(shot(L"221056"));
             auto a = first.hash(first.rect(), false), b = second.hash(second.rect(), false),

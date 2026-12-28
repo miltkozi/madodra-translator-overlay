@@ -125,7 +125,7 @@ void TestSuite::video(Ocr& session) {
             }
         }
         saveFile(dir / L"router-frames.txt", report);
-    }else output(L"SKIP  optional Video 2 frames / MADODRA_VIDEO_V2 unset");
+    }else recordSkip(L"optional Video 2 frames / MADODRA_VIDEO_V2 unset");
 }
 
 void TestSuite::ocr() {
@@ -155,7 +155,7 @@ void TestSuite::ocr() {
                  L"Dynamic PP-OCR " + session.tier + L" / " + session.adapter);
             auto verify = [&](Str filename, bool ui, std::initializer_list<Str> expected) {
                 Path path = root / L"refs/jp" / filename;
-                if (!fs::exists(path)) {output(L"SKIP  missing OCR fixture / "+filename);return;}
+                if (!fs::exists(path)) {recordSkip(L"missing OCR fixture / "+filename);return;}
                 auto image = Frame::load(path);
                 auto area = viewport(image.w, image.h);
                 auto layout = cfg.layout(!ui && image.cinema(area), !ui && image.film(area));
@@ -220,7 +220,7 @@ void TestSuite::ocr() {
             video7(session);
             video5Frames(session);
             if (GetEnvironmentVariableW(L"MADODRA_VIDEO_V4",nullptr,0)) finalFrames(session);
-            else output(L"SKIP  optional Video 4 frames / MADODRA_VIDEO_V4 unset");
+            else recordSkip(L"optional Video 4 frames / MADODRA_VIDEO_V4 unset");
             session.prepare(L"cpu");
             auto cpu = session.scan(f, view, cfg, false);
             test(session.accelerated() && session.tier == L"v5" && session.adapter == L"ONNX (CPU)" && cpu &&
@@ -230,7 +230,7 @@ void TestSuite::ocr() {
             test(!session.accelerated() && session.tier.empty() && session.adapter.contains(L"Windows"),
                  L"Switch to Windows OCR releases session");
             workerModelSwitch();
-        }else output(L"SKIP  GPU OCR and replay cases / runtime or GPU absent");
+        }else recordSkip(L"GPU OCR and replay cases / runtime or GPU absent");
     }
 }
 
@@ -275,7 +275,7 @@ void TestSuite::winrtOcr() {
             for (auto& b : *result) text += b.ja + L"\n";
             return text;
         };
-        if (fs::exists(refs / L"live-result-katakana.jpg")) {
+        if (hasFixture(refs / L"live-result-katakana.jpg")) {
             auto text = inspect(Frame::load(refs / L"live-result-katakana.jpg"), true);
             bool all = true;
             for (auto pair :
@@ -284,7 +284,7 @@ void TestSuite::winrtOcr() {
                 all &= text.contains(pair);
             test(all, L"Result titles and names / ソウル・サルベーション");
         }
-        if (fs::exists(refs / L"live-bubble-aq.jpg")) {
+        if (hasFixture(refs / L"live-bubble-aq.jpg")) {
             auto image = Frame::load(refs / L"live-bubble-aq.jpg");
             test(inspect(image, false).empty(), L"Map floor does not hijack story");
             test(inspect(image, true).contains(L"ある程度\n記憶の光が集まったみたいだね"),
@@ -298,7 +298,7 @@ void TestSuite::winrtOcr() {
                        {{3, Roi{.628, .21, .049, .028}.pixels(image.rect()), L"記憶の", {}}});
             test(snap.grew(image), L"Real thin bubble strokes beyond partial OCR bounds");
         }
-        if (fs::exists(refs / L"live-cutscene-aq.jpg")) {
+        if (hasFixture(refs / L"live-cutscene-aq.jpg")) {
             auto image = Frame::load(refs / L"live-cutscene-aq.jpg");
             test(image.cinema(image.rect()) && !image.film(image.rect()) &&
                      inspect(image, false) == L"A-Q\n記憶の光が\nだいぶ集まってきたみたいだね\n",
@@ -306,7 +306,7 @@ void TestSuite::winrtOcr() {
         }
         for (auto id : {L"220450", L"221233", L"221123", L"220048"}) {
             auto path = refs / (Str(L"스크린샷 2026-12-26 ") + id + L".png");
-            if (!fs::exists(path)) {output(L"SKIP  missing WinRT fixture / "+path.filename().wstring());continue;}
+            if (!fs::exists(path)) {recordSkip(L"missing WinRT fixture / "+path.filename().wstring());continue;}
             auto text = inspect(Frame::load(path), Str(id) == L"221123" || Str(id) == L"220048");
             test(Str(id) == L"221123"   ? text.contains(L"ソウル・サルベーション\n五十鈴れん")
                  : Str(id) == L"220048" ? text.contains(L"デイリーミッションを")

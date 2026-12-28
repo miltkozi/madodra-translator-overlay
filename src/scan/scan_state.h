@@ -40,6 +40,10 @@ struct SkillBanner {
     bool restore(Blocks&, Rect, Clock::time_point, bool ultimate = false);
 };
 
+inline auto captureDeadline(Clock::time_point started,int poll){
+    return started+std::chrono::milliseconds(poll);
+}
+
 struct AutoScan {
     static constexpr auto settle = 115ms;
     Clock::time_point changedAt{}, lastStarted{}, firstChange{};
@@ -175,8 +179,13 @@ constexpr int sceneCutPercent(UiPhase phase) {
 
 struct BannerPage {
     Frame::Hash heading{}, cards{};
+    std::array<uint8_t, 28> scroll{};
+    int bins=0;
     static BannerPage read(const Frame&, Rect);
     bool headingChanged(const BannerPage&) const;
+    int scrollShift(const BannerPage&) const; // twice the signed thumb-center displacement
+    bool scrollChanged(const BannerPage& next) const{return scrollShift(next)!=0;}
+    bool contentChanged(const BannerPage&) const;
     bool changed(const BannerPage&) const;
     bool loading() const {
         return std::ranges::count(heading, uint8_t{240}) * 10 > int(heading.size()) * 9;
@@ -189,7 +198,26 @@ class UiSnapshot {
     struct Tile {
         Rect region;
         int edges;
+        uint64_t lastInk = 0;
         bool pending = false;
+    };
+
+    using TileInk=std::array<uint8_t,144>;
+    enum class CardRejection { None, Suppressed, Rearmed };
+    struct PopupTile {
+        Rect region;
+        int edges = 0;
+        int meanLum = 0;
+        int prevEdges = 0;
+        int prevLum = 0;
+        int settled=0,arrivalEdges=0;
+        bool strong=false,paired=false,separated=false;
+        uint64_t lastInk = 0;
+        TileInk quiet{},current{},card{};
+        TileInk priorQuiet{};
+        int priorLum=0;
+        CardRejection rejection=CardRejection::None;
+        int vacantPolls=0;
     };
 
     struct Box {
@@ -200,6 +228,28 @@ class UiSnapshot {
     };
 
     std::vector<Box> boxes;
+    std::vector<PopupTile> emptyTiles;
+    std::vector<Rect> arrivals;
+    struct CardInstance {
+        Blocks required;
+        struct Signature {Rect region;TileInk ink;};
+        std::vector<Signature> signatures;
+    } pendingCard;
+    std::vector<const Block*> arrivalRows(const Blocks&)const;
+    std::optional<POINT> cardOffset(const std::vector<const Block*>&,const Frame*)const;
+    void observeTiles(const Frame&,bool pan);
+    int lastScrollShift=0;
+    struct CollectionProbe {
+        Rect slot;
+        Samples baseline{},last{};
+        std::optional<Samples> rejected;
+        int vacantPolls=0;
+        bool candidate=false;
+    };
+    std::vector<CollectionProbe> collectionProbes;
+    std::optional<Roi> lastCollection;
+    void seedCollection(const Frame&,Rect);
+    bool collectionAppeared(const Frame&,Rect);
     Blocks visible;
     std::vector<size_t> changedLabels;
     Rect panel{};
@@ -210,22 +260,30 @@ class UiSnapshot {
     CommandSelection underline = CommandSelection::None;
     std::optional<BannerPage> banner;
     bool exchangeGrid=false;
+    bool guideOnly=false,enemyPanel=false;
     std::optional<Rect> rankTitle;
     Samples rankInk{};
     std::optional<Rect> party,collection;
     Samples collectionInk{};
     Samples partyInk{};
-    Frame::Hash screen{};
+    Frame::Hash screen{},popupScreen{};
     static Samples sample(const Frame&, Rect);
 
   public:
-    void begin(const Frame&, const Frame::Hash&, const Blocks&);
+    void begin(const Frame&, const Frame::Hash&, const Blocks&,const UiSnapshot* previous=nullptr);
     void retainTranslated(const Blocks&);
     void stabilizeExchangeHeading(const Frame&,Rect,Blocks&) const;
     void published(const Blocks& rows){visible=rows;}
     std::optional<Blocks> retireChanged();
     bool canPrune() const{return !changedLabels.empty() && !visible.empty();}
     bool growth = false;
+    bool popupAppeared = false;
+    bool hasArrival()const{return !arrivals.empty();}
+    bool rememberArrival(const Blocks&,const Frame*);
+    bool coversArrival(const Blocks& recognized,const Blocks* translated=nullptr)const;
+    bool hasRejectedCard()const;
+    void clearPopups();
+    void rejectArrival();
     bool selectionChanged = false, partyChanged = false, collectionMoved = false;
     bool replaced = false;
     bool tracksLabels() const { return !boxes.empty(); }
@@ -301,6 +359,7 @@ struct ScanState {
     bool uiDue(Clock::time_point now) const;
     bool retireLine(const Frame&,Clock::time_point);
     bool expireStoryLayout(bool film, bool cinema, Clock::time_point);
+    void clearUi();
     bool clearAfterScan(bool empty, Clock::time_point);
     template <class Clear> bool dismissForModal(SceneKind hud, Clock::time_point now, Clear clear) {
         if (route != ScanRoute::Dialogue || hud != SceneKind::MenuPopup) return false;
@@ -323,12 +382,44 @@ struct ScanState {
     Signature story{};
     Frame::Hash screen{};
     Rect panel{};
+    bool dualPanel=false;
     Frame::Hash panelInk{};
     UiSnapshot ui;
     std::optional<BannerPage> banner;
     std::optional<Frame::Hash> interiorBefore;
     bool interiorRefresh = false;
     bool holdingMenu = false;
+    Clock::time_point popupAt{};
+    bool popupRetried=false;
+    void retirePopups();
+    bool popupMiss(Clock::time_point now);
+    bool popupPending()const{return popupAt!=Clock::time_point{};}
+    enum class ManualTrigger { None, Ordinary, Popup };
+    bool deferPopup(const Blocks&,Clock::time_point now,ManualTrigger,const Frame* frame=nullptr);
+    ManualTrigger manualTrigger(Clock::time_point now)const{
+        // A settled popup read can serve both requests. Keep the ordinary
+        // deadline armed until publication, or release it on withdrawal.
+        if(showingUi && popupPending())return now>=popupAt?ManualTrigger::Popup:ManualTrigger::None;
+        // Exhaustion removes the deadline, but the same rejected card
+        // cannot be rescanned unguarded by an overdue ordinary request.
+        if(!manualStarted && now>=manualRefreshAt && (!showingUi || !ui.hasRejectedCard()))
+            return ManualTrigger::Ordinary;
+        return ManualTrigger::None;
+    }
+    bool manualDue(Clock::time_point now)const{return manualTrigger(now)!=ManualTrigger::None;}
+    ManualTrigger beginManual(Clock::time_point now){
+        auto trigger=manualTrigger(now);
+        if(trigger==ManualTrigger::Ordinary)manualStarted=true;
+        return trigger;
+    }
+    std::shared_ptr<const Frame> refreshFrame(RefreshLayer& layer,const Frame& frame,bool storyMode,
+                                              Clock::time_point now,Clock::time_point deadline)const{
+        if(backgroundReady(storyMode) && refreshBackground(layer,frame,now,deadline))return layer.composite;
+        return {};
+    }
+    bool backgroundReady(bool storyMode)const{
+        return storyMode ? display.inStory() && !storyPending : showingUi && !automatic.pending;
+    }
     FlashGate flash;
     AutoScan automatic;
 
@@ -347,14 +438,26 @@ struct UiAttempt {
 
     UiSnapshot& current(ScanState& state) { return published ? state.ui : candidate; }
 
-    void commit(ScanState& state) {
+    bool canPublish(const ScanState& state,const Blocks& found,const Blocks& translated)const{
+        return state.popupAt==Clock::time_point{} || state.ui.coversArrival(found,&translated);
+    }
+
+    void commit(ScanState& state,bool manual=false) {
+        if(manual)state.manualStarted=true;
+        state.popupAt={};
+        state.popupRetried=false;
         if (!published) state.ui = std::move(candidate);
         published = state.showingUi = true;
     }
 
     bool finish(ScanState& state, const Blocks& found, Clock::time_point now) {
         if (published) state.ui.retainTranslated(found);
-        else state.automatic.empty(now);
+        else if(state.popupAt!=Clock::time_point{}){
+            // A replacement can finish with only the old cached guides,
+            // or without a render callback when every request failed.
+            state.popupMiss(now);
+            return true; // keep the previous presentation
+        }else state.automatic.empty(now);
         return published;
     }
 };

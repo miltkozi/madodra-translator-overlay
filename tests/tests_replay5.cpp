@@ -49,7 +49,7 @@ bool hasLabel(const Blocks& rows,std::wstring_view word){
 void TestSuite::replay5(Ocr& engine){
     auto folder=dir/L"v5-replay";
     if(!fs::exists(folder/L"c02_069.png")){
-        output(L"SKIP  V5 production transitions / run tools/extract_v5_fixtures.ps1");
+        recordSkip(L"V5 production transitions / run tools/extract_v5_fixtures.ps1");
         return;
     }
     auto load=[&](Str id){return Frame::load(folder/(id+L".png"));};
@@ -96,10 +96,15 @@ void TestSuite::replay5(Ocr& engine){
         ScanState collection;
         prime(collection,before,home);
         auto moved=moving.hash(moving.rect(),false);
-        test(hasLabel(home,L"受取") && collection.ui.stale(moving,moved,UiPhase::displayed) &&
-             collection.ui.collectionMoved && collection.discontinuity(moving,moved,false) &&
-             collection.scheduleRefresh(t+40ms,true) && collection.uiDue(t+40ms),
-             L"V5 C02 moving F key retires the old collection box");
+        for(auto& b:home)if(b.ko.empty())b.ko=L"번역";
+        collection.ui.published(home);
+        bool changed=collection.ui.stale(moving,moved,UiPhase::displayed);
+        bool cut=collection.discontinuity(moving,moved,false);
+        auto kept=collection.ui.retireChanged();
+        test(hasLabel(home,L"受取") && changed && collection.ui.collectionMoved && !cut && kept &&
+             !kept->empty() && !hasLabel(*kept,L"受取") &&
+             !collection.scheduleRefresh(t+40ms,cut) && collection.uiDue(t+40ms),
+             L"V5 C02 moving F key retires only the old collection box");
         auto f=load(L"c02_069");
         auto rows=scan(f);
         ScanState state;

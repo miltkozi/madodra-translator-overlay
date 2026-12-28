@@ -242,7 +242,7 @@ void checkAdvanceScale(TestSuite& suite,Ocr& engine,const Frame& frame,const Str
 
 void replayTyping(TestSuite& suite,Ocr& engine,const Str& tier,const Path& folder,int width){
     if(!fs::exists(folder/L"map-74.png")){
-        output(L"SKIP  Map typing frames / tools/extract_soak_fixtures.ps1");
+        suite.recordSkip(L"Map typing frames / tools/extract_soak_fixtures.ps1");
         return;
     }
     SceneRouter router;
@@ -360,14 +360,14 @@ void filmExit(TestSuite& suite,const Path& path){
 void TestSuite::soak(Ocr& engine,const Str& tier){
     auto folder=dir/L"soak";
     if(!fs::exists(folder/L"53999.png")){
-        output(L"SKIP  V6 soak frames / tools/extract_soak_fixtures.ps1");
+        recordSkip(L"V6 soak frames / tools/extract_soak_fixtures.ps1");
         return;
     }
     if(tier==L"5s"){
         textChecks(*this);
         filmExit(*this,folder);
     }
-    if(fs::exists(dir/L"v6-C02/158.png"))delayedTitle(*this,engine,tier);
+    if(hasFixture(dir/L"v6-C02/158.png"))delayedTitle(*this,engine,tier);
     Str log;
     auto scan=[&](const Frame& f,int id,bool ui=true){
         auto v=f.rect();
@@ -379,7 +379,7 @@ void TestSuite::soak(Ocr& engine,const Str& tier){
     };
     auto load=[&](int id){return Frame::load(folder/(std::to_wstring(id)+L".png"));};
     const auto now=Clock::time_point{}+10s;
-    if(fs::exists(dir/L"4285.png")){
+    if(hasFixture(dir/L"4285.png")){
         auto f=Frame::load(dir/L"4285.png");
         postScroll(*this,f,scan(f,4285),tier);
     }

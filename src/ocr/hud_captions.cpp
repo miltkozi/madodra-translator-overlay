@@ -314,6 +314,18 @@ void applyHudCaptions(const Frame& f,Rect v,Blocks& rows,bool skills){
             addSlots(rows,f,v,std::span(tabs).subspan(layout==GuideLayout::SingleTab?1:0,1));
         if(layout==GuideLayout::Home && !shopEvidence)addSlots(rows,f,v,homeTiles);
     }else splitGuides(f,v,rows);
+    if(gachaMenu(f,v)){
+        // The mouse wheel can swallow the adjacent Q/E caption entirely.
+        // Restore only occupied slots, after OCR keycap segmentation.
+        for(const Slot& s:std::array<Slot,2>{{
+            {2458,2788,L"ガチャの切替",L"뽑기 전환",2052,2140},
+            {2956,3386,L"クイックメニュー",L"퀵 메뉴",2052,2140}}}){
+            auto area=hudBox(v,s.left,s.top,s.right,s.bottom);
+            if(f.strokeCount(area)<22)continue;
+            std::erase_if(rows,[&](const Block& b){return guideRow(b.box,v) && inside(b.box,area);});
+            rows.push_back({3,area,s.ja,s.ko,{area},true});
+        }
+    }
     auto hud=mapHud(f,v);
     if(layout==GuideLayout::Corridor || hud.path==PathChoice::Single)pathCaptions(rows,f,v,hud);
 }

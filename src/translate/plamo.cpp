@@ -1,16 +1,14 @@
 #include "ui_ocr.h"
 namespace md {
+static constexpr std::wstring_view allowedEndpoint=L"http://127.0.0.1:18082";
 static INTERNET_PORT portOf(const Str& endpoint){
-    constexpr std::wstring_view prefix=L"http://127.0.0.1:";
-    require(endpoint.starts_with(prefix),"Use http://127.0.0.1:<port>");
-    auto suffix=endpoint.substr(prefix.size());
-    require(suffix.size()<=5 && !suffix.empty() && suffix.find_first_not_of(L"0123456789")==Str::npos,"Invalid port");
-    auto n=std::stoi(suffix);
-    require(n>=1 && n<=65535 && n!=8080 && n!=8081,"Reserved or invalid port");
-    return INTERNET_PORT(n);
+    require(endpoint==allowedEndpoint,"Only http://127.0.0.1:18082 is allowed");
+    return 18082;
 }
 void validateEndpoint(const Str& s){(void)portOf(s);}
-bool managedEndpoint(const Config& cfg){return cfg.managedPort==portOf(cfg.host);}
+bool managedEndpoint(const Config& cfg){
+    return cfg.host==allowedEndpoint && cfg.managedPort==portOf(cfg.host);
+}
 Str serverArguments(const Config& cfg){
     require(managedEndpoint(cfg),"External endpoint is connect-only");
     return L"--port "+std::to_wstring(cfg.managedPort)+L" --slots "+std::to_wstring(cfg.serverSlots)+

@@ -588,7 +588,7 @@ Result<Blocks> Ocr::scanRaw(const Frame& f,Rect view,const Config& cfg,bool ui,b
         blocks=readNarration(f,view,[&](const Frame& frame,Rect r){return read(frame,r,false,false);});
     // The map footer sometimes arrives as two broken OCR lines or as the
     // last entry of the episode list followed by a centered floor number.
-    if(!blocks.empty() && !cfg.subtitles && !inside(blocks.back().box,narrationBand.pixels(view))){
+    if(!blocks.empty() && !cfg.subtitles && !blocks.back().narration){
         auto& dialogue=blocks.back();
         auto last=dialogue.lines.back();
         auto tail=dialogue.ja.substr(dialogue.ja.rfind(L'\n')+1);
@@ -602,7 +602,7 @@ Result<Blocks> Ocr::scanRaw(const Frame& f,Rect view,const Config& cfg,bool ui,b
     // A lone button at the bottom of a menu must not enable episode OCR.
     // In a speakerless scene accept multi-line narration and punctuated dialogue.
     if(blocks.size()==1 && !storyKeys(f,view) && blocks[0].kind==1 && blocks[0].lines.size()==1 &&
-       !inside(blocks[0].box,narrationBand.pixels(view)) &&
+       !blocks[0].narration &&
        blocks[0].ja.find_first_of(L"。、！？」…!?")==Str::npos && !cfg.subtitles && !(cfg.cinematic && f.cinema(view))){
         if(cfg.autoUi)return Blocks{};
         return blocks;

@@ -1,5 +1,6 @@
 #include "scan_state.h"
 #include "ui_ocr.h"
+#include <bit>
 
 namespace md {
 UiSnapshot::Samples UiSnapshot::sample(const Frame& f, Rect r) {
@@ -15,17 +16,161 @@ UiSnapshot::Samples UiSnapshot::sample(const Frame& f, Rect r) {
     return result;
 }
 
-void UiSnapshot::begin(const Frame& f, const Frame::Hash& hash, const Blocks& found) {
-    screen = hash;
+// A moving horizontal rule can contribute twelve edges by itself. Count
+// the two axes separately so only text-like detail starts a settle timer.
+static std::pair<int,int> popupDetail(const Frame& f,Rect tile,std::array<uint8_t,144>* samples=nullptr){
+    int horizontal=0,vertical=0,sum=0;
+    int above[12]{};
+    for(int y=0;y<12;++y){
+        auto row=f.pixels().data()+size_t(tile.y+(2*y+1)*tile.h/24)*f.w+tile.x;
+        int left=0;
+        for(int x=0;x<12;++x){
+            int l=luminance(row[(2*x+1)*tile.w/24]);
+            if(samples)(*samples)[y*12+x]=uint8_t(l);
+            horizontal+=x && abs(l-left)>62;
+            vertical+=y && abs(l-above[x])>62;
+            above[x]=left=l;
+            sum+=l;
+        }
+    }
+    return {2*std::min(horizontal,vertical),sum/144};
+}
+
+// Compare the locations of the edges, not just their number. A striped
+// backdrop can keep the same total even when every other pixel changes.
+static uint64_t spatialInk(const Frame& f,Rect r){
+    uint64_t mask=0;
+    for(int y=0;y<8;++y){
+        auto row=f.pixels().data()+size_t(r.y+(2*y+1)*r.h/16)*f.w+r.x;
+        for(int x=0;x<8;++x)mask=(mask<<1) | (luminance(row[(2*x+1)*r.w/16])>=165);
+    }
+    return mask;
+}
+
+static bool samePanel(Rect a,Rect b,Rect v){
+    if(!a.w || !b.w)return a==b;
+    int center=v.x+v.w/2;
+    return (a.x<center)==(b.x<center) && abs(a.x-b.x)<=v.w/32 &&
+           abs(a.right()-b.right())<=v.w/32 && abs(a.y-b.y)<=v.h/40 && abs(a.h-b.h)<=v.h/40;
+}
+
+// Remember the detected label across replacement attempts. The fallback
+// rectangles cover the two Home layouts even before the first successful OCR.
+void UiSnapshot::seedCollection(const Frame& f,Rect view){
+    collectionProbes.clear();
+    auto add=[&](Rect slot){
+        collectionProbes.push_back({slot,sample(f,slot)});
+    };
+    if(lastCollection){
+        auto r=lastCollection->pixels(view);
+        int dx=std::max(1,r.w/6),dy=std::max(1,r.h/7);
+        int x=std::max(view.x,r.x-dx),y=std::max(view.y,r.y-dy);
+        add({x,y,std::min(view.right(),r.right()+dx)-x,std::min(view.bottom(),r.bottom()+dy)-y});
+    }
+    add(Roi{.123,.507,.033,.039}.pixels(view));
+    add(Roi{.939,.519,.040,.034}.pixels(view));
+}
+
+// Compare the shape independently of global exposure.
+static bool sameBackdrop(const auto& reference,const auto& current){
+    int delta=0;
+    for(size_t i=0;i<current.size();++i)delta+=int(current[i])-reference[i];
+    delta/=int(current.size());
+    int changed=0;
+    for(size_t i=0;i<current.size();++i)
+        changed+=abs(int(current[i])-reference[i]-delta)>=38;
+    return changed<=int(current.size()/36);
+}
+
+// Compare signed horizontal and vertical differences at the original
+// sample positions. Unrelated edges elsewhere do not count as retained ink.
+static bool lostCardInk(const auto& vacant,const auto& original,const auto& current){
+    int edges=0,kept=0;
+    auto compare=[&](size_t i,size_t j){
+        int before=int(original[i])-original[j];
+        int background=int(vacant[i])-vacant[j];
+        // A stroke already present on the vacant tile is not card evidence.
+        if(abs(before)<=62 || (before>0?background:-background)>62)return;
+        int after=int(current[i])-current[j];
+        ++edges;
+        kept+=(before>0?after:-after)>=38;
+    };
+    for(size_t i=0;i<original.size();++i){
+        if(i%12)compare(i,i-1);
+        if(i>=12)compare(i,i-12);
+    }
+    return edges>=6 && kept*3<edges;
+}
+
+bool UiSnapshot::collectionAppeared(const Frame& f,Rect view){
+    // Area averaging attenuates both the cores and the edge contrast of
+    // tiny glyphs. Keep two-axis detail and positional stability mandatory.
+    int scale=std::clamp(view.h-180,0,270);
+    int bright=145+scale/6,contrast=36+scale*20/270;
+    bool arrived=false;
+    for(auto& probe:collectionProbes){
+        auto current=sample(f,probe.slot);
+        int horizontal=0,vertical=0,cores=0,drift=0,newEdges=0;
+        auto edge=[&](size_t i,size_t j){
+            int gap=abs(int(current[i])-current[j]);
+            if(gap<contrast)return false;
+            newEdges+=gap>=abs(int(probe.baseline[i])-probe.baseline[j])+contrast*2/3;
+            return true;
+        };
+        for(size_t i=0;i<current.size();++i){
+            cores+=current[i]>=bright;
+            horizontal+=i%48 && edge(i,i-1);
+            vertical+=i>=48 && edge(i,i-48);
+            drift+=(current[i]>=bright)!=(probe.last[i]>=bright);
+        }
+        bool text=cores>=10+scale/32 && cores<240 && horizontal>=20+scale/45 &&
+                  vertical>=28 && newEdges>=24;
+        if(probe.rejected){
+            if(!text || sameBackdrop(probe.baseline,current)){
+                if(++probe.vacantPolls>=2){
+                    probe.rejected.reset();
+                    probe.baseline=current;
+                }
+                probe.candidate=false;
+                continue;
+            }
+            probe.vacantPolls=0;
+            if(sameBackdrop(*probe.rejected,current))continue;
+        }
+        if(text && probe.candidate && drift<=std::max(4,cores/8)){
+            if(std::ranges::find(arrivals,probe.slot)==arrivals.end())arrivals.push_back(probe.slot);
+            arrived=true;
+        }
+        probe.last=current;
+        probe.candidate=text;
+    }
+    return arrived;
+}
+
+void UiSnapshot::clearPopups(){
+    popupAppeared=false;
+    emptyTiles.clear();
+    arrivals.clear();
+    pendingCard={};
+    collectionProbes.clear();
+}
+
+void UiSnapshot::begin(const Frame& f, const Frame::Hash& hash, const Blocks& found,const UiSnapshot* previous) {
+    screen=popupScreen=hash;
     boxes.clear();
+    clearPopups();
+    if(previous)lastCollection=previous->lastCollection;
+    lastScrollShift=0;
     visible.clear();
     changedLabels.clear();
     growth = replaced = false;
     auto view = viewport(f.w, f.h);
-    panel = gachaMenu(f,view) || guideLayout(f,view)==GuideLayout::Corridor ? Rect{} : f.speechPanel(view);
     front = foreground(f, view);
+    panel = front.close || gachaMenu(f,view) || guideLayout(f,view)==GuideLayout::Corridor ? Rect{} : f.speechPanel(view);
+    enemyPanel=front.close && std::ranges::find(found,L"敵情報",&Block::ja)!=found.end();
     map=mapHud(f,view);
     strip=guideLayout(f,view);
+    guideOnly=!found.empty() && std::ranges::all_of(found,[&](const Block& b){return guideRow(b.box,view);});
     banner.reset();
     if (strip!=GuideLayout::Corridor && gachaMenu(f, view)) banner = BannerPage::read(f, view);
     exchangeGrid=std::ranges::any_of(found,[](const Block& row){return row.ja==L"交換所";}) &&
@@ -53,6 +198,9 @@ void UiSnapshot::begin(const Frame& f, const Frame::Hash& hash, const Blocks& fo
         if (r.y >= view.y + view.h * .50 && r.y < view.y + view.h * .56)
             party = Roi{.753,.518,.032,.032}.pixels(view);
     }
+    if(strip!=GuideLayout::Home)lastCollection.reset();
+    else if(collection)lastCollection=Roi::ratio(*collection,view);
+    else seedCollection(f,view);
     if (party) partyInk = sample(f, *party);
     selected = commandSelection(f, view);
     // A guide-only overlay survives a Tab switch. Only a layer with
@@ -82,8 +230,13 @@ void UiSnapshot::begin(const Frame& f, const Frame::Hash& hash, const Blocks& fo
                     for (int x = strip.x; x < end && tiles.size() < 80; x += h) {
                         Rect tile{x, y, std::min(h, end - x), std::min(h, bottom - y)};
                         if (tile.w < h / 2 || tile.h < h / 2) continue;
-                        int edges = f.strokeCount(tile);
-                        if (edges < 15) tiles.push_back({tile, edges});
+                        if(front.close){
+                            auto interior=front.bounds.w?front.bounds:Roi{.08,.08,.84,.84}.pixels(view);
+                            if(enemyPanel)interior=Roi{.55,.09,.43,.84}.pixels(view);
+                            if(!inside(tile,interior))continue;
+                        }
+                        int edges=f.strokeCount(tile);
+                        if(edges<15)tiles.push_back({tile,edges});
                     }
             };
             watch({r.right(), r.y, f.w / 5, r.h});
@@ -96,11 +249,36 @@ void UiSnapshot::begin(const Frame& f, const Frame::Hash& hash, const Blocks& fo
         else
             for (auto r : block.lines) baseline(r);
     }
+    // Watch coarse empty-space tiles on static Full menus so localized hover
+    // tooltip cards or late-sliding gacha nameplates trigger a smooth refresh.
+    if (!banner && !panel.w && !front.close && strip != GuideLayout::Home && strip != GuideLayout::Corridor &&
+        !battleStrip(strip) && supportedView(view.w, view.h)) {
+        constexpr int cols = 6, rows = 4;
+        int x0 = view.x + view.w * 2 / 100, y0 = view.y + view.h * 10 / 100;
+        int tw = view.w * 96 / (100 * cols), th = view.h * 82 / (100 * rows);
+        for (int r = 0; r < rows; ++r) for (int c = 0; c < cols; ++c) {
+            Rect tile{x0 + c * tw, y0 + r * th, tw, th};
+            // The Exchange mascot occupies the left third. Only watch
+            // unused space on the actual item grid for hover cards.
+            if(exchangeGrid && tile.x<view.x+view.w*2/5)continue;
+            bool overlaps = std::ranges::any_of(boxes, [&](const Box& b) {
+                return b.region.x < tile.right() && tile.x < b.region.right() &&
+                       b.region.y < tile.bottom() && tile.y < b.region.bottom();
+            });
+            if (overlaps) continue;
+            auto& probe=emptyTiles.emplace_back();
+            probe.region=tile;
+            auto [edges,lum]=popupDetail(f,tile,&probe.quiet);
+            probe.edges=probe.prevEdges=edges;
+            probe.meanLum=probe.prevLum=lum;
+        }
+    }
 }
 
 std::optional<Blocks> UiSnapshot::retireChanged(){
     if(changedLabels.empty() || visible.empty())return {};
     auto changed=[&](size_t index){return std::ranges::binary_search(changedLabels,index);};
+    if(collectionMoved)collection.reset();
     std::erase_if(boxes,[&](const Box& box){return changed(box.index);});
     for(auto index:changedLabels)visible.at(index).ko.clear();
     changedLabels.clear();
@@ -109,16 +287,221 @@ std::optional<Blocks> UiSnapshot::retireChanged(){
     return kept;
 }
 
+static bool sameSlot(const Block& a,const Block& b){
+    auto r=a.box,s=b.box;
+    return a.kind==b.kind &&
+           2*(std::min(r.right(),s.right())-std::max(r.x,s.x))>=std::min(r.w,s.w) &&
+           2*(std::min(r.bottom(),s.bottom())-std::max(r.y,s.y))>=std::min(r.h,s.h);
+}
+
+static bool sameLabel(const Block& a,const Block& b){
+    return a.ja==b.ja && sameSlot(a,b);
+}
+
+// Tiles locate the card, not its individual rows. Exclude published labels
+// before following the connected title, paragraph and footer, in any order.
+std::vector<const Block*> UiSnapshot::arrivalRows(const Blocks& rows)const{
+    std::vector<const Block*> pendingRows,card;
+    if(arrivals.empty())return card;
+    for(const auto& row:rows){
+        if(strip==GuideLayout::Home && row.ja!=L"受取")continue;
+        if(!japanese(row.ja) && row.ko.empty())continue;
+        bool existing=visible.empty()
+            ? std::ranges::any_of(boxes,[&](const Box& b){return b.region==row.box ||
+                  std::ranges::find(row.lines,b.region)!=row.lines.end();})
+            : std::ranges::any_of(visible,[&](const Block& b){return !b.ko.empty() && sameLabel(row,b);});
+        if(!existing)pendingRows.push_back(&row);
+    }
+    auto tile=arrivals.front();
+    auto connected=[&](Rect a,Rect b){
+        int dx=std::max(a.x,b.x)-std::min(a.right(),b.right());
+        int dy=std::max(a.y,b.y)-std::min(a.bottom(),b.bottom());
+        return (dx<=tile.w/8 && dy<=tile.h/2) || (dy<=0 && dx<=tile.w/3);
+    };
+    std::vector<Rect> cluster=arrivals;
+    for(size_t i=0;i<cluster.size() && !pendingRows.empty();++i){
+        auto region=cluster[i];
+        std::erase_if(pendingRows,[&](const Block* b){
+            if(!connected(region,b->box))return false;
+            card.push_back(b);
+            cluster.push_back(b->box);
+            return true;
+        });
+    }
+    return card;
+}
+
+// A retry can spell every label differently. Register the captured ink
+// before deciding whether the previous card's missing rows still matter.
+std::optional<POINT> UiSnapshot::cardOffset(const std::vector<const Block*>& rows,const Frame* frame)const{
+    const auto& card=pendingCard;
+    if(card.required.empty())return POINT{};
+    std::vector<POINT> offsets{{0,0}};
+    auto propose=[&](int x,int y){
+        if(std::ranges::none_of(offsets,[&](POINT p){return p.x==x && p.y==y;}))
+            offsets.push_back({x,y});
+    };
+    bool subset=true;
+    std::optional<POINT> shared;
+    for(auto b:rows){
+        bool known=false;
+        for(const auto& old:card.required){
+            if(b->kind!=old.kind)continue;
+            Rect r=b->box;
+            bool exact=b->ja==old.ja;
+            if(exact){
+                known=true;
+                if(!shared)shared=POINT{r.x-old.box.x,r.y-old.box.y};
+            }
+            auto proposeBox=[&](Rect a,bool matched){
+                if(!matched && (std::max(a.h,r.h)>2*std::min(a.h,r.h) ||
+                                std::max(a.w,r.w)>2*std::min(a.w,r.w)))return;
+                propose(r.x-a.x,r.y-a.y);
+                // A changed reading can resize a centered or right-aligned box.
+                propose(r.x-a.x+(r.w-a.w)/2,r.y-a.y+(r.h-a.h)/2);
+                propose(r.right()-a.right(),r.y-a.y);
+            };
+            proposeBox(old.box,exact);
+            // A split or truncated reading may be the only remaining anchor.
+            if(old.lines.size()>1)for(auto line:old.lines)proposeBox(line,false);
+        }
+        subset&=known;
+    }
+    if(!frame || card.signatures.empty())return shared.value_or(POINT{});
+    auto aligned=[&](POINT delta){
+        size_t needed=card.signatures.size()/2+1,remaining=card.signatures.size();
+        for(const auto& stamp:card.signatures){
+            if(remaining<needed)return false;
+            --remaining;
+            Rect r=stamp.region;
+            r.x+=delta.x;
+            r.y+=delta.y;
+            if(r.x<0 || r.y<0 || r.right()>frame->w || r.bottom()>frame->h)continue;
+            TileInk ink{};
+            popupDetail(*frame,r,&ink);
+            if(sameBackdrop(stamp.ink,ink) && --needed==0)return true;
+        }
+        return false;
+    };
+    for(auto delta:offsets)if(aligned(delta))return delta;
+    // Search around each plausible anchor for independent OCR jitter.
+    int radius=std::clamp(arrivals.front().w/24,2,16);
+    for(auto delta:offsets)for(int dy=-radius;dy<=radius;++dy)for(int dx=-radius;dx<=radius;++dx){
+        POINT adjusted{delta.x+dx,delta.y+dy};
+        if(aligned(adjusted))return adjusted;
+    }
+    // A strict label subset alone cannot prove replacement. Otherwise
+    // mismatching image samples at every proposed location retire the card.
+    return subset?shared:std::nullopt;
+}
+
+static std::vector<Rect> cardLines(const Block& block){
+    Rect box=block.box;
+    std::vector<Rect> lines;
+    // A shortened detection can still carry line metadata from the full
+    // paragraph. Only the part inside its current OCR box is evidence.
+    for(auto line:block.lines){
+        int x=std::max(line.x,box.x),y=std::max(line.y,box.y);
+        int w=std::min(line.right(),box.right())-x,h=std::min(line.bottom(),box.bottom())-y;
+        if(w>0 && h>0)lines.push_back({x,y,w,h});
+    }
+    if(lines.empty() || (lines.size()==1 && lines.front()==box)){
+        // Some backends supply only a box and explicit line breaks.
+        int count=1+int(std::ranges::count(block.ja,L'\n'));
+        lines.clear();
+        for(int i=0;i<count;++i){
+            int y=box.y+i*box.h/count;
+            lines.push_back({box.x,y,box.w,box.y+(i+1)*box.h/count-y});
+        }
+    }
+    return lines;
+}
+
+bool UiSnapshot::rememberArrival(const Blocks& rows,const Frame* frame){
+    auto card=arrivalRows(rows);
+    if(card.empty())return false;
+    auto registered=cardOffset(card,frame);
+    if(!registered)pendingCard={};
+    auto delta=registered.value_or(POINT{});
+    // A registered card may be regrouped on retry. Keep each current
+    // translation unit, and retire an old one only if every source band
+    // has a distinct observation of the same kind in the new capture.
+    Blocks required;
+    struct Band {int kind;Rect box;};
+    std::vector<Band> available;
+    for(auto b:card){
+        auto& slot=required.emplace_back(b->kind,b->box,b->ja,Str{},cardLines(*b));
+        for(auto r:slot.lines)available.push_back({slot.kind,r});
+    }
+    for(auto& old:pendingCard.required){
+        old.box.x+=delta.x;
+        old.box.y+=delta.y;
+        for(auto& line:old.lines){
+            line.x+=delta.x;
+            line.y+=delta.y;
+        }
+        bool complete=std::ranges::all_of(old.lines,[&](Rect line){
+            auto found=std::ranges::find_if(available,[&](const Band& band){
+                auto r=band.box;
+                // Measure coverage against the original line. A smaller
+                // rectangle contained in it is not sufficient by itself.
+                return old.kind==band.kind &&
+                       2*(std::min(line.right(),r.right())-std::max(line.x,r.x))>line.w &&
+                       2*(std::min(line.bottom(),r.bottom())-std::max(line.y,r.y))>line.h;
+            });
+            if(found==available.end())return false;
+            available.erase(found);
+            return true;
+        });
+        if(!complete)required.push_back(std::move(old));
+    }
+    pendingCard.required=std::move(required);
+    // Sample the actual text rectangles, independent of tile boundaries.
+    // Empty surroundings and adjacent moving scenery must not cast votes.
+    pendingCard.signatures.clear();
+    if(frame)for(const auto& slot:pendingCard.required){
+        Rect r=slot.box;
+        if(r.x<0 || r.y<0 || r.w<=0 || r.h<=0 || r.right()>frame->w || r.bottom()>frame->h)continue;
+        TileInk ink{};
+        if(popupDetail(*frame,r,&ink).first>0)pendingCard.signatures.push_back({r,ink});
+    }
+    return true;
+}
+
+bool UiSnapshot::coversArrival(const Blocks& recognized,const Blocks* translated)const{
+    auto card=arrivalRows(recognized);
+    if(card.empty() || card.size()<pendingCard.required.size())return false;
+    auto present=[&](const Block& required){
+        const auto& output=translated?*translated:recognized;
+        return std::ranges::any_of(output,[&](const Block& row){
+            return (!translated || !row.ko.empty()) && sameLabel(required,row);
+        });
+    };
+    return std::ranges::all_of(pendingCard.required,present) &&
+           std::ranges::all_of(card,[&](const Block* b){return present(*b);});
+}
+
 void UiSnapshot::retainTranslated(const Blocks& found) {
     std::erase_if(boxes, [&](const Box& b) { return found[b.index].ko.empty(); });
 }
 
 bool UiSnapshot::grew(const Frame& f) {
-    if (panel != f.speechPanel(viewport(f.w, f.h))) return true;
+    auto view=viewport(f.w,f.h);
+    if(!front.close && !samePanel(panel,f.speechPanel(view),view))return true;
     for (auto& b : boxes) {
         int hits = 0;
         for (auto& tile : b.neighbors) {
-            int added = f.strokeCount(tile.region) - tile.edges;
+            int cur = f.strokeCount(tile.region);
+            int added = cur - tile.edges;
+            if(front.close){
+                bool text=added>=23 && popupDetail(f,tile.region).first>=24;
+                auto mask=text?spatialInk(f,tile.region):0;
+                int density=std::popcount(mask);
+                bool stable=text && density>=3 && density<=61 && tile.pending && std::popcount(mask^tile.lastInk)<=4;
+                tile.lastInk=mask;
+                tile.pending=text;
+                if(!stable)continue;
+            }
             bool sustained = std::exchange(tile.pending, added >= 23);
             if (!sustained && !(panel.w && tile.region.x >= panel.x && tile.region.x < panel.right() &&
                                 tile.region.y >= panel.y && tile.region.y < panel.bottom()))
@@ -156,7 +539,44 @@ bool UiSnapshot::speakerChanged(const Frame& f) const {
 }
 
 BannerPage BannerPage::read(const Frame& frame, Rect view) {
-    return {frame.hash(bannerHeading.pixels(view), true, false), frame.hash(bannerCards.pixels(view), false)};
+    BannerPage page{frame.hash(bannerHeading.pixels(view), true, false), frame.hash(bannerCards.pixels(view), false), {}};
+    // At 2000x1125 the gold thumb spans x=1796..1801 inside a
+    // y=305..387 rail. Ignore the green/yellow promo and the lower rule.
+    if(!supportedView(view.w,view.h))return page;
+    // Sample both partially covered edge columns. The gold core can be
+    // narrower than one physical pixel, split almost evenly across two.
+    int x0=view.x+int(view.w*.898),x1=view.x+int(std::ceil(view.w*.901));
+    int top=view.y+MulDiv(view.h,271,1000),bottom=view.y+MulDiv(view.h,345,1000);
+    page.bins=std::min(bottom-top,int(page.scroll.size()));
+    int blend=std::clamp(600-view.w,0,300);
+    auto warmth=[](UINT32 p){return int(p>>16&255)-int(p>>8&255);};
+    for(int row=0;row<page.bins;++row){
+        int y0=top+row*(bottom-top)/page.bins,y1=top+(row+1)*(bottom-top)/page.bins;
+        int sum=0;
+        for(int y=y0;y<y1;++y){
+            auto line=frame.pixels().data()+size_t(y)*frame.w;
+            int flank=std::min(warmth(line[x0-1]),warmth(line[x1]));
+            int peak=0;
+            for(int x=x0;x<x1;++x){
+                auto p=line[x];
+                int r=p>>16&255,g=p>>8&255,b=p&255;
+                if(r<140 || g<110)continue;
+                // Score gold continuously instead of dropping entire rows
+                // when the green backdrop dilutes red by one more level.
+                int score=std::min({(g-b-12)*4,(r-b-22)*5,(r-g+4+blend/15)*7});
+                if(blend)score=std::min(score,(r-g-flank+2)*7);
+                peak=std::max(peak,std::clamp(score,0,100));
+            }
+            sum+=peak;
+        }
+        page.scroll[row]=uint8_t(sum/(y1-y0));
+    }
+    for(int i=1;i+1<page.bins;++i){
+        auto& score=page.scroll[i];
+        if(score<30 && page.scroll[i-1]>=50 && page.scroll[i+1]>=50)
+            score=std::min(page.scroll[i-1],page.scroll[i+1])/2+5;
+    }
+    return page;
 }
 
 static int changedCells(const Frame::Hash& a, const Frame::Hash& b) {
@@ -169,8 +589,50 @@ bool BannerPage::headingChanged(const BannerPage& next) const {
     return changedCells(heading, next.heading) > 65;
 }
 
+int BannerPage::scrollShift(const BannerPage& next) const {
+    if(!bins || bins!=next.bins)return 0;
+    // An actual move takes gold off one end and adds it at the other.
+    // Reject isolated glints, a second bright run, or a flooded rail.
+    struct Thumb{int top,end;double center;};
+    auto thumb=[](const BannerPage& page)->std::optional<Thumb>{
+        int top=page.bins,end=0,on=0;
+        for(int i=0;i<page.bins;++i)if(page.scroll[i]>=30){
+            top=std::min(top,i);end=i+1;++on;
+        }
+        if(on<2 || end-top>on+1 || end-top>page.bins-2)return {};
+        // Include partly covered endpoints even if they fall below the
+        // segmentation threshold. A one-pixel move can round just one end.
+        int weight=0,moment=0;
+        for(int i=std::max(0,top-1);i<std::min(page.bins,end+1);++i){
+            weight+=page.scroll[i];
+            moment+=i*page.scroll[i];
+        }
+        return Thumb{top,end,double(moment)/weight};
+    };
+    auto a=thumb(*this),b=thumb(next);
+    if(!a || !b)return 0;
+    int top=b->top-a->top,end=b->end-a->end;
+    double shift=b->center-a->center;
+    if(std::abs(shift)<.45 || shift*top<0 || shift*end<0 ||
+       abs(top-end)>std::max(1,(a->end-a->top)/4))return 0;
+    int lost=0,gained=0;
+    for(int i=0;i<bins;++i){
+        int delta=next.scroll[i]-scroll[i];
+        if((i-a->center)*shift<0)lost+=std::max(0,-delta);
+        else gained+=std::max(0,delta);
+    }
+    if(lost<15 || gained<15)return 0;
+    // Sub-bin and single-bin motion use the same two-poll confirmation.
+    if(!top || !end || std::abs(shift)<1.4)return shift>0?2:-2;
+    return int(std::round(shift*2));
+}
+
 bool BannerPage::changed(const BannerPage& next) const {
-    return headingChanged(next) || changedCells(cards, next.cards) > 375;
+    return contentChanged(next) || scrollChanged(next);
+}
+
+bool BannerPage::contentChanged(const BannerPage& next)const{
+    return headingChanged(next) || changedCells(cards,next.cards)>375;
 }
 
 static bool strokesChanged(const auto& before, const auto& after) {
@@ -184,18 +646,47 @@ static bool strokesChanged(const auto& before, const auto& after) {
         ++quarters[i % 48 / 12];
         ++large;
     }
-    return large * 100 >= 576 * 12 || std::abs(delta) > 95 ||
-           std::ranges::any_of(quarters, [](int count) { return count * 100 >= 144 * 16; });
+    if (large * 100 >= 576 * 12 || std::abs(delta) > 95 ||
+        std::ranges::any_of(quarters, [](int count) { return count * 100 >= 144 * 16; }))
+        return true;
+    // Detect vanished thin-stroke white text on dark-to-dark transitions
+    // (e.g. gacha character reveal -> gacha result) whose stroke area is <12%.
+    // Avoid a percentile selection on stationary labels.
+    int losses=0;
+    for(size_t i=0;i<before.size();++i)losses+=before[i]>=145 && int(before[i])-after[i]>=42;
+    if(losses<7)return false;
+    auto sorted = before;
+    auto q1 = sorted.begin() + sorted.size() / 4;
+    std::nth_element(sorted.begin(), q1, sorted.end());
+    int bg=*q1;
+    auto current=after;
+    auto mid=current.begin()+current.size()/2;
+    std::nth_element(current.begin(),mid,current.end());
+    int threshold=std::max(145,bg+55);
+    int bright=0,gone=0;
+    unsigned sectors=0;
+    for(size_t i=0;i<before.size();++i){
+        if(before[i]<threshold)continue;
+        ++bright;
+        if(int(before[i])-after[i]>=42 && int(after[i])-*mid<30){
+            ++gone;
+            sectors|=1u<<(i%48/8);
+        }
+    }
+    return bright>=10 && std::popcount(sectors)>=3 && gone*100>=bright*65;
 }
 
 // White price and product lettering is opaque even when background art or
 // dust particles move behind it. Require intact bright strokes, preserved
 // contrast against dark background pixels, and no localized quarter shift.
-static bool stableProductInk(const auto& before,const auto& after){
+static bool stableProductInk(const auto& before,const auto& after,bool modal=false,bool product=false){
+    // Dim modal labels can have few samples above 220 even at rest.
+    const int white=modal?205:220;
     int ink=0,changed=0,dark=0;
+    std::array<int,4> fixed{};
     int64_t inkBefore=0,inkAfter=0,darkBefore=0,darkAfter=0,darkDelta=0;
     for(size_t i=0;i<before.size();++i){
-        if(before[i]>=220){
+        if(before[i]>=white){
             ++ink;
             inkBefore+=before[i];
             inkAfter+=after[i];
@@ -205,18 +696,26 @@ static bool stableProductInk(const auto& before,const auto& after){
             darkAfter+=after[i];
             darkDelta+=std::abs(int(after[i])-before[i]);
         }
-        if((before[i]>=220 && after[i]<200) || (after[i]>=220 && before[i]<200))++changed;
+        if(product && (before[i]>=white || after[i]>=white)){
+            if(abs(int(before[i])-after[i])>16)product=false;
+            else ++fixed[i%48/12];
+        }
+        if((before[i]>=white && after[i]<200) || (after[i]>=white && before[i]<200))++changed;
     }
     if(ink<12 || ink>=int(before.size())/3 || dark<48 || changed>1)return false;
     int baseContrast=int(inkBefore/ink-darkBefore/dark);
     int curContrast=int(inkAfter/ink-darkAfter/dark);
     if(curContrast<55 || curContrast*100<baseContrast*60)return false;
     if(darkDelta>=int64_t(dark)*45)return false;
+    // Exchange artwork may cross a whole quarter of the product name.
+    // Only bypass the midtone veto if every white core is unchanged and
+    // there is ample evidence across the entire name (never a quantity).
+    if(product && std::ranges::all_of(fixed,[](int n){return n>=6;}))return true;
     int darkShift=int((darkAfter-darkBefore)/dark);
     int midLost=0;
     std::array<int,4> quarters{};
     for(size_t i=0;i<before.size();++i){
-        if(before[i]>=220)continue;
+        if(before[i]>=white)continue;
         bool midDrop=before[i]>=166 && before[i]-int(after[i])>=45;
         midLost+=midDrop;
         if(midDrop || std::abs(int(after[i])-before[i]-darkShift)>50)
@@ -247,8 +746,23 @@ void UiSnapshot::stabilizeExchangeHeading(const Frame& f,Rect view,Blocks& rows)
     }
 }
 
+static bool collectionInkHeld(const auto& before,const auto& after){
+    int cores=0,kept=0,dark=0,background=0,light=0;
+    for(size_t i=0;i<before.size();++i){
+        if(before[i]>=210){
+            ++cores;
+            kept+=after[i]>=195;
+            light+=after[i];
+        }else if(before[i]<165){
+            ++dark;
+            background+=after[i];
+        }
+    }
+    return cores>=8 && dark>=24 && kept*10>=cores*9 && light/cores-background/dark>=32;
+}
+
 bool UiSnapshot::stale(const Frame& f, const Frame::Hash& hash, UiPhase phase, bool battle) {
-    growth = selectionChanged = partyChanged = collectionMoved = replaced = false;
+    growth = popupAppeared = selectionChanged = partyChanged = collectionMoved = replaced = false;
     changedLabels.clear();
     auto view = viewport(f.w, f.h);
     if (banner) {
@@ -257,7 +771,10 @@ bool UiSnapshot::stale(const Frame& f, const Frame::Hash& hash, UiPhase phase, b
         auto next = BannerPage::read(f, view);
         replaced = !gachaMenu(f, view) || banner->headingChanged(next);
         if (replaced) return true;
-        if (phase == UiPhase::displayed && banner->changed(next)) return true;
+        int shift=banner->scrollShift(next);
+        int previousShift=std::exchange(lastScrollShift,shift);
+        if(abs(shift)>2 || (shift && previousShift==shift) ||
+           (phase==UiPhase::displayed && banner->contentChanged(next)))return true;
         auto controls = Roi{.48,.54,.51,.24}.pixels(view);
         for (const auto& box : boxes) {
             if (!inside(box.region,controls)) continue;
@@ -287,10 +804,13 @@ bool UiSnapshot::stale(const Frame& f, const Frame::Hash& hash, UiPhase phase, b
     // strip may tolerate command and camera changes during translation.
     if(phase==UiPhase::manualRequest && (battle || (battleStrip(strip) && battleStrip(guideLayout(f,view)))))
         return false;
-    // The Home F key moves independently of the bottom shortcuts. Retire
-    // its old position before the moving cap passes underneath the mask.
-    collectionMoved=collection && strokesChanged(collectionInk,sample(f,*collection));
-    if(collectionMoved)return true;
+    bool anchoredHome=strip==GuideLayout::Home && guideLayout(f,view)==GuideLayout::Home;
+    if(collection){
+        auto cur=sample(f,*collection);
+        collectionMoved=strokesChanged(collectionInk,cur) && !(anchoredHome && collectionInkHeld(collectionInk,cur));
+        if(collectionMoved && !anchoredHome)return true;
+        if(collectionMoved)seedCollection(f,view);
+    }
     if (battle || selected != CommandSelection::None) {
         auto next = commandSelection(f, view);
         selectionChanged = next != CommandSelection::None && selected != next;
@@ -312,11 +832,18 @@ bool UiSnapshot::stale(const Frame& f, const Frame::Hash& hash, UiPhase phase, b
             dirty = false;
         }
         if(dirty)continue;
+        if(anchoredHome && collection && box.region==*collection){
+            if(collectionMoved)changedLabels.push_back(box.index);
+            continue;
+        }
         auto current=sample(f,box.region);
         if(!strokesChanged(box.samples,current))continue;
-        if(!cut && ((phase==UiPhase::displayed && !front.toast && !battle) ||
+        if((!cut || front.close) && (((phase==UiPhase::displayed || phase==UiPhase::autoRequest) && !front.toast && !battle) ||
            (exchangeGrid && inside(box.region,hudBox(view,1600,396,3840,1890))))){
-            if(stableProductInk(box.samples,current))continue;
+            auto y=MulDiv(box.region.y+box.region.h/2-view.y,2160,view.h);
+            bool product=exchangeGrid && box.region.x>=view.x+view.w*2/5 &&
+                         (abs(y-596)<=16 || abs(y-1500)<=16);
+            if(stableProductInk(box.samples,current,front.close,product))continue;
         }
         dirty=true;
         changedLabels.push_back(box.index);
@@ -324,10 +851,148 @@ bool UiSnapshot::stale(const Frame& f, const Frame::Hash& hash, UiPhase phase, b
     }
     replaced = changed > 0 && changed * 2 >= tracked;
     partyChanged = party && strokesChanged(partyInk, sample(f, *party));
-    if ((cut && (boxes.empty() || phase==UiPhase::manualRequest)) || selectionChanged || changed || partyChanged)
+    if (collectionMoved || (cut && (boxes.empty() || phase==UiPhase::manualRequest)) || selectionChanged || changed || partyChanged)
         return true;
-    growth = !battle && strip!=GuideLayout::Corridor && grew(f);
+    if(anchoredHome && !collection && phase==UiPhase::displayed && collectionAppeared(f,view)){
+        popupAppeared=true;
+        return true;
+    }
+    // Detect settled hover tooltip cards or late-sliding gacha nameplates in
+    // previously empty regions without cancelling in-flight translations.
+    // Preserve the scan-time quiet anchor across small changes. A fade can
+    // add less than one threshold of detail on every single observation.
+    if (phase == UiPhase::displayed && !battle && !emptyTiles.empty()) {
+        observeTiles(f,Frame::sceneCut(popupScreen,hash,sceneCutPercent(phase)));
+        popupScreen=hash;
+    }
+    if(popupAppeared)return true;
+    // Bright, uniform cream panels can light every Home key sample.
+    growth=!battle && (strip!=GuideLayout::Home || panel.w) && grew(f);
     return growth;
+}
+
+// Compare the original sample positions at small pixel offsets, rather
+// than moving by a whole cell of the coarse 12x12 detector. Only rejected
+// cards need this search, and a static background never enters it.
+static bool nearbyCard(const Frame& f,Rect tile,const auto& card){
+    std::array<uint8_t,144> shifted{};
+    for(int dy=-4;dy<=4;++dy)for(int dx=-4;dx<=4;++dx){
+        if(!dx && !dy)continue;
+        Rect r{tile.x+dx,tile.y+dy,tile.w,tile.h};
+        if(r.x<0 || r.y<0 || r.right()>f.w || r.bottom()>f.h)continue;
+        popupDetail(f,r,&shifted);
+        if(sameBackdrop(card,shifted))return true;
+    }
+    return false;
+}
+
+void UiSnapshot::observeTiles(const Frame& f,bool pan){
+    for(auto& t:emptyTiles){
+        auto previous=t.current;
+        auto [edges,lum]=popupDetail(f,t.region,&t.current);
+        int lastEdges=std::exchange(t.prevEdges,edges);
+        int lastLum=std::exchange(t.prevLum,lum);
+        t.strong=t.paired=t.separated=false;
+
+        bool suppressed=t.rejection==CardRejection::Suppressed;
+        bool lost=suppressed && lostCardInk(t.quiet,t.card,t.current);
+        bool vacant=t.arrivalEdges && (edges<=std::max(2,t.arrivalEdges/4) || sameBackdrop(t.quiet,t.current));
+        bool resurfaced=t.rejection==CardRejection::Rearmed && !sameBackdrop(t.quiet,t.current);
+        bool returning=resurfaced && (sameBackdrop(t.card,t.current) || nearbyCard(f,t.region,t.card));
+        int gain=edges-t.edges,drop=t.meanLum-lum;
+        bool strong=returning || gain>=22 || (drop>=20 && gain>=14) || (guideOnly && gain>=12) ||
+                    (drop>=45 && lum<110 && edges>=16);
+        // Thin strokes can be diluted by area averaging. Accept weaker
+        // evidence only on quiet tiles and only in a stable adjacent pair.
+        bool paired=t.edges<=8 && gain>=8;
+        int residual=0,drift=0;
+        std::array<unsigned,24> runs{};
+        // Once the exposed backdrop changes, a new card may have fewer
+        // edges than the background. Also test for displaced lettering
+        // against the original quiet image, independently of registration.
+        const auto& reference=resurfaced?t.priorQuiet:t.quiet;
+        int offset=resurfaced?t.priorLum-lum:drop;
+        if(strong || paired || lost || resurfaced)for(size_t i=0;i<t.current.size();++i){
+            if(abs(int(t.current[i])-reference[i]+offset)>=38){
+                ++residual;
+                runs[i/12]|=1u<<(i%12);
+                runs[12+i%12]|=1u<<(i/12);
+            }
+            drift+=abs(int(t.current[i])-previous[i])>=32;
+        }
+        // Each 0-to-1 transition starts a run. A disk or a rectangle
+        // has at most one run in any row or column.
+        t.separated=std::ranges::any_of(runs,[](unsigned bits){
+            return std::popcount(bits & ~(bits<<1))>=2;
+        });
+        // Losing the old strokes can mean that the lettering moved.
+        // Test sparse, separated detail against the original empty region
+        // before allowing a new image to become the vacant baseline.
+        bool replacement=(lost || resurfaced) && edges>=8 && t.separated && residual>=7 &&
+                         residual<=int(t.current.size()/3);
+        if((lost || vacant) && !replacement){
+            t.settled=0;
+            if(++t.vacantPolls>=2){
+                if(suppressed){
+                    t.priorQuiet=t.quiet;
+                    t.priorLum=t.meanLum;
+                    t.rejection=CardRejection::Rearmed;
+                }
+                t.arrivalEdges=t.vacantPolls=0;
+                t.quiet=t.current;
+                t.edges=edges;
+                t.meanLum=lum;
+                std::erase(arrivals,t.region);
+            }
+            continue;
+        }
+        t.vacantPolls=0;
+        if(suppressed && (sameBackdrop(t.card,t.current) || nearbyCard(f,t.region,t.card))){
+            t.settled=0;
+            continue;
+        }
+        strong=(strong && residual>=5) || replacement;
+        paired&=residual>=7 && residual<=int(t.current.size()/2);
+        auto mask=strong || paired?spatialInk(f,t.region):0;
+        bool still=std::popcount(mask^t.lastInk)<=5;
+        bool moved=t.settled && !still && abs(lum-lastLum)>8;
+        bool rebase=pan && (!tracksLabels() || (!strong && !paired) || moved);
+        if(rebase || (!strong && !paired)){
+            t.settled=0;
+            if(rebase && !t.arrivalEdges){
+                t.rejection=CardRejection::None;
+                t.quiet=t.current;
+                t.edges=edges;
+                t.meanLum=lum;
+            }
+            continue;
+        }
+        t.lastInk=mask;
+        if(still && abs(edges-lastEdges)<=4 && abs(lum-lastLum)<=8)
+            t.settled=std::min(2,t.settled+1);
+        else t.settled=1;
+        t.strong=t.settled>=2 && strong;
+        t.paired=t.settled>=2 && paired && drift<=4;
+    }
+
+    // Evaluate neighbors only after all signatures belong to this poll.
+    for(auto& t:emptyTiles){
+        bool corroborated=t.paired && std::ranges::any_of(emptyTiles,[&](const PopupTile& other){
+            if(!other.paired || !(t.separated || other.separated))return false;
+            if(t.prevEdges-t.edges+other.prevEdges-other.edges<22)return false;
+            int dx=abs(t.region.x-other.region.x),dy=abs(t.region.y-other.region.y);
+            return (!dx && dy==t.region.h) || (!dy && dx==t.region.w);
+        });
+        if(!t.strong && !corroborated)continue;
+        // Keep the last confirmed signature through a transient blank,
+        // including one that coincides with a failed translation callback.
+        t.card=t.current;
+        t.rejection=CardRejection::None;
+        t.arrivalEdges=t.prevEdges;
+        if(std::ranges::find(arrivals,t.region)==arrivals.end())arrivals.push_back(t.region);
+        popupAppeared=true;
+    }
+    if(arrivals.empty())pendingCard={};
 }
 
 static bool bannerCandidate(const Block& b, Rect view, bool ultimate) {
@@ -443,7 +1108,7 @@ bool TitleInk::lost(const Frame& f,int percent)const{
     return remaining*100<baseline*percent;
 }
 
-void StoryDisplay::rememberInk(const Frame& frame, Rect view) {
+void StoryDisplay::rememberInk(const Frame& frame, Rect) {
     heads = {};
     remainingLines.clear();
     centered = false;
@@ -454,7 +1119,7 @@ void StoryDisplay::rememberInk(const Frame& frame, Rect view) {
         if (b.kind != 0 && b.kind != 1) continue;
         auto r = b.lines.empty() ? b.box : b.lines.front();
         if (b.kind == 1) {
-            centered = inside(b.box, narrationBand.pixels(view));
+            centered = b.narration;
             // A repeated opening word or unchanged first row must not keep
             // the old ending alive. Only track ink that has already appeared.
             if(!centered){
@@ -727,6 +1392,7 @@ bool ScanState::selectRoute(SceneKind scene, bool provisional, bool manual) {
     if (next == route) return false;
     if(route==ScanRoute::Dialogue){guideCheck={};guideStrip=GuideLayout::None;}
     holdingMenu=false;
+    retirePopups();
     if (route == ScanRoute::Skills) skills = {};
     command = CommandSelection::None;
     commandSettle={};
@@ -735,10 +1401,26 @@ bool ScanState::selectRoute(SceneKind scene, bool provisional, bool manual) {
 }
 
 bool ScanState::observePanel(const Frame& frame, Rect next) {
-    bool changed = next != panel;
-    panel = next;
+    auto view=viewport(frame.w,frame.h);
+    if(next.w && foreground(frame,view).close)next={};
+    bool changed=!samePanel(panel,next,view);
+    // Anchor the hash grid until the geometry really changes.
+    if(changed)panel=next;
+    dualPanel=panel.w && frame.dualBubble(viewport(frame.w,frame.h)).w;
     if (panel.w) {
-        auto ink = frame.hash(frame.speechInkBounds(panel), true, false);
+        auto anchor=frame.speechInkBounds(panel);
+        auto ink=frame.hash(anchor,true,false);
+        if(dualPanel && panel!=next){
+            // Keep the anchor's grid, but only compare cells whose samples
+            // still fall inside the current protected writing surface.
+            auto safe=frame.speechInkBounds(next);
+            // Frame::hash takes two samples per axis per cell.
+            for(int y=0;y<24;++y)for(int x=0;x<96;++x){
+                if(anchor.x+(4*x+1)*anchor.w/384>=safe.x && anchor.x+(4*x+3)*anchor.w/384<safe.right() &&
+                   anchor.y+(4*y+1)*anchor.h/96>=safe.y && anchor.y+(4*y+3)*anchor.h/96<safe.bottom())continue;
+                ink[y*96+x]=panelInk[y*96+x];
+            }
+        }
         // Keep the last timer reset as the reference. A tiny glyph can
         // take several frames to light five samples on a reduced client.
         changed |= Frame::changed(panelInk, ink, true);
@@ -806,7 +1488,10 @@ bool ScanState::observeUi(const Frame& frame, Rect view, const Frame::Hash& hash
     bool menu = route == ScanRoute::Full && gachaMenu(frame, view);
     if (menu) {
         auto next = BannerPage::read(frame, view);
-        pageChanged = !banner || banner->changed(next);
+        // While displayed, the snapshot owns the persistent thumb baseline
+        // and confirms one-bin movement on two consecutive observations.
+        pageChanged=!banner || banner->contentChanged(next) ||
+                    (!(showingUi && ui.isBanner()) && abs(banner->scrollShift(next))>2);
         banner = std::move(next);
     } else if (banner) {
         pageChanged = true;
@@ -816,7 +1501,7 @@ bool ScanState::observeUi(const Frame& frame, Rect view, const Frame::Hash& hash
     // previous tick. A static replacement then survives the second check.
     bool interior = false;
     const bool visibleMenu = showingUi && route==ScanRoute::Full && !ui.isBanner();
-    if (initialized && !menu && (visibleMenu || (!showingUi && !battle && !panel.w))) {
+    if (initialized && route!=ScanRoute::Dialogue && !menu && (visibleMenu || (!showingUi && !battle && !panel.w))) {
         if (interiorBefore) {
             interior = Frame::interiorChanged(*interiorBefore, hash);
             interiorBefore.reset();
@@ -827,12 +1512,16 @@ bool ScanState::observeUi(const Frame& frame, Rect view, const Frame::Hash& hash
     interiorRefresh = interior && visibleMenu;
     // Always sample the labels, even on ticks with a panel or ring event.
     bool labelsChanged = initialized && showingUi && ui.stale(frame, hash, UiPhase::displayed, battle);
-    holdingMenu=visibleMenu && ui.tracksLabels() && !labelsChanged && !hudChanged && !panelChange &&
+    if(popupAt!=Clock::time_point{} && !ui.hasArrival()){
+        popupAt={};
+        popupRetried=automatic.pending=false;
+    }
+    holdingMenu=visibleMenu && ui.tracksLabels() && (!labelsChanged || ui.popupAppeared) && !hudChanged && !panelChange &&
                 !ui.newModal(frame);
-    bool motion = !showingUi && !menu && (!battle || skipUi) && !panel.w && Frame::changed(screen, hash, false);
+    bool motion = route!=ScanRoute::Dialogue && !showingUi && !menu && (!battle || skipUi) && !panel.w && Frame::changed(screen, hash, false);
     const bool visual = settled || hudChanged || (initialized && (labelsChanged || interior || motion || panelChange || tab || pageChanged));
     if (route == ScanRoute::Map && panel.w && panelChange) automatic.changed(now);
-    if (hudChanged) automatic.changed(now,true);
+    if (hudChanged && route!=ScanRoute::Dialogue) automatic.changed(now,true);
     if (menu && pageChanged) automatic.changed(now);
     if (ink || visual) skipUi = false;
     if (ink && route == ScanRoute::Skills) automatic.changed(now,true);
@@ -876,9 +1565,10 @@ bool ScanState::discontinuity(const Frame& frame, const Frame::Hash& hash, bool 
     if ((route == ScanRoute::Map || route == ScanRoute::Full) && snapshot.speakerChanged(frame)) return true;
     if (snapshot.newModal(frame)) return true;
     if (route == ScanRoute::Full || route == ScanRoute::Commands) {
-        if (snapshot.replaced || snapshot.collectionMoved) return true;
+        if(snapshot.replaced)return true;
+        if(snapshot.collectionMoved)return guideLayout(frame,viewport(frame.w,frame.h))!=GuideLayout::Home;
         if(route==ScanRoute::Full && snapshot.tracksLabels() && !snapshot.isBanner() &&
-           (candidate || holdingMenu || snapshot.canPrune()))return false;
+           (candidate || holdingMenu || snapshot.popupAppeared || snapshot.canPrune()))return false;
         if (snapshot.isBanner()) return !gachaMenu(frame, viewport(frame.w, frame.h));
     }
     // Flash effects behind a battle banner are not evidence that its text
@@ -887,16 +1577,43 @@ bool ScanState::discontinuity(const Frame& frame, const Frame::Hash& hash, bool 
 }
 
 bool ScanState::uiDue(Clock::time_point now) const {
+    if(popupAt!=Clock::time_point{})return automatic.pending && now>=popupAt;
     if (route == ScanRoute::Skills) return automatic.pending && (skills.titleGone || now >= skills.next);
     if (banner && automatic.pending && now-automatic.firstChange >= 600ms) return true;
     if (banner && banner->loading()) return false;
     // Short map replies can disappear within 400 ms of the last glyph.
+    // Bound moving dual-bubble scenery only. A long single speech panel
+    // can still be typing its second row well after 600 ms.
     if (banner || (route == ScanRoute::Map && panel.w))
-        return automatic.pending && (automatic.urgent || now - automatic.changedAt >= (banner ? 170ms : 165ms));
+        return automatic.pending && (automatic.urgent || now - automatic.changedAt >= (banner ? 170ms : 165ms) ||
+                                     (dualPanel && now - automatic.firstChange >= 600ms));
     return automatic.due(now);
 }
 
+// A popup and its rejection probes belong to one displayed snapshot.
+void ScanState::retirePopups(){
+    if(popupPending())automatic.pending=false;
+    popupAt={};
+    popupRetried=false;
+    ui.clearPopups();
+}
+
+void ScanState::clearUi(){
+    // Keep the independent manual deadline and any replacement refresh
+    // already scheduled for the new scene.
+    retirePopups();
+    showingUi=holdingMenu=interiorRefresh=false;
+    interiorBefore.reset();
+    ui={};
+}
+
 bool ScanState::scheduleRefresh(Clock::time_point now, bool interrupted, bool retryNow) {
+    if(interrupted || !showingUi)retirePopups();
+    if(showingUi && route==ScanRoute::Full && !interrupted && ui.popupAppeared){
+        if(popupAt==Clock::time_point{})popupAt=now+AutoScan::settle;
+        automatic.pending=true;
+        return false;
+    }
     // The old snapshot stays stale until replacement. Do not restart the
     // settle timer on every poll or a visible menu can starve its own refresh.
     const bool corridor=route==ScanRoute::Map && lastStrip==GuideLayout::Corridor;
@@ -908,6 +1625,55 @@ bool ScanState::scheduleRefresh(Clock::time_point now, bool interrupted, bool re
     return showingUi && interrupted;
 }
 
+bool UiSnapshot::hasRejectedCard()const{
+    return std::ranges::any_of(emptyTiles,[](const PopupTile& tile){
+        return tile.rejection==CardRejection::Suppressed;
+    }) || std::ranges::any_of(collectionProbes,[](const CollectionProbe& probe){
+        return probe.rejected.has_value();
+    });
+}
+
+void UiSnapshot::rejectArrival(){
+    for(auto& tile:emptyTiles)if(std::ranges::find(arrivals,tile.region)!=arrivals.end()){
+        tile.rejection=CardRejection::Suppressed;
+        tile.settled=0;
+    }
+    for(auto& probe:collectionProbes)if(probe.candidate && std::ranges::find(arrivals,probe.slot)!=arrivals.end()){
+        probe.rejected=probe.last;
+        probe.vacantPolls=0;
+        probe.candidate=false;
+    }
+    arrivals.clear();
+    pendingCard={};
+    popupAppeared=false;
+}
+
+bool ScanState::popupMiss(Clock::time_point now){
+    if(!popupRetried){
+        popupRetried=true;
+        popupAt=now+170ms;
+        automatic.pending=true;
+        return true;
+    }
+    ui.rejectArrival();
+    popupAt={};
+    popupRetried=automatic.pending=false;
+    return false;
+}
+
+bool ScanState::deferPopup(const Blocks& rows,Clock::time_point now,ManualTrigger trigger,const Frame* frame){
+    // Passing OCR is provisional. Only a published translation completes
+    // the replacement. OCR and translation misses share one retry budget.
+    if(!popupPending() || !showingUi)return false;
+    // Authorization belongs to the capture, not the OCR completion time.
+    // An intervening ordinary read must leave the scheduled retry intact.
+    if(trigger!=ManualTrigger::Popup || now<popupAt)return true;
+    if(ui.rememberArrival(rows,frame))return false;
+    if(popupMiss(now) || !rows.empty())return true;
+    holdingMenu=false;
+    return false;
+}
+
 bool ScanState::clearAfterScan(bool empty, Clock::time_point now) {
     if (!empty) {
         skills.emptyOnce = false;
@@ -915,16 +1681,14 @@ bool ScanState::clearAfterScan(bool empty, Clock::time_point now) {
     }
     if (route == ScanRoute::Skills && showingUi && std::exchange(skills.emptyOnce, true)) {
         automatic.pending = false;
-        showingUi = false;
-        ui = {};
+        clearUi();
         skills.banner = {};
         skills.ultimate = {};
         return true;
     }
     automatic.empty(now);
     if (showingUi && route != ScanRoute::Skills && !holdingMenu) {
-        showingUi = false;
-        ui = {};
+        clearUi();
         return true;
     }
     return false;

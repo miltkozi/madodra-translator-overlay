@@ -19,11 +19,13 @@ int tests() {
     suite.storage();
     suite.requests();
     suite.v7Units();
+    suite.video8();
     suite.snapshots();
     suite.overlay();
     suite.ocr();
     suite.winrtOcr();
-    output(std::to_wstring(suite.pass) + L" passed, " + std::to_wstring(suite.fail) + L" failed");
-    return suite.fail ? 1 : 0;
+    output(std::to_wstring(suite.pass)+L" passed, "+std::to_wstring(suite.fail)+L" failed, "+
+           std::to_wstring(suite.skipped)+L" skipped");
+    return suite.failed(GetEnvironmentVariableW(L"MADODRA_STRICT_TESTS",nullptr,0)>0)?1:0;
 }
 }

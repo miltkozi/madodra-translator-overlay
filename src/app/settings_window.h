@@ -5,7 +5,7 @@ enum Command:int{
     story=1,scan,edit,visible,original,terms,autoScan,
     serverToggle,options,quit,choices,keep,launchAuto,episode,cinema,
     fontPrev,fontNext,sizeDown,sizeUp,opacityDown,opacityUp,defaults,openTerms,clearCache,
-    ocrPrev,ocrNext,modelPrev,modelNext,escape=40,enter,addTerm,cycleRegion
+    ocrPrev,ocrNext,modelPrev,modelNext,bgRefreshPrev,bgRefreshNext,escape=40,enter,addTerm,cycleRegion
 };
 struct Status{
     bool busy=false,linked=false,online=false,owned=false,hidden=false,scanning=false;
@@ -25,6 +25,7 @@ bool armKeys(bool editor,bool& esc,Bind bind,Release release){
 struct SettingsWindow{
     HWND window{},src{},dst{};
     HFONT editFont{};
+    HICON smallIcon{};
     HBRUSH field{};
     unsigned dpi=96;
     int hoverId=0;

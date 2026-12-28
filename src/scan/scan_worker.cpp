@@ -19,6 +19,7 @@ struct AppController::Worker {
     Clock::time_point nextHealth = Clock::now(), now{};
     Rect region{}, view{}, panel{};
     Config layout;
+    RefreshLayer refreshLayer;
     SceneKind scene = SceneKind::Unknown;
     bool skills = false, battle = false, cinema = false, autoUi = false, storyMode = false;
     Frame::Hash screen{};
@@ -38,6 +39,7 @@ struct AppController::Worker {
 
     void resetScan(bool sameWindow=true) {
         engine.clearTitle();
+        refreshLayer.clear();
         s.reset(sameWindow);
     }
 
@@ -138,9 +140,10 @@ struct AppController::Worker {
 
     void clear(bool dismiss = false) {
         engine.clearTitle();
+        refreshLayer.clear();
         if (s.showingUi && skills) s.skills.detached(Clock::now());
         app.publish({seen, {}, {}, dismiss});
-        s.showingUi = false;
+        s.clearUi();
     }
 
     bool modalInterrupted(SceneKind hud) {
@@ -164,9 +167,12 @@ struct AppController::Worker {
         Blocks combined = text;
         combined.append_range(s.guides);
         if (combined.empty()) { clear(); return false; }
-        auto layer=render(frame,combined);
+        RefreshLayer stagedCache;
+        auto layer = render(frame, combined, cfgNow.bgRefresh > 0 ? &stagedCache : nullptr);
         if(stop() || !app.publish({seen,region,std::move(layer)}))return false;
-        s.showingUi = false;
+        if (stagedCache.valid) refreshLayer = std::move(stagedCache);
+        else refreshLayer.clear();
+        s.clearUi();
         return true;
     }
 
@@ -182,7 +188,14 @@ struct AppController::Worker {
         auto kept=s.ui.retireChanged();
         if(!kept)return false;
         if(kept->empty())clear();
-        else app.publish({seen,region,render(frame,*kept),false,true});
+        else{
+            RefreshLayer stagedCache;
+            auto layer = render(frame, *kept, cfgNow.bgRefresh > 0 ? &stagedCache : nullptr);
+            if(app.publish({seen,region,std::move(layer),false,true})){
+                if(stagedCache.valid)refreshLayer=std::move(stagedCache);
+                else refreshLayer.clear();
+            }
+        }
         return true;
     }
 
@@ -215,10 +228,16 @@ struct AppController::Worker {
                 s.display.commit({}, now);
             }
         }
-        if (sceneChange) {
+        if(storyMode){
+            s.automatic.pending=false;
+            if(interrupted && s.showingUi)clear();
+        }
+        if (sceneChange && !storyMode) {
             if (modalRefresh || (!interrupted && (s.interiorRefresh || (s.showingUi && s.ui.isBanner()))))
                 s.manualStarted = false;
-            if (task.manual && s.manualStarted) {
+            bool popup=!interrupted && s.showingUi && s.route==ScanRoute::Full &&
+                       (s.ui.popupAppeared || s.popupPending());
+            if (task.manual && s.manualStarted && !popup) {
                 if (!interrupted && s.showingUi && ((panelChange && panel.w) || s.ui.growth)) {
                     s.manualStarted = false;
                     // Delay OCR, not capture. A speaker change must still clear the old panel.
@@ -282,6 +301,10 @@ struct AppController::Worker {
 
     void retryUi(bool interrupted) {
         if (stop() || s.flash.paused) return;
+        if(!interrupted && s.popupPending()){
+            s.popupMiss(Clock::now());
+            return;
+        }
         if (task.manual && (s.manualStarted || interrupted)) {
             clear(true);
             return;
@@ -327,9 +350,13 @@ struct AppController::Worker {
         return true;
     }
 
-    Frame render(const Frame& frame, const Blocks& boxes) {
-        Frame layer(frame.w, frame.h);
-        require(draw(layer, frame, boxes, layout, view), "일부 글자를 표시할 공간이 부족합니다");
+    std::shared_ptr<const Frame> render(const Frame& frame, const Blocks& boxes, RefreshLayer* cached = nullptr) {
+        if (cached) {
+            require(drawCached(*cached, frame, boxes, layout, view), "일부 글자를 표시할 공간이 부족합니다");
+            return cached->composite;
+        }
+        auto layer=std::make_shared<Frame>(frame.w,frame.h);
+        require(draw(*layer, frame, boxes, layout, view), "일부 글자를 표시할 공간이 부족합니다");
         return layer;
     }
 
@@ -338,7 +365,7 @@ struct AppController::Worker {
             auto found = recognize(frame, layout, false,*pass);
             if (stop()) return;
             bool centered=std::ranges::any_of(*found,[&](const Block& b){
-                return b.kind==1 && inside(b.box,narrationBand.pixels(view));
+                return b.kind==1 && b.narration;
             });
             bool unmarked=!centered && !cinema && !layout.subtitles && !frame.hasAdvanceDiamond(view,cinema);
             if (s.holdIncomplete(*found,unmarked,now) || !s.acceptStoryRead(*found,centered,*pass,now)) return;
@@ -353,7 +380,6 @@ struct AppController::Worker {
                 engine.clearTitle();
                 publishStory(frame, {});
                 s.display.commit({}, Clock::now());
-                s.automatic.changed(now);
             } else if (action == StoryDisplay::Action::replace) {
 
                 s.automatic.pending = false;
@@ -399,22 +425,25 @@ struct AppController::Worker {
         }
     }
 
-    bool uiReady(const Frame& frame) const {
-        if(storyMode || s.manualStarted)return false;
-        if(task.manual)return now>=s.manualRefreshAt;
-        return autoUi && !task.skipUi && s.uiDue(now) && s.canScanUi(frame,view,now);
+    using Trigger=ScanState::ManualTrigger;
+    Trigger beginUiScan(const Frame& frame) {
+        if(storyMode)return Trigger::None;
+        if(task.manual)return s.beginManual(now);
+        if(s.manualStarted || !autoUi || task.skipUi || !s.uiDue(now) || !s.canScanUi(frame,view,now))
+            return Trigger::None;
+        return s.popupPending()?Trigger::Popup:Trigger::Ordinary;
     }
 
     void processUi(const Frame& frame) {
-        // Never race a story typewriter with a full UI request. Skill crops
-        // have their own short cooldown independent of camera motion.
-        if (!uiReady(frame)) return;
-        s.manualStarted = task.manual;
-        s.automatic.pending = false;
+        // Select once, before OCR can cross another request's deadline.
+        const auto trigger=beginUiScan(frame);
+        if(trigger==Trigger::None)return;
+        if(trigger==Trigger::Popup || !s.popupPending())s.automatic.pending=false;
         s.automatic.lastStarted = now;
         if (skills) s.skills.started(now);
         auto found = recognize(frame, layout, true);
         if (stop()) return;
+        if(s.deferPopup(*found,Clock::now(),trigger,&frame))return;
         if(s.rejectMixedMenu(*found,view,now)){
             clear();
             return;
@@ -435,7 +464,7 @@ struct AppController::Worker {
             return;
         }
         UiAttempt scan;
-        scan.candidate.begin(frame, screen, *found);
+        scan.candidate.begin(frame, screen, *found,&s.ui);
         // Native OCR may span several typewriter ticks. Recheck the source
         // before making a request or reading any partial cache entry.
         bool interrupted = false;
@@ -455,14 +484,21 @@ struct AppController::Worker {
             *found, cache,
             [&](const Str& src, const Cancel& cancel) { return server.translate(src, {}, cancel, true); }, cancelled,
             [&](const Blocks& readyBoxes) {
-                auto layer = render(frame, readyBoxes);
+                if(!scan.canPublish(s,*found,readyBoxes))return;
+                RefreshLayer stagedCache;
+                auto layer = render(frame, readyBoxes, cfgNow.bgRefresh > 0 ? &stagedCache : nullptr);
                 if (!current()) {
                     stale = true;
                     return;
                 }
+                // The capture above can advance or retire an arrival
+                // while the translation is being rendered.
+                if(!scan.canPublish(s,*found,readyBoxes))return;
                 lastCheck = Clock::now();
-                app.publish({seen, region, std::move(layer), false, true});
-                scan.commit(s);
+                if (!app.publish({seen, region, std::move(layer), false, true}))return;
+                if (stagedCache.valid) refreshLayer = std::move(stagedCache);
+                else refreshLayer.clear();
+                scan.commit(s,task.manual);
                 if(s.route==ScanRoute::Full)s.ui.published(*found);
                 if (skills) s.skills.remember(readyBoxes, view);
             },
@@ -474,7 +510,7 @@ struct AppController::Worker {
         app.speed = int(server.speed.load());
     }
 
-    void tick() {
+    void tick(Clock::time_point deadline) {
         region = task.target.client;
         view = viewport(region.w, region.h);
         auto grab = Frame::capture(region);
@@ -485,6 +521,10 @@ struct AppController::Worker {
             processStory(*grab);
         else
             processUi(*grab);
+        if(!stop() && cfgNow.bgRefresh>0){
+            if(auto layer=s.refreshFrame(refreshLayer,*grab,storyMode,now,deadline))
+                app.publish({seen,region,std::move(layer),false,s.showingUi});
+        }
     }
 
     void runLoop() {
@@ -509,8 +549,9 @@ struct AppController::Worker {
 
             serviceServer();
             if (!prepareOcr()) continue;
+            auto nextPoll=captureDeadline(Clock::now(),task.active?pollMs():500);
             if (task.active && Clock::now() >= s.retry && !stop()) {
-                auto run = attempt([&] { tick(); });
+                auto run = attempt([&] { tick(nextPoll); });
                 if (!run && !stop()) {
                     if (engine.retryAt() != Clock::time_point{}) {
                         // Retry the same mode without dismissing a manual request or
@@ -533,7 +574,6 @@ struct AppController::Worker {
                 }
             }
             std::unique_lock guard(app.lock);
-            auto nextPoll = Clock::now() + std::chrono::milliseconds(task.active ? pollMs() : 500);
             // A deadline crossed during frame analysis needs a fresh capture
             // immediately. Never count processing time as another observation.
             if (task.active && storyMode && now >= s.retry)

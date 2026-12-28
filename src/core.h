@@ -125,6 +125,7 @@ struct Config {
     }
     bool story=true,choices=false,original=false,always=false,autostart=false,contrast=true,cinematic=true;
     bool subtitles=false;
+    int bgRefresh=1; // 0: off, 1: normal (~15Hz), 2: smooth (~30Hz)
     Config layout(bool letterbox,bool film=false)const;
     void load(const Path&);
     void save(const Path&) const;
@@ -168,6 +169,9 @@ struct Block {
     bool clipped=false;
     bool battleBanner=false;
     bool singleLine=false;
+    bool leading=false;
+    bool noErase=false;
+    bool narration=false;
     float confidence=0;
     std::vector<Rect> ruby{}; // Erasure only. Never count readings as translated lines.
 };
@@ -264,9 +268,43 @@ public:
     void clip(Rect);
     void unclip();
     void panel(Rect,UINT32,UINT32,float);
+    float textWidth(const Str&,const Str&,float)const;
     bool text(Rect,const Str&,const Str&,float,UINT32,TextStyle style=TextStyle::Ui);
 };
 bool draw(Frame&,const Frame&,const Blocks&,const Config&,Rect={});
+struct CaptionInk {
+    UINT32 color=0xfff6f7fb;
+    int span=0,margin=INT_MAX;
+};
+struct RefreshLayer {
+    struct InkLine {
+        Rect box;
+        bool protectedInk=false;
+        std::vector<uint32_t> glyphs; // linear offsets of visible glyph cores
+    };
+    struct Patch {
+        Rect bounds,layout;
+        std::vector<InkLine> lines;
+        std::vector<UINT32> samples;
+        CaptionInk ink;
+    };
+    Frame textLayer;
+    // The worker is the sole writer. A pending or presenting Reply holds
+    // a const reference, during which optional refreshes are skipped.
+    std::shared_ptr<Frame> composite;
+    Blocks blocks;
+    Config cfg;
+    Rect view{};
+    std::vector<Patch> patches;
+    Clock::time_point lastRefresh{};
+    Clock::duration backoff{},budget=6ms;
+    size_t cursor=0;
+    bool valid=false;
+    void clear(){*this={};}
+};
+bool drawCached(RefreshLayer&,const Frame&,const Blocks&,const Config&,Rect={});
+bool refreshBackground(RefreshLayer&,const Frame&,Clock::time_point,
+                       Clock::time_point deadline=Clock::time_point::max());
 void output(Str);
 void validateEndpoint(const Str&);
 void calibration(Frame&,Rect,const Config&,int active=-1);

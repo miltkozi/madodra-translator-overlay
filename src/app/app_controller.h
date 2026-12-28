@@ -16,7 +16,7 @@ struct State{
 struct Reply{
     unsigned id{};
     Rect rect{};
-    Frame layer;
+    std::shared_ptr<const Frame> layer;
     bool dismiss=false,ui=false;
 };
 class AppController{

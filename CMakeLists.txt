@@ -49,6 +49,9 @@ target_compile_options(MadodraCore PUBLIC "$<$<COMPILE_LANGUAGE:CXX>:/utf-8;/W4;
 target_precompile_headers(MadodraCore PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:${CMAKE_CURRENT_SOURCE_DIR}/src/core.h>")
 target_link_libraries(MadodraCore PUBLIC d2d1 dwrite windowscodecs windowsapp winhttp shell32 dwmapi psapi comctl32 imm32 dxgi)
 
+set_source_files_properties(src/app/dialog.rc PROPERTIES
+    OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/app/madodra.ico")
+
 add_executable(MadodraOverlay WIN32
     src/app/main.cpp
     src/app/no_tests.cpp
@@ -77,6 +80,7 @@ add_executable(MadodraTests WIN32
     tests/tests_video5.cpp
     tests/tests_video6.cpp
     tests/tests_video7.cpp
+    tests/tests_video8.cpp
 )
 set_target_properties(MadodraTests PROPERTIES CXX_STANDARD 23 CXX_STANDARD_REQUIRED YES CXX_EXTENSIONS OFF)
 set_property(TARGET MadodraTests PROPERTY MSVC_RUNTIME_LIBRARY MultiThreaded)

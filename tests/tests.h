@@ -5,7 +5,17 @@
 
 namespace md {
 struct TestSuite {
-    int pass = 0, fail = 0;
+    int pass=0,fail=0,skipped=0;
+    void recordSkip(const Str& reason){
+        ++skipped;
+        output(L"SKIP  "+reason);
+    }
+    bool hasFixture(const Path& path){
+        if(fs::exists(path))return true;
+        recordSkip(L"Missing fixture / "+path.wstring());
+        return false;
+    }
+    bool failed(bool strict)const{return fail || (strict && skipped);}
     Path dir = root / L"qa", scratch = dir / std::to_wstring(GetCurrentProcessId());
     Config cfg, copy;
     Path cfgPath = scratch / L"config.json";
@@ -38,6 +48,8 @@ struct TestSuite {
     void video7(Ocr&);
     void video7(Ocr&,const Str&);
     void v7Units();
+    void video8();
+    void video8Frames();
     void soak(Ocr&,const Str&);
     void video5Frames(Ocr&);
     void replay5(Ocr&);
@@ -49,7 +61,7 @@ struct TestSuite {
     void winrtOcr();
 };
 
-Frame scaled6(const Frame&,int);
+Frame scaled6(const Frame&,int,int height=0);
 bool coveredGlyphs(const Frame& source,const Frame& layer,Rect area);
 int tests();
 }

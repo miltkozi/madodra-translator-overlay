@@ -1,5 +1,7 @@
 #pragma code_page(65001)
 #include <windows.h>
+1 ICON "madodra.ico"
+
 101 DIALOGEX 0,0,238,125
 STYLE DS_SETFONT | DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
 CAPTION "마도라  ·  용어 추가"

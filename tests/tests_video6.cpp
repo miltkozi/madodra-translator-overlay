@@ -23,8 +23,8 @@ Frame load6(const Path& base,const Str& key){
 }
 
 // Exact area averaging avoids sampling a lucky pixel on thin HUD rules.
-Frame scaled6(const Frame& f,int width){
-    Frame dst(width,width*9/16);
+Frame scaled6(const Frame& f,int width,int height){
+    Frame dst(width,height?height:width*9/16);
     for(int j=0;j<dst.h;++j)for(int i=0;i<dst.w;++i){
         int left=i*f.w,right=left+f.w,top=j*f.h,bottom=top+f.h;
         uint64_t sum[3]{};
@@ -144,7 +144,7 @@ void auditPlates(TestSuite& suite,const Path& base){
         }
     }
     for(Str key:{L"b13220",L"c2190",L"@1316",L"f5263"}){
-        if(key==L"@1316" && !fs::exists(suite.dir/L"1316.png"))continue;
+        if(key==L"@1316" && !suite.hasFixture(suite.dir/L"1316.png"))continue;
         auto original=load6(base,key);
         bool shifted=key!=L"f5263";
         auto expected=shifted?GuideLayout::ShortStory:GuideLayout::Story;
@@ -515,7 +515,7 @@ bool alignedLines(const Frame& f,Block row,const Config& cfg,bool centered){
 void auditMenuTransitions(TestSuite& suite,const auto& load,const auto& scan){
     using enum ScanRoute;
     const auto& dir=suite.dir;
-    if(fs::exists(dir/L"3631.8.png")){
+    if(suite.hasFixture(dir/L"3631.8.png")){
         for(auto sequence:{std::vector<Str>{L"@3232.7",L"@3232.8",L"@3232.9",L"@3233"},
                            std::vector<Str>{L"@3631.4",L"@3631.5",L"@3631.6",L"@3631.7",L"@3631.8"}}){
             auto f=load(sequence.front());
@@ -605,7 +605,7 @@ void auditMenuTransitions(TestSuite& suite,const auto& load,const auto& scan){
         menuTick(state,exit);
         suite.test(state.automatic.pending && !state.holdingMenu,L"V6 exchange exit refreshes grid");
     }
-    if(fs::exists(dir/L"shop-1072.4.png")){
+    if(suite.hasFixture(dir/L"shop-1072.4.png")){
         auto grid=load(L"@shop-1071"),modal=load(L"@shop-1072.4"),exit=load(L"@shop-1077");
         ScanState state;
         primeMenu(state,grid,scan(grid,L"@shop-1071",Full));
@@ -639,7 +639,7 @@ void auditModels(TestSuite& suite,Ocr& engine,const auto& load,const auto& scan)
         suite.test(body.size()==2 && body.back().lines.size()==2 &&
              body.back().ja==L"名づけて…\n擬像遷移！どど～ん！",L"V6 exact dialogue without reading "+tier);
         auditRuby(suite,ruby,body,L"d32660-"+tier);
-        if(!fs::exists(dir/L"5396.png")){output(L"SKIP  V6 demo boundary frames");continue;}
+        if(!fs::exists(dir/L"5396.png")){suite.recordSkip(L"V6 demo boundary frames");continue;}
         auto movie=scan(load(L"@5396"),L"@5396-"+tier,Dialogue);
         suite.test(movie.size()==1 && movie.front().ja==L"これまで人類が経験したことがないほどの絶望が生まれるだろうね",
              L"V6 complete long movie subtitle "+tier);
@@ -671,7 +671,7 @@ void auditModels(TestSuite& suite,Ocr& engine,const auto& load,const auto& scan)
         if(fs::exists(dir/L"v6-C07/179.png") && fs::exists(dir/L"v6-C04c/119.png")){
             replayMenu(suite,engine,tier,false);
             replayMenu(suite,engine,tier,true);
-        }else output(L"SKIP  V6 sequential frames / tools/extract_v6_fixtures.ps1");
+        }else suite.recordSkip(L"V6 sequential frames / tools/extract_v6_fixtures.ps1");
     }
     engine.prepare(backend,root/L"ocr_gpu",model);
 }
@@ -679,12 +679,12 @@ void auditModels(TestSuite& suite,Ocr& engine,const auto& load,const auto& scan)
 void TestSuite::video6(Ocr& engine){
     auto base=root.parent_path().parent_path()/L"madodra-scene-cls/scratch";
     if(!fs::exists(base/L"v6_a/keyframes"))base=root.parent_path()/L"madodra-scene-cls/scratch";
-    if(!fs::exists(base/L"v6_a/keyframes")){output(L"SKIP  V6 native keyframes unavailable");return;}
+    if(!fs::exists(base/L"v6_a/keyframes")){recordSkip(L"V6 native keyframes unavailable");return;}
     SceneRouter router;
     router.open(root/L"ocr_gpu");
     bool extra=fs::exists(dir/L"125.4.png") && fs::exists(dir/L"1229.5.png") &&
                fs::exists(dir/L"1498.png") && fs::exists(dir/L"1507.png") && fs::exists(dir/L"4392.png");
-    if(!extra)output(L"SKIP  V6 additional boundary frames / tools/extract_v6_fixtures.ps1");
+    if(!extra)recordSkip(L"V6 additional boundary frames / tools/extract_v6_fixtures.ps1");
     auto load=[&](Str key){return load6(base,key);};
     auto scan=[&](const Frame& f,Str key,ScanRoute expected){
         auto v=f.rect();
@@ -923,7 +923,7 @@ void TestSuite::video6(Ocr& engine){
     }
     for(auto [before,wipe]:std::initializer_list<std::pair<Str,Str>>{
         {L"@419",L"a04460"},{L"@4816",L"f4819"}}){
-        if(!fs::exists(dir/(before.substr(1)+L".png")))continue;
+        if(!hasFixture(dir/(before.substr(1)+L".png")))continue;
         auto f=load(before),g=load(wipe);
         auto rows=scan(f,before,Dialogue);
         auto now=Clock::now();
@@ -960,7 +960,7 @@ void TestSuite::video6(Ocr& engine){
     Str story=L"ジストーリーイベント",bonus=L"ボーナスー覧";
     repairLabel(story);repairLabel(bonus);
     test(story==L"ストーリーイベント" && bonus==L"ボーナス一覧",L"V6 event controls");
-    if(fs::exists(dir/L"v6-C03a/153.png")){
+    if(hasFixture(dir/L"v6-C03a/153.png")){
         auto bright=scaled6(load(L"@v6-C03a/66"),320);
         auto faded=scaled6(load(L"@v6-C03a/153"),320);
         Block row{4,hudBox(bright.rect(),81,89,1102,153),L"ボクとあの子の火星ぶらり旅 Episode2",{}};
@@ -977,7 +977,7 @@ void TestSuite::video6(Ocr& engine){
     for(auto [key,expected]:std::initializer_list<std::pair<Str,Str>>{
         {L"f5263",L"ごめんね"},{L"d32660",L"擬像遷移"},{L"f5436",L"旧首都"},
         {L"a01890",L""},{L"f5528",L""},{L"f5596",L""},{L"@5538",L"わたしの未来"},{L"@1316",L"milt"}}){
-        if(key.front()==L'@' && !fs::exists(dir/(key.substr(1)+L".png")))continue;
+        if(key.front()==L'@' && !hasFixture(dir/(key.substr(1)+L".png")))continue;
         auto f=load(key);
         auto rows=scan(f,key,Dialogue);
         bool valid=expected.empty()?rows.empty():contains6(rows,expected);

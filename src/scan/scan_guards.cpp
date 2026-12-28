@@ -69,8 +69,8 @@ bool freshCaption(const Frame& f,Rect r){
 
 bool ScanState::rejectMixedMenu(const Blocks& rows,Rect view,Clock::time_point now){
     if(route!=ScanRoute::Full || !mixedPages(rows,view,front))return false;
-    ui={};
-    showingUi=holdingMenu=manualStarted=false;
+    clearUi();
+    manualStarted=false;
     automatic={};
     automatic.changed(now);
     manualRefreshAt=now+AutoScan::settle;

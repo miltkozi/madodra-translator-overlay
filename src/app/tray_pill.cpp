@@ -234,6 +234,7 @@ LRESULT TrayPill::handle(UINT msg, WPARAM wp, LPARAM lp) {
         UnregisterHotKey(window, enter);
         UnregisterHotKey(window, escape);
         if (!probe) Shell_NotifyIconW(NIM_DELETE, &tray);
+        if (tray.hIcon) DestroyIcon(std::exchange(tray.hIcon, nullptr));
         PostQuitMessage(0);
         return 0;
     }
@@ -258,6 +259,8 @@ void TrayPill::create(HINSTANCE instance, bool hidden) {
     cls.hInstance = instance;
     cls.lpfnWndProc = proc;
     cls.lpszClassName = probe ? L"Madodra.IdleProbe" : pillClass;
+    cls.hIcon = LoadIconW(instance, MAKEINTRESOURCEW(1));
+    winrt::check_pointer(cls.hIcon);
     cls.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     winrt::check_bool(RegisterClassW(&cls));
     window = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW, cls.lpszClassName, L"Madodra",
@@ -270,7 +273,9 @@ void TrayPill::create(HINSTANCE instance, bool hidden) {
     tray.uID = 1;
     tray.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
     tray.uCallbackMessage = notify;
-    tray.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
+    int iconSize = unit(16);
+    tray.hIcon = static_cast<HICON>(LoadImageW(instance, MAKEINTRESOURCEW(1), IMAGE_ICON, iconSize, iconSize, 0));
+    winrt::check_pointer(tray.hIcon);
     wcscpy_s(tray.szTip, L"Madodra  ·  제어 및 설정");
     if (!probe) Shell_NotifyIconW(NIM_ADD, &tray);
     expand(false);

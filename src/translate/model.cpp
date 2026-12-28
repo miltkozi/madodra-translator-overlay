@@ -126,6 +126,7 @@ void Config::load(const Path& f){
     original=o.GetNamedBoolean(L"original",false);always=o.GetNamedBoolean(L"keep_visible",false);
     autostart=o.GetNamedBoolean(L"auto_start_server",false);contrast=o.GetNamedBoolean(L"contrast",true);
     cinematic=o.GetNamedBoolean(L"auto_cinema",true);
+    bgRefresh=int(std::clamp(std::round(o.GetNamedNumber(L"bg_refresh",1.)),0.,2.));
 }
 void Config::save(const Path& f)const{
     JsonObject o;
@@ -142,6 +143,7 @@ void Config::save(const Path& f)const{
     flag(o,L"story_auto",story);flag(o,L"scan_choices",choices);flag(o,L"original",original);
     flag(o,L"keep_visible",always);flag(o,L"auto_start_server",autostart);flag(o,L"contrast",contrast);
     flag(o,L"auto_cinema",cinematic);
+    num(o,L"bg_refresh",bgRefresh);
     saveFile(f,o.Stringify());
 }
 Cache::Cache(Path f,size_t limit,bool readOnly):file(std::move(f)),cap(limit),writable(!readOnly){

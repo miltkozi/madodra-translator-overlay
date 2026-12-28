@@ -154,7 +154,7 @@ void TestSuite::battleRefresh() {
 
     const auto frames = dir / L"battle";
     auto real = [&](int id) { return Frame::load(frames / L"real" / (std::to_wstring(id) + L".jpg")); };
-    if (fs::exists(frames / L"real/22093.jpg")) {
+    if (hasFixture(frames / L"real/22093.jpg")) {
         auto left = real(22085), right = real(22093);
         if (left.w == 3840 && left.h == 2160 && right.rect() == left.rect()) {
             test(tab(left, right) && tab(right, left), L"4K video 2208.5 to 2209.3 / single target Tab and reverse");
@@ -172,7 +172,7 @@ void TestSuite::battleRefresh() {
     }
     // Optional 100 ms replay samples and reference captures. Record raw
     // anchor decisions separately from the model so the HUD can be audited.
-    if (fs::exists(frames / L"10660.jpg") && fs::exists(frames / L"22095.jpg")) {
+    if (hasFixture(frames / L"10660.jpg") && hasFixture(frames / L"22095.jpg")) {
         Str report;
         auto inspect = [&](const Path& path) {
             auto f = Frame::load(path);

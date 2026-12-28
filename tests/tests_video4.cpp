@@ -152,7 +152,7 @@ void TestSuite::video4() {
          cast.normalize(L"美樹まやか・まやかさん・みやかちゃん・まやかし・ほむち・瓜殺技",false)==
              L"美樹さやか・さやかさん・さやかちゃん・まやかし・ほむら・必殺技" &&
          cast.normalize(L"ャンセル",true)==L"キャンセル",L"Contextual name and UI repair preserves ordinary prose");
-    if (fs::exists(glossary)) {
+    if (hasFixture(glossary)) {
         test(glossaryLabel(speaker(L"鹿目まど"))==L"카나메 마도카" &&
              glossaryLabel(speaker(L"美樹寸あか"))==L"미키 사야카" && glossaryLabel(L"エイミー")==L"에이미",
              L"Corrected speaker labels resolve to installed Korean names");
@@ -168,7 +168,7 @@ void TestSuite::video4() {
 void TestSuite::video4Frames(Ocr& session) {
     wchar_t location[MAX_PATH]{};
     auto length=GetEnvironmentVariableW(L"MADODRA_VIDEO_V4",location,MAX_PATH);
-    if(!length || length>=MAX_PATH)return;
+    if(!length || length>=MAX_PATH){recordSkip(L"MADODRA_VIDEO_V4 missing or too long");return;}
     auto qa=dir/L"v4-overhaul";
     auto file=[&](const Str& id){
         for(auto part:{L"a",L"b",L"c",L"d",L"e",L"f"})
@@ -203,7 +203,7 @@ void TestSuite::video4Frames(Ocr& session) {
         return Frame::load(frames/id);
     };
     for(int key:{39480,42400}) {
-        if(!fs::exists(frames/(std::to_wstring(key)+L"-00.png")))continue;
+        if(!hasFixture(frames/(std::to_wstring(key)+L"-00.png")))continue;
         auto base=tick(key,0);
         auto view=base.rect();
         UiSnapshot snap;
@@ -260,13 +260,13 @@ void TestSuite::video4Frames(Ocr& session) {
     };
     party(Frame::load(file(L"2565")),Frame::load(file(L"2567")),L"2565-2567");
     party(Frame::load(file(L"2567")),Frame::load(file(L"2574")),L"2567-2574");
-    if(fs::exists(frames/L"2416-02.png")){
+    if(hasFixture(frames/L"2416-02.png")){
         party(tick(2416,0),tick(2416,2),L"241.6-242.0");
         party(tick(36470,0),tick(36470,12),L"3647-3649.4");
         party(tick(36470,12),tick(36470,25),L"3649.4-3652");
     }
     auto star=qa/L"star.jpg";
-    if(fs::exists(star)){
+    if(hasFixture(star)){
         auto f=Frame::load(star);
         auto found=scan(f,true);
         test(!found.empty() && std::ranges::none_of(found,[&](auto& b){return inside(b.box,Roi{.41,.46,.18,.15}.pixels(f.rect()));}),

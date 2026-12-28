@@ -48,6 +48,16 @@ struct Hud {
         if(movieKey(1745) && movieKey(1540) && bright(1600,1030,24,30,movieLum)>20 &&
            !movieKey(1400) && !movieKey(1137))return movieKey(1300)?Cinema:PauseOnly;
         if(keys({395,650,842,1059,1687}))return Home;
+        if(v.h<300){
+            // A Home cap may straddle two pixels on tiny clients. Require
+            // the full five-key pattern, with three unambiguous anchors.
+            int solid=0,visible=0;
+            for(int x:{395,650,842,1059,1687}){
+                solid+=key(x);
+                visible+=bright(x,1030,24,30,170)>22;
+            }
+            if(solid>=3 && visible==5)return Home;
+        }
         if(keys({842,1116,1358,1611,1745}))return Corridor;
         auto keyboard=storyKeyboard();
         if(keyboard==Story || (keyboard==ShortStory && f.cinema(v)))return keyboard;
@@ -145,6 +155,24 @@ struct Hud {
             hits+=peak>side+contrast;
         }
         return hits>=minimum;
+    }
+    // Each column samples the same physical band. Even when a 1px rail
+    // straddles two rows, both reference rows lie outside that band.
+    bool playerRule(int y,int contrast,int minimum,bool lower=false)const{
+        int row=v.y+y*v.h/1080;
+        int radius=std::max(1,MulDiv(2,v.h,1080));
+        int side=std::max(radius+1,MulDiv(6,v.h,1080))*f.w;
+        auto line=f.pixels().data()+size_t(row)*f.w+v.x;
+        int hits=0,right=0;
+        for(int x=200;x<1720;x+=48){
+            auto p=line+x*v.w/1920;
+            int peak=0;
+            for(int dy=-radius;dy<=radius;++dy)peak=std::max(peak,luminance(p[dy*f.w]));
+            int delta=peak-std::max(luminance(p[-side]),luminance(p[side]));
+            hits+=delta>contrast;
+            right+=x>=960 && delta>contrast+std::clamp((v.h-215)/25,0,6);
+        }
+        return hits>=minimum && (!lower || right>=12);
     }
     int rowMean(int y,int left,int right)const{
         int sum=0;
@@ -307,9 +335,9 @@ bool gachaMenu(const Frame& f,Rect v){
     // The six light dots of the banner-list button survive even a full flash
     // in the promotional video. Check the dark gaps, not the background art.
     Hud h{f,v};
-    int dots=0;
+    int dots=0,contrast=std::clamp(v.h/4,44,65);
     for(int x:{86,108})for(int y:{929,949,969})
-        dots+=h.lum(x,y)>150 && h.lum(x,y)>h.lum(x,y+9)+65;
+        dots+=h.lum(x,y)>150 && h.lum(x,y)>h.lum(x,y+9)+contrast;
     return dots>=5 && (h.key(1080) || h.key(1425) || h.bright(1740,12,150,73,160)>5);
 }
 bool rewardToast(const Frame& f,Rect v){
@@ -345,12 +373,32 @@ Foreground foreground(const Frame& f,Rect v){
     auto layout=guideLayout(f,v);
     Foreground toast{stoneBand.pixels(v),true,false};
     if(layout==GuideLayout::Corridor || layout==GuideLayout::Home)return stone?toast:Foreground{};
-    bool next=h.cap(1790) && h.bright(1844,1030,60,30,160)>3;
+    // Subpixel caps and rails blend with their surroundings on small
+    // clients. Scale the contrast floor, retaining independent evidence
+    // from the upper rail, lower rail, dark half and advance label.
+    int scale=std::clamp(v.h,180,600);
+    int capHits=h.bright(1790,1030,24,30,170+scale/12);
+    int captionHits=h.bright(1844,1030,60,30,115+scale*3/40);
+    bool advanceKey=capHits>=std::clamp(scale/14,18,30);
+    bool next=advanceKey && captionHits>3;
     const bool close=h.close();
     if(!close && h.rule(177,27) && h.rule(868,27))
         return {hudBox(v,537,330,3303,2017),stone,false,RewardPanel::Limit,0,next};
-    if(!close && (h.rule(161,32) || (stone && h.rule(157,25))) && h.rule(888,32))
+    int contrast=std::max(8,scale/30);
+    int minTop=std::min(21,12+scale/55);
+    auto upperRail=[&](int minimum){
+        return h.playerRule(163,contrast,minimum) || h.playerRule(159,contrast,minimum);
+    };
+    bool playerTop=h.rule(161,32) || (stone && h.rule(157,25)) || (next && upperRail(minTop));
+    bool playerBottom=h.rule(888,32) || (next && h.playerRule(888,contrast*4/5,14+scale/300,true));
+    if(!close && playerTop && playerBottom)
         return {hudBox(v,537,308,3303,2017),stone,false,RewardPanel::Player,0,next};
+    // A subpixel shift can dilute either the keycap or the upper rule.
+    // Accept one weak anchor only with a distinct advance caption and a
+    // strong lower rule corroborated independently across its right half.
+    if(!close && captionHits>=6 && capHits>=24 && h.playerRule(888,contrast*4/5,16,true) &&
+       upperRail(advanceKey?minTop-3:minTop))
+        return {hudBox(v,537,308,3303,2017),stone,false,RewardPanel::Player,0,true};
     // Completed stat/level-up plaques have symmetric rails and live advance
     // keys. Keep their full table, footer, and any concurrent dark gem toast.
     if(!close && next){

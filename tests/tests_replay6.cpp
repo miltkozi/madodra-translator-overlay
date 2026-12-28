@@ -48,7 +48,7 @@ void playStoryCut(TestSuite& suite,Ocr& engine,const Str& tier,const StoryCut& c
             log+=L"\nscan "+std::to_wstring(i);
             for(auto& b:rows)log+=L" | "+b.ja;
             bool centered=std::ranges::any_of(rows,[&](const Block& b){
-                return b.kind==1 && inside(b.box,narrationBand.pixels(v));
+                return b.kind==1 && b.narration;
             });
             bool unmarked=!centered && !cinema && !layout.subtitles && !f.hasAdvanceDiamond(v,cinema);
             if(!state.holdIncomplete(rows,unmarked,now) && state.acceptStoryRead(rows,centered,*pass,now)){
@@ -119,7 +119,7 @@ void playStoryCut(TestSuite& suite,Ocr& engine,const Str& tier,const StoryCut& c
 
 void TestSuite::replayStory6(Ocr& engine,const Str& tier){
     if(!fs::exists(dir/L"v6-C03b/125.png")){
-        output(L"SKIP  V6 story publication replay / tools/extract_v6_fixtures.ps1");
+        recordSkip(L"V6 story publication replay / tools/extract_v6_fixtures.ps1");
         return;
     }
     engine.clearTitle();

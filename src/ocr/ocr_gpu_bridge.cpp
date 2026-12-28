@@ -483,7 +483,7 @@ Blocks Ocr::scanGpu(const Frame& f,Rect view,const Config& cfg,bool ui,bool skil
                 }
                 return lines;
             }
-            auto active=modal.bounds.w || gachaMenu(f,view)?Rect{}:f.dualBubble(view);
+            auto active=modal.close || modal.bounds.w || gachaMenu(f,view)?Rect{}:f.dualBubble(view);
             if(active.w){
                 lines=gpu->read(f,active,false,*this,true);
                 lines.append_range(gpu->read(f,bubbleGuide(view),false,*this,true));
@@ -505,6 +505,27 @@ Blocks Ocr::scanGpu(const Frame& f,Rect view,const Config& cfg,bool ui,bool skil
             auto has=[&](std::wstring_view name){
                 return std::ranges::any_of(lines,[&](auto& line){return line.ja==name;});
             };
+            auto header=[&](std::wstring_view suffix){
+                return std::ranges::any_of(lines,[&](const Block& b){
+                    return b.box.y<view.y+view.h*9/100 && b.box.x<view.x+view.w/4 && b.ja.ends_with(suffix);
+                });
+            };
+            if(header(L"メインクエスト")){
+                // Keep Latin text for identification only. The carousel filter
+                // removes the probe rows before any translation is requested.
+                auto logo=Roi{.28,.22,.44,.23}.pixels(view);
+                auto identified=[&](const Block& b){
+                    return inside(b.box,logo) && (b.ja.contains(L"MADOKA") || b.ja.contains(L"SORANA"));
+                };
+                if(std::ranges::none_of(lines,identified)){
+                    // The medium detector can group the Latin lines with the
+                    // much taller stylized glyphs, even in the full logo crop.
+                    auto latin=Roi{.305,.315,.105,.095}.pixels(view);
+                    auto probe=gpu->read(f,latin,false,*this);
+                    if(std::ranges::none_of(probe,identified))probe=gpu->read(f,logo,false,*this);
+                    lines.append_range(std::move(probe));
+                }
+            }
             if(has(L"交換所") && has(L"まとめて交換") && !modal.bounds.w && !modal.close)
                 gpu->recoverExchangeCells(f,view,lines,*this);
             if(has(L"光の間") && has(L"ユニオン") && !has(L"ショップ")){
@@ -527,6 +548,10 @@ Blocks Ocr::scanGpu(const Frame& f,Rect view,const Config& cfg,bool ui,bool skil
                 for(auto& b:rows)if(matches(b))lines.push_back(std::move(b));
             };
             if(!modal.bounds.w && !modal.close){
+                if(header(L"ミッション"))
+                    recover(Roi{.048,.131,.096,.069}.pixels(view),[](const Str& s){return s==L"デイリー";});
+                if(has(L"編成") && has(L"挑戦"))
+                    recover(Roi{.543,.502,.075,.059}.pixels(view),[](const Str& s){return s==L"パーティ";});
                 if(guideLayout(f,view)==GuideLayout::Home){
                     for(int x:{476,838})recover(hudBox(view,x,852,x+250,940),[](const Str& s){
                         return s.starts_with(L"あと") && s.ends_with(L"日");
@@ -534,7 +559,7 @@ Blocks Ocr::scanGpu(const Frame& f,Rect view,const Config& cfg,bool ui,bool skil
                     recover(hudBox(view,2780,1894,3168,2020),[](const Str& s){return s==L"パーティ";});
                 }
             }
-            auto panel=f.speechPanel(view);
+            auto panel=modal.close?Rect{}:f.speechPanel(view);
             if(!active.w && !modal.bounds.w && !gachaMenu(f,view) && panel.w && panel.x>view.x+view.w*7/10){
                 auto crop=Roi{.68,.125,.20,.142}.pixels(view);
                 auto rows=gpu->read(f,crop,false,*this,true);

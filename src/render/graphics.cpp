@@ -171,6 +171,16 @@ void Canvas::panel(Rect r,UINT32 bg,UINT32 stroke,float radius){
     p->target->FillRoundedRectangle(a,p->ink(bg));
     if(stroke)p->target->DrawRoundedRectangle(a,p->ink(stroke),1.25f);
 }
+float Canvas::textWidth(const Str& s,const Str& face,float em)const{
+    com_ptr<IDWriteTextFormat> fmt;
+    com_ptr<IDWriteTextLayout> layout;
+    check_hresult(types().dw->CreateTextFormat(types().font(face).c_str(),nullptr,DWRITE_FONT_WEIGHT_SEMI_BOLD,
+        DWRITE_FONT_STYLE_NORMAL,DWRITE_FONT_STRETCH_NORMAL,em,L"ko-KR",fmt.put()));
+    check_hresult(types().dw->CreateTextLayout(s.c_str(),UINT32(s.size()),fmt.get(),16384.f,2048.f,layout.put()));
+    DWRITE_TEXT_METRICS metrics{};
+    check_hresult(layout->GetMetrics(&metrics));
+    return metrics.width;
+}
 bool Canvas::text(Rect r,const Str& s,const Str& face,float size,UINT32 color,TextStyle style){
     bool regular=style==TextStyle::Speaker || style==TextStyle::Dialogue || style==TextStyle::Centered;
     bool centerBlock=style==TextStyle::Dialogue;
@@ -269,7 +279,7 @@ static UINT32 mixColor(UINT32 a,UINT32 b,int weight){
 // A bright glyph mask leaves the original icon rim and textured scenery
 // intact between strokes. Extend nearby unmasked colors inward in successive
 // rings, then smooth inside the mask to avoid horizontal or vertical streaks.
-static bool eraseLightInk(Frame& dst,const Frame& src,Rect b,UINT32 rgb,double opacity,bool guide,int limit,bool includeColor){
+static bool eraseLightInk(Frame& dst,const Frame& src,Rect b,UINT32 rgb,double opacity,bool guide,int limit,bool includeColor,bool fast=false){
     int pad=std::clamp(b.h/12,2,7),radius=pad+2;
     int left=std::max(0,b.x-radius),right=std::min(src.w,b.right()+radius);
     int top=std::max(0,b.y-radius),bottom=std::min(src.h,b.bottom()+radius);
@@ -295,6 +305,34 @@ static bool eraseLightInk(Frame& dst,const Frame& src,Rect b,UINT32 rgb,double o
         auto i=y*w+x;
         if(x+1<w)dist[i]=std::min(dist[i],dist[i+1]+1);
         if(y+1<h)dist[i]=std::min(dist[i],dist[i+w]+1);
+    }
+    if(fast){
+        // For a live patch interpolate between the nearest clean pixels
+        // on each scanline. This bounds the fill to two linear passes,
+        // retaining exactly the same feathered glyph mask.
+        for(int y=0;y<h;++y){
+            auto offset=size_t(top+y)*src.w+left;
+            auto edge=[&](int x){
+                if(x<0 || x>=w || luminance(pixels[offset+x])>183)return rgb;
+                return pixels[offset+x]&0xffffffu;
+            };
+            for(int x=0;x<w;){
+                if(dist[y*w+x]>radius){++x;continue;}
+                int start=x;
+                while(x<w && dist[y*w+x]<=radius)++x;
+                auto a=edge(start-1),beyond=edge(x);
+                for(int j=start;j<x;++j){
+                    auto color=mixColor(a,beyond,256*(j-start+1)/(x-start+1));
+                    int alpha=int(255*opacity*(dist[y*w+j]==radius?.5:1.));
+                    auto& d=dst.data[offset+j];
+                    if(alpha==255){d=0xff000000u|color;continue;}
+                    UINT32 v=(alpha+((d>>24)*(255-alpha)+127)/255)<<24;
+                    for(int c:{0,8,16})v|=((((color>>c)&255)*alpha+((d>>c)&255)*(255-alpha)+127)/255)<<c;
+                    d=v;
+                }
+            }
+        }
+        return true;
     }
     std::vector<UINT32> colors(size_t(w)*h);
     std::vector<int> wave;
@@ -348,9 +386,9 @@ static bool eraseLightInk(Frame& dst,const Frame& src,Rect b,UINT32 rgb,double o
     }
     return true;
 }
-static void feather(Frame& dst,const Frame& src,Rect b,UINT32 rgb,bool dialogue,double opacity,bool guide,int limit){
+static void feather(Frame& dst,const Frame& src,Rect b,UINT32 rgb,bool dialogue,double opacity,bool guide,int limit,bool fast=false){
     if(b.w<=0 || b.h<=0)return;
-    if(luminance(rgb)<145 && eraseLightInk(dst,src,b,rgb,opacity,guide,limit,dialogue && luminance(rgb)<55))return;
+    if(luminance(rgb)<145 && eraseLightInk(dst,src,b,rgb,opacity,guide,limit,dialogue && luminance(rgb)<55,fast))return;
     int fx=std::max(4,int(b.h*(dialogue?.95:.36))),fy=std::clamp(b.h/8,2,9);
     int left=std::max(0,b.x-fx-2),right=std::min(dst.w,b.right()+fx+2);
     if(guide){left=b.x;right=b.right();}
@@ -391,12 +429,6 @@ static void feather(Frame& dst,const Frame& src,Rect b,UINT32 rgb,bool dialogue,
     }
 }
 namespace {
-struct CaptionInk{
-    UINT32 color=0xfff6f7fb;
-    int span=0;
-    int margin=INT_MAX;
-};
-
 CaptionInk sampleLabel(const Frame& f,Rect box,int background){
     if(background>145)return {0xff1c1e26};
     int gold=0,total=0,run=0,span=0;
@@ -428,6 +460,7 @@ CaptionInk sampleLabel(const Frame& f,Rect box,int background){
 // OCR groups these pairs for text recovery. Translate each line separately
 // so a reply without a line break cannot flatten the two original styles.
 void splitResultLabels(const Frame& f,Rect v,Blocks& rows){
+    std::optional<int> rosterX;
     for(size_t i=0;i<rows.size();++i){
         auto& b=rows[i];
         if(b.kind!=3 || b.lines.size()!=2 || !b.ko.empty() || b.box.x<v.x+v.w/2)continue;
@@ -438,80 +471,247 @@ void splitResultLabels(const Frame& f,Rect v,Blocks& rows){
         if(sampleLabel(f,a,luminance(backdrop(f,a))).color!=0xfff2e0a8 ||
            sampleLabel(f,z,luminance(backdrop(f,z))).color!=0xfff6f7fb)continue;
         Block name{3,z,b.ja.substr(split+1),{},{z}};
+        rosterX=a.x;
+        b.leading=name.leading=true;
         b.ja.resize(split);
         b.box=a;
         b.lines={a};
         rows.insert(rows.begin()+i+1,std::move(name));
         ++i;
     }
+    // A recognizer may return only standalone titles. Look for the repeated
+    // left edge and regular row pitch independently of vertical grouping.
+    if(!rosterX && !gachaMenu(f,v) && !foreground(f,v).close){
+        std::vector<Rect> titles;
+        for(const auto& row:rows){
+            auto r=row.box;
+            if(row.kind!=3 || row.lines.size()>1 || r.h*100>v.h*6 ||
+               !inside(r,Roi{.59,.15,.34,.63}.pixels(v)))continue;
+            if(sampleLabel(f,r,luminance(backdrop(f,r))).color!=0xfff2e0a8)continue;
+            for(auto other:titles){
+                int pitch=MulDiv(abs(r.y-other.y),1000,v.h);
+                int steps=(pitch+63)/126;
+                if(abs(r.x-other.x)<v.w/50 && steps>=1 && steps<=4 && abs(pitch-126*steps)<=18){
+                    rosterX=r.x;
+                    break;
+                }
+            }
+            titles.push_back(r);
+        }
+    }
+    if(!rosterX)return;
+    // Recover independently detected name rows even when OCR emitted the
+    // whole roster as standalone boxes in an arbitrary order.
+    for(auto& row:rows){
+        auto r=row.box;
+        if(row.kind!=3 || row.lines.size()>1 || abs(r.x-*rosterX)>=v.w/50 ||
+           !inside(r,Roi{.59,.15,.34,.63}.pixels(v)) ||
+           sampleLabel(f,r,luminance(backdrop(f,r))).color!=0xfff2e0a8)continue;
+        row.leading=true;
+        Block* closest=nullptr;
+        for(auto& name:rows){
+            auto z=name.box;
+            if(name.kind!=3 || name.lines.size()>1 || z.y<=r.y || abs(z.x-r.x)>v.w/50 ||
+               z.y-r.y>v.h/16 || z.y-r.bottom()>r.h/2 || z.h>v.h/16 ||
+               (closest && z.y>=closest->box.y))continue;
+            if(sampleLabel(f,z,luminance(backdrop(f,z))).color==0xfff6f7fb)closest=&name;
+        }
+        if(closest)closest->leading=true;
+    }
 }
 
-bool draw(Frame& dst,const Frame& src,const Blocks& blocks,const Config& cfg,Rect view){
-    if(blocks.empty())return true;
-    if(!view.w)view=viewport(src.w,src.h);
-    std::vector<CaptionInk> inks;
-    inks.reserve(blocks.size());
-    int strip=view.y+view.h*dialogueLimit/1000;
-    bool reward=rewardToast(src,view);
-    auto caption=[&](const Block& b,Rect r){
+namespace {
+struct EraseEnv {
+    int strip{};
+    bool reward=false;
+    Rect speech{};
+    unsigned pickups=0;
+    Rect view{};
+    Rect caption(const Frame& src,const Block& b,Rect r)const{
         return b.kind==0?speakerCaption(src,view,r,b.ja):safeCaption(r,b.kind,view,reward);
-    };
-    auto speech=src.speechPanel(view);
-    unsigned pickups=guideLayout(src,view)==GuideLayout::Corridor?src.pickupRows(view):0;
-    auto darkPickup=[&](Rect r){
+    }
+    bool darkPickup(Rect r)const{
         if(!pickups || inside(r,speech) || !inside(r,pickupBand.pixels(view)))return false;
         int y=MulDiv(r.y+r.h/2-view.y,2160,view.h);
         for(int i=0;i<3;++i)if((pickups&(1u<<i)) && abs(y-300-155*i)<77)return true;
         return false;
-    };
-    auto tight=[&](const Block& b,Rect r) {
+    }
+    bool tight(const Block& b,Rect r)const{
         // The battlefield ultimate caption sits directly beside its hotkey.
         return b.kind==3 && (b.clipped || guideRow(r,view) || b.ja==L"必殺技" || b.battleBanner ||
                              bookCaption(b.ja) || (inside(r,pickupBand.pixels(view)) && !inside(r,speech)) ||
                              b.ja.ends_with(L"へ向かう") || b.ja==L"キャンセル" ||
                              (reward && inside(r,stoneBand.pixels(view))));
-    };
-    for(auto& b:blocks){
-        auto box=caption(b,b.box);
-        if(box.w<=0 || box.h<=0)return false;
-        bool guide=tight(b,box);
-        int limit=b.kind==1 && !cfg.subtitles?strip:dst.h;
-        bool darkGuide=b.kind==3 && (guideRow(box,view) || darkPickup(box));
-        bool cardStrip=b.kind==3 && b.lines.size()>1 && !darkGuide;
-        auto rgb=backdrop(src,box,darkGuide,cardStrip);
-        auto erase=[&](Rect r){
-            r=caption(b,r);
-            if(!r.w)return;
-            feather(dst,src,r,r==box?rgb:backdrop(src,r,darkGuide,cardStrip),b.kind==1,cfg.opacity,guide || b.kind==0,limit);
+    }
+    Rect dirtyBounds(const Frame& src,const Block& b,const Config& cfg)const{
+        bool guide=tight(b,caption(src,b,b.box)) || b.kind==0;
+        Rect result{};
+        auto add=[&](Rect r){
+            r=caption(src,b,r);
+            if(!r.w || !r.h)return;
+            // Enclose both possible erase paths, including detached ruby.
+            int radius=std::clamp(r.h/12,2,7)+2;
+            int dx=guide?0:std::max(radius,std::max(4,int(r.h*(b.kind==1?.95:.36)))+2);
+            int dy=guide?0:std::max(radius,std::clamp(r.h/8,2,9)+2);
+            int x=std::max(0,r.x-dx),y=std::max(0,r.y-dy);
+            int limit=b.kind==1 && !cfg.subtitles?strip:src.h;
+            Rect area{x,y,std::min(src.w,r.right()+dx)-x,std::min(limit,r.bottom()+dy)-y};
+            if(area.w>0 && area.h>0)result=result.w?united(result,area):area;
         };
-        if(b.lines.empty())erase(b.box);else for(auto r:b.lines)erase(r);
-        if(b.kind==1)for(auto ruby:b.ruby)erase(ruby);
-        int lum=luminance(rgb);
-        CaptionInk ink{lum>145?0xff1c1e26u:0xfff6f7fbu};
-        if(b.kind==3 && lum<=145){
-            ink=sampleLabel(src,box,lum);
-            if(b.lines.size()<=1)for(const auto& other:blocks){
-                auto a=other.box;
-                if(other.kind!=3 || &other==&b || a.right()<=box.x || a.x>=box.right())continue;
-                int gap=std::max(a.y-box.bottom(),box.y-a.bottom());
-                if(gap>=-box.h/3 && gap<=box.h/2)ink.margin=std::min(ink.margin,std::max(0,gap/2));
+        if(b.lines.empty())add(b.box);else for(auto line:b.lines)add(line);
+        if(b.kind==1)for(auto ruby:b.ruby)add(ruby);
+        return result;
+    }
+};
+EraseEnv makeEraseEnv(const Frame& src,Rect view){
+    return {
+        view.y+view.h*dialogueLimit/1000,
+        rewardToast(src,view),
+        src.speechPanel(view),
+        guideLayout(src,view)==GuideLayout::Corridor?src.pickupRows(view):0u,
+        view
+    };
+}
+// Compare against the last *painted* colors so small steps accumulate,
+// while a one-bit crossing of a quantization boundary stays quiet.
+static std::vector<UINT32> borderSamples(const Frame& f,const Block& b,const EraseEnv& env,
+                                         const RefreshLayer::Patch& patch){
+    std::vector<UINT32> result;
+    auto add=[&](int x,int y){
+        if(x>=0 && y>=0 && x<f.w && y<f.h)result.push_back(f.pixels()[size_t(y)*f.w+x]);
+    };
+    auto sample=[&](Rect box){
+        if(!box.w || !box.h)return;
+        for(int i=0;i<12;++i){
+            int x=box.x+(2*i+1)*box.w/24;
+            add(x,box.y-3);add(x,box.bottom()+2);add(x,box.y+box.h/2);
+        }
+        for(int i=0;i<6;++i){
+            int y=box.y+(2*i+1)*box.h/12;
+            add(box.x-3,y);add(box.right()+2,y);
+        }
+    };
+    if(b.noErase)return result;
+    size_t glyphCount=0;
+    for(auto& line:patch.lines)glyphCount+=line.glyphs.size();
+    result.reserve(glyphCount+48*(1+b.lines.size()+b.ruby.size()+patch.lines.size()));
+    // Sample the very pixels used for the contrast decision. A small
+    // reversal can lie entirely between border and midline samples.
+    auto pixels=f.pixels();
+    for(auto& line:patch.lines)for(auto offset:line.glyphs)result.push_back(pixels[offset]);
+    sample(env.caption(f,b,b.box));
+    if(b.lines.size()>1)for(auto r:b.lines)sample(env.caption(f,b,r));
+    for(auto r:b.ruby)sample(env.caption(f,b,r));
+    for(auto& line:patch.lines)sample(line.box);
+    return result;
+}
+static bool colorsChanged(const RefreshLayer::Patch& patch,const std::vector<UINT32>& b){
+    const auto& a=patch.samples;
+    if(a.size()!=b.size())return true;
+    size_t glyphCount=0;
+    for(auto& line:patch.lines)glyphCount+=line.glyphs.size();
+    int changes=0;
+    for(size_t i=0;i<a.size();++i)for(int k:{0,8,16}){
+        if(abs(int(a[i]>>k&255)-int(b[i]>>k&255))<=6)continue;
+        if(++changes>=2 || (i<glyphCount && abs(luminance(a[i])-luminance(b[i]))>45))return true;
+        break;
+    }
+    return false;
+}
+bool eraseBlock(Frame& dst,const Frame& src,const Block& b,const Blocks& all,const Config& cfg,
+                const EraseEnv& env,CaptionInk& inkOut,const CaptionInk* cached=nullptr,bool fast=false){
+    auto box=env.caption(src,b,b.box);
+    if(box.w<=0 || box.h<=0)return false;
+    if(b.noErase){
+        inkOut={0xfff2e0a8u};
+        return true;
+    }
+    // The pickup badge floats above the promo. Its exterior can be much
+    // brighter than its fill, so reconstruct just the white letters using
+    // the rose pixels inside the badge instead of sampling the video.
+    if(b.kind==3 && b.clipped && b.ja.starts_with(L"PU率") && b.ja.size()>=5){
+        int count=0;
+        std::array<int,3> sum{};
+        for(int j=0;j<8;++j)for(int i=0;i<16;++i){
+            auto p=src.pixels()[size_t(box.y+(2*j+1)*box.h/16)*src.w+box.x+(2*i+1)*box.w/32];
+            int red=p>>16&255,green=p>>8&255,blue=p&255;
+            if(red<green+35 || blue<green+8)continue;
+            ++count;
+            for(int k=0;k<3;++k)sum[k]+=int(p>>(8*k)&255);
+        }
+        if(count>=32){
+            UINT32 color=0;
+            for(int k=0;k<3;++k)color|=UINT32(sum[k]/count)<<(8*k);
+            if(eraseLightInk(dst,src,box,color,cfg.opacity,true,dst.h,false)){
+                inkOut={0xfff6f7fbu};
+                return true;
             }
         }
-        inks.push_back(ink);
     }
+    bool guide=env.tight(b,box);
+    int limit=b.kind==1 && !cfg.subtitles?env.strip:dst.h;
+    bool darkGuide=b.kind==3 && (guideRow(box,env.view) || env.darkPickup(box));
+    bool cardStrip=b.kind==3 && b.lines.size()>1 && !darkGuide;
+    auto rgb=backdrop(src,box,darkGuide,cardStrip);
+    auto erase=[&](Rect r){
+        r=env.caption(src,b,r);
+        if(!r.w)return;
+        feather(dst,src,r,r==box?rgb:backdrop(src,r,darkGuide,cardStrip),b.kind==1,cfg.opacity,guide || b.kind==0,limit,fast);
+    };
+    if(b.lines.empty())erase(b.box);else for(auto r:b.lines)erase(r);
+    if(b.kind==1)for(auto ruby:b.ruby)erase(ruby);
+    if(cached)return true;
+    int lum=luminance(rgb);
+    CaptionInk ink{lum>145?0xff1c1e26u:0xfff6f7fbu};
+    if(b.kind==3 && lum<=145){
+        ink=sampleLabel(src,box,lum);
+        if(b.lines.size()<=1)for(const auto& other:all){
+            auto a=other.box;
+            if(other.kind!=3 || &other==&b || a.right()<=box.x || a.x>=box.right())continue;
+            int gap=std::max(a.y-box.bottom(),box.y-a.bottom());
+            if(gap>=-box.h/3 && gap<=box.h/2)ink.margin=std::min(ink.margin,std::max(0,gap/2));
+        }
+    }
+    inkOut=ink;
+    return true;
+}
+bool drawCaption(Canvas& c,Rect r,const Block& b,const Config& cfg,int height,float em,UINT32 ink,TextStyle style){
+    bool ok=true;
+    if(cfg.original && b.kind<2 && r.h>=8){
+        int top=std::max(3,r.h/3);
+        ok=c.text({r.x,r.y,r.w,top},b.ja,L"Yu Gothic UI",std::max(2.5f,height*.63f),
+                  (ink&0xffffff)|0xd0000000,style);
+        r.y+=top;r.h-=top;
+    }
+    return c.text(r,b.ko,cfg.font,em,ink,style) && ok;
+}
+
+bool drawTextBlocks(Frame& dst,const Frame& src,const Blocks& blocks,const Config& cfg,const EraseEnv& env,
+                    const std::vector<CaptionInk>& inks,RefreshLayer* cache=nullptr){
     Canvas c(dst);bool ok=true;size_t i=0;
-    bool banner=gachaMenu(src,view);
+    bool banner=gachaMenu(src,env.view);
+    Rect view=env.view;
     for(auto& b:blocks){
-        auto r=caption(b,b.box);bool story=b.kind<2;
+        auto r=env.caption(src,b,b.box);
         int height=b.lines.empty()?r.h:b.lines.front().h;
         bool guide=b.kind==3 && guideRow(r,view);
         if(guide)height=std::min(height,std::max(8,view.h/42));
-        bool clipped=tight(b,r) || b.kind==0;
+        bool clipped=env.tight(b,r) || b.kind==0;
         bool description=banner && b.kind==3 && inside(r,bannerBody.pixels(view));
         const auto& sampled=inks[i++];
+        if(b.noErase){
+            // Measure the selected font, including the star and any Latin suffix.
+            float em=float(r.h*cfg.scale*.58);
+            int width=std::min(r.w,int(std::ceil(c.textWidth(b.ko,cfg.font,em)))+r.h);
+            r.x+=(r.w-width)/2;r.w=width;
+            c.panel(r,0x9e141624,0x44f2e0a8,float(std::max(6,r.h/3)));
+            ok&=c.text(r,b.ko,cfg.font,em,sampled.color,TextStyle::SingleLine);
+            continue;
+        }
         int margin=std::max(2,height/4);
+        bool centeredNarration=b.kind==1 && !cfg.subtitles && b.narration;
         if(b.kind==1){
-            auto zone=inside(b.box,narrationBand.pixels(view)) ? narrationBand.pixels(view) : cfg.regions[1].pixels(view);
+            auto zone=centeredNarration ? narrationBand.pixels(view) : cfg.regions[1].pixels(view);
             r.x=zone.x;r.w=zone.w;
             int wanted=std::min(zone.h,std::max(r.h+height/2,int(b.lines.size())*height*3/2));
             if(cfg.original || (!b.ja.empty() && b.ko.size()>b.ja.size()*13/10))wanted=zone.h;
@@ -526,27 +726,295 @@ bool draw(Frame& dst,const Frame& src,const Blocks& blocks,const Config& cfg,Rec
         }
         auto ink=sampled.color;
         bool bounded=b.kind==1 && !cfg.subtitles;
-        if(bounded)c.clip({0,0,dst.w,strip});
+        if(bounded)c.clip({0,0,dst.w,env.strip});
         if(clipped)c.clip(r);
         auto style=captionStyle(b,src,view,cfg,banner);
         if(guide && b.kind==3 && b.ja.size()<=4)style=TextStyle::SingleLine;
-        if(cfg.original && story && r.h>=8){
-            int top=std::max(3,r.h/3);
-            ok&=c.text({r.x,r.y,r.w,top},b.ja,L"Yu Gothic UI",std::max(2.5f,height*.63f),
-                       (ink&0xffffff)|0xd0000000,style);
-            r.y+=top;r.h-=top;
-        }
         const double ratio=b.kind==0 ? .80 : b.kind==1 ? .93 :
                            b.battleBanner ? .76 : 1.07;
         double em=height*cfg.scale*ratio;
         bool resultGold=ink==0xfff2e0a8 && b.kind==3 && b.lines.size()<=1 &&
                         b.box.x>=view.x+view.w/2 && b.box.h*100<=view.h*6;
+        if(b.leading){
+            style=TextStyle::Leading;
+            r.w=r.right()-b.box.x;
+            r.x=b.box.x;
+        }
         if(sampled.span && (sampled.margin!=INT_MAX || resultGold))
             em=std::min(em,sampled.span*cfg.scale*(ink==0xfff2e0a8?1.10:1.0));
-        ok&=c.text(r,b.ko,cfg.font,float(em),ink,style);
+        if(cache)cache->patches[i-1].layout=r;
+        // Preserve original vertical line spacing on centered multi-line narration.
+        bool spacedNarration=false;
+        if(centeredNarration && !cfg.original && b.lines.size()>=2 && b.ko.contains(L'\n')){
+            std::vector<Str> koLines;
+            for(size_t pos=0;pos<=b.ko.size();){
+                auto nl=b.ko.find(L'\n',pos);
+                auto seg=trim(b.ko.substr(pos,nl==Str::npos?Str::npos:nl-pos));
+                if(!seg.empty())koLines.push_back(std::move(seg));
+                if(nl==Str::npos)break;
+                pos=nl+1;
+            }
+            if(koLines.size()==b.lines.size()){
+                int pitch=INT_MAX;
+                auto centerY=[](Rect line){return line.y+line.h/2;};
+                for(size_t k=1;k<b.lines.size();++k)
+                    pitch=std::min(pitch,centerY(b.lines[k])-centerY(b.lines[k-1]));
+                if(pitch>=height*1.25){
+                    spacedNarration=true;
+                    int slotH=std::max(2,pitch-2);
+                    auto zone=narrationBand.pixels(view);
+                    for(size_t k=0;k<koLines.size();++k){
+                        int cy=centerY(b.lines[k]);
+                        int y0=std::clamp(cy-slotH/2,0,std::max(0,env.strip-slotH));
+                        int h0=std::min(slotH,std::max(2,env.strip-y0));
+                        Rect line{zone.x,y0,zone.w,h0};
+                        if(cache)cache->patches[i-1].layout=united(cache->patches[i-1].layout,line);
+                        ok&=c.text(line,koLines[k],cfg.font,float(em),ink,TextStyle::Centered);
+                    }
+                }
+            }
+        }
+        if(!spacedNarration)ok&=drawCaption(c,r,b,cfg,height,float(em),ink,style);
         if(clipped || bounded)c.unclip();
     }
     c.finish();return ok;
+}
+// The translated raster can be wider than the detector box and can wrap
+// differently. Recover the actual nontransparent runs, including shadows,
+// once after drawing. Divide small gaps between adjacent lines equally.
+static void measureLines(RefreshLayer::Patch& patch,const Frame& text,Rect erase){
+    auto r=patch.layout;
+    patch.bounds=erase;
+    patch.lines.clear();
+    if(!r.w || !r.h)return;
+    // DirectWrite shadows and glyph overhangs can extend outside a
+    // layout box. Restrict clipped plates to their true drawing area.
+    int overhang=patch.layout==erase?0:std::clamp(r.h/16,2,8);
+    int x0=std::max(0,r.x-overhang),y0=std::max(0,r.y-overhang);
+    r={x0,y0,std::min(text.w,r.right()+overhang)-x0,std::min(text.h,r.bottom()+overhang)-y0};
+    for(int y=r.y;y<r.bottom();++y){
+        auto row=text.data.data()+size_t(y)*text.w;
+        int left=r.right(),right=r.x;
+        for(int x=r.x;x<r.right();++x)if(row[x]>>24){
+            left=std::min(left,x);
+            right=x+1;
+        }
+        if(right<=left)continue;
+        Rect strip{left,y,right-left,1};
+        if(!patch.lines.empty() && y<=patch.lines.back().box.bottom()+1)
+            patch.lines.back().box=united(patch.lines.back().box,strip);
+        else patch.lines.push_back({strip});
+        auto& glyphs=patch.lines.back().glyphs;
+        for(int x=left;x<right;++x)if((row[x]>>24)>=96)
+            glyphs.push_back(uint32_t(size_t(y)*text.w+x));
+    }
+    for(size_t i=0;i<patch.lines.size();++i){
+        auto& line=patch.lines[i].box;
+        int pad=std::max(2,line.h/5);
+        int x=std::max(r.x,line.x-pad);
+        int y=std::max(r.y,line.y-pad);
+        if(i)y=std::max(y,patch.lines[i-1].box.bottom());
+        int bottom=std::min(r.bottom(),line.bottom()+pad);
+        if(i+1<patch.lines.size())bottom=std::min(bottom,(line.bottom()+patch.lines[i+1].box.y)/2);
+        line={x,y,std::min(r.right(),line.right()+pad)-x,bottom-y};
+        patch.bounds=patch.bounds.w?united(patch.bounds,line):line;
+    }
+}
+
+static void refitSpeaker(Frame& text,RefreshLayer::Patch& patch,Rect plate,const Block& b,const Config& cfg){
+    auto old=patch.layout;
+    for(int y=old.y;y<old.bottom();++y)
+        std::fill_n(text.data.data()+size_t(y)*text.w+old.x,old.w,0u);
+    patch.layout=plate;
+    if(!plate.w || !plate.h)return;
+    Frame local(plate.w,plate.h);
+    Canvas c(local);
+    int height=b.lines.empty()?plate.h:b.lines.front().h;
+    drawCaption(c,local.rect(),b,cfg,height,float(height*cfg.scale*.80),patch.ink.color,TextStyle::Speaker);
+    c.finish();
+    for(int y=0;y<plate.h;++y)
+        std::copy_n(local.data.data()+size_t(y)*plate.w,plate.w,text.data.data()+size_t(y+plate.y)*text.w+plate.x);
+}
+
+// Evaluate the visible background after erasure, not the source glyphs.
+// Hysteresis is per rendered line. Only a material contrast loss warrants
+// extra opacity, even if a low-opacity theme crosses a luma bucket.
+static void protectText(Frame& dst,const Frame& src,RefreshLayer::Patch& patch,double opacity){
+    int ink=luminance(patch.ink.color);
+    bool light=ink>=145;
+    auto px=src.pixels();
+    for(auto& line:patch.lines){
+        Rect r=line.box;
+        auto gap=[&](size_t i){
+            auto d=dst.data[i];
+            int bg=luminance(d)+(luminance(px[i])*(255-int(d>>24))+127)/255;
+            return light?ink-bg:bg-ink;
+        };
+        int threshold=line.protectedInk?108:82;
+        line.protectedInk=std::ranges::any_of(line.glyphs,[&](uint32_t i){return gap(i)<threshold;});
+        if(!line.protectedInk)continue;
+        UINT32 tint=light?0x181922u:0xfffdf9u;
+        int best=abs(ink-luminance(tint));
+        int target=std::min(best-1,108+int(52*opacity));
+        // A bright flank must not darken the already legible interior of
+        // a card. Supply only the missing contrast at each covered pixel.
+        for(int y=r.y;y<r.bottom();++y)for(int x=r.x;x<r.right();++x){
+            size_t i=size_t(y)*src.w+x;
+            int contrast=gap(i);
+            if(contrast>=target)continue;
+            int alpha=(255*(target-contrast)+best-contrast-1)/(best-contrast);
+            auto& d=dst.data[i];
+            UINT32 value=(alpha+((d>>24)*(255-alpha)+127)/255)<<24;
+            for(int k:{0,8,16})value|=(((tint>>k&255)*alpha+(d>>k&255)*(255-alpha)+127)/255)<<k;
+            d=value;
+        }
+    }
+}
+
+void compositeOverRect(Frame& dst,const Frame& over,Rect r){
+    int x0=std::max(0,r.x),y0=std::max(0,r.y);
+    int x1=std::min({dst.w,over.w,r.right()}),y1=std::min({dst.h,over.h,r.bottom()});
+    for(int y=y0;y<y1;++y){
+        auto* dRow=dst.data.data()+size_t(y)*dst.w;
+        const auto* sRow=over.data.data()+size_t(y)*over.w;
+        for(int x=x0;x<x1;++x){
+            UINT32 s=sRow[x];
+            UINT32 sa=s>>24;
+            if(!sa)continue;
+            if(sa==255){dRow[x]=s;continue;}
+            UINT32 d=dRow[x];
+            UINT32 inv=255u-sa;
+            UINT32 oa=sa+((d>>24)*inv+127u)/255u;
+            UINT32 out=std::min(255u,oa)<<24;
+            for(int c:{0,8,16}){
+                UINT32 sc=(s>>c)&255u,dc=(d>>c)&255u;
+                out|=std::min(255u,sc+(dc*inv+127u)/255u)<<c;
+            }
+            dRow[x]=out;
+        }
+    }
+}
+}
+
+// Use the same post-erasure, pre-composite contrast decision on the first
+// presentation as on every subsequent refresh, including static previews.
+static bool composeCaptions(Frame& dst,const Frame& src,const Blocks& blocks,const Config& cfg,Rect view,
+                            RefreshLayer& cache,bool retain){
+    auto env=makeEraseEnv(src,view);
+    cache.textLayer=Frame(src.w,src.h);
+    std::vector<CaptionInk> inks(blocks.size());
+    cache.patches.resize(blocks.size());
+    for(size_t i=0;i<blocks.size();++i){
+        if(!eraseBlock(dst,src,blocks[i],blocks,cfg,env,inks[i]))return false;
+        cache.patches[i].ink=inks[i];
+    }
+    if(!drawTextBlocks(cache.textLayer,src,blocks,cfg,env,inks,&cache))return false;
+    for(size_t i=0;i<blocks.size();++i){
+        auto& patch=cache.patches[i];
+        measureLines(patch,cache.textLayer,env.dirtyBounds(src,blocks[i],cfg));
+        if(retain)patch.samples=borderSamples(src,blocks[i],env,patch);
+        protectText(dst,src,patch,cfg.opacity);
+    }
+    compositeOverRect(dst,cache.textLayer,dst.rect());
+    return true;
+}
+
+bool draw(Frame& dst,const Frame& src,const Blocks& blocks,const Config& cfg,Rect view){
+    if(blocks.empty())return true;
+    if(!view.w)view=viewport(src.w,src.h);
+    RefreshLayer temporary;
+    return composeCaptions(dst,src,blocks,cfg,view,temporary,false);
+}
+
+bool drawCached(RefreshLayer& cache,const Frame& src,const Blocks& blocks,const Config& cfg,Rect view){
+    cache.clear();
+    if(blocks.empty())return true;
+    if(!view.w)view=viewport(src.w,src.h);
+    cache.composite=std::make_shared<Frame>(src.w,src.h);
+    if(!composeCaptions(*cache.composite,src,blocks,cfg,view,cache,true))return false;
+    cache.blocks=blocks;
+    cache.cfg=cfg;
+    cache.view=view;
+    cache.lastRefresh=Clock::now();
+    cache.valid=true;
+    return true;
+}
+
+bool refreshBackground(RefreshLayer& cache,const Frame& src,Clock::time_point now,Clock::time_point deadline){
+    if(!cache.valid || cache.cfg.bgRefresh<=0 || cache.blocks.empty() || cache.composite.use_count()!=1)return false;
+    auto& dst=*cache.composite;
+    if(dst.w!=src.w || dst.h!=src.h)return false;
+    auto interval=cache.cfg.bgRefresh>=2?33ms:66ms;
+    if(now-cache.lastRefresh<interval+cache.backoff)return false;
+    auto began=Clock::now();
+    const bool live=deadline!=Clock::time_point::max();
+    if(live && began+2ms>=deadline)return false;
+    auto until=live?std::min(began+cache.budget,deadline-1ms):deadline;
+    cache.lastRefresh=now;
+    auto env=makeEraseEnv(src,cache.view);
+    const size_t n=cache.blocks.size();
+    std::vector<Rect> current(n),bounds(n);
+    std::vector<std::vector<UINT32>> samples(n);
+    std::vector<bool> dirty(n);
+    for(size_t i=0;i<n;++i){
+        const auto& b=cache.blocks[i];
+        if(b.noErase)continue;
+        const auto& old=cache.patches[i];
+        current[i]=env.dirtyBounds(src,b,cache.cfg);
+        if(b.kind!=0)for(auto& line:old.lines)current[i]=current[i].w?united(current[i],line.box):line.box;
+        bounds[i]=united(old.bounds,current[i]);
+        samples[i]=borderSamples(src,b,env,old);
+        dirty[i]=current[i]!=old.bounds || colorsChanged(old,samples[i]);
+    }
+    // Update an entire connected component atomically. Never blend a
+    // shared edge twice, and never advance an unpainted patch's baseline.
+    const size_t start=cache.cursor;
+    bool painted=false;
+    std::vector<bool> included(n);
+    for(size_t step=0;step<n;++step){
+        auto index=(start+step)%n;
+        if(!dirty[index])continue;
+        if((painted && Clock::now()>=until) || (live && Clock::now()+1ms>=deadline)){
+            cache.cursor=index; // next unpainted component, not the next member of a large group
+            break;
+        }
+        Rect area=bounds[index];
+        std::fill(included.begin(),included.end(),false);
+        for(size_t i=0;i<n;){
+            auto r=bounds[i];
+            if(!included[i] && r.w && r.x<area.right() && r.right()>area.x &&
+               r.y<area.bottom() && r.bottom()>area.y){
+                included[i]=true;
+                area=united(area,r);
+                i=0;
+            }else ++i;
+        }
+        for(int y=area.y;y<area.bottom();++y)
+            std::fill_n(dst.data.data()+size_t(y)*dst.w+area.x,area.w,0u);
+        for(size_t i=0;i<n;++i)if(included[i]){
+            auto& patch=cache.patches[i];
+            CaptionInk ignored;
+            eraseBlock(dst,src,cache.blocks[i],cache.blocks,cache.cfg,env,ignored,&patch.ink,live);
+            if(cache.blocks[i].kind==0 && patch.layout!=current[i]){
+                refitSpeaker(cache.textLayer,patch,current[i],cache.blocks[i],cache.cfg);
+                measureLines(patch,cache.textLayer,current[i]);
+                samples[i]=borderSamples(src,cache.blocks[i],env,patch);
+            }
+            patch.bounds=current[i];
+            patch.samples=std::move(samples[i]);
+            dirty[i]=false;
+        }
+        for(size_t i=0;i<n;++i)if(included[i])
+            protectText(dst,src,cache.patches[i],cache.cfg.opacity);
+        compositeOverRect(dst,cache.textLayer,area);
+        painted=true;
+    }
+    if(live){
+        auto elapsed=Clock::now()-began;
+        if(elapsed>6ms)cache.backoff=std::min<Clock::duration>(100ms,2*elapsed);
+        else cache.backoff/=2;
+    }
+    return painted;
 }
 void calibration(Frame& f,Rect view,const Config& cfg,int active){
     Canvas c(f);

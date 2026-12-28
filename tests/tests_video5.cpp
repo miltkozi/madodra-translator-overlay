@@ -114,7 +114,7 @@ void TestSuite::video5(){
         for(Str row;std::getline(input,row);)if(!row.starts_with(L"#") && row.contains(L"=>"))
             valid&=++seen[trim(row.substr(0,row.find(L"=>")))]==1;
         test(valid,L"V5 glossary sync, unique keys and confirmed witch names");
-    }else output(L"SKIP  installed glossary / runtime glossary absent");
+    }else recordSkip(L"installed glossary / runtime glossary absent");
     {
         Frame f(1280,720);
         Rect r{470,584,220,35};
@@ -128,7 +128,7 @@ void TestSuite::video5(){
         test(Frame::changed(before,f.hash(r,true),true) && display.replaced(f),
              L"V5 outline lost even with every pixel above 175");
     }
-    if(recordings().empty()){output(L"SKIP  V5 recording fixtures unavailable");return;}
+    if(recordings().empty()){recordSkip(L"V5 recording fixtures unavailable");return;}
     {
         SceneRouter router;
         router.open(root/L"ocr_gpu");
@@ -141,7 +141,7 @@ void TestSuite::video5(){
         for(auto path:{base/L"v4_d/keyframes/2565_quest_party1.png",base/L"v4_d/keyframes/2567_quest_party2.png",
                        base/L"v4_d/keyframes/2574_quest_party3.png",base/L"v5_a/keyframes/07270_limit.png",
                        root/L"refs/jp/스크린샷 2026-12-26 220024.png",root/L"refs/jp/스크린샷 2026-12-26 220048.png"}){
-            if(!fs::exists(path)){output(L"SKIP  negative menu / "+path.wstring());continue;}
+            if(!fs::exists(path)){recordSkip(L"negative menu / "+path.wstring());continue;}
             auto f=Frame::load(path),scaled=average480(f);
             test(automatic(f)==ScanRoute::Full && automatic(scaled)==ScanRoute::Full &&
                  !actionStrip(guideLayout(f,f.rect())) && !actionStrip(guideLayout(scaled,scaled.rect())),
@@ -178,7 +178,7 @@ void TestSuite::video5(){
         Rect r{1560,1594,720,108};
         test(draw(layer,f,{{0,r,L"早乙女和子",L"사오토메 카즈코",{r}}},cfg) && within(layer,1682,2158),
              L"V5 long name clear on real Kazuko plate");
-    }else output(L"SKIP  real Kazuko fixture / 1719_kazuko");
+    }else recordSkip(L"real Kazuko fixture / 1719_kazuko");
     for(auto [id,name,half]:std::initializer_list<std::tuple<Str,Str,int>>{
         {L"c2354",L"鹿目まどか",238},{L"b1818",L"巴マミ",159},{L"g6710",L"美樹さやか",238},{L"f5094",L"A-Q",100}}){
         auto f=load5(id);
@@ -215,7 +215,7 @@ void TestSuite::video5(){
             paint(old,{1472,2050,234,96},0xffcccccc);
             test(ok && s.refreshGuides(old,old.rect(),true,cache,t+80ms) && s.guides.size()==4,
                  L"V5 film suppresses guides and layout re-entry requires fresh ink");
-        }else output(L"SKIP  film keyboard fixture / 1562_center_madoka");
+        }else recordSkip(L"film keyboard fixture / 1562_center_madoka");
     }
     {
         auto f=load5(L"c2125");
@@ -358,7 +358,7 @@ void TestSuite::video5(){
 }
 
 void TestSuite::video5Frames(Ocr& engine){
-    if(recordings().empty()){output(L"SKIP  V5 recording fixtures unavailable");return;}
+    if(recordings().empty()){recordSkip(L"V5 recording fixtures unavailable");return;}
     SceneRouter router;
     router.open(root/L"ocr_gpu");
     auto scan=[&](const Str& id,std::initializer_list<std::wstring_view> expected,bool ui=true,bool skills=false){
@@ -404,7 +404,7 @@ void TestSuite::video5Frames(Ocr& engine){
         test(route==ScanRoute::Full && front.close && front.reward==RewardPanel::None &&
              contains(rows,L"プロフィール") && contains(rows,L"マギカストーン") && !contains(rows,L"タップして次へ"),
              L"V4 close modal is not a memory Result");
-    }else output(L"SKIP  stone modal / "+modal.wstring());
+    }else recordSkip(L"stone modal / "+modal.wstring());
     scan(L"c2354",{L"鹿目まどか",L"わたし"},false);
     scan(L"c2359",{L"鹿目まどか",L"マミさん"},false);
     scan(L"c2391",{L"鹿目まどか",L"素敵な人になれたら"},false);

@@ -119,6 +119,7 @@ void TestSuite::auditV4() {
         for(int x=caption.x;x<caption.right();x+=12)fill(scene,{x,caption.y,6,caption.h},0xffbcbcbc);
         StoryDisplay display;
         display.layer={{1,caption,L"〈数日後…〉",L"〈며칠 후…〉"}};
+        display.layer.front().narration=true;
         display.rememberInk(scene,view);
         bool held=display.centered && !display.replaced(scene);
         fill(scene,caption,0xffbcbcbc);
@@ -138,7 +139,7 @@ void TestSuite::auditV4() {
         };
         test(accepted(L"設定") && accepted(L"売却") && accepted(L"編成") && !accepted(L"表光"),
              L"Short legitimate commands survive battlefield confidence filtering");
-        if(fs::exists(glossary))
+        if(hasFixture(glossary))
             test(knownUiTerm(L"必殺技") && accepted(L"必殺技") && !accepted(L"表光光"),
                  L"Three-character glossary command survives 0.60 confidence while unknown kanji do not");
         Blocks icon{{3,{40,15,200,42},L"メインクエスト",{}},{3,{914,560,45,35},L"設定",{}}};
@@ -177,7 +178,7 @@ void TestSuite::auditV4() {
 void TestSuite::finalFrames(Ocr& engine) {
     auto qa=dir/L"v4-final", frames=qa/L"fixtures";
     if(!fs::exists(frames/L"3961.3.png"))frames=root/L"build/qa/v4-final/fixtures";
-    if(!fs::exists(frames/L"3961.3.png"))return;
+    if(!hasFixture(frames/L"3961.3.png"))return;
     auto load=[&](const Str& key){return Frame::load(frames/(key+L".png"));};
     {
         auto base=load(L"3950.4"), flare=load(L"3961.3");
@@ -216,7 +217,7 @@ void TestSuite::finalFrames(Ocr& engine) {
         test(safe && draw(layer,f,boxes,cfg) && clearOutside(layer,{cut,0,f.w-cut,f.h}),
              Str(L"C5A no gem pixels covered / ")+key);
     }
-    if(fs::exists(frames/L"fade-356.png")) {
+    if(hasFixture(frames/L"fade-356.png")) {
         auto f=load(L"1830");
         StoryDisplay visible;
         visible.layer=engine.scan(f,f.rect(),cfg,false,false,NarrationScan::Confirmed).value();
@@ -229,7 +230,7 @@ void TestSuite::finalFrames(Ocr& engine) {
         test(visible.centered && cleared>=346 && cleared<=358,
              L"C4 narration retires at F"+std::to_wstring(cleared)+L" during bright fade");
     }
-    if(fs::exists(frames/L"1827-189.jpg")) {
+    if(hasFixture(frames/L"1827-189.jpg")) {
         SceneRouter router;
         router.open(root/L"ocr_gpu");
         for(int start:{1590,1827}){

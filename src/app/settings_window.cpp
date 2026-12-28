@@ -23,7 +23,7 @@ static LRESULT CALLBACK editProc(HWND h,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR id
 bool protectEdit(HWND h){return h && SetWindowSubclass(h,editProc,1,0);}
 
 namespace {
-constexpr int baseW=824,baseH=606;
+constexpr int baseW=824,baseH=638;
 constexpr auto bg=RGB(17,19,27),card=RGB(26,29,41),sub=RGB(36,40,55),line=RGB(50,55,73);
 constexpr auto ink=RGB(239,241,251),muted=RGB(170,178,203),accent=RGB(193,177,255),mint=RGB(128,223,191);
 struct Painter{
@@ -48,7 +48,8 @@ struct Painter{
     }
 };
 constexpr const wchar_t* fontNames[]={L"Pretendard",L"Noto Sans KR",L"맑은 고딕"};
-constexpr Rect fields[]={{45,455,250,34},{319,455,250,34}};
+constexpr const wchar_t* bgRefreshNames[]={L"끔",L"보통",L"부드럽게"};
+constexpr Rect fields[]={{45,487,250,34},{319,487,250,34}};
 }
 Str fieldText(HWND control){
     int n=GetWindowTextLengthW(control);
@@ -59,6 +60,7 @@ Str fieldText(HWND control){
 }
 SettingsWindow::~SettingsWindow(){
     if(IsWindow(window))DestroyWindow(window);
+    if(smallIcon)DestroyIcon(smallIcon);
     if(editFont)DeleteObject(editFont);
     if(field)DeleteObject(field);
 }
@@ -88,7 +90,7 @@ void SettingsWindow::paint(HDC dc){
     badge(406,162,info.linked?L"MadokaExedra 연결됨":L"게임 대기 중",info.linked);
     auto port=cfg.host.substr(cfg.host.rfind(L':'));
     badge(578,221,L"plamo3-madoka "+port+(info.online?L" 연결됨":info.owned?L" 시작 중":L" 중지됨"),info.online);
-    p.panel({24,64,382,316},card,15);p.panel({418,64,382,316},card,15);
+    p.panel({24,64,382,348},card,15);p.panel({418,64,382,348},card,15);
     p.text({44,76,130,34},L"빠른 제어",17,ink,false,true);
     bool external=!managedEndpoint(cfg) || (info.online && !info.owned);
     if(external)p.text({252,78,134,31},L"외부 서버 · 연결 전용",12,muted,true);
@@ -100,8 +102,8 @@ void SettingsWindow::paint(HDC dc){
     toggle(choices,{40,211,349,32},L"선택지 번역",cfg.choices);
     toggle(autoScan,{40,243,349,32},key(autoScan,L"자동 UI 스캔"),cfg.autoUi);
     toggle(original,{40,275,349,32},key(original,L"원문 함께 보기"),cfg.original);
-    button(scan,{44,324,169,38},key(scan,info.scanning?L"스캔 닫기":L"UI 1회 스캔"),true);
-    button(edit,{221,324,165,38},key(edit,L"영역 드래그 조정"));
+    button(scan,{44,356,169,38},key(scan,info.scanning?L"스캔 닫기":L"UI 1회 스캔"),true);
+    button(edit,{221,356,165,38},key(edit,L"영역 드래그 조정"));
     p.text({438,76,180,34},L"외관과 동작",17,ink,false,true);
     button(defaults,{670,78,110,31},L"기본값 복원");
     auto step=[&](int id,int y,Str name,Str value){
@@ -115,24 +117,25 @@ void SettingsWindow::paint(HDC dc){
     step(fontPrev,174,L"글꼴",cfg.font==L"Malgun Gothic"?fontNames[2]:cfg.font);
     step(sizeDown,205,L"글자 크기",std::to_wstring(int(std::round(cfg.scale*100)))+L"%");
     step(opacityDown,236,L"배경 불투명도",std::to_wstring(int(std::round(cfg.opacity*100)))+L"%");
+    step(bgRefreshPrev,267,L"배경 갱신",bgRefreshNames[std::clamp(cfg.bgRefresh,0,2)]);
     int shade=int((1-cfg.opacity)*62);
-    p.panel({438,269,342,36},RGB(17+shade,20+shade,32+shade),9);
-    p.text({442,269,334,36},L"우리, 내일도 함께하자.",int(17*cfg.scale),ink,true,true,cfg.font.c_str());
-    toggle(cinema,{434,309,349,29},L"시네마틱 검은 띠 자동 보정",cfg.cinematic);
-    toggle(visible,{434,339,349,29},key(visible,L"오버레이 숨기기"),info.hidden);
-    p.panel({24,392,776,142},card,15);
-    p.text({44,402,165,32},L"용어집과 캐시",17,ink,false,true);
-    label(45,428,190,L"일본어 원문");label(319,428,194,L"한국어 번역");
+    p.panel({438,300,342,36},RGB(17+shade,20+shade,32+shade),9);
+    p.text({442,300,334,36},L"우리, 내일도 함께하자.",int(17*cfg.scale),ink,true,true,cfg.font.c_str());
+    toggle(cinema,{434,340,349,29},L"시네마틱 검은 띠 자동 보정",cfg.cinematic);
+    toggle(visible,{434,370,349,29},key(visible,L"오버레이 숨기기"),info.hidden);
+    p.panel({24,424,776,142},card,15);
+    p.text({44,434,165,32},L"용어집과 캐시",17,ink,false,true);
+    label(45,460,190,L"일본어 원문");label(319,460,194,L"한국어 번역");
     for(auto r:fields)p.panel(r,bg,7);
-    p.text({295,455,24,34},L"→",16,muted,true);
-    button(addTerm,{579,455,62,34},L"추가",true);
-    button(openTerms,{650,455,130,34},L"용어집 파일 열기");
-    button(clearCache,{579,401,201,34},armed?L"다시 눌러 삭제 확인":L"번역 캐시 비우기  ·  "+std::to_wstring(info.count)+L"건");
-    p.text({45,495,730,30},info.note.empty()?(info.ocrStatus.empty()?L"새 용어는 서버를 다시 시작한 뒤 새 번역부터 적용됩니다.":info.ocrStatus):info.note,13,
+    p.text({295,487,24,34},L"→",16,muted,true);
+    button(addTerm,{579,487,62,34},L"추가",true);
+    button(openTerms,{650,487,130,34},L"용어집 파일 열기");
+    button(clearCache,{579,433,201,34},armed?L"다시 눌러 삭제 확인":L"번역 캐시 비우기  ·  "+std::to_wstring(info.count)+L"건");
+    p.text({45,527,730,30},info.note.empty()?(info.ocrStatus.empty()?L"새 용어는 서버를 다시 시작한 뒤 새 번역부터 적용됩니다.":info.ocrStatus):info.note,13,
         info.note.empty()?muted:mint);
-    label(26,549,510,cfg.host+L"    ·    8080 / 8081 사용 차단");
-    p.text({26,573,537,20},L"창을 닫아도 트레이에서 번역을 계속합니다.",12,muted);
-    button(quit,{680,551,118,35},L"완전 종료");
+    label(26,581,510,cfg.host+L"    ·    8080 / 8081 사용 차단");
+    p.text({26,605,537,20},L"창을 닫아도 트레이에서 번역을 계속합니다.",12,muted);
+    button(quit,{680,583,118,35},L"완전 종료");
 }
 int SettingsWindow::hit(int x,int y)const{
     x=MulDiv(x,96,dpi);y=MulDiv(y,96,dpi);
@@ -141,6 +144,14 @@ int SettingsWindow::hit(int x,int y)const{
 }
 void SettingsWindow::layout(){
     auto px=[&](int d){return MulDiv(d,dpi,96);};
+    // Keep the class icon shared. Each DPI-specific small icon belongs to this window.
+    auto icon=static_cast<HICON>(LoadImageW(GetModuleHandleW(nullptr),MAKEINTRESOURCEW(1),
+                                           IMAGE_ICON,px(16),px(16),0));
+    if(icon){
+        SendMessageW(window,WM_SETICON,ICON_SMALL,reinterpret_cast<LPARAM>(icon));
+        if(smallIcon)DestroyIcon(smallIcon);
+        smallIcon=icon;
+    }
     auto old=editFont;
     editFont=CreateFontW(-px(14),0,0,0,FW_NORMAL,0,0,0,DEFAULT_CHARSET,0,0,CLEARTYPE_QUALITY,0,L"Malgun Gothic");
     int i=0;
@@ -157,6 +168,8 @@ void SettingsWindow::layout(){
 void SettingsWindow::createHidden(HINSTANCE instance){
     if(!window){
         WNDCLASSW cls{};cls.hInstance=instance;cls.lpfnWndProc=proc;
+        cls.hIcon=LoadIconW(instance,MAKEINTRESOURCEW(1));
+        winrt::check_pointer(cls.hIcon);
         cls.lpszClassName=L"Madodra.Settings";cls.hCursor=LoadCursorW(nullptr,IDC_ARROW);
         if(!RegisterClassW(&cls) && GetLastError()!=ERROR_CLASS_ALREADY_EXISTS)winrt::throw_last_error();
         window=CreateWindowExW(0,cls.lpszClassName,L"마도라 번역  ·  설정",WS_CAPTION|WS_SYSMENU|WS_MINIMIZEBOX|WS_CLIPCHILDREN,
