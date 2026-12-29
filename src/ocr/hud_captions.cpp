@@ -301,7 +301,7 @@ void applyHudCaptions(const Frame& f,Rect v,Blocks& rows,bool skills){
     if(layout==GuideLayout::Corridor)fixed=corridor;
     // Bubble dialogue reuses the observatory shortcuts without the bars.
     // Anchor to their native slots when OCR merges fast-forward and skip.
-    if(fixed.empty() && storyKeyboard(f,v)==GuideLayout::ShortStory && f.dualBubble(v).w)
+    if(fixed.empty() && storyKeyboard(f,v)==GuideLayout::ShortStory && f.speechPanel(v).w)
         fixed=std::span(story).subspan(2);
     bool targeting=layout==GuideLayout::Target || layout==GuideLayout::SingleTarget;
     if(!fixed.empty()){

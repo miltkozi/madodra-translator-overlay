@@ -56,6 +56,8 @@ struct TestSuite {
     void video7(Ocr&,const Str&,ReplayFrames&);
     void v7Units();
     void video8();
+    void video8Units();
+    void soak8();
     void refactor();
     void video8Frames();
     void video8Popup(Ocr&,const Str&,const Str&,const Frame&,const Blocks&);

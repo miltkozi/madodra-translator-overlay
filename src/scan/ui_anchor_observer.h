@@ -3,11 +3,16 @@
 
 namespace md {
 struct SkillBanner {
+    struct Reading {Str text;Rect box;Clock::time_point at;};
+    std::optional<Reading> provisional;
     std::optional<Block> displayed;
-    Clock::time_point expires{};
-    void remember(const Blocks&, Rect, bool ultimate = false);
+    Clock::time_point confirmedAt{},expires{};
+    bool restored=false;
+    void remember(const Blocks&,Rect,bool ultimate=false,Clock::time_point now=Clock::now());
+    bool needsConfirmation(Blocks&,Rect,Clock::time_point,bool ultimate=false);
 
     void detached(Clock::time_point now) {
+        provisional.reset();
         if (displayed) expires = now + 1500ms;
     }
 
@@ -20,13 +25,21 @@ struct SkillWatch {
     Clock::time_point next{};
     SkillBanner banner, ultimate;
     GuideLayout strip=GuideLayout::None;
-    bool titleGone=false,compact=false;
-    bool changed(const Frame&, Rect, Clock::time_point);
+    std::optional<Rect> titleGone;
+    bool compact=false;
+    bool changed(const Frame&,Rect,Clock::time_point,const UiSnapshot* visible=nullptr);
+    Rect activePlate(const Frame&,Rect,Clock::time_point)const;
+    Rect flashRegion(const Frame&,Rect,Clock::time_point)const;
 
     void started(Clock::time_point now) { next = now + 180ms; }
+    Clock::time_point confirmationWake(Clock::time_point observed,Clock::time_point regular)const{
+        return (banner.provisional || ultimate.provisional) && next>observed ? std::min(next,regular) : regular;
+    }
+    void absent(){banner.provisional.reset();ultimate.provisional.reset();}
 
     bool retryMissingTitle(const Blocks&,Rect);
-    void remember(const Blocks&, Rect);
+    void remember(const Blocks&,Rect,Clock::time_point now=Clock::now());
+    bool needsConfirmation(Blocks&,Rect,Clock::time_point);
     void restore(Blocks&, Rect, Clock::time_point);
 
     void detached(Clock::time_point now) {

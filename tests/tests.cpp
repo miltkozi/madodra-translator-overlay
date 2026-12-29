@@ -25,6 +25,7 @@ constexpr SuiteEntry suites[]{
     {L"requests",&TestSuite::requests},
     {L"v7Units",&TestSuite::v7Units},
     {L"video8",&TestSuite::video8},
+    {L"soak8",&TestSuite::soak8},
     {L"snapshots",&TestSuite::snapshots},
     {L"overlay",&TestSuite::overlay},
     {L"refactor",&TestSuite::refactor},

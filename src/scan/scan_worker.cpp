@@ -48,7 +48,7 @@ bool AppController::Worker::classifyFrame(const Frame& frame) {
     // A replay seek or a new capture can reuse the same OCR engine.
     if (!s.initialized) engine.clearTitle();
     scene = router.classify(frame, view);
-    bool switched = s.selectRoute(scene, router.provisional(), task.manual);
+    bool switched = s.selectRoute(scene, router.provisional(), task.manual,&frame);
     if (pauseFrame(s.route==ScanRoute::Pause, frame)) return false;
     skills = s.route == ScanRoute::Skills;
     battle = skills || s.route == ScanRoute::Commands;
@@ -58,12 +58,12 @@ bool AppController::Worker::classifyFrame(const Frame& frame) {
     autoUi = cfgNow.autoUi && !task.manual;
     storyMode = s.route == ScanRoute::Dialogue && (cfgNow.story || autoUi);
     screen = frame.hash(frame.rect(), false);
-    panel = (battle && !task.skipUi) || guideLayout(frame,view)==GuideLayout::Corridor || gachaMenu(frame, view) ? Rect{} : frame.speechPanel(view);
+    panel = (battle && !task.skipUi) || gachaMenu(frame, view) ? Rect{} : frame.speechPanel(view);
     bool panelChange = s.anchors.observePanel(frame, panel);
     bool visual = s.observeUi(frame, view, screen, now, panelChange, task.skipUi);
     bool interrupted = switched || (s.anchors.showingUi && s.discontinuity(frame, screen, false));
     bool modalRefresh = s.anchors.showingUi && s.route == ScanRoute::Full && s.anchors.ui.newModal(frame);
-    if(!interrupted && retireMenuLabels(frame))s.scheduler.rearm();
+    if(!interrupted && retireUiLabels(frame))s.scheduler.rearm();
     bool sceneChange = !s.initialized || interrupted || visual || modalRefresh;
     if (!storyMode) {
         s.dialogue.cancelPending();
@@ -133,24 +133,39 @@ std::shared_ptr<const Frame> AppController::Worker::render(const Frame& frame, c
     return layer;
 }
 
-void AppController::Worker::tick(Clock::time_point deadline) {
+// Cancellation callbacks on the scan thread also service this clock.
+// Reuse their fresh DIB whenever possible and never run OCR on a paint wake.
+void AppController::Worker::refreshVisible(const Frame* captured,Clock::time_point started,Clock::time_point limit){
+    if(cfgNow.bgRefresh<=0 || !refreshLayer.due(started) || stop())return;
+    auto interval=refreshInterval(cfgNow.bgRefresh);
+    std::optional<Frame> extra;
+    if(!captured){
+        auto fresh=analysis.capture(region);
+        if(!fresh){refreshLayer.beginAttempt(started);return;}
+        captured=&extra.emplace(std::move(*fresh));
+    }
+    if(auto layer=s.refreshFrame(refreshLayer,*captured,storyMode,started,std::min(limit,started+interval)))
+        publishLayer(std::move(layer),refreshLayer,s.anchors.showingUi);
+}
+
+void AppController::Worker::tick(Clock::time_point started,CaptureCadence::Pass pass) {
+    if(!pass.canCapture(started))return;
     region = task.target.client;
     view = viewport(region.w, region.h);
     auto grab = analysis.capture(region);
     if (!grab) throw std::runtime_error(utf(grab.error().message));
-    now = Clock::now();
-    if (!classifyFrame(*grab)) return;
-    if (storyMode)
-        processStory(*grab);
-    else
-        processUi(*grab);
-    if(!stop() && cfgNow.bgRefresh>0){
-        if(auto layer=s.refreshFrame(refreshLayer,*grab,storyMode,now,deadline))
-            publishLayer(std::move(layer),refreshLayer,s.anchors.showingUi);
-    }
+    if(pass.analyze)now=Clock::now();
+    const bool scan=pass.analyze && classifyFrame(*grab);
+    // A paused frame may still own translated guides. Refresh before
+    // synchronous OCR or revalidation can reuse the captured DIB.
+    refreshVisible(&*grab,started,pass.deadline);
+    if(!scan)return;
+    if(storyMode)processStory(*grab);
+    else processUi(*grab);
 }
 
 void AppController::Worker::runLoop() {
+    CaptureCadence cadence;
     while (!app.closing) {
         if (app.clearRequested.exchange(false)) {
             auto cleared = attempt([&] { cache.clear(); });
@@ -168,6 +183,7 @@ void AppController::Worker::runLoop() {
             resetScan(app.state.target.window == task.target.window);
             seen = app.generation;
             task = app.state;
+            cadence={};
         }
 
         serviceServer();
@@ -178,9 +194,10 @@ void AppController::Worker::runLoop() {
             releaseCaptureSurface();
             releaseRenderScratch();
         }
-        auto nextPoll=captureDeadline(started,task.active?pollMs():500);
-        if (task.active && Clock::now() >= s.scheduler.retry && !stop()) {
-            auto run = attempt([&] { tick(nextPoll); });
+        auto pass=cadence.begin(started,task.active?pollMs():500,cfgNow.bgRefresh);
+        pass.analyze&=started>=s.scheduler.retry;
+        if (task.active && !stop() && (started>=s.scheduler.retry || refreshLayer.ready())) {
+            auto run = attempt([&] { tick(started,pass); });
             if (!run && !stop()) {
                 if (engine.retryAt() != Clock::time_point{}) {
                     // Retry the same mode without dismissing a manual request or
@@ -205,8 +222,12 @@ void AppController::Worker::runLoop() {
         std::unique_lock guard(app.lock);
         // A deadline crossed during frame analysis needs a fresh capture
         // immediately. Never count processing time as another observation.
-        if (task.active && storyMode && now >= s.scheduler.retry)
-            nextPoll = std::min(nextPoll, s.dialogue.nextStoryWake(now, layout));
+        if(pass.analyze && task.active && now>=s.scheduler.retry){
+            if(storyMode)cadence.analysisAt=std::min(cadence.analysisAt,s.dialogue.nextStoryWake(now,layout));
+            else if(s.route==ScanRoute::Skills && s.scheduler.automatic.pending)
+                cadence.analysisAt=s.anchors.skills.confirmationWake(now,cadence.analysisAt);
+        }
+        auto nextPoll=cadence.wake(started,cfgNow.bgRefresh,task.active && refreshLayer.ready(),refreshLayer.attemptedAt());
         app.wake.wait_until(guard, nextPoll, [&] { return stop(); });
     }
     server.shutdown();

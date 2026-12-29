@@ -357,8 +357,8 @@ void TestSuite::video8Frames(){
                     }
                     auto chapter=find(L"3章スタート");
                     auto layer=render();
-                    verify(chapter && chapter->box.right()>=1778 && coveredGlyphs(f,layer,{1694,383,84,26}),
-                           L"Polish A full chapter link including tail and chevron");
+                    verify(chapter && chapter->box.right()>=1746 && coveredGlyphs(f,layer,{1694,383,52,26}) &&
+                           clear8(layer,{1762,378,16,35}),L"Polish A full chapter tail with transparent chevron");
                     auto bright=f;
                     auto area=label->box;
                     for(int y=area.y;y<area.bottom();++y)for(int x=area.x;x<area.right();++x){

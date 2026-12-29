@@ -37,6 +37,7 @@ add_library(MadodraCore STATIC
     src/scan/scan_guards.cpp
     src/scan/scan_state.cpp
     src/scan/scan_worker.cpp
+    src/scan/skill_banner.cpp
     src/scan/story_tracker.cpp
     src/scan/story_worker.cpp
     src/scan/ui_anchor_observer.cpp
@@ -106,6 +107,9 @@ add_executable(MadodraTests WIN32
     tests/tests_replay6.cpp
     tests/tests_scene.cpp
     tests/tests_soak.cpp
+    tests/tests_soak8.cpp
+    tests/tests_soak8_audit.cpp
+    tests/tests_soak8_round2.cpp
     tests/tests_v4_final.cpp
     tests/tests_video4.cpp
     tests/tests_video6_menu.cpp

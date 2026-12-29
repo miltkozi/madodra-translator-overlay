@@ -2,19 +2,47 @@
 #include "ui_snapshot.h"
 #include "scan_samples.h"
 #include "ui_ocr.h"
+#include "label_ink.h"
 
 namespace md {
-UiSnapshot::Samples UiSnapshot::sample(const Frame& f, Rect r) {
-    Samples result{};
-    auto pixels = f.pixels();
-    for (int j = 0; j < 12; ++j) {
-        auto row = pixels.data() + (r.y + (2 * j + 1) * r.h / 24) * f.w + r.x;
-        for (int i = 0; i < 48; ++i) {
-            auto p = row[(2 * i + 1) * r.w / 96];
-            result[j * 48 + i] = uint8_t(luminance(p));
+UiSnapshot::Samples UiSnapshot::sample(const Frame& f,Rect r,int halfX,int halfY) {
+    auto grid=[&](auto read){
+        Samples result{};
+        auto pixels=f.pixels();
+        for(int j=0;j<12;++j){
+            auto row=pixels.data()+(r.y+(2*j+1)*r.h/24)*f.w+r.x;
+            for(int i=0;i<48;++i)result[j*48+i]=uint8_t(read(row+(2*i+1)*r.w/96));
         }
+        return result;
+    };
+    if(!halfX && !halfY)return grid([](auto p){return luminance(*p);});
+    int dx=halfX,dy=halfY*f.w;
+    if(!dx || !dy)return grid([&](auto p){return (luminance(*p)+luminance(p[dx+dy])+1)/2;});
+    return grid([&](auto p){return (luminance(*p)+luminance(p[dx])+luminance(p[dy])+luminance(p[dx+dy])+2)/4;});
+}
+
+bool UiSnapshot::retainedInk(const Box& box,const Frame& f,const Samples& current,Registration mode){
+    const bool plate=mode==Registration::WholePlate;
+    auto matches=[&](const LabelInk& ink){return plate?ink.wholePlate():ink.stationary();};
+    auto original=LabelInk::compare(box.samples,current);
+    if(matches(original))return true;
+    // No shift can recover more directed edges than the reference owns.
+    if(plate && std::ranges::any_of(original.bands,[](auto c){return c.total<LabelInk::minimumBandEdges;}))return false;
+    // A one-pixel step of the native artwork is half a pixel at 1080p.
+    // Shift the whole grid together within the original erasure padding.
+    const int units=plate && f.w<3840?2:1;
+    int radius=units*std::min(box.region.h/10,f.w/640);
+    for(int d=1;d<=radius;++d)for(int dy=-d;dy<=d;++dy)for(int dx=-d;dx<=d;++dx){
+        if(std::max(abs(dx),abs(dy))!=d)continue;
+        auto r=box.region;
+        r.x+=dx/units;
+        r.y+=dy/units;
+        int hx=dx%units,hy=dy%units;
+        if(r.x+std::min(hx,0)<0 || r.y+std::min(hy,0)<0 ||
+           r.right()+std::max(hx,0)>f.w || r.bottom()+std::max(hy,0)>f.h)continue;
+        if(matches(LabelInk::compare(box.samples,sample(f,r,hx,hy))))return true;
     }
-    return result;
+    return false;
 }
 
 // Remember the detected label across replacement attempts. The fallback
@@ -75,8 +103,7 @@ bool UiSnapshot::collectionAppeared(const Frame& f,Rect view){
                 probe.state=CollectionState::Vacant;
                 probe.vacantPolls=0;
                 probe.baseline=current;
-                std::erase(arrivals,probe.slot);
-                if(arrivals.empty())pendingCard={};
+                withdraw(probe.slot);
                 continue;
             }
             probe.vacantPolls=0;
@@ -86,7 +113,7 @@ bool UiSnapshot::collectionAppeared(const Frame& f,Rect view){
             probe.confirmed=current;
             probe.state=CollectionState::Confirmed;
             probe.candidate=false;
-            if(std::ranges::find(arrivals,probe.slot)==arrivals.end())arrivals.push_back(probe.slot);
+            arrive(probe.slot);
             arrived=true;
         }else{
             probe.candidate=text;
@@ -108,24 +135,37 @@ void UiSnapshot::begin(const Frame& f, const Frame::Hash& hash, const Blocks& fo
     screen=popupScreen=hash;
     boxes.clear();
     clearPopups();
-    if(previous)lastCollection=previous->lastCollection;
+    if(previous){
+        lastCollection=previous->lastCollection;
+        generation=previous->generation;
+    }
     lastScrollShift=0;
     visible.clear();
     changedLabels.clear();
     growth = replaced = false;
     auto view = viewport(f.w, f.h);
+    sourceView=view;
     front = foreground(f, view);
-    panel = front.close || gachaMenu(f,view) || guideLayout(f,view)==GuideLayout::Corridor ? Rect{} : f.speechPanel(view);
+    panel = front.close || gachaMenu(f,view) ? Rect{} : f.speechPanel(view);
     enemyPanel=front.close && std::ranges::find(found,L"敵情報",&Block::ja)!=found.end();
     std::optional<MapHud> scratch;
     map=FrameAnalysis::mapFor(f,view,scratch);
     strip=guideLayout(f,view);
+    if(strip==GuideLayout::Corridor && panel.w){
+        auto writing=f.speechInkBounds(panel);
+        if(std::ranges::none_of(found,[&](const Block& b){return inside(b.box,writing);}))panel={};
+        else writingInk=speechSignature(f,panel,panel,f.dualBubble(view).w!=0,{});
+    }
     guideOnly=!found.empty() && std::ranges::all_of(found,[&](const Block& b){return guideRow(b.box,view);});
     banner.reset();
     if (strip!=GuideLayout::Corridor && gachaMenu(f, view)){
         std::optional<BannerPage> page;
         banner=FrameAnalysis::bannerFor(f,view,page);
     }
+    const bool equivalent=previous && previous->sourceView==view &&
+        previous->strip==strip && previous->front.close==front.close && previous->isBanner()==isBanner() &&
+        previous->front.reward==front.reward && (!banner || !previous->banner->headingChanged(*banner));
+    content.seed(f,view,found,front.close && guideOnly,banner.has_value(),equivalent?&previous->content:nullptr);
     exchangeGrid=std::ranges::any_of(found,[](const Block& row){return row.ja==L"交換所";}) &&
                  std::ranges::any_of(found,[](const Block& row){return row.ja==L"まとめて交換";});
     rankTitle.reset();
@@ -228,6 +268,15 @@ void UiSnapshot::begin(const Frame& f, const Frame::Hash& hash, const Blocks& fo
     }
 }
 
+std::optional<Blocks> UiSnapshot::retirePlate(Rect plate){
+    // A cinematic cut can disturb every sampled label. Only the confirmed
+    // disappearance authorizes removal of a published combat caption.
+    changedLabels.clear();
+    for(size_t i=0;i<visible.size();++i)
+        if(visible[i].box==plate && !visible[i].ko.empty())changedLabels.push_back(i);
+    return retireChanged();
+}
+
 std::optional<Blocks> UiSnapshot::retireChanged(){
     if(changedLabels.empty() || visible.empty())return {};
     auto changed=[&](size_t index){return std::ranges::binary_search(changedLabels,index);};
@@ -242,6 +291,36 @@ std::optional<Blocks> UiSnapshot::retireChanged(){
 
 void UiSnapshot::retainTranslated(const Blocks& found) {
     std::erase_if(boxes, [&](const Box& b) { return found[b.index].ko.empty(); });
+}
+
+// Preserve an omission only with positive per-line evidence. A new or
+// regrouped OCR row always owns its occupied space.
+void UiSnapshot::reconcile(const Frame& f,Blocks& rows)const{
+    if(visible.empty() || banner || newModal(f) || changedHud(f))return;
+    for(size_t i=0;i<visible.size();++i){
+        const auto& old=visible[i];
+        if(old.ko.empty() || old.noErase || guideRow(old.box,sourceView))continue;
+        if(std::ranges::any_of(rows,[&](const Block& row){
+            return inside(row.box,old.box) || inside(old.box,row.box);
+        }))continue;
+        bool held=false;
+        for(const auto& b:boxes)if(b.index==i){
+            held=retainedInk(b,f,sample(f,b.region));
+            if(!held)break;
+        }
+        if(held)rows.push_back(old);
+    }
+}
+
+bool UiSnapshot::withdrawn(const Blocks& rows,const Frame& f)const{
+    for(const auto& box:boxes){
+        if(box.index>=visible.size() || visible[box.index].ko.empty())continue;
+        const auto& old=visible[box.index];
+        if(guideRow(old.box,sourceView) || old.noErase)continue;
+        if(std::ranges::any_of(rows,[&](const Block& b){return inside(b.box,old.box);}))continue;
+        if(LabelInk::compare(box.samples,sample(f,box.region)).vanished())return true;
+    }
+    return false;
 }
 
 bool UiSnapshot::grew(const Frame& f) {
@@ -295,7 +374,8 @@ bool UiSnapshot::changedHud(const Frame& f,UiPhase phase) const {
 bool UiSnapshot::speakerChanged(const Frame& f) const {
     if (!panel.w) return false;
     auto next = f.speechPanel(viewport(f.w, f.h));
-    return !next.w || (panel.x < f.w / 2) != (next.x < f.w / 2);
+    return !next.w || (panel.x < f.w / 2) != (next.x < f.w / 2) ||
+           (strip==GuideLayout::Corridor && !samePanel(panel,next,sourceView));
 }
 
 static void readBanner(const Frame& frame,Rect view,BannerPage& page){
@@ -536,10 +616,58 @@ static bool collectionInkHeld(const auto& before,const auto& after){
     return cores>=8 && dark>=24 && kept*10>=cores*9 && light/cores-background/dark>=32;
 }
 
-bool UiSnapshot::stale(const Frame& f, const Frame::Hash& hash, UiPhase phase, bool battle) {
+// A nearly saturated source needs the reverse check. Otherwise retain
+// registered cores through localized changes in the plate's exposure.
+static std::optional<bool> exposureVerdict(const Frame& f,Rect view,Rect plate,const auto& before,const auto& after){
+    int lifted=0,darkened=0;
+    for(size_t i=0;i<after.size();++i){
+        lifted+=after[i]-before[i]>=96;
+        darkened+=before[i]-after[i]>=96;
+    }
+    int half=int(after.size()/2);
+    if(lifted>half && washedOut(f,view,plate))return true;
+    if(darkened>half)return LabelInk::recoveredStrokes(before,after,plate.h);
+    return LabelInk::registeredCores(before,after);
+}
+
+bool UiSnapshot::retainsPlate(const Frame& f,Rect plate)const{
+    auto old=std::ranges::find(boxes,plate,&Box::region);
+    if(old==boxes.end())return false;
+    auto cur=sample(f,plate);
+    return LabelInk::registeredCores(old->samples,cur).value_or(false) ||
+           LabelInk::compare(old->samples,cur).stationary() ||
+           LabelInk::recoveredStrokes(old->samples,cur,plate.h);
+}
+
+// Paint-only wakes must not advance a popup, debounce or OCR candidate.
+// Revalidate the displayed surfaces without mutating any observer.
+bool UiSnapshot::canRepaint(const Frame& f,Rect plate)const{
+    if(!sourceView.w)return true;
+    if(changedHud(f) || speakerChanged(f) || newModal(f))return false;
+    if(strip!=GuideLayout::None && guideLayout(f,sourceView)!=strip)return false;
+    if(banner && !gachaMenu(f,sourceView))return false;
+    for(const auto& box:boxes){
+        if(strip==GuideLayout::Home && guideRow(box.region,sourceView))continue;
+        auto cur=sample(f,box.region);
+        if(plate.w && inside(box.region,plate)){
+            if(auto exposed=exposureVerdict(f,sourceView,plate,box.samples,cur)){
+                if(!*exposed && !retainedInk(box,f,cur,Registration::WholePlate))return false;
+                continue;
+            }
+        }
+        if(LabelInk::compare(box.samples,cur).lost() && !retainedInk(box,f,cur))return false;
+    }
+    return true;
+}
+
+bool UiSnapshot::stale(const Frame& f,const Frame::Hash& hash,UiPhase phase,bool battle,
+                       std::optional<Clock::time_point> observed) {
     growth = popupAppeared = selectionChanged = partyChanged = collectionMoved = replaced = false;
     changedLabels.clear();
     auto view = viewport(f.w, f.h);
+    // Only an analysis tick can schedule this request. A nested uiCurrent
+    // validation must not consume it behind the scheduler's back.
+    if(phase==UiPhase::displayed && observed && content.settled(f,*observed))growth=true;
     if (banner) {
         // Card art is translucent. Only a different heading or leaving the
         // page warrants a blank layer. Control and card updates swap in place.
@@ -563,9 +691,10 @@ bool UiSnapshot::stale(const Frame& f, const Frame::Hash& hash, UiPhase phase, b
                     if (++crossings>=9) return true;
             }
         }
-        return false;
+        return growth;
     }
-    if(rankTitle && strokesChanged(rankInk,sample(f,*rankTitle))){
+    if(rankTitle && strokesChanged(rankInk,sample(f,*rankTitle)) &&
+       !LabelInk::compare(rankInk,sample(f,*rankTitle)).stationary()){
         replaced=true;
         return true;
     }
@@ -575,7 +704,24 @@ bool UiSnapshot::stale(const Frame& f, const Frame::Hash& hash, UiPhase phase, b
     if(front.toast && !foreground(f,view).toast)return true;
     // Portal effects and scrolling scenery cannot invalidate the independently
     // sampled pickup strips and speech bubble.
-    if(strip==GuideLayout::Corridor)return false;
+    if(strip==GuideLayout::Corridor){
+        if(!panel.w)return false;
+        if(speakerChanged(f))return true;
+        auto writing=f.speechInkBounds(panel);
+        for(const auto& b:boxes)if(inside(b.region,writing)){
+            auto current=sample(f,b.region);
+            if((strokesChanged(b.samples,current) || LabelInk::compare(b.samples,current).vanished()) &&
+               !retainedInk(b,f,current)){
+                replaced=true;
+                return true;
+            }
+        }
+        if(phase!=UiPhase::displayed){
+            auto ink=speechSignature(f,panel,f.speechPanel(view),f.dualBubble(view).w!=0,writingInk);
+            growth=Frame::changed(writingInk,ink,true);
+        }
+        return growth;
+    }
     // A manual request uses Full even in battle. Only an actual battle
     // strip may tolerate command and camera changes during translation.
     if(phase==UiPhase::manualRequest && (battle || (battleStrip(strip) && battleStrip(guideLayout(f,view)))))
@@ -602,6 +748,9 @@ bool UiSnapshot::stale(const Frame& f, const Frame::Hash& hash, UiPhase phase, b
     int tracked = 0, changed = 0;
     bool dirty = false;
     for (auto& box : boxes) {
+        // Home guide slots are fixed by the complete keyboard signature.
+        // Their translucent backplates are not disappearance evidence.
+        if(anchoredHome && guideRow(box.region,view))continue;
         if (box.index != previous) {
             ++tracked;
             previous = box.index;
@@ -613,13 +762,16 @@ bool UiSnapshot::stale(const Frame& f, const Frame::Hash& hash, UiPhase phase, b
             continue;
         }
         auto current=sample(f,box.region);
-        if(!strokesChanged(box.samples,current))continue;
+        if(box.samples==current)continue;
+        const auto ink=LabelInk::compare(box.samples,current);
+        if(!ink.lost() && !strokesChanged(box.samples,current))continue;
+        if(!battle && !exchangeGrid && retainedInk(box,f,current))continue;
         if((!cut || front.close) && (((phase==UiPhase::displayed || phase==UiPhase::autoRequest) && !front.toast && !battle) ||
            (exchangeGrid && inside(box.region,hudBox(view,1600,396,3840,1890))))){
             auto y=MulDiv(box.region.y+box.region.h/2-view.y,2160,view.h);
             bool product=exchangeGrid && box.region.x>=view.x+view.w*2/5 &&
                          (abs(y-596)<=16 || abs(y-1500)<=16);
-            if(stableProductInk(box.samples,current,front.close,product))continue;
+            if(!ink.lost() && stableProductInk(box.samples,current,front.close,product))continue;
         }
         dirty=true;
         changedLabels.push_back(box.index);
@@ -643,7 +795,7 @@ bool UiSnapshot::stale(const Frame& f, const Frame::Hash& hash, UiPhase phase, b
     }
     if(popupAppeared)return true;
     // Bright, uniform cream panels can light every Home key sample.
-    growth=!battle && (strip!=GuideLayout::Home || panel.w) && grew(f);
+    growth=growth || (!battle && (strip!=GuideLayout::Home || panel.w) && grew(f));
     return growth;
 }
 }

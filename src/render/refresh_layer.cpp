@@ -8,13 +8,14 @@ namespace {
 template<class Emit>
 static void borders(const Frame& f,const Block& b,const EraseEnv& env,const RefreshLayer::Patch& patch,Emit emit){
     auto add=[&](int x,int y){
-        if(x>=0 && y>=0 && x<f.w && y<f.h)emit(f.pixels()[size_t(y)*f.w+x]);
+        if(x>=0 && y>=0 && x<f.w && y<f.h)emit(size_t(y)*f.w+x);
     };
     auto sample=[&](Rect box){
         if(!box.w || !box.h)return;
         for(int i=0;i<12;++i){
             int x=box.x+(2*i+1)*box.w/24;
-            add(x,box.y-3);add(x,box.bottom()+2);add(x,box.y+box.h/2);
+            add(x,box.y-3);add(x,box.bottom()+2);
+            for(int j:{1,4,7})add(x,box.y+j*box.h/8);
         }
         for(int i=0;i<6;++i){
             int y=box.y+(2*i+1)*box.h/12;
@@ -32,31 +33,45 @@ static void rememberSamples(const Frame& f,const Block& b,const EraseEnv& env,Re
     if(b.noErase)return;
     size_t glyphCount=0;
     for(const auto& line:patch.lines)glyphCount+=line.glyphs.size();
-    samples.reserve(glyphCount+48*(1+b.lines.size()+b.ruby.size()+patch.lines.size()));
+    samples.reserve(glyphCount+72*(1+b.lines.size()+b.ruby.size()+patch.lines.size()));
     auto pixels=f.pixels();
     for(const auto& line:patch.lines)for(auto offset:line.glyphs)samples.push_back(pixels[offset]);
-    borders(f,b,env,patch,[&](UINT32 color){samples.push_back(color);});
+    borders(f,b,env,patch,[&](size_t offset){samples.push_back(pixels[offset]);});
 }
 
 static bool colorsChanged(const Frame& f,const Block& b,const EraseEnv& env,const RefreshLayer::Patch& patch){
     const auto& samples=patch.samples;
     size_t pos=0;
-    int changes=0;
-    auto changed=[&](UINT32 color,bool glyph){
+    auto pixels=f.pixels();
+    size_t first=SIZE_MAX;
+    std::array<unsigned,6> tint{};
+    auto changed=[&](size_t offset,bool glyph){
         if(pos==samples.size())return true;
-        auto old=samples[pos++];
+        auto color=pixels[offset],old=samples[pos++];
+        if(color==old)return false;
         for(int k:{0,8,16}){
-            if(abs(int(old>>k&255)-int(color>>k&255))<=6)continue;
-            return ++changes>=2 || (glyph && abs(luminance(old)-luminance(color))>45);
+            int delta=int(color>>k&255)-int(old>>k&255);
+            if(abs(delta)<=2)continue;
+            if(abs(delta)>6){
+                if((first!=SIZE_MAX && first!=offset) || (glyph && abs(luminance(old)-luminance(color))>45))return true;
+                first=offset;
+                continue;
+            }
+            // A subtle tint must move in the same direction across
+            // separate areas. Sampling a noisy pixel twice adds no vote.
+            int x=std::clamp((int(offset%f.w)-b.box.x)*4/std::max(1,b.box.w),0,3);
+            int y=std::clamp((int(offset/f.w)-b.box.y)*3/std::max(1,b.box.h),0,2);
+            auto& sites=tint[k/4+(delta>0)];
+            sites|=1u<<(y*4+x);
+            if(std::popcount(sites)>=4)return true;
         }
         return false;
     };
     // Preserve the original sample order and stop as soon as the threshold is met.
-    auto pixels=f.pixels();
     for(const auto& line:patch.lines)for(auto offset:line.glyphs)
-        if(changed(pixels[offset],true))return true;
+        if(changed(offset,true))return true;
     bool dirty=false;
-    borders(f,b,env,patch,[&](UINT32 c){if(!dirty)dirty=changed(c,false);});
+    borders(f,b,env,patch,[&](size_t i){if(!dirty)dirty=changed(i,false);});
     return dirty || pos!=samples.size();
 }
 // The translated raster can be wider than the detector box and can wrap
@@ -221,27 +236,26 @@ bool drawCached(RefreshLayer& cache,const Frame& src,const Blocks& blocks,const 
     cache.clear();
     if(blocks.empty())return true;
     if(!view.w)view=viewport(src.w,src.h);
-    cache.composite=std::make_shared<Frame>(src.w,src.h);
-    if(!composeCaptions(*cache.composite,src,blocks,cfg,view,cache,true))return false;
+    cache.composite=std::make_shared<RefreshLayer::Surface>(src.w,src.h);
+    if(!composeCaptions(cache.composite->pixels,src,blocks,cfg,view,cache,true))return false;
     cache.blocks=blocks;
     cache.cfg=cfg;
     cache.view=view;
-    cache.lastRefresh=Clock::now();
+    cache.lastAttempt=cache.lastRefresh=Clock::now();
     cache.valid=true;
     return true;
 }
 
 bool refreshBackground(RefreshLayer& cache,const Frame& src,Clock::time_point now,Clock::time_point deadline){
-    if(!cache.ready() || cache.cfg.bgRefresh<=0 || cache.blocks.empty() || cache.composite.use_count()!=1)return false;
-    auto& dst=*cache.composite;
+    if(!cache.writable() || cache.cfg.bgRefresh<=0 || cache.blocks.empty())return false;
+    auto& dst=cache.composite->pixels;
     if(dst.w!=src.w || dst.h!=src.h)return false;
-    auto interval=cache.cfg.bgRefresh>=2?33ms:66ms;
-    if(now-cache.lastRefresh<interval+cache.backoff)return false;
+    if(now-cache.lastRefresh<refreshInterval(cache.cfg.bgRefresh))return false;
     auto began=Clock::now();
     const bool live=deadline!=Clock::time_point::max();
     if(live && began+2ms>=deadline)return false;
     auto until=live?std::min(began+cache.budget,deadline-1ms):deadline;
-    cache.lastRefresh=now;
+    cache.lastAttempt=now;
     auto env=makeEraseEnv(src,cache.view);
     const size_t n=cache.blocks.size();
     auto& [current,bounds,dirty,included]=cache.work;
@@ -302,11 +316,9 @@ bool refreshBackground(RefreshLayer& cache,const Frame& src,Clock::time_point no
         compositeOverRect(dst,cache.text(),area);
         painted=true;
     }
-    if(live){
-        auto elapsed=Clock::now()-began;
-        if(elapsed>6ms)cache.backoff=std::min<Clock::duration>(100ms,2*elapsed);
-        else cache.backoff/=2;
-    }
+    // The deadline, per-pass budget and rotating cursor already bound work.
+    // An expensive component must not delay unrelated footer patches.
+    if(painted)cache.lastRefresh=now;
     return painted;
 }
 }

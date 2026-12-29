@@ -2,6 +2,8 @@
 #include "geometry.h"
 
 namespace md {
+inline constexpr auto refreshInterval(int mode){return mode>=2?33ms:66ms;}
+inline constexpr auto refreshBudget=6ms;
 inline constexpr const wchar_t* names[]={L"speaker",L"dialogue",L"choices",L"episode_title"};
 inline constexpr const wchar_t* labels[]={L"화자 이름",L"스토리 대사",L"선택지"};
 enum class SetupBackend { Plamo3Fast, LlamaCppVulkan };

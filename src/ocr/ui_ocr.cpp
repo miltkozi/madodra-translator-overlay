@@ -70,7 +70,8 @@ bool cleanUiLine(Block& b,float confidence,Rect view,bool battle){
     repairLabel(s);
     stripIcon(b);
     if(s==L"パテ" && supportedView(view.w,view.h) && inside(b.box,hudBox(view,2780,1894,3168,2020)))s=L"パーティ";
-    if(s==L"体攻撃" || malformedRank(s))return false;
+    if(s==L"体攻撃" || malformedRank(s) ||
+       (s.starts_with(L"イヤー") && s.contains(L"Lv.") && s.ends_with(L"UP")))return false;
     if(s==L"1将写" || s==L"リア付与" || s==L"ア付与")return false;
     if((s==L"パリア" || s==L"宮バリア") && supportedView(view.w,view.h) &&
        inside(b.box,hudBox(view,3460,1240,3720,1360)))s=L"バリア";
@@ -97,6 +98,29 @@ bool cleanUiLine(Block& b,float confidence,Rect view,bool battle){
     return true;
 }
 void filterForeground(const Frame& f,Rect view,Blocks& lines){
+    // The history viewport clips rows independently of the outer modal.
+    // Identify it from the close control, narrow right scroll rail and
+    // repeated left-aligned dialogue rows. Filter before paragraph joining.
+    const auto modal=foreground(f,view);
+    if(modal.close && supportedView(view.w,view.h)){
+        auto column=hudBox(view,422,215,570,2035);
+        auto historyRow=[&](const Block& b){
+            return b.box.x>=column.x && b.box.x<column.right() && b.box.h<=view.h/6;
+        };
+        if(std::ranges::count_if(lines,historyRow)>=3){
+            // The rail can be narrower than a pixel. Sample its center
+            // directly instead of constructing a zero-width crop.
+            int railX=view.x+std::min(view.w-1,MulDiv(3795,view.w,3840));
+            int dark=0;
+            for(int j=0;j<20;++j){
+                int y=view.y+MulDiv(225+j*1790/20,view.h,2160);
+                dark+=luminance(f.pixels()[size_t(y)*f.w+railX])<44;
+            }
+            if(dark>=12)std::erase_if(lines,[&](const Block& b){
+                return historyRow(b) && (b.box.y<column.y || b.box.bottom()>column.bottom());
+            });
+        }
+    }
     // The event logo is embedded in the illustration. Keep ordinary
     // mentions of the series and the chapter link below it translatable,
     // and never erase the Mission screen's left sidebar tabs.
@@ -117,6 +141,12 @@ void filterForeground(const Frame& f,Rect view,Blocks& lines){
     // the selected center series when identifiable from subtext/OCR.
     bool mainQuest=std::ranges::any_of(lines,[&](const Block& b){
         return b.box.y<view.y+view.h*9/100 && b.box.x<view.x+view.w/4 && b.ja.ends_with(L"メインクエスト");
+    });
+    // During a carousel fade the header can disappear before the logo.
+    // A giant title fragment inside the artwork has no text-sized baseline.
+    if(!mainQuest)std::erase_if(lines,[&](const Block& b){
+        return inside(b.box,Roi{.24,.18,.52,.28}.pixels(view)) && b.box.h>view.h/10 &&
+               b.ja.size()<=12 && (b.ja.contains(L"マ力") || b.ja.contains(L"マギ") || b.ja.contains(L"まどか"));
     });
     if(mainQuest){
         auto centerLogo=Roi{.24,.18,.52,.28}.pixels(view);
@@ -182,7 +212,6 @@ void filterForeground(const Frame& f,Rect view,Blocks& lines){
                    inside(b.box,hudBox(view,2000,200,3700,1510));
         });
     }
-    auto modal=foreground(f,view);
     if(!modal.toast && guideLayout(f,view)==GuideLayout::Corridor)return;
     if(modal.bounds.w){
         std::erase_if(lines,[&](const Block& b){

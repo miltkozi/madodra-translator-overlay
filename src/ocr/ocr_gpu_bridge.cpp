@@ -468,7 +468,7 @@ Blocks Ocr::scanGpu(const Frame& f,Rect view,const Config& cfg,bool ui,bool skil
             }
         }else{
             auto modal=foreground(f,view);
-            if(!modal.toast && guideLayout(f,view)==GuideLayout::Corridor){
+            if(!modal.toast && guideLayout(f,view)==GuideLayout::Corridor && !f.speechPanel(view).w){
                 std::optional<MapHud> scratch;
                 const auto& hud=FrameAnalysis::mapFor(f,view,scratch);
                 // Exclude the moving portal, the counter and all icons from
@@ -562,6 +562,15 @@ Blocks Ocr::scanGpu(const Frame& f,Rect view,const Config& cfg,bool ui,bool skil
                 }
             }
             auto panel=modal.close?Rect{}:f.speechPanel(view);
+            if(!active.w && !modal.bounds.w && panel.w && panel.x<view.x+view.w/2 &&
+               storyKeyboard(f,view)==GuideLayout::ShortStory){
+                auto crop=f.speechInkBounds(panel);
+                auto rows=gpu->read(f,crop,false,*this,true);
+                if(std::ranges::any_of(rows,[](const Block& row){return uiLabel(row.ja);})){
+                    std::erase_if(lines,[&](const Block& b){return inside(b.box,crop);});
+                    lines.append_range(std::move(rows));
+                }
+            }
             if(!active.w && !modal.bounds.w && !gachaMenu(f,view) && panel.w && panel.x>view.x+view.w*7/10){
                 auto crop=Roi{.68,.125,.20,.142}.pixels(view);
                 auto rows=gpu->read(f,crop,false,*this,true);

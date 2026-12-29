@@ -6,6 +6,35 @@ inline auto captureDeadline(Clock::time_point started,int poll){
     return started+std::chrono::milliseconds(poll);
 }
 
+// Extra captures for erasure never advance classification or OCR timers.
+struct CaptureCadence {
+    Clock::time_point analysisAt{};
+    bool due(Clock::time_point now)const{return now>=analysisAt;}
+    struct Pass {
+        bool analyze;
+        Clock::time_point deadline;
+        bool canCapture(Clock::time_point start)const{
+            // Leave room for the capture and validation as well as one
+            // indivisible paint. A due analysis always takes precedence.
+            return analyze || start+2*refreshBudget<deadline;
+        }
+    };
+    Pass begin(Clock::time_point started,int poll,int mode){
+        const bool analyze=due(started);
+        if(analyze)analysisAt=captureDeadline(started,poll);
+        return {analyze,std::min(analysisAt,started+refreshInterval(mode))};
+    }
+    Clock::time_point wake(Clock::time_point started,int mode,bool visible,Clock::time_point attempted={})const{
+        if(!visible || mode<=0)return analysisAt;
+        auto next=attempted+refreshInterval(mode);
+        // When the presenter owns the buffer, wait one cycle instead of
+        // repeatedly retrying an already expired deadline.
+        auto cap=std::min(analysisAt,started+refreshInterval(mode));
+        return next>started?std::min(cap,next):cap;
+    }
+};
+static_assert(std::is_trivially_copyable_v<CaptureCadence>);
+
 struct AutoScan {
     static constexpr auto settle = 115ms;
     Clock::time_point changedAt{}, lastStarted{}, firstChange{};
@@ -40,6 +69,7 @@ struct ScanTicket {
     ManualTrigger trigger;
     bool retry;
     bool manual;
+    uint64_t capturedThrough;
 };
 
 class PopupLifecycle {
@@ -63,10 +93,9 @@ public:
     void schedule(Clock::time_point now){
         if(!pending())phase=Settling{now+AutoScan::settle};
     }
-    // OCR misses and failed translations consume the same retry.
-    bool miss(Clock::time_point now,UiSnapshot& visible){
-        if(!retrying()){phase=RetryPending{now+170ms};return true;}
-        visible.rejectArrival();
+    // The deadline batches work. Each arrival owns its own retry.
+    bool miss(Clock::time_point now,UiSnapshot& visible,const ScanTicket& request){
+        if(visible.retryArrivals(request.capturedThrough)){phase=RetryPending{now+170ms};return true;}
         cancel();
         return false;
     }

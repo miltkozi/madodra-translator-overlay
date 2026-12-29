@@ -143,6 +143,52 @@ bool StoryDisplay::replaced(const Frame& frame) const {
            std::ranges::any_of(remainingLines,[&](const StoryInk& line){return line.lost(frame,centered);});
 }
 
+// The speaker and both rows can slide together as the dialogue plate
+// opens. Only transfer a translation if a single small displacement
+// registers all its original strokes, including the last line.
+bool StoryDisplay::followMotion(const Frame& f){
+    auto view=viewport(f.w,f.h);
+    if(centered || showingFilm || !heads[0].region.w || !heads[1].region.w ||
+       remainingLines.empty() || (!storyKeys(f,view) && !f.hasAdvanceDiamond(view,showingCinema)))return false;
+    auto moved=[](Rect r,int x,int y){r.x+=x;r.y+=y;return r;};
+    auto fits=[&](Rect r){return r.x>=0 && r.y>=0 && r.right()<=f.w && r.bottom()<=f.h;};
+    auto& head=heads[1];
+    const int radius=std::clamp(head.region.h/4,2,std::max(2,view.h/72));
+    int best=0,dx=0,dy=0;
+    // Search sparse cores first. Hash only the best common displacement.
+    std::vector<POINT> cores;
+    for(int j=0;j<24;++j)for(int i=0;i<96;i+=2){
+        if(head.samples[j*96+i]<150)continue;
+        auto r=head.region;
+        cores.push_back({r.x+(2*i+1)*r.w/192,r.y+(2*j+1)*r.h/48});
+    }
+    if(cores.size()<16)return false;
+    for(int y=-radius;y<=radius;++y)for(int x=-radius;x<=radius;++x){
+        if(!fits(moved(head.region,x,y)))continue;
+        int hits=0;
+        for(auto pt:cores)hits+=luminance(f.pixels()[size_t(pt.y+y)*f.w+pt.x+x])>172;
+        if(hits>best){best=hits;dx=x;dy=y;}
+    }
+    if((!dx && !dy) || size_t(best)*4<cores.size()*3)return false;
+    auto registered=[&](StoryInk ink){
+        ink.region=moved(ink.region,dx,dy);
+        return fits(ink.region) && !ink.lost(f);
+    };
+    if(!std::ranges::all_of(heads,registered) || !std::ranges::all_of(remainingLines,registered))return false;
+    for(const auto& b:layer)if(b.kind<=1){
+        auto safe=[&](Rect r){return fits(moved(r,dx,dy));};
+        if(!safe(b.box) || !std::ranges::all_of(b.lines,safe) || !std::ranges::all_of(b.ruby,safe))return false;
+    }
+    for(auto& b:layer)if(b.kind<=1){
+        b.box=moved(b.box,dx,dy);
+        for(auto& r:b.lines)r=moved(r,dx,dy);
+        for(auto& r:b.ruby)r=moved(r,dx,dy);
+    }
+    for(auto& h:heads)h.region=moved(h.region,dx,dy);
+    for(auto& h:remainingLines)h.region=moved(h.region,dx,dy);
+    return true;
+}
+
 // Four dialogue quadrants keep a single newly typed kana visible in a wide ROI.
 Signature storyHashes(const Frame& f, Rect view, const Config& cfg) {
     Signature sig{};
@@ -206,7 +252,7 @@ void StoryTracker::observeStory(const Signature& next, Clock::time_point now, bo
             added+=!story[i][k] && next[i][k];
             lost+=story[i][k] && !next[i][k];
         }
-        if(lost>=5 && lost>added*2)lastGrowth={};
+        if(force || (lost>=5 && lost>added*2))lastGrowth=retryAfter={};
         else if(added>=5 && added>lost*2 && !force)lastGrowth=now;
         lowerEmpty=false;
     }
@@ -227,6 +273,7 @@ void StoryTracker::observeStory(const Signature& next, Clock::time_point now, bo
 Clock::time_point StoryTracker::nextStoryWake(Clock::time_point captured, const Config& layout) const {
     const int delay = display.delay(layout.debounce);
     if (storyPending) {
+        if(captured<retryAfter)return retryAfter;
         if(captured<bracketUntil)return bracketUntil;
         // Probe the diamond once at its earliest deadline, then keep polling
         // for it until the ordinary typewriter deadline. A miss always uses
@@ -248,9 +295,12 @@ Clock::time_point StoryTracker::nextStoryWake(Clock::time_point captured, const 
 
 std::optional<NarrationScan> StoryTracker::storyPass(Clock::time_point now, int debounce, bool diamond, bool subtitles) const {
     const int delay=display.delay(debounce);
-    if(storyPending && !diamond && now<bracketUntil)return {};
+    if(storyPending && !diamond && (now<bracketUntil || now<retryAfter))return {};
     const auto cap=subtitles?subtitleCap:diamond?diamondCap:dialogueCap;
-    bool typing=!diamond && !subtitles && now-lastGrowth<std::chrono::milliseconds(delay);
+    // Auto-advance can replace the speaker without ever showing a diamond.
+    // Bound a continuously growing turn, leaving its provisional OCR to
+    // the same completion check as an unclosed quotation.
+    bool typing=!diamond && !subtitles && now-firstDirty<1s && now-lastGrowth<std::chrono::milliseconds(delay);
     if (storyPending && (display.emptyOnce || typing || now-firstDirty<cap) &&
         !storyReady(now-stable,delay,diamond && !display.emptyOnce,subtitles && !display.emptyOnce)) return {};
     // The joint pass still reads the lower band first. Only a confirmed
@@ -269,6 +319,7 @@ std::optional<NarrationScan> StoryTracker::storyPass(const Frame& frame,Rect vie
 }
 
 bool StoryTracker::acceptStoryRead(const Blocks& rows,bool centered,NarrationScan pass,Clock::time_point now){
+    retryAfter={};
     storyPending=false;
     // A title can precede an intertitle by several ticks.
     lowerEmpty=centered || std::ranges::all_of(rows,[](const Block& b){return b.kind==4;});
@@ -313,6 +364,7 @@ bool StoryTracker::refreshGuides(const Frame& frame, Rect view, bool enabled, Ca
 
 bool StoryTracker::retireLine(const Frame& frame,Clock::time_point now){
     if(!display.replaced(frame))return false;
+    if(display.followMotion(frame))return true;
     // Speaker and dialogue are independent of the upper-left heading.
     Blocks remaining;
     display.retireTitle(frame,now);

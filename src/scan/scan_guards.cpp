@@ -78,7 +78,8 @@ bool ScanState::rejectMixedMenu(const Blocks& rows,Rect view,Clock::time_point n
 
 bool ScanState::canScanUi(const Frame& f,Rect view,Clock::time_point now)const{
     if(anchors.front.toast || anchors.front.reward!=RewardPanel::None || anchors.map.active() || dialogue.display.canAutoScan(now))return true;
-    return route==ScanRoute::Full && operationPrompt(f,view);
+    if(route==ScanRoute::Map && anchors.panel.w)return true;
+    return route==ScanRoute::Full && (anchors.front.close || operationPrompt(f,view));
 }
 
 void StoryDisplay::filterFilmEcho(const Frame& f,Blocks& rows,Clock::time_point now)const{
@@ -109,8 +110,22 @@ bool StoryDisplay::validatePendingTitle(const PendingTitles& source,const Frame&
 
 bool StoryTracker::holdIncomplete(const Blocks& rows,bool unmarked,Clock::time_point now){
     if(!unmarked || bracketUntil!=Clock::time_point{})return false;
-    if(!std::ranges::any_of(rows,[](const Block& b){return b.kind==1 && unclosedDialogue(b.ja);}))return false;
+    if(!std::ranges::any_of(rows,[&](const Block& b){
+        if(b.kind!=1)return false;
+        auto line=b.ja.rfind(L'\n');
+        bool shortRow=line!=Str::npos && b.ja.size()-line<=4;
+        bool growing=now-lastGrowth<100ms;
+        // A completed first sentence can precede a still-undetected second
+        // row. Its punctuation alone is not a completion signal.
+        // A faint dot at the moving edge is also read as a full stop.
+        // Require a settled observation before accepting it as terminal.
+        bool tail=(growing && (line==Str::npos || b.ja.ends_with(L'。'))) ||
+                  ((shortRow || growing) && !b.ja.empty() &&
+                   !std::wstring_view(L"。！？!?…」）").contains(b.ja.back()));
+        return tail || unclosedDialogue(b.ja);
+    }))return false;
     bracketUntil=now+200ms;
+    retryAfter=now+90ms;
     if(!storyPending)firstDirty=now;
     storyPending=true;
     return true;

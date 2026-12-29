@@ -2,6 +2,8 @@
 #include "frame.h"
 
 namespace md {
+Frame::Hash speechSignature(const Frame&,Rect panel,Rect next,bool dual,const Frame::Hash& baseline);
+bool washedOut(const Frame&,Rect view,Rect plate);
 // A moving horizontal rule can contribute twelve edges by itself. Count
 // the two axes separately so only text-like detail starts a settle timer.
 inline std::pair<int,int> popupDetail(const Frame& f,Rect tile,std::array<uint8_t,144>* samples=nullptr){

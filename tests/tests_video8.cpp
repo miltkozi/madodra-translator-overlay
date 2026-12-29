@@ -17,7 +17,12 @@ bool closePixels(const Frame& a,const Frame& b){
 }
 }
 void TestSuite::video8(){
-    if(!selected(L"video8")){video8Frames();return;}
+    // Release the unit fixtures before the nested frame and OCR replays.
+    if(selected(L"video8"))video8Units();
+    video8Frames();
+}
+
+void TestSuite::video8Units(){
     auto check=[&](bool ok,Str label){test(ok,L"V8 "+label);};
     auto t=Clock::time_point{}+10s;
     {
@@ -320,6 +325,5 @@ void TestSuite::video8(){
               L"11 exchange art shifts under fixed letters but missing glyphs still retire");
     }
     else recordSkip(L"V8 C07 Exchange timing fixtures");
-    video8Frames();
 }
 }

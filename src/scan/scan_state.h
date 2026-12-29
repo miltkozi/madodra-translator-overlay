@@ -31,12 +31,13 @@ public:
     bool rejectMixedMenu(const Blocks&,Rect,Clock::time_point);
     bool canScanUi(const Frame&,Rect,Clock::time_point) const;
     void filterFadingNotice(Blocks&,Rect,Clock::time_point) const;
-    bool selectRoute(SceneKind, bool provisional, bool manual);
+    bool selectRoute(SceneKind, bool provisional, bool manual,const Frame* live=nullptr);
     bool observeUi(const Frame&, Rect, const Frame::Hash&, Clock::time_point, bool panelChange, bool& skipUi);
     bool scheduleRefresh(Clock::time_point, bool interrupted, bool retryNow = false);
     bool discontinuity(const Frame&, const Frame::Hash&, bool switched, UiPhase phase = UiPhase::displayed,
                        const UiSnapshot* candidate = nullptr) const;
     bool uiDue(Clock::time_point now) const;
+    std::optional<Blocks> retireLabels();
     void clearUi();
     bool clearAfterScan(bool empty, Clock::time_point);
     template <class Clear> bool dismissForModal(SceneKind hud, Clock::time_point now, Clear clear) {
@@ -51,12 +52,11 @@ public:
     }
     bool acceptStory(const Result<void>&) const;
     void retirePopups();
-    bool popupMiss(Clock::time_point now);
-    bool deferPopup(const Blocks& rows,Clock::time_point now,const ScanTicket& request,const Frame* frame){
-        if(request.trigger==ManualTrigger::Popup && request.retry!=popup.retrying())return true;
-        return deferPopup(rows,now,request.trigger,frame);
+    bool popupMiss(Clock::time_point now,const ScanTicket&);
+    bool deferPopup(const Blocks&,Clock::time_point,const ScanTicket&,const Frame*);
+    bool deferPopup(const Blocks& rows,Clock::time_point now,ManualTrigger trigger,const Frame* frame=nullptr){
+        return deferPopup(rows,now,ticket(trigger,false),frame);
     }
-    bool deferPopup(const Blocks&,Clock::time_point now,ManualTrigger,const Frame* frame=nullptr);
 
     bool popupPending() const {return popup.pending();}
     bool popupRetried() const {return popup.retrying();}
@@ -71,13 +71,14 @@ public:
         return trigger;
     }
     ScanTicket ticket(ManualTrigger trigger,bool manual)const{
-        return {trigger,trigger==ManualTrigger::Popup && popup.retrying(),manual};
+        return {trigger,trigger==ManualTrigger::Popup && popup.retrying(),manual,anchors.ui.arrivalGeneration()};
     }
     std::shared_ptr<const Frame> refreshFrame(RefreshLayer& layer,const Frame& frame,bool storyMode,
                                               Clock::time_point now,Clock::time_point deadline)const;
 
     bool backgroundReady(bool storyMode)const{
-        return storyMode ? dialogue.ready() : anchors.showingUi && !scheduler.automatic.pending;
+        if(!dialogue.guides.empty())return true;
+        return storyMode ? !dialogue.display.layer.empty() || dialogue.ready() : anchors.showingUi;
     }
     void reset(bool same = true) {
         dialogue.display.reset(same, Clock::now());
@@ -99,23 +100,36 @@ struct UiAttempt {
     UiSnapshot& current(ScanState& state) { return published ? state.anchors.ui : candidate; }
 
     bool canPublish(const ScanState& state,const Blocks& found,const Blocks& translated)const{
-        return !state.popupPending() || state.anchors.ui.coversArrival(found,&translated);
+        return !state.popupPending() || state.anchors.ui.coversArrival(found,&translated,ticket.capturedThrough) ||
+               state.anchors.ui.remoteUpdate(found,&translated);
     }
 
     void commit(ScanState& state){commit(state,ticket.manual);}
+    void commit(ScanState& state,const Blocks& found,const Blocks& rendered,Rect view,Clock::time_point now){
+        commit(state);
+        // Keep the original indices for retirement even when translations
+        // finish out of order. Only nonempty translations are presented.
+        if(state.route==ScanRoute::Full || state.route==ScanRoute::Skills)state.anchors.ui.published(found);
+        if(state.route==ScanRoute::Skills)state.anchors.skills.remember(rendered,view,now);
+    }
     void commit(ScanState& state,bool manual) {
         if(manual)state.scheduler.consume();
-        state.popup.cancel();
-        if (!published) state.anchors.ui = std::move(candidate);
+        if(!published){
+            if(state.popupPending() && !candidate.inheritArrival(state.anchors.ui,ticket.capturedThrough))state.popup.cancel();
+            state.anchors.ui=std::move(candidate);
+        }
         published = state.anchors.showingUi = true;
     }
 
     bool finish(ScanState& state, const Blocks& found, Clock::time_point now) {
-        if (published) state.anchors.ui.retainTranslated(found);
+        if (published){
+            state.anchors.ui.retainTranslated(found);
+            if(state.popupPending())state.popupMiss(now,ticket);
+        }
         else if(state.popupPending()){
             // A replacement can finish with only the old cached guides,
             // or without a render callback when every request failed.
-            state.popupMiss(now);
+            state.popupMiss(now,ticket);
             return true; // keep the previous presentation
         }else state.scheduler.automatic.empty(now);
         return published;

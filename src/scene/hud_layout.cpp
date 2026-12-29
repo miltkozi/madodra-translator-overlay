@@ -126,7 +126,9 @@ bool rewardToast(const Frame& f,Rect v){
     return FrameAnalysis::get(f,v,&FrameAnalysis::reward,[&]() -> bool {
         if(v.w<320 || v.h<180)return false;
         Hud h{f,v};
-        if(h.lum(215,119)>=120)return false;
+        // The upper row of letters crosses y=119 while sliding. Require
+        // darkness in the margin above it, never at a single glyph pixel.
+        if(h.bright(95,104,310,10,119)>10)return false;
         int dark=0,ink=0;
         for(int x=94;x<410;x+=5){
             dark+=h.lum(x,119)<120;

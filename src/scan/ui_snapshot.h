@@ -1,6 +1,7 @@
 #pragma once
 #include "banner_page.h"
 #include "scene_router.h"
+#include "content_watch.h"
 
 namespace md {
 enum class UiPhase { manualRequest, autoRequest, displayed };
@@ -45,13 +46,23 @@ class UiSnapshot {
 
     std::vector<Box> boxes;
     std::vector<PopupTile> emptyTiles;
-    std::vector<Rect> arrivals;
+    struct Arrival {Rect region;uint64_t generation;bool retried=false;};
+    uint64_t generation=0;
+    std::vector<Arrival> arrivals;
+    void arrive(Rect region){
+        if(std::ranges::find(arrivals,region,&Arrival::region)==arrivals.end())arrivals.emplace_back(region,++generation);
+    }
+    void withdraw(Rect region){
+        std::erase_if(arrivals,[&](const Arrival& a){return a.region==region;});
+        if(arrivals.empty())pendingCard={};
+    }
+    std::vector<Arrival> disconnected(std::vector<Rect> seeds,uint64_t capturedThrough)const;
     struct CardInstance {
         Blocks required;
         struct Signature {Rect region;TileInk ink;};
         std::vector<Signature> signatures;
     } pendingCard;
-    std::vector<const Block*> arrivalRows(const Blocks&)const;
+    std::vector<const Block*> arrivalRows(const Blocks&,uint64_t capturedThrough)const;
     std::optional<POINT> cardOffset(const std::vector<const Block*>&,const Frame*)const;
     void observeTiles(const Frame&,bool pan);
     int lastScrollShift=0;
@@ -68,8 +79,11 @@ class UiSnapshot {
     void seedCollection(const Frame&,Rect);
     bool collectionAppeared(const Frame&,Rect);
     Blocks visible;
+    Rect sourceView{};
+    ContentWatch content;
     std::vector<size_t> changedLabels;
     Rect panel{};
+    Frame::Hash writingInk{};
     Foreground front{};
     MapHud map{};
     GuideLayout strip=GuideLayout::None;
@@ -84,32 +98,44 @@ class UiSnapshot {
     Samples collectionInk{};
     Samples partyInk{};
     Frame::Hash screen{},popupScreen{};
-    static Samples sample(const Frame&, Rect);
+    static Samples sample(const Frame&,Rect,int halfX=0,int halfY=0);
+    enum class Registration { Label, WholePlate };
+    static bool retainedInk(const Box&,const Frame&,const Samples&,Registration=Registration::Label);
 
   public:
     void begin(const Frame&, const Frame::Hash&, const Blocks&,const UiSnapshot* previous=nullptr);
     void retainTranslated(const Blocks&);
+    void reconcile(const Frame&,Blocks&)const;
+    bool withdrawn(const Blocks&,const Frame&)const;
     void stabilizeExchangeHeading(const Frame&,Rect,Blocks&) const;
     void published(const Blocks& rows){visible=rows;}
+    std::optional<Blocks> retirePlate(Rect);
     std::optional<Blocks> retireChanged();
     bool canPrune() const{return !changedLabels.empty() && !visible.empty();}
     bool growth = false;
     bool popupAppeared = false;
     bool hasArrival()const{return !arrivals.empty();}
-    bool rememberArrival(const Blocks&,const Frame*);
-    bool coversArrival(const Blocks& recognized,const Blocks* translated=nullptr)const;
+    bool rememberArrival(const Blocks&,const Frame*,uint64_t capturedThrough);
+    bool coversArrival(const Blocks& recognized,const Blocks* translated=nullptr,uint64_t capturedThrough=UINT64_MAX)const;
+    bool remoteUpdate(const Blocks&,const Blocks* translated=nullptr)const;
+    bool inheritArrival(const UiSnapshot&,uint64_t capturedThrough);
     bool hasRejectedCard()const;
     void clearPopups();
-    void rejectArrival();
+    uint64_t arrivalGeneration()const{return generation;}
+    bool retryArrivals(uint64_t capturedThrough);
     bool selectionChanged = false, partyChanged = false, collectionMoved = false;
     bool replaced = false;
     bool tracksLabels() const { return !boxes.empty(); }
     bool isBanner() const { return banner.has_value(); }
+    bool bodyArrived() const {return growth && content.triggered();}
+    bool canRepaint(const Frame&,Rect plate={}) const;
+    bool retainsPlate(const Frame&,Rect plate)const;
     bool newModal(const Frame&) const;
     bool changedHud(const Frame&,UiPhase phase=UiPhase::displayed) const;
     bool speakerChanged(const Frame&) const;
     bool grew(const Frame&);
-    bool stale(const Frame&, const Frame::Hash&, UiPhase, bool battle = false);
+    bool stale(const Frame&,const Frame::Hash&,UiPhase,bool battle=false,
+               std::optional<Clock::time_point> observed=std::nullopt);
 };
 
 }

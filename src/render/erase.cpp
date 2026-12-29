@@ -314,6 +314,20 @@ void splitResultLabels(const Frame& f,Rect v,Blocks& rows){
     std::optional<int> rosterX;
     for(size_t i=0;i<rows.size();++i){
         auto& b=rows[i];
+        // The requirement is one OCR unit, but two independent captions.
+        // Preserve both the crossed swords and the native power value.
+        if(b.kind==3 && b.ja.starts_with(L"条件パーティ") && b.box.w>6*b.box.h &&
+           inside(b.box,hudBox(v,1800,1660,3840,1790))){
+            auto r=b.box;
+            Rect party{r.x+MulDiv(194,v.w,3840),r.y,MulDiv(198,v.w,3840),r.h};
+            if(party.right()<=r.right()){
+                r.w=MulDiv(119,v.w,3840);
+                b={3,r,L"条件",L"조건",{r},true,false,true};
+                rows.insert(rows.begin()+i+1,Block{3,party,L"パーティ",L"파티",{party},true,false,true});
+                ++i;
+                continue;
+            }
+        }
         if(b.kind!=3 || b.lines.size()!=2 || !b.ko.empty() || b.box.x<v.x+v.w/2)continue;
         auto split=b.ja.find(L'\n');
         if(split==Str::npos || split==0 || split+1>=b.ja.size())continue;
@@ -429,7 +443,8 @@ bool eraseBlock(Frame& dst,const Frame& src,const Block& b,const Blocks& all,con
         ink=sampleLabel(src,box,lum);
         if(b.lines.size()<=1)for(const auto& other:all){
             auto a=other.box;
-            if(other.kind!=3 || &other==&b || a.right()<=box.x || a.x>=box.right())continue;
+            if(other.kind!=3 || &other==&b || a.right()<=box.x || a.x>=box.right() ||
+               guideRow(a,env.view)!=guideRow(box,env.view))continue;
             int gap=std::max(a.y-box.bottom(),box.y-a.bottom());
             if(gap>=-box.h/3 && gap<=box.h/2)ink.margin=std::min(ink.margin,std::max(0,gap/2));
         }

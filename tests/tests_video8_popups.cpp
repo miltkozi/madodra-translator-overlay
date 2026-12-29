@@ -147,7 +147,7 @@ bool coinCompleteness(const Frame& source,const Blocks& initial,const Blocks& ro
                 for(int poll=0;poll<3;++poll)s.anchors.ui.stale(f,hash,UiPhase::displayed);
         }
         if(s.deferPopup(found,now,Trigger::Popup,&f))return false;
-        UiAttempt request;
+        UiAttempt request(s.ticket(Trigger::Popup,false));
         request.candidate.begin(f,hash,found,&s.anchors.ui);
         int callbacks=0;
         auto result=translateUi(found,cache,[&](const Str& text,const Cancel&){
@@ -245,7 +245,7 @@ bool coalescedManual(const ScanState& confirmed,const Frame& blank,const Frame& 
         // Recognition saw all three rows, but the translation callback
         // supplied only the cached title and quantity.
         if(s.deferPopup(complete,t+175ms,first,&card))return false;
-        UiAttempt attempt;
+        UiAttempt attempt(s.ticket(first,true));
         if(attempt.canPublish(s,complete,partial) || !attempt.finish(s,complete,t+175ms))return false;
     }else if(!s.deferPopup(controls,t+175ms,first,&card))return false;
     if(!s.popupRetried() || s.popupAt()!=t+345ms)return false;
@@ -269,7 +269,7 @@ bool coalescedManual(const ScanState& confirmed,const Frame& blank,const Frame& 
     auto retry=s.beginManual(next);
     if(exhaust){
         if(retry!=Trigger::Popup || s.deferPopup(partial,next,retry,&card))return false;
-        UiAttempt omitted;
+        UiAttempt omitted(s.ticket(retry,true));
         if(omitted.canPublish(s,partial,partial) || !omitted.finish(s,partial,next) ||
            s.popupPending() || s.popupRetried() || s.scheduler.automatic.pending)return false;
         if(rejected)*rejected=s;
@@ -294,7 +294,7 @@ bool coalescedManual(const ScanState& confirmed,const Frame& blank,const Frame& 
     }
     if(retry!=Trigger::Popup || s.deferPopup(complete,next,retry,&card))return false;
     s.scheduler.automatic.pending=false;
-    UiAttempt request;
+    UiAttempt request(s.ticket(retry,true));
     request.candidate.begin(card,screen8(card),complete,&s.anchors.ui);
     for(auto& row:complete)if(row.ko.empty())row.ko=L"복구";
     if(!request.canPublish(s,complete,complete))return false;
@@ -606,7 +606,7 @@ void TestSuite::video8Popup(Ocr& engine,const Str& model,const Str& id,const Fra
             held&=waiting.uiDue(at);
             waiting.scheduler.automatic.pending=false;
             held&=!waiting.deferPopup(found,at,Trigger::Popup) && waiting.popupAt()!=Clock::time_point{};
-            UiAttempt request;
+            UiAttempt request(waiting.ticket(Trigger::Popup,false));
             request.candidate.begin(f,hash,found,&waiting.anchors.ui);
             int callbacks=0;
             auto translated=translateUi(found,cache,[&](const Str& source,const Cancel&){
@@ -634,7 +634,7 @@ void TestSuite::video8Popup(Ocr& engine,const Str& model,const Str& id,const Fra
         verify(held,coin?L"P1-2 cached A-Q title and quantity wait for translated body":
                          L"P1-B cached guides cannot commit until nameplate translation succeeds");
         auto budget=std::make_unique<ScanState>(s);
-        UiAttempt failed;
+        UiAttempt failed(budget->ticket(Trigger::Popup,false));
         verify(budget->deferPopup(initial,t+175ms,Trigger::Popup) && !budget->deferPopup(rows,t+345ms,Trigger::Popup) &&
                !failed.canPublish(*budget,rows,initial) && failed.finish(*budget,rows,t+345ms) &&
                budget->anchors.showingUi && !budget->uiDue(t+1s) &&

@@ -3,6 +3,24 @@
 #include "video8.h"
 
 namespace md {
+// Exhaust an analysis interval with a virtual clock. This invariant must
+// hold even on a machine whose timer never happens to wake at +99 ms.
+static bool captureDeadlines(int mode){
+    auto start=Clock::time_point{}+1s;
+    auto period=mode==2?33ms:66ms;
+    CaptureCadence cadence;
+    for(int offset=0;offset<=100;++offset){
+        auto now=start+offset*1ms;
+        auto pass=cadence.begin(now,100,mode);
+        auto analysis=start+(offset==100?200ms:100ms);
+        bool due=offset==0 || offset==100;
+        if(pass.analyze!=due || cadence.analysisAt!=analysis ||
+           pass.deadline!=std::min(now+period,analysis) ||
+           pass.canCapture(now)!=(due || now+2*refreshBudget<pass.deadline) ||
+           cadence.wake(now,mode,true,now)!=pass.deadline)return false;
+    }
+    return true;
+}
 // Drive the worker's capture deadline, classification, snapshot and shared
 // presentation path with recorded 4K frames. Frame loading is outside the
 // timed loop. The source copy stands in for capture, not publication.
@@ -42,31 +60,42 @@ void benchmarkRefresh(TestSuite& suite,Ocr& engine,const Str& tier){
     std::condition_variable wake;
     std::unique_lock guard(lock);
     constexpr int polls=120;
+    suite.test(captureDeadlines(1) && captureDeadlines(2),L"V8 deterministic refresh and analysis deadlines "+tier);
     auto last=Clock::now();
-    int deadlineMisses=0;
+    const auto beganRun=last;
+    int deadlineMisses=0,analyses=0;
+    CaptureCadence cadence;
     for(int i=0;i<polls;++i){
         auto began=Clock::now();
         if(i)gaps.push_back(ms(last));
         last=began;
-        auto deadline=captureDeadline(began,opt.pollMs(true));
+        auto pass=cadence.begin(began,opt.pollMs(i<polls/2),opt.bgRefresh);
+        if(!pass.canCapture(began)){
+            wake.wait_until(guard,pass.deadline,[]{return false;});
+            continue;
+        }
         const auto& input=*sequence[size_t(i)%sequence.size()];
         std::ranges::copy(input.data,buffer.data.begin());
         auto captured=analysis.borrow(buffer);
         auto now=Clock::now();
-        router.classify(captured,v);
-        auto hash=screen8(captured);
-        auto changed=s.anchors.observePanel(captured,captured.speechPanel(v));
-        s.observeUi(captured,v,hash,now,changed,skip);
-        s.anchors.screen=hash;
+        if(pass.analyze){
+            ++analyses;
+            router.classify(captured,v);
+            auto hash=screen8(captured);
+            auto changed=s.anchors.observePanel(captured,captured.speechPanel(v));
+            s.observeUi(captured,v,hash,now,changed,skip);
+            s.anchors.screen=hash;
+        }
         auto before=Clock::now();
-        if(auto frame=s.refreshFrame(layer,captured,false,now,deadline)){
+        if(auto frame=s.refreshFrame(layer,captured,false,began,pass.deadline)){
             Reply reply{1,v,std::move(frame),false,true};
             copies+=reply.layer->data.data()!=storage;
             updates.push_back(ms(before));
         }
-        deadlineMisses+=Clock::now()>deadline;
-        wake.wait_until(guard,deadline,[]{return false;});
+        deadlineMisses+=Clock::now()>pass.deadline;
+        wake.wait_until(guard,cadence.wake(began,opt.bgRefresh,layer.ready(),layer.attemptedAt()),[]{return false;});
     }
+    const double hz=1000.*double(updates.size())/ms(beganRun);
     auto stats=[](std::vector<double>& vals){
         if(vals.empty())return Str(L"no samples");
         std::ranges::sort(vals);
@@ -77,8 +106,9 @@ void benchmarkRefresh(TestSuite& suite,Ocr& engine,const Str& tier){
     };
     output(L"BENCH  4K "+tier+L" 120 polls, avg/p95/max ms cadence "+stats(gaps)+
            L" refresh "+stats(updates)+L" publications "+std::to_wstring(updates.size())+
-           L" deadline misses "+std::to_wstring(deadlineMisses)+L" frame copies "+std::to_wstring(copies));
-    suite.test(v.w==3840 && v.h==2160 && copies==0 && updates.size()>=15 && gaps[gaps.size()/2]<45.,
+           L" Hz "+std::to_wstring(hz)+L" analyses "+std::to_wstring(analyses)+L" deadline misses "+std::to_wstring(deadlineMisses)+L" frame copies "+std::to_wstring(copies));
+    suite.test(hz>=15. && hz<=1000./33.,L"V8 measured 4K publication frequency "+tier);
+    suite.test(v.w==3840 && v.h==2160 && analyses>0 && analyses<polls && copies==0 && !deadlineMisses && gaps[gaps.size()/2]<45.,
                L"V8 P1-2 sustained animated 4K cadence and shared publication "+tier);
 }
 }

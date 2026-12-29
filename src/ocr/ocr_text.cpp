@@ -92,7 +92,18 @@ static void normalizeSorana(Str& s){
         {L"凪星寸ん",L"凪星さん"},{L"凪星丈ん",L"凪星さん"}
     };
     substitute(s,honorifics);
-    constexpr View glyphs[]{L"凪屈鳳風",L"星",L"そ之",L"らち了5",L"な"};
+    // A full phonetic reading with one confused kana is still unambiguous.
+    constexpr View reading=L"ナギボシソラナ";
+    for(size_t i=0;i+reading.size()<=s.size();++i){
+        int errors=0;
+        for(size_t j=0;j<reading.size() && errors<2;++j){
+            wchar_t c=s[i+j];
+            if(!((c>=L'ァ' && c<=L'ヺ') || (c>=L'ぁ' && c<=L'ゖ'))){errors=2;break;}
+            errors+=c!=reading[j];
+        }
+        if(errors<=1)s.replace(i,reading.size(),L"凪星そらな");
+    }
+    constexpr View glyphs[]{L"凪屈鳳風",L"星",L"そ之て",L"らち了5",L"な"};
     for(size_t i=0;i+std::size(glyphs)<=s.size();++i){
         size_t j=0;
         while(j<std::size(glyphs) && glyphs[j].contains(s[i+j]))++j;
@@ -193,6 +204,15 @@ bool unclosedDialogue(View s){
 void repairDialogue(Str& s){
     normalizeSorana(s);
     auto katakana=[](wchar_t c){return c>=L'ァ' && c<=L'ヿ' && c!=L'・';};
+    for(size_t pos=0;(pos=s.find(L"ー生",pos))!=s.npos;pos+=2){
+        if(pos && katakana(s[pos-1]))continue;
+        auto before=View(s).substr(0,pos),after=View(s).substr(pos+2);
+        if(after.starts_with(L"成"))continue;
+        if(before.ends_with(L"たぶん") || before.ends_with(L"もう") ||
+           after.starts_with(L"ない") || after.starts_with(L"なかった") ||
+           after.starts_with(L"かけ") || after.starts_with(L"かか") ||
+           (!after.empty() && View(L"忘分懸終").contains(after.front())))s[pos]=L'一';
+    }
     constexpr View diving=L"ダイビシグ";
     for(size_t pos=0;(pos=s.find(diving,pos))!=s.npos;pos+=diving.size()){
         auto end=pos+diving.size();
@@ -282,6 +302,23 @@ void repairLabel(Str& s){
     normalizeSorana(s);
     repairSkillCost(s);
     repairEpisode(s);
+    if(s.ends_with(L"記憶<月"))s+=L'>';
+    if((s.ends_with(L"回引<") || s.ends_with(L"回引＜")) && s.size()>3 &&
+       s.find_first_not_of(L"0123456789０１２３４５６７８９")==s.size()-3)s.back()=L'く';
+    // A rarity marker often disappears beside a price or at a badge edge.
+    // Never insert a star inside a multi-digit price, rate or existing ★5.
+    for(size_t i=0;i<s.size();++i){
+        if(s[i]!=L'4' && s[i]!=L'5')continue;
+        auto prefix=View(s).substr(0,i);
+        while(prefix.ends_with(L' ') || prefix.ends_with(L'　'))prefix.remove_suffix(1);
+        if(!prefix.empty() && !prefix.ends_with(L'個'))continue;
+        auto suffix=View(s).substr(i+1);
+        if(suffix.starts_with(L"確率") || suffix.starts_with(L"提供割合") ||
+           suffix.starts_with(L"以上1体確定") || suffix.starts_with(L"以上キオク")){
+            s.insert(i,1,L'★');
+            ++i;
+        }
+    }
     if(s.starts_with(L"条件")){
         auto party=s.find_first_not_of(L" 　",2);
         if(party!=Str::npos && party>2 && View(s).substr(party).starts_with(L"パーティ"))
@@ -293,6 +330,7 @@ void repairLabel(Str& s){
             s=L"SPが足りません";
     }
     static constexpr Correction words[]{
+        {L"通常攻事",L"通常攻撃"},
         {L"エハンスグロウ",L"エンハンスグロウ"},
         {L"防御カアップ",L"防御力アップ"},{L"防御カダウン",L"防御力ダウン"},
         {L"タワイ開催中",L"タワー開催中"},

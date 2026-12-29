@@ -106,12 +106,16 @@ void homeCaptions(Blocks& rows,Rect v){
         L"ほどかマキカ",L"ほどかマギカ",L"まどかマキカ"
     };
     auto logo=hudBox(v,2880,455,3560,686);
-    auto snsLogo=Roi{.035,.12,.22,.10}.pixels(v);
-    bool hasSns=std::ranges::any_of(rows,[](const Block& b){return b.ja.contains(L"公式SNS");});
+    auto snsLogo=hudBox(v,130,250,960,450);
+    auto snsLink=hudBox(v,130,440,960,580);
+    bool hasSns=std::ranges::any_of(rows,[&](const Block& b){
+        return inside(b.box,snsLink) && (b.ja.contains(L"公式SNS") || b.ja.contains(L"式サイト"));
+    });
     auto center=hudBox(v,620,858,3210,1230);
     std::erase_if(rows,[&](const Block& b){
         if(inside(b.box,logo) || std::ranges::find(noise,b.ja)!=std::end(noise))return true;
-        if(hasSns && inside(b.box,snsLogo) && !b.ja.contains(L"公式SNS"))return true;
+        if(inside(b.box,snsLogo) && hasSns && b.lines.size()<=1 && !b.ja.contains(L'\n') &&
+           !b.ja.contains(L"SNS") && !b.ja.contains(L"サイト"))return true;
         // The unlock text can remain faintly detectable after its panel
         // is gone. A fresh Home pass must never resurrect it.
         return inside(b.box,center) && (b.ja.contains(L"メインクエスト") || b.ja.contains(L"個目") ||
@@ -132,7 +136,9 @@ void homeCaptions(Blocks& rows,Rect v){
             b.ja=L"3章スタート";
             // OCR can stop at タ on the translucent chapter link.
             if(inside(b.box,hudBox(v,2990,710,3440,810))){
-                b.box=united(b.box,hudBox(v,3020,724,3420,797));
+                auto link=hudBox(v,3020,724,3368,797);
+                b.box=united(b.box,link);
+                b.box.w=link.right()-b.box.x;
                 b.lines={b.box};
                 b.clipped=true;
             }
@@ -249,6 +255,16 @@ void finishUi(const Frame& f,Rect v,Blocks& rows,bool skills){
         else resultCaptions(f,v,rows,front.reward);
     }
     applyHudCaptions(f,v,rows,skills);
+    // The incoming attack can slide under the SP warning. Give the
+    // foreground warning exclusive use of the overlapping pixels.
+    auto warning=std::ranges::find(rows,L"SPが足りません",&Block::ja);
+    if(warning!=rows.end() && inside(warning->box,skillAreas[0].pixels(v))){
+        auto r=warning->box;
+        std::erase_if(rows,[&](const Block& b){
+            return b.ja==L"通常攻撃" && b.box.x<r.right() && b.box.right()>r.x &&
+                   b.box.y<r.bottom() && b.box.bottom()>r.y;
+        });
+    }
     if(!skills && supportedView(v.w,v.h)){
         bool rank=std::ranges::any_of(rows,[&](const Block& b){return rankHeading(b,v);});
         std::erase_if(rows,[&](const Block& b){return malformedRank(b.ja) || (!rank && rankDescription(b,v));});

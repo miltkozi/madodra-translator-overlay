@@ -1,9 +1,8 @@
 #include "worker.h"
 
 namespace md {
-bool AppController::Worker::retireMenuLabels(const Frame& frame){
-    if(!s.anchors.showingUi || s.route!=ScanRoute::Full || s.anchors.ui.isBanner())return false;
-    auto kept=s.anchors.ui.retireChanged();
+bool AppController::Worker::retireUiLabels(const Frame& frame){
+    auto kept=s.retireLabels();
     if(!kept)return false;
     if(kept->empty())clear();
     else{
@@ -30,17 +29,20 @@ bool AppController::Worker::uiCurrent(UiSnapshot& snapshot, bool& interrupted) {
     if(!interrupted && s.route==ScanRoute::Full && s.anchors.showingUi){
         if(&snapshot!=&s.anchors.ui){
             s.anchors.ui.stale(*fresh,hash,UiPhase::displayed);
-            if(s.anchors.ui.newModal(*fresh) || s.anchors.ui.replaced){interrupted=true;return false;}
+            // The candidate was just revalidated. Changes to the old layer
+            // are expected when a new reading replaces it.
+            if(s.anchors.ui.newModal(*fresh)){interrupted=true;return false;}
         }
-        retireMenuLabels(*fresh);
+        retireUiLabels(*fresh);
     }
+    if(!interrupted)refreshVisible(&*fresh,Clock::now());
     return !interrupted && !stale && !stop();
 }
 
-void AppController::Worker::retryUi(bool interrupted) {
+void AppController::Worker::retryUi(bool interrupted,const ScanTicket& ticket) {
     if (stop() || s.flash.paused) return;
     if(!interrupted && s.popupPending()){
-        s.popupMiss(Clock::now());
+        s.popupMiss(Clock::now(),ticket);
         return;
     }
     if (task.manual && (s.scheduler.manualStarted() || interrupted)) {
@@ -68,17 +70,19 @@ void AppController::Worker::processUi(const Frame& frame) {
     if (skills) s.anchors.skills.started(now);
     auto found = recognize(frame, layout, true);
     if (stop()) return;
+    if(s.route==ScanRoute::Full && s.anchors.showingUi)
+        s.anchors.ui.reconcile(frame,*found);
     if(s.deferPopup(*found,Clock::now(),ticket,&frame))return;
     if(s.rejectMixedMenu(*found,view,now)){
         clear();
         return;
     }
     if (skills && !found->empty()) {
-        if (s.anchors.showingUi && s.anchors.skills.retryMissingTitle(*found,view)){
+        if ((s.anchors.showingUi && s.anchors.skills.retryMissingTitle(*found,view)) ||
+            s.anchors.skills.needsConfirmation(*found,view,now)){
             s.scheduler.automatic.changed(now);
             return;
         }
-        s.anchors.skills.restore(*found, view, now);
     }
     if (!task.manual && s.clearAfterScan(found->empty(), now)) clear();
     if (found->empty()) {
@@ -94,7 +98,7 @@ void AppController::Worker::processUi(const Frame& frame) {
     // before making a request or reading any partial cache entry.
     bool interrupted = false;
     auto current = [&] { return uiCurrent(scan.current(s), interrupted); };
-    if (!current()) return retryUi(interrupted);
+    if (!current()) return retryUi(interrupted,ticket);
     bool stale = false;
     auto lastCheck = Clock::now();
     auto cancelled = [&] {
@@ -102,7 +106,7 @@ void AppController::Worker::processUi(const Frame& frame) {
         if (ms(lastCheck) >= pollMs()) {
             stale = !current();
             lastCheck = Clock::now();
-        }
+        }else refreshVisible(nullptr,Clock::now());
         return stale;
     };
     auto result = translateUi(
@@ -123,13 +127,11 @@ void AppController::Worker::processUi(const Frame& frame) {
             if (!publishLayer(std::move(layer),stagedCache,true))return;
             if (stagedCache.ready()) refreshLayer = std::move(stagedCache);
             else refreshLayer.clear();
-            scan.commit(s);
-            if(s.route==ScanRoute::Full)s.anchors.ui.published(*found);
-            if (skills) s.anchors.skills.remember(readyBoxes, view);
+            scan.commit(s,*found,readyBoxes,view,now);
         },
         cfgNow.serverSlots, s.anchors.showingUi);
     if (stop() || s.flash.paused) return;
-    if (stale) return retryUi(interrupted);
+    if (stale) return retryUi(interrupted,ticket);
     if (!scan.finish(s, *found, Clock::now()) && !s.anchors.holdingMenu) clear(task.manual);
     if (!result) app.warn(result.error().message);
     app.speed = int(server.speed.load());

@@ -238,6 +238,26 @@ void recoverBattle(const Frame& f,Rect v,Blocks& rows,const ReadRegion& read){
 
 void recoverUiRegions(const Frame& f,Rect v,Blocks& rows,const ReadRegion& read){
     if(!supportedView(v.w,v.h))return;
+    // A selected Mission tab is gold on a moving gold highlight. Give the
+    // native detector just the lettering, excluding the star and red dot.
+    auto area=hudBox(v,192,850,590,997);
+    auto challenge=[&](const Block& b){
+        if(!inside(b.box,area))return false;
+        auto label=clean(b.ja);
+        repairLabel(label);
+        return label==L"チャレンジ";
+    };
+    if(has(rows,L"ミッション") && has(rows,L"ウィークリー") && std::ranges::none_of(rows,challenge)){
+        for(auto& hit:read(f,area)){
+            if(!challenge(hit))continue;
+            hit.ja=L"チャレンジ";
+            std::erase_if(rows,[&](const Block& b){return inside(b.box,area);});
+            hit.kind=3;
+            hit.clipped=hit.singleLine=true;
+            rows.push_back(std::move(hit));
+            break;
+        }
+    }
     recoverBook(f,v,rows,read);
     recoverFormation(f,v,rows,read);
     recoverBattle(f,v,rows,read);

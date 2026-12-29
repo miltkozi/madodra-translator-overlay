@@ -62,18 +62,19 @@ struct AppController::Worker {
     bool storyLayoutChanged(const Frame& fresh);
     bool publishStory(const Frame& frame, const Blocks& text);
     bool retireLine(const Frame& frame, Clock::time_point time);
-    bool retireMenuLabels(const Frame& frame);
+    bool retireUiLabels(const Frame& frame);
     bool classifyFrame(const Frame& frame);
     Result<Blocks> recognize(const Frame& source, const Config& config, bool ui, NarrationScan mode=NarrationScan::Auto);
     bool uiCurrent(UiSnapshot& snapshot, bool& interrupted);
-    void retryUi(bool interrupted);
+    void retryUi(bool interrupted,const ScanTicket&);
     std::optional<Frame> storyCurrent(const PendingTitles& source, Blocks& proposed, bool centered);
     bool publishVerified(const PendingTitles& titles,Blocks& rows,bool centered);
     void processStory(const Frame& frame);
     using Trigger=ScanState::ManualTrigger;
     Trigger beginUiScan(const Frame& frame);
     void processUi(const Frame& frame);
-    void tick(Clock::time_point deadline);
+    void refreshVisible(const Frame* captured,Clock::time_point started,Clock::time_point limit=Clock::time_point::max());
+    void tick(Clock::time_point started,CaptureCadence::Pass);
     void runLoop();
 };
 }

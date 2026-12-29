@@ -122,43 +122,148 @@ static void alignExchangeRows(const Frame& f,Rect view,Blocks& lines){
         place(*count,hudBox(view,x-180,y+93,x+180,y+155));
     }
 }
-static void headerArrowCaption(Block& b,Rect view){
-    // Every menu header places a fixed back arrow ([↩], x=1.7..4.7%) and
-    // vertical divider (|, x=5.8%) before the page title (x>=6.8%).
+// The thin divider is a low-contrast ridge with quiet pixels on both
+// sides. A letter stem is brighter and does not span both outer ends.
+static int verticalRule(const Frame& f,Rect search,int low,int high,int required=14){
+    int step=std::max(2,search.h/10);
+    for(int x=std::max(step,search.x);x<std::min(f.w-step,search.right());++x){
+        int hits=0;
+        for(int i=0;i<16;++i){
+            auto p=f.pixels().data()+size_t(search.y+i*(search.h-1)/15)*f.w+x;
+            int rise=luminance(*p)-std::max(luminance(p[-step]),luminance(p[step]));
+            hits+=rise>=low && rise<=high;
+        }
+        if(hits>=required)return x;
+    }
+    return 0;
+}
+static bool returnHeader(std::wstring_view text){
+    return text==L"メインクエスト" || text==L"ミッション" || text==L"スクラッチ" ||
+           text==L"ガチャ" || text==L"交換所";
+}
+static void headerArrowCaption(const Frame& f,Block& b,Rect view){
     if(b.box.y>=view.y+view.h*8/100 || b.box.bottom()>view.y+view.h*10/100)return;
-    int divider=view.x+MulDiv(246,view.w,3840); // 6.4%
+    if(b.box.x>view.x+view.w*8/100 || !supportedView(view.w,view.h))return;
+    int rule=verticalRule(f,hudBox(view,201,60,241,140),std::clamp(view.w/110,3,9),72);
+    // At small scales the four-pixel rule can straddle two samples.
+    // Require the arrow's bright lower arm and dark hollow before using
+    // its layout, and only for a page known to carry a return control.
+    auto name=std::wstring_view(b.ja);
+    if(view.w<960 && (returnHeader(name) || (!name.empty() && returnHeader(name.substr(1))))){
+        auto patch=hudBox(view,100,120,167,144);
+        int peak=0;
+        for(int y=patch.y;y<patch.bottom();++y){
+            int sum=0;
+            for(int x=patch.x;x<patch.right();++x)sum+=luminance(f.pixels()[size_t(y)*f.w+x]);
+            peak=std::max(peak,sum/patch.w);
+        }
+        int hollow=luminance(f.pixels()[size_t(view.y+MulDiv(98,view.h,2160))*f.w+view.x+MulDiv(145,view.w,3840)]);
+        if(peak>hollow+32)rule=view.x+MulDiv(228,view.w,3840);
+    }
+    int divider=rule?rule+MulDiv(21,view.w,3840):b.box.x;
     int arrowEnd=view.x+MulDiv(192,view.w,3840); // 5.0%
     // A clean box can still feather left across the rule on a light page.
     if(b.box.x>divider+view.w/80 || b.box.right()<=divider+view.w/64)return;
     if(b.box.x<arrowEnd && b.ja.size()>=3 && std::wstring_view(L"らつうっコユりち").contains(b.ja.front())){
         auto rest=b.ja.substr(1);
-        if(!knownUiTerm(b.ja) && (knownUiTerm(rest) || rest==L"メインクエスト" || rest==L"ミッション" ||
-           rest==L"スクラッチ" || rest==L"ガチャ" || rest==L"交換所"))
+        if(!knownUiTerm(b.ja) && (knownUiTerm(rest) || returnHeader(rest))){
             b.ja=std::move(rest);
+            b.clipped=true;
+        }
     }
+    if(!rule)return;
     inset(b,divider);
     b.clipped=true;
 }
-static void questRowCaption(Block& b,Rect view,bool questPanel){
-    if(!questPanel)return;
-    // Protect the left crossed-swords icon on 推奨 / パーティ and separate
-    // 推奨属性 right of the vertical | divider (matching partyCaption below).
-    int swordEnd=view.x+MulDiv(2085,view.w,3840); // 54.3%
-    int rightCol=view.x+MulDiv(2742,view.w,3840); // 71.4%
-    if(b.ja==L"推奨" && inside(b.box,Roi{.50,.39,.10,.08}.pixels(view))){
-        inset(b,swordEnd);
-        b.clipped=true;
+static void statCaption(Block& b,Rect v){
+    int left=0;
+    if(inside(b.box,hudBox(v,302,918,1100,1320)))left=414;
+    if(inside(b.box,hudBox(v,2360,1460,2870,1780)))left=2474;
+    if(!left || b.box.x>v.x+MulDiv(left+36,v.w,3840))return;
+    for(std::wstring_view name:{L"攻撃力",L"防御力",L"クリティカル率",L"クリティカルダメージ",L"スピード"}){
+        if(!b.ja.ends_with(name) || b.ja.size()>name.size()+1)continue;
+        // On the detail page the outgoing menu's ま can bleed through
+        // the sword column. Only that overlap and the boxed icon read 回
+        // may lose a prefix. A lexical modifier such as 総 is significant.
+        if(b.ja.size()!=name.size() && b.ja.front()!=L'回' &&
+           !(left==2474 && b.ja==L"ま攻撃力" && b.box.x<v.x+MulDiv(2400,v.w,3840)))continue;
+        b.ja=name;
+        inset(b,v.x+MulDiv(left,v.w,3840));
+        b.singleLine=b.clipped=true;
         return;
     }
-    if(b.ja==L"パーティ" && inside(b.box,Roi{.50,.49,.13,.08}.pixels(view))){
-        inset(b,swordEnd);
-        b.clipped=true;
-        return;
+}
+static bool recommendation(const Block& b,Rect view){
+    return b.ja.starts_with(L"推奨") && b.ja.find_first_of(L"0123456789")!=Str::npos &&
+           b.ja.find_first_not_of(L" 　0123456789,～~",2)==Str::npos &&
+           inside(b.box,hudBox(view,950,1660,2980,1850));
+}
+static bool carouselLayout(const Blocks& rows,Rect view){
+    bool left=false,right=false;
+    for(const auto& b:rows){
+        if(b.ja.ends_with(L"メインクエスト") && inside(b.box,hudBox(view,0,0,1100,210)))return true;
+        // Both recommendations flank the centre of a card at a fixed
+        // separation, even as the header disappears during the slide.
+        if(!recommendation(b,view))continue;
+        left|=inside(b.box,hudBox(view,1160,1660,1480,1850));
+        right|=inside(b.box,hudBox(view,2360,1660,2680,1850));
     }
-    if(b.ja.ends_with(L"推奨属性") && inside(b.box,Roi{.62,.39,.19,.08}.pixels(view))){
+    return left && right;
+}
+static int questDivider(const Frame& f,Rect v,const Blocks& rows){
+    if(!supportedView(v.w,v.h))return 0;
+    bool anchored=false;
+    int power=0,party=0,condition=0;
+    for(const auto& b:rows){
+        anchored|=(b.ja==L"編成" && inside(b.box,Roi{.86,.48,.12,.09}.pixels(v))) ||
+                  (b.ja==L"挑戦" && inside(b.box,Roi{.75,.79,.22,.10}.pixels(v)));
+        if(b.ja==L"推奨" && inside(b.box,hudBox(v,1880,850,3550,1000)))power=b.box.x;
+        if(b.ja==L"パーティ" && inside(b.box,hudBox(v,1880,1050,3550,1210)))party=b.box.x;
+        if((b.ja==L"条件" || b.ja.starts_with(L"条件パーティ")) &&
+           inside(b.box,hudBox(v,1800,1660,3840,1790)))condition=b.box.x;
+    }
+    // During entry the buttons are still off-screen. The aligned power
+    // rows and condition travel together, including the numeric column.
+    bool aligned=power && party && abs(power-party)<=v.w/80;
+    if(!anchored && !(aligned && condition && abs(condition-power-MulDiv(104,v.w,3840))<=v.w/60))return 0;
+    const auto panel=hudBox(v,2700,903,3280,978);
+    auto search=panel;
+    int expected=v.x+MulDiv(2726,v.w,3840);
+    if(aligned || condition){
+        expected=condition?condition+MulDiv(624,v.w,3840):power+MulDiv(726,v.w,3840);
+        int range=std::max(2,v.w/96);
+        search.x=expected-range;
+        search.w=range*2+1;
+    }
+    auto locate=[&](Rect area){return verticalRule(f,area,std::clamp(v.w/40,6,32),180,v.w<640?9:14);};
+    int rule=locate(search);
+    // A clean detection starts after the swords, unlike an icon-inclusive
+    // one. Search the physical panel before trusting a derived offset.
+    if(!rule && search!=panel)rule=locate(panel);
+    // Offsets refer to the centre of the four-pixel rule. At subpixel
+    // widths protect the whole detected column on the numeric side.
+    return rule?rule+std::max(1,MulDiv(2,v.w,3840)):expected;
+}
+static void questRowCaption(Block& b,Rect view,int divider,bool carousel){
+    // A carousel recommendation precedes an icon and a native numeric value.
+    if(carousel && recommendation(b,view)){
+        b.ja=L"推奨";
+        b.box.w=std::min(b.box.w,MulDiv(156,view.w,3840));
+        b.lines={b.box};
+        b.singleLine=b.clipped=true;
+    }
+    if(!divider || !inside(b.box,hudBox(view,1880,850,3550,1210)))return;
+    const int rightCol=divider+MulDiv(20,view.w,3840);
+    if(b.ja==L"推奨" || b.ja==L"パーティ"){
+        inset(b,divider-MulDiv(642,view.w,3840));
+        b.clipped=b.singleLine=true;
+    }else if(b.ja.ends_with(L"推奨属性")){
         b.ja=L"推奨属性";
         b.ko=L"추천 속성";
-        if(b.box.x<rightCol)inset(b,rightCol);
+        inset(b,rightCol);
+        b.clipped=b.singleLine=true;
+    }else if(b.ja.contains(L"パーティ") && b.box.right()>rightCol){
+        inset(b,rightCol);
         b.clipped=b.singleLine=true;
     }
 }
@@ -167,20 +272,18 @@ static bool standaloneRow(const Block& b){
     return b.singleLine || remainingCount(s) || s==L"必殺技" || s.ends_with(L"付与") ||
            s.starts_with(L"条件パーティ") || s==L"スキップ" || s==L"ボーナス一覧" ||
            s==L"挑戦" || s==L"1回引く" || s==L"10回引く" || s.contains(L"確定") ||
-           s.ends_with(L"獲得まで") || (s.starts_with(L"あと") && (s.ends_with(L"時間") || s.ends_with(L"日")));
+           s==L"SPが足りません" || s==L"通常攻撃" ||
+           s.ends_with(L"獲得まで") || (s.starts_with(L"あと") && (s.ends_with(L"時間") || s.ends_with(L"日") || s.ends_with(L"周")));
 }
 void arrangeUi(const Frame& f,Rect view,Blocks& lines){
     filterForeground(f,view,lines);
     // Only the inventory ornament is a false digit. Quantities elsewhere are real.
     const bool inventory=std::ranges::find(lines,L"入手順",&Block::ja)!=lines.end();
+    const bool carousel=carouselLayout(lines,view);
     const bool mission=std::ranges::any_of(lines,[&](const Block& b){
         return b.box.y<view.y+view.h*9/100 && b.box.x<view.x+view.w/4 && b.ja.ends_with(L"ミッション");
     });
-    const bool questPanel=std::ranges::any_of(lines,[&](const Block& b){
-        return b.ja==L"編成" && inside(b.box,Roi{.86,.48,.12,.09}.pixels(view));
-    }) || std::ranges::any_of(lines,[&](const Block& b){
-        return b.ja==L"挑戦" && inside(b.box,Roi{.75,.79,.22,.10}.pixels(view));
-    });
+    const int divider=questDivider(f,view,lines);
     auto tab=Roi{.02,.11,.16,.09}.pixels(view);
     auto chapter=hudBox(view,160,1040,740,1260);
     for(auto& b:lines){
@@ -192,8 +295,9 @@ void arrangeUi(const Frame& f,Rect view,Blocks& lines){
             b.lines={b.box};
             b.clipped=true;
         }
-        headerArrowCaption(b,view);
-        questRowCaption(b,view,questPanel);
+        headerArrowCaption(f,b,view);
+        statCaption(b,view);
+        questRowCaption(b,view,divider,carousel);
         if(mission && b.box.x<view.x+view.w*45/1000 && b.box.right()>view.x+view.w*8/100 &&
            b.box.y>=view.y+view.h*12/100 && b.box.bottom()<=view.y+view.h*86/100){
             // Selected left-sidebar tab includes the glowing diamond star (x=1.8..4.8%).
@@ -225,6 +329,21 @@ void arrangeUi(const Frame& f,Rect view,Blocks& lines){
     // The translucent banner can fuse adjacent detection rows. Lay out the
     // whole description together while retaining its per-line erasure masks.
     if(gachaMenu(f,view)){
+        auto heading=bannerHeading.pixels(view);
+        for(auto& first:lines){
+            if(!inside(first.box,heading) || !(first.ja.ends_with(L"フィー") || first.ja.ends_with(L"フィ")))continue;
+            for(auto& second:lines){
+                if(!inside(second.box,heading) || !second.ja.starts_with(L"チャーガチャ") ||
+                   second.box.y<=first.box.y || second.box.y>first.box.bottom()+first.box.h/2)continue;
+                if(first.ja.ends_with(L"フィ"))first.ja+=L'ー';
+                first.ja+=second.ja;
+                first.lines={first.box,second.box};
+                first.box=united(first.box,second.box);
+                first.clipped=true;
+                second.ja.clear();
+                break;
+            }
+        }
         auto band=bannerBody.pixels(view);
         Block description{3,{},L"",L""};
         for(auto& row:lines){
@@ -276,6 +395,7 @@ void arrangeUi(const Frame& f,Rect view,Blocks& lines){
         if(line.ja.empty())continue;
         if(!line.ko.empty() || guideRow(r,view)){groups.push_back(std::move(line));continue;}
         if(!cleanUiLine(line,1.f,view,battle))continue;
+        if(line.lines.empty())line.lines.push_back(line.box);
         if(standaloneRow(line) || (battle && actionBanner(r,view)) || bookCaption(line.ja) ||
            (line.ja.contains(L"戦う使命") || line.ja.contains(L"もう何も恐くない")) ||
            (corridor && inside(r,pickupBand.pixels(view)))){
@@ -283,11 +403,10 @@ void arrangeUi(const Frame& f,Rect view,Blocks& lines){
             continue;
         }
         r=line.box;
-        if(line.lines.empty())line.lines.push_back(r);
         Block* match=nullptr;
         int best=INT_MAX;
         for(auto& g:groups){
-            if(!g.ko.empty() || standaloneRow(g))continue;
+            if(!g.ko.empty() || g.lines.empty() || standaloneRow(g))continue;
             auto p=g.lines.back();
             int gap=r.y-p.bottom(),h=std::max(p.h,r.h);
             int dx=abs(r.x-p.x),center=abs(2*(r.x-p.x)+r.w-p.w)/2;

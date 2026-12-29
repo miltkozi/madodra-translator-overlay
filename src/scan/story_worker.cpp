@@ -119,8 +119,9 @@ void AppController::Worker::processStory(const Frame& frame) {
                     if (fresh) {
                         layoutChanged = storyLayoutChanged(*fresh) || retireLine(*fresh, lastSceneCheck);
                         if(!layoutChanged && retireHeading(*fresh,lastSceneCheck))publishStory(*fresh,s.dialogue.display.layer);
+                        if(!layoutChanged)refreshVisible(&*fresh,lastSceneCheck);
                     }
-                }
+                }else refreshVisible(nullptr,Clock::now());
                 return layoutChanged;
             };
             auto result = translate(*found, server, cache, proposed, cfgNow.turns, cancelled, &staged);

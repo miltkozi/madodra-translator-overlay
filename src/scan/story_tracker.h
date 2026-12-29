@@ -47,6 +47,7 @@ struct StoryDisplay {
     bool validatePendingTitle(const PendingTitles&,const Frame&,Blocks&,Clock::time_point) const;
     void rememberInk(const Frame&, Rect);
     bool replaced(const Frame&) const;
+    bool followMotion(const Frame&);
     bool retireTitle(const Frame&, Clock::time_point now=Clock::now());
     void preserveTitle(const Frame&,Blocks&,Clock::time_point now=Clock::now()) const;
     bool emptyOnce = false;
@@ -129,12 +130,15 @@ inline bool storyAllowed(SceneKind hud) {
 }
 
 class StoryTracker {
-    Clock::time_point bracketUntil{}, guideCheck{};
+    Clock::time_point bracketUntil{}, retryAfter{}, guideCheck{};
     GuideLayout guideStrip=GuideLayout::None;
 public:
     void leaveDialogue(){guideCheck={};guideStrip=GuideLayout::None;}
     bool ready()const{return display.inStory() && !storyPending;}
-    void cancelPending(){storyPending=centerPending=lowerEmpty=false;}
+    bool guidesPresent(const Frame& f,Rect view)const{
+        return guides.empty() || guideLayout(f,view)==guideStrip;
+    }
+    void cancelPending(){storyPending=centerPending=lowerEmpty=false;retryAfter=bracketUntil={};}
     bool storyPending=false;
     StoryDisplay display;
     Blocks guides;

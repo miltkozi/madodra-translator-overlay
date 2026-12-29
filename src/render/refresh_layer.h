@@ -20,7 +20,6 @@ class RefreshLayer {
     Blocks blocks;
     Config cfg;
     Rect view{};
-    Clock::duration backoff{};
 public:
     struct InkLine {
         Rect box;
@@ -36,27 +35,56 @@ public:
 private:
     friend bool composeCaptions(Frame&,const Frame&,const Blocks&,const Config&,Rect,RefreshLayer&,bool);
     TextRaster textLayer;
-    // The worker is the sole writer. A pending or presenting Reply holds
-    // a const reference, during which optional refreshes are skipped.
-    std::shared_ptr<Frame> composite;
+    // The scan thread is the sole writer and the sole issuer of read
+    // leases. Dropped replies, replaced messages and completed displays
+    // all release their lease through the same lifetime boundary.
+    struct Surface {
+        Frame pixels;
+        std::atomic<unsigned> readers{};
+        Surface(int width,int height):pixels(width,height){}
+    };
+    struct ReadLease {
+        std::shared_ptr<Surface> surface;
+        explicit ReadLease(const std::shared_ptr<Surface>& owner):surface(owner){
+            surface->readers.fetch_add(1,std::memory_order_relaxed);
+        }
+        ReadLease(const ReadLease&)=delete;
+        ~ReadLease(){surface->readers.fetch_sub(1,std::memory_order_release);}
+    };
+    std::shared_ptr<Surface> composite;
     std::vector<Patch> patches;
-    Clock::time_point lastRefresh{};
-    Clock::duration budget=6ms;
+    Clock::time_point lastRefresh{},lastAttempt{};
+    Clock::duration budget=refreshBudget;
     size_t cursor=0;
 public:
     RefreshLayer()=default;
     RefreshLayer(RefreshLayer&&)=default;
     RefreshLayer& operator=(RefreshLayer&&)=default;
-    const Frame* image()const{return composite.get();}
+    const Frame* image()const{return composite?&composite->pixels:nullptr;}
     // Valid only until the layer changes or is destroyed. Use copyText()
     // when pixels must survive a refresh, replacement or clear.
     RasterView text()const & noexcept{return textLayer.view();}
     RasterView text()const &&=delete;
     [[nodiscard]] Frame copyText()const;
     bool mappedText()const noexcept{return textLayer.mapped();}
-    std::shared_ptr<const Frame> snapshot()const{return composite;}
+    std::shared_ptr<const Frame> snapshot()const{
+        if(!composite)return {};
+        return {std::make_shared<ReadLease>(composite),image()};
+    }
+    bool writable()const{
+        return ready() && composite->readers.load(std::memory_order_acquire)==0;
+    }
     const std::vector<Patch>& regions()const{return patches;}
     Clock::time_point refreshedAt()const{return lastRefresh;}
+    Clock::time_point attemptedAt()const{return lastAttempt;}
+    bool due(Clock::time_point now)const{
+        return cfg.bgRefresh>0 && writable() && now-lastAttempt>=refreshInterval(cfg.bgRefresh);
+    }
+    bool beginAttempt(Clock::time_point now){
+        if(!due(now))return false;
+        lastAttempt=now;
+        return true;
+    }
     size_t nextPatch()const{return cursor;}
     void setBudget(Clock::duration value){budget=value;}
     bool ready()const{return valid && bool(composite);}
