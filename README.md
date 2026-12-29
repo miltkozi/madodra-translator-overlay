@@ -1,8 +1,30 @@
 # Madodra Overlay
 
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Platform](https://img.shields.io/badge/Platform-Windows%20x64-0078D6.svg)](https://github.com/miltkozi/madodra-translator-overlay/releases/latest)
+[![Release](https://img.shields.io/badge/Release-v8.0.0-2ea44f.svg)](https://github.com/miltkozi/madodra-translator-overlay/releases/latest)
+[![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-miltkozi-FFDD00?logo=buy-me-a-coffee&logoColor=black)](https://buymeacoffee.com/miltkozi)
+
 Windows 10 버전 2004 이상에서 마기아 엑세드라의 일본어 대사와 메뉴를 한국어로 표시하는 Windows x64 앱입니다. 기본 OCR 엔진은 PP-OCR입니다. Windows OCR을 사용하려면 일본어 OCR 언어 팩을 설치하세요.
 
-**비공식 팬 프로젝트**입니다. 게임 제작사·배급사와 제휴 관계가 없습니다. 데스크톱에 표시된 화면을 인식하며 게임 파일을 읽거나 변경하거나 함께 배포하지 않습니다. 자체 소스 코드는 [MIT 라이선스](LICENSE)로 제공합니다. 모델, 런타임, OCR 구성 요소에는 [각 배포처의 라이선스](THIRD_PARTY_LICENSES.md)가 적용됩니다.
+**비공식 팬 프로젝트**입니다. 게임 제작사·배급사와 제휴 관계가 없습니다. 데스크톱에 표시된 화면을 인식하며 게임 파일을 읽거나 변경하거나 함께 배포하지 않습니다. 자체 소스 코드는 [MIT 라이선스](LICENSE)로 제공합니다. 모델, 런타임, OCR 구성 요소에는 [각 배포처의 라이선스](THIRD_PARTY_LICENSES.md)가 적용됩니다. 모든 기능은 완전 무료이며, 상단 후원 링크는 오픈소스 개발에 대한 순수 자발적 응원 용도입니다.
+
+## 미리보기
+
+| 스토리 번역 | 전투 커맨드 |
+| --- | --- |
+| ![스토리 번역](docs/screenshots/01_story.jpg) | ![전투 커맨드](docs/screenshots/02_battle_command.jpg) |
+
+| 전투 스킬 배너 | 파티 편성 |
+| --- | --- |
+| ![전투 스킬 배너](docs/screenshots/03_battle_skill.jpg) | ![파티 편성](docs/screenshots/04_party_formation.jpg) |
+
+<details>
+<summary>캐릭터 프로필·메뉴 미리보기 더 보기</summary>
+
+![캐릭터 프로필](docs/screenshots/05_character_profile.jpg)
+
+</details>
 
 ## 시스템 요구 사양 (추정)
 
