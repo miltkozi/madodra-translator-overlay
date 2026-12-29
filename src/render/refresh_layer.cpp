@@ -62,7 +62,7 @@ static bool colorsChanged(const Frame& f,const Block& b,const EraseEnv& env,cons
 // The translated raster can be wider than the detector box and can wrap
 // differently. Recover the actual nontransparent runs, including shadows,
 // once after drawing. Divide small gaps between adjacent lines equally.
-static void measureLines(RefreshLayer::Patch& patch,const Frame& text,Rect erase){
+static void measureLines(RefreshLayer::Patch& patch,RasterView text,Rect erase){
     auto r=patch.layout;
     patch.bounds=erase;
     patch.lines.clear();
@@ -72,8 +72,9 @@ static void measureLines(RefreshLayer::Patch& patch,const Frame& text,Rect erase
     int overhang=patch.layout==erase?0:std::clamp(r.h/16,2,8);
     int x0=std::max(0,r.x-overhang),y0=std::max(0,r.y-overhang);
     r={x0,y0,std::min(text.w,r.right()+overhang)-x0,std::min(text.h,r.bottom()+overhang)-y0};
+    auto pixels=text.pixels();
     for(int y=r.y;y<r.bottom();++y){
-        auto row=text.data.data()+size_t(y)*text.w;
+        auto row=pixels.data()+size_t(y)*text.w;
         int left=r.right(),right=r.x;
         for(int x=r.x;x<r.right();++x)if(row[x]>>24){
             left=std::min(left,x);
@@ -137,12 +138,13 @@ static void protectText(Frame& dst,const Frame& src,RefreshLayer::Patch& patch,d
     }
 }
 
-void compositeOverRect(Frame& dst,const Frame& over,Rect r){
+void compositeOverRect(Frame& dst,RasterView over,Rect r){
     int x0=std::max(0,r.x),y0=std::max(0,r.y);
     int x1=std::min({dst.w,over.w,r.right()}),y1=std::min({dst.h,over.h,r.bottom()});
+    auto pixels=over.pixels();
     for(int y=y0;y<y1;++y){
         auto* dRow=dst.data.data()+size_t(y)*dst.w;
-        const auto* sRow=over.data.data()+size_t(y)*over.w;
+        const auto* sRow=pixels.data()+size_t(y)*over.w;
         for(int x=x0;x<x1;++x){
             if(x+4<=x1){
                 auto group=_mm_loadu_si128(reinterpret_cast<const __m128i*>(sRow+x));
@@ -169,12 +171,22 @@ void compositeOverRect(Frame& dst,const Frame& over,Rect r){
 }
 }
 
+Frame RefreshLayer::copyText()const{
+    const auto source=text();
+    const auto pixels=source.pixels();
+    if(pixels.empty())return {};
+    Frame owned;
+    owned.w=source.w;
+    owned.h=source.h;
+    owned.data.assign(pixels.begin(),pixels.end());
+    return owned;
+}
+
 // Use the same post-erasure, pre-composite contrast decision on the first
 // presentation as on every subsequent refresh, including static previews.
 bool composeCaptions(Frame& dst,const Frame& src,const Blocks& blocks,const Config& cfg,Rect view,
                             RefreshLayer& cache,bool retain){
     auto env=makeEraseEnv(src,view);
-    cache.textLayer=Frame(src.w,src.h);
     std::vector<CaptionInk> inks(blocks.size());
     cache.patches.resize(blocks.size());
     for(size_t i=0;i<blocks.size();++i){
@@ -182,14 +194,19 @@ bool composeCaptions(Frame& dst,const Frame& src,const Blocks& blocks,const Conf
         cache.patches[i].ink=inks[i];
     }
     releaseReconstructionScratch();
+    struct InitialRead {
+        TextRaster& text;
+        ~InitialRead(){text.endInitialRead();}
+    } initial{cache.textLayer};
     if(!drawTextBlocks(cache.textLayer,src,blocks,cfg,env,inks,cache.patches))return false;
+    const auto text=cache.text();
     for(size_t i=0;i<blocks.size();++i){
         auto& patch=cache.patches[i];
-        measureLines(patch,cache.textLayer,env.dirtyBounds(src,blocks[i],cfg));
+        measureLines(patch,text,env.dirtyBounds(src,blocks[i],cfg));
         if(retain)rememberSamples(src,blocks[i],env,patch);
         protectText(dst,src,patch,cfg.opacity);
     }
-    compositeOverRect(dst,cache.textLayer,dst.rect());
+    compositeOverRect(dst,text,dst.rect());
     return true;
 }
 
@@ -274,7 +291,7 @@ bool refreshBackground(RefreshLayer& cache,const Frame& src,Clock::time_point no
             eraseBlock(dst,src,cache.blocks[i],cache.blocks,cache.cfg,env,ignored,&patch.ink,live);
             if(cache.blocks[i].kind==0 && patch.layout!=current[i]){
                 refitSpeaker(cache.textLayer,patch,current[i],cache.blocks[i],cache.cfg);
-                measureLines(patch,cache.textLayer,current[i]);
+                measureLines(patch,cache.text(),current[i]);
             }
             patch.bounds=current[i];
             rememberSamples(src,cache.blocks[i],env,patch);
@@ -282,7 +299,7 @@ bool refreshBackground(RefreshLayer& cache,const Frame& src,Clock::time_point no
         }
         for(size_t i=0;i<n;++i)if(included[i])
             protectText(dst,src,cache.patches[i],cache.cfg.opacity);
-        compositeOverRect(dst,cache.textLayer,area);
+        compositeOverRect(dst,cache.text(),area);
         painted=true;
     }
     if(live){

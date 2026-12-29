@@ -297,8 +297,9 @@ void TestSuite::video8Frames(){
                     if(!drawCached(layer,f,{word},cfg))return false;
                     auto r=word.box;
                     int left=r.right(),right=r.x;
+                    auto textPixels=layer.text().pixels();
                     for(int y=r.y;y<r.bottom();++y)for(int x=r.x;x<r.right();++x)
-                        if((layer.text().data[size_t(y)*f.w+x]>>24)>160){left=std::min(left,x);right=std::max(right,x);}
+                        if((textPixels[size_t(y)*f.w+x]>>24)>160){left=std::min(left,x);right=std::max(right,x);}
                     return left<right && abs(left+right-r.x-r.right())<r.w/4;
                 };
                 verify(id.starts_with(L"11_")?centered(L"詳細"):centered(L"1回引く") && centered(L"10回引く"),

@@ -1,6 +1,7 @@
 #pragma once
 #include "render.h"
 #include "presentation.h"
+#include "text_raster.h"
 
 namespace md {
 struct CaptionInk {
@@ -34,7 +35,7 @@ public:
     };
 private:
     friend bool composeCaptions(Frame&,const Frame&,const Blocks&,const Config&,Rect,RefreshLayer&,bool);
-    Frame textLayer;
+    TextRaster textLayer;
     // The worker is the sole writer. A pending or presenting Reply holds
     // a const reference, during which optional refreshes are skipped.
     std::shared_ptr<Frame> composite;
@@ -47,7 +48,12 @@ public:
     RefreshLayer(RefreshLayer&&)=default;
     RefreshLayer& operator=(RefreshLayer&&)=default;
     const Frame* image()const{return composite.get();}
-    const Frame& text()const{return textLayer;}
+    // Valid only until the layer changes or is destroyed. Use copyText()
+    // when pixels must survive a refresh, replacement or clear.
+    RasterView text()const & noexcept{return textLayer.view();}
+    RasterView text()const &&=delete;
+    [[nodiscard]] Frame copyText()const;
+    bool mappedText()const noexcept{return textLayer.mapped();}
     std::shared_ptr<const Frame> snapshot()const{return composite;}
     const std::vector<Patch>& regions()const{return patches;}
     Clock::time_point refreshedAt()const{return lastRefresh;}

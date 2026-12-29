@@ -1,5 +1,6 @@
 #include "tests.h"
 #include "test_frames.h"
+#include "text_raster.h"
 #include <iomanip>
 
 namespace md {
@@ -56,6 +57,7 @@ bool TestSuite::requested(std::wstring_view name) const {
 }
 
 int tests(std::span<const Str> args) {
+    ScopedWicReadback readback(GetEnvironmentVariableW(L"MADODRA_TEST_WIC_READBACK",nullptr,0)>0);
     if(args.size()==1 && args.front()==L"--list"){
         for(auto& suite:suites)output(Str(suite.name));
         for(auto part:parts)output(Str(part));

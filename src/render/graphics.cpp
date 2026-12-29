@@ -1,7 +1,11 @@
 #include "render.h"
+#include "text_raster.h"
 
 namespace md {
 namespace {
+void validateSize(int w,int h){
+    require(w>0 && h>0 && w<=16384 && h<=16384 && int64_t(w)*h<=67000000,"Invalid frame size");
+}
 com_ptr<IWICImagingFactory> wic(){
     com_ptr<IWICImagingFactory> factory;
     check_hresult(CoCreateInstance(CLSID_WICImagingFactory,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(factory.put())));
@@ -16,6 +20,7 @@ class DrawingSurface{
 public:
     bool fits(int w,int h)const{return width==w && height==h;}
     ID2D1RenderTarget* context() const {return target.get();}
+    IWICBitmap* image() const {return bitmap.get();}
     ID2D1SolidColorBrush* ink(UINT32 color){
         brush->SetColor(D2D1::ColorF(color&0xffffff,float(color>>24)/255));
         return brush.get();
@@ -23,8 +28,13 @@ public:
     void readback(Frame& f){
         check_hresult(bitmap->CopyPixels(nullptr,f.w*4,UINT(f.data.size()*4),reinterpret_cast<BYTE*>(f.data.data())));
     }
-    DrawingSurface(int w,int h,IWICImagingFactory* factory,ID2D1Factory* d2d):width(w),height(h){
-        check_hresult(factory->CreateBitmap(w,h,GUID_WICPixelFormat32bppPBGRA,WICBitmapCacheOnLoad,bitmap.put()));
+    DrawingSurface(int w,int h,IWICImagingFactory* factory,ID2D1Factory* d2d,HANDLE section=nullptr):width(w),height(h){
+        if(section){
+            check_hresult(WICCreateBitmapFromSectionEx(w,h,GUID_WICPixelFormat32bppPBGRA,section,
+                          UINT(w)*4,0,WICSectionAccessLevelReadWrite,bitmap.put()));
+        }else{
+            check_hresult(factory->CreateBitmap(w,h,GUID_WICPixelFormat32bppPBGRA,WICBitmapCacheOnLoad,bitmap.put()));
+        }
         auto props=D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_SOFTWARE,
             D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM,D2D1_ALPHA_MODE_PREMULTIPLIED),96,96);
         check_hresult(d2d->CreateWicBitmapRenderTarget(bitmap.get(),props,target.put()));
@@ -48,10 +58,18 @@ struct Types {
     com_ptr<ID2D1Factory> d2d;
     com_ptr<IDWriteFactory> dw;
     com_ptr<IDWriteFontCollection> fonts;
-    // A plate refit must not evict the full-frame target. Bound the second slot.
+    // One full-size idle slot (conventional target or mapped storage) and
+    // one independently bounded plate. Live layers never enter the pool.
     std::unique_ptr<DrawingSurface> main,plate;
+    std::unique_ptr<TextSection> spare;
     Clock::time_point lastMain{},lastPlate{};
+    void dropMain() noexcept{
+        main.reset();
+        spare.reset();
+        lastMain={};
+    }
     std::unique_ptr<DrawingSurface> acquire(int w,int h,bool isPlate){
+        if(!isPlate)spare.reset();
         auto& idle=isPlate?plate:main;
         if(idle && idle->fits(w,h))return std::move(idle);
         idle.reset();
@@ -79,15 +97,15 @@ void releaseGraphics()noexcept{resources.reset();}
 void releaseEraseScratch() noexcept;
 void trimIdleCanvases(Clock::time_point now) noexcept {
     if(!resources)return;
-    if(resources->main && now-resources->lastMain>=5s)resources->main.reset();
+    if(resources->lastMain!=Clock::time_point{} && now-resources->lastMain>=5s)resources->dropMain();
     if(resources->plate && now-resources->lastPlate>=5s)resources->plate.reset();
 }
 void releaseRenderScratch() noexcept {
     releaseEraseScratch();
-    if(resources){resources->main.reset();resources->plate.reset();}
+    if(resources){resources->dropMain();resources->plate.reset();}
 }
 Frame::Frame(int width,int height):w(width),h(height){
-    require(w>0 && h>0 && w<=16384 && h<=16384 && int64_t(w)*h<=67000000,"Invalid frame size");
+    validateSize(w,h);
     data.resize(size_t(w)*h);
 }
 Frame Frame::load(const Path& file){
@@ -109,20 +127,127 @@ void Frame::save(const Path& file)const{
     check_hresult(enc->CreateNewFrame(page.put(),nullptr));check_hresult(page->Initialize(nullptr));
     check_hresult(page->SetSize(w,h));
     auto fmt=GUID_WICPixelFormat32bppBGRA;check_hresult(page->SetPixelFormat(&fmt));
-    check_hresult(page->WritePixels(h,w*4,w*h*4,(BYTE*)data.data()));
+    check_hresult(page->WritePixels(h,w*4,w*h*4,(BYTE*)pixels().data()));
     check_hresult(page->Commit());check_hresult(enc->Commit());
 }
+thread_local bool ScopedWicReadback::forced=false;
+
+struct TextSection {
+    struct Unmap {
+        void operator()(uint32_t* p)const noexcept{UnmapViewOfFile(p);}
+    };
+    // Reverse destruction releases the CPU view before its section handle.
+    const std::thread::id owner=std::this_thread::get_id();
+    winrt::handle handle;
+    std::unique_ptr<uint32_t,Unmap> bits;
+    RasterView raster;
+    com_ptr<IWICBitmapLock> initialRead;
+    TextSection(int w,int h){
+        const DWORD bytes=DWORD(w)*h*4; // bounded by validateSize
+        handle.attach(CreateFileMappingW(INVALID_HANDLE_VALUE,nullptr,PAGE_READWRITE,0,bytes,nullptr));
+        if(!handle)winrt::throw_last_error();
+        bits.reset(static_cast<uint32_t*>(MapViewOfFile(handle.get(),FILE_MAP_ALL_ACCESS,0,0,bytes)));
+        if(!bits)winrt::throw_last_error();
+        raster={w,h,{bits.get(),size_t(w)*h}};
+    }
+    void beginRead(IWICBitmap* image) noexcept{
+        // Prefer the section alias that D2D just populated, avoiding a
+        // second set of page faults on the first full raster traversal.
+        // Some apartments cannot expose the lock pointer. The independent
+        // MapViewOfFile view is always ready, including on any lock failure.
+        com_ptr<IWICBitmapLock> lock;
+        UINT stride{},bytes{};
+        BYTE* address{};
+        if(FAILED(image->Lock(nullptr,WICBitmapLockRead,lock.put())) ||
+           FAILED(lock->GetStride(&stride)) || stride!=UINT(raster.w)*4 ||
+           FAILED(lock->GetDataPointer(&bytes,&address)) || !address ||
+           bytes<raster.buffer.size_bytes() || uintptr_t(address)%alignof(uint32_t))return;
+        initialRead=std::move(lock);
+        raster.buffer={reinterpret_cast<const uint32_t*>(address),raster.buffer.size()};
+    }
+    void endRead() noexcept{
+        raster.buffer={bits.get(),raster.buffer.size()};
+        initialRead=nullptr;
+    }
+};
+TextRaster::TextRaster() noexcept=default;
+void TextRaster::recycle() noexcept{
+    endInitialRead();
+    if(section && resources && section->owner==std::this_thread::get_id() &&
+       !resources->main && !resources->spare && resources->lastMain!=Clock::time_point{} &&
+       Clock::now()-resources->lastMain<5s)resources->spare=std::move(section);
+}
+TextRaster::~TextRaster(){recycle();}
+TextRaster::TextRaster(TextRaster&&) noexcept=default;
+TextRaster& TextRaster::operator=(TextRaster&& other) noexcept{
+    if(this!=&other){
+        recycle();
+        section=std::move(other.section);
+        fallback=std::move(other.fallback);
+    }
+    return *this;
+}
+RasterView TextRaster::view()const & noexcept{
+    if(section)return section->raster;
+    if(fallback.data.empty())return {};
+    return {fallback.w,fallback.h,fallback.data};
+}
+void TextRaster::endInitialRead() noexcept{
+    if(section && section->initialRead)section->endRead();
+}
+std::span<uint32_t> TextRaster::writable() noexcept{
+    endInitialRead();
+    if(section)return {section->bits.get(),section->raster.buffer.size()};
+    return fallback.data;
+}
+
 // Lease the thread's surface so nested canvases never alias. A failed
 // draw discards its target. Apartment releases the idle slot before COM.
 struct Canvas::Impl{
-    Frame& f;
+    Frame* output=nullptr;
+    TextRaster* raster=nullptr;
+    Frame fallback;
+    // A failed or abandoned surface dies before its mapped storage.
+    std::unique_ptr<TextSection> mapping;
     std::unique_ptr<DrawingSurface> surface;
     ID2D1RenderTarget* target;
     bool active=false;
-    const bool isPlate;
-    Impl(Frame& frame,Base base):f(frame),surface(types().acquire(f.w,f.h,base==Base::SpeakerPlate)),
-                                target(surface->context()),isPlate(base==Base::SpeakerPlate){
+    bool isPlate=false;
+    Impl(Frame& f,Base base):output(&f),isPlate(base==Base::SpeakerPlate){
+        surface=types().acquire(f.w,f.h,isPlate);
         if(base==Base::Preserve)surface->upload(f);
+        begin(base);
+    }
+    Impl(TextRaster& text,int w,int h):raster(&text){
+        validateSize(w,h);
+        auto& t=types();
+        if(!ScopedWicReadback::active()){
+            try{
+                t.main.reset();
+                if(t.spare && t.spare->raster.w==w && t.spare->raster.h==h)
+                    mapping=std::move(t.spare);
+                else{
+                    t.spare.reset();
+                    mapping=std::make_unique<TextSection>(w,h);
+                }
+                surface=std::make_unique<DrawingSurface>(w,h,t.imaging.get(),t.d2d.get(),mapping->handle.get());
+            }catch(const winrt::hresult_error&){
+                // The section or its WIC/D2D target was unavailable.
+                mapping.reset();
+            }catch(const std::bad_alloc&){
+                // Some WinRT wrappers translate E_OUTOFMEMORY to bad_alloc.
+                mapping.reset();
+            }
+        }
+        if(!mapping){
+            fallback=Frame(w,h);
+            output=&fallback;
+            surface=t.acquire(w,h,false);
+        }
+        begin(Base::Transparent);
+    }
+    void begin(Base base){
+        target=surface->context();
         target->BeginDraw();
         if(base!=Base::Preserve)target->Clear(D2D1::ColorF(0u,0.f));
         active=true;
@@ -132,13 +257,29 @@ struct Canvas::Impl{
     }
 };
 Canvas::Canvas(Frame& f,Base base):p(std::make_unique<Impl>(f,base)){}
+Canvas::Canvas(TextRaster& text,int w,int h):p(std::make_unique<Impl>(text,w,h)){}
 Canvas::~Canvas(){if(p->active)p->target->EndDraw();}
 void Canvas::finish(){
+    require(p->active,"Canvas already finished");
     p->active=false;
     check_hresult(p->target->EndDraw());
-    auto& f=p->f;
+    if(p->mapping){
+        // No CPU read or transfer of ownership before a successful EndDraw.
+        p->mapping->beginRead(p->surface->image());
+        p->surface.reset();
+        types().lastMain=Clock::now();
+        p->raster->fallback={};
+        p->raster->section=std::move(p->mapping);
+        return;
+    }
+    auto& f=*p->output;
     p->surface->readback(f);
+    if(p->raster){
+        p->raster->section.reset();
+        p->raster->fallback=std::move(p->fallback);
+    }
     if(!p->isPlate){
+        types().spare.reset();
         types().main=std::move(p->surface);
         types().lastMain=Clock::now();
     }else if(f.data.size()<=512*1024){

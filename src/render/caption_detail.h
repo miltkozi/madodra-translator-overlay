@@ -61,7 +61,7 @@ void releaseReconstructionScratch() noexcept;
 EraseEnv makeEraseEnv(const Frame&,Rect);
 bool eraseBlock(Frame&,const Frame&,const Block&,const Blocks&,const Config&,const EraseEnv&,
                 CaptionInk&,const CaptionInk* cached=nullptr,bool fast=false);
-bool drawTextBlocks(Frame&,const Frame&,const Blocks&,const Config&,const EraseEnv&,
+bool drawTextBlocks(TextRaster&,const Frame&,const Blocks&,const Config&,const EraseEnv&,
                     const std::vector<CaptionInk>&,std::span<RefreshLayer::Patch>);
-void refitSpeaker(Frame&,RefreshLayer::Patch&,Rect,const Block&,const Config&);
+void refitSpeaker(TextRaster&,RefreshLayer::Patch&,Rect,const Block&,const Config&);
 }

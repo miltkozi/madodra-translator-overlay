@@ -12,9 +12,9 @@ bool drawCaption(Canvas& c,Rect r,const Block& b,const Config& cfg,int height,fl
     return c.text(r,b.ko,cfg.font,em,ink,style) && ok;
 }
 
-bool drawTextBlocks(Frame& dst,const Frame& src,const Blocks& blocks,const Config& cfg,const EraseEnv& env,
+bool drawTextBlocks(TextRaster& dst,const Frame& src,const Blocks& blocks,const Config& cfg,const EraseEnv& env,
                     const std::vector<CaptionInk>& inks,std::span<RefreshLayer::Patch> patches){
-    Canvas c(dst,Canvas::Base::Transparent);bool ok=true;size_t i=0;
+    Canvas c(dst,src.w,src.h);bool ok=true;size_t i=0;
     bool banner=gachaMenu(src,env.view);
     Rect view=env.view;
     for(auto& b:blocks){
@@ -52,7 +52,7 @@ bool drawTextBlocks(Frame& dst,const Frame& src,const Blocks& blocks,const Confi
         }
         auto ink=sampled.color;
         bool bounded=b.kind==1 && !cfg.subtitles;
-        if(bounded)c.clip({0,0,dst.w,env.strip});
+        if(bounded)c.clip({0,0,src.w,env.strip});
         if(clipped)c.clip(r);
         auto style=captionStyle(b,src,view,cfg,banner);
         if(guide && b.kind==3 && b.ja.size()<=4)style=TextStyle::SingleLine;
@@ -105,10 +105,12 @@ bool drawTextBlocks(Frame& dst,const Frame& src,const Blocks& blocks,const Confi
     }
     c.finish();return ok;
 }
-void refitSpeaker(Frame& text,RefreshLayer::Patch& patch,Rect plate,const Block& b,const Config& cfg){
+void refitSpeaker(TextRaster& text,RefreshLayer::Patch& patch,Rect plate,const Block& b,const Config& cfg){
+    auto pixels=text.writable();
+    int stride=text.view().w;
     auto old=patch.layout;
     for(int y=old.y;y<old.bottom();++y)
-        std::fill_n(text.data.data()+size_t(y)*text.w+old.x,old.w,0u);
+        std::fill_n(pixels.data()+size_t(y)*stride+old.x,old.w,0u);
     patch.layout=plate;
     if(!plate.w || !plate.h)return;
     Frame local(plate.w,plate.h);
@@ -117,6 +119,6 @@ void refitSpeaker(Frame& text,RefreshLayer::Patch& patch,Rect plate,const Block&
     drawCaption(c,local.rect(),b,cfg,height,float(height*cfg.scale*.80),patch.ink.color,TextStyle::Speaker);
     c.finish();
     for(int y=0;y<plate.h;++y)
-        std::copy_n(local.data.data()+size_t(y)*plate.w,plate.w,text.data.data()+size_t(y+plate.y)*text.w+plate.x);
+        std::copy_n(local.data.data()+size_t(y)*plate.w,plate.w,pixels.data()+size_t(y+plate.y)*stride+plate.x);
 }
 }

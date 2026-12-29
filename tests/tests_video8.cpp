@@ -3,8 +3,8 @@
 
 namespace md {
 namespace {
-bool premultiplied(const Frame& f){
-    return std::ranges::all_of(f.data,[](UINT32 p){
+bool premultiplied(const auto& f){
+    return std::ranges::all_of(f.pixels(),[](UINT32 p){
         return std::max({p&255,p>>8&255,p>>16&255})<=(p>>24);
     });
 }
@@ -166,9 +166,10 @@ void TestSuite::video8(){
             const auto& patch=cache.regions().front();
             int extended=0;
             auto preview=composite(reverse,*cache.image());
+            auto textPixels=cache.text().pixels();
             for(int y=0;y<source.h;++y)for(int x=0;x<source.w;++x){
                 size_t i=size_t(y)*source.w+x;
-                if(!(cache.text().data[i]>>24))continue;
+                if(!(textPixels[i]>>24))continue;
                 extended+=x<narrow.x || x>=narrow.right();
                 covered&=std::ranges::any_of(patch.lines,[&](const auto& line){
                     auto a=line.box;

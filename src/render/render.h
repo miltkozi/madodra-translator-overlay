@@ -4,6 +4,7 @@
 #include "block.h"
 
 namespace md {
+class TextRaster;
 enum class TextStyle { Ui, SingleLine, Leading, Speaker, Dialogue, Centered };
 class Canvas {
     struct Impl;
@@ -11,6 +12,7 @@ class Canvas {
 public:
     enum class Base { Preserve, Transparent, SpeakerPlate };
     explicit Canvas(Frame&, Base base=Base::Preserve);
+    Canvas(TextRaster&,int width,int height);
     ~Canvas();
     void finish();
     void clip(Rect);

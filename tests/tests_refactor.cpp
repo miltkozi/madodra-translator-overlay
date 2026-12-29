@@ -6,6 +6,126 @@
 
 namespace md {
 namespace {
+static_assert(!std::is_copy_constructible_v<TextRaster> && !std::is_copy_assignable_v<TextRaster>);
+static_assert(std::is_nothrow_move_constructible_v<TextRaster> && std::is_nothrow_move_assignable_v<TextRaster>);
+static_assert(std::is_same_v<decltype(std::declval<const RefreshLayer&>().text()),RasterView>);
+static_assert(std::is_same_v<decltype(std::declval<const TextRaster&>().view()),RasterView>);
+static_assert(std::is_trivially_copyable_v<RasterView> && !std::is_constructible_v<Frame,RasterView>);
+
+bool textSnapshotLifetime(bool readback){
+    ScopedWicReadback path(readback);
+    Frame source(640,360);
+    std::ranges::fill(source.data,0xff353535u);
+    Rect box{62,95,164,30};
+    Blocks rows{{3,box,L"表示",L"표시",{box}}};
+    Config opt;
+    RefreshLayer layer;
+    if(!drawCached(layer,source,rows,opt) || layer.mappedText()==readback)return false;
+    Frame saved=layer.copyText();
+    if(saved.rect()!=source.rect() || !saved.dib.empty() || saved.data.size()!=source.data.size() ||
+       saved.data.data()==layer.text().pixels().data() ||
+       !std::ranges::any_of(saved.data,[](auto p){return p!=0;}))return false;
+    const auto original=saved.data;
+    if(!std::ranges::equal(original,layer.text().pixels()))return false;
+    // Reuse the same size with different ink, then retire the replacement.
+    rows.front().ko=L"다른 내용";
+    if(!drawCached(layer,source,rows,opt) || layer.mappedText()==readback ||
+       std::ranges::equal(original,layer.text().pixels()) || saved.data!=original)return false;
+    Frame replacement=layer.copyText();
+    const auto expected=replacement.data;
+    if(!replacement.dib.empty() || !std::ranges::equal(expected,layer.text().pixels()))return false;
+    layer.clear();
+    releaseRenderScratch();
+    return layer.text().pixels().empty() && layer.copyText().pixels().empty() &&
+           std::ranges::equal(original,saved.pixels()) && std::ranges::equal(expected,replacement.pixels());
+}
+
+bool sameRaster(const RefreshLayer& a,const RefreshLayer& b){
+    return a.mappedText() && !b.mappedText() &&
+           a.text().pixels().size()==a.image()->data.size() &&
+           std::ranges::equal(a.text().pixels(),b.text().pixels()) && a.image()->data==b.image()->data;
+}
+
+bool compareWicPaths(const Frame& initial,const Frame& changed,const Blocks& rows,const Config& opt,bool speaker){
+    RefreshLayer mapped,copy;
+    {
+        ScopedWicReadback ordinary;
+        if(!drawCached(copy,initial,rows,opt))return false;
+    }
+    if(!drawCached(mapped,initial,rows,opt) || !sameRaster(mapped,copy))return false;
+    auto initialBox=mapped.regions().front().bounds;
+    auto pixels=mapped.text().pixels().data();
+    auto original=copy.image()->data;
+    trimIdleCanvases(Clock::now()+6s);
+    auto replay=[&](const Frame& source){
+        if(!refreshBackground(mapped,source,mapped.refreshedAt()+1s) ||
+           !refreshBackground(copy,source,copy.refreshedAt()+1s))return false;
+        return mapped.text().pixels().data()==pixels && sameRaster(mapped,copy);
+    };
+    if(!replay(changed) || mapped.image()->data==original)return false;
+    const auto& patch=mapped.regions().front();
+    if(speaker){
+        if(patch.bounds.w>=initialBox.w)return false;
+    }else if(!std::ranges::any_of(patch.lines,&RefreshLayer::InkLine::protectedInk))return false;
+    releaseRenderScratch();
+    return replay(initial) && mapped.regions().front().bounds==initialBox;
+}
+
+bool nestedWic(){
+    TextRaster first,second;
+    Canvas outer(first,401,201);
+    outer.panel({15,15,110,48},0x88338213,0,3);
+    {
+        Canvas nested(second,401,201);
+        nested.panel({280,135,54,48},0xffb0a058,0,2);
+        nested.panel({385,185,16,16},0xffffffff,0,0);
+        nested.finish();
+    }
+    outer.finish();
+    if(!first.mapped() || !second.mapped())return false;
+    auto initial=first.view().pixels();
+    std::vector<uint32_t> expected(initial.begin(),initial.end());
+    first.endInitialRead();
+    if(!std::ranges::equal(expected,first.view().pixels()))return false;
+    auto a=first.view().pixels(),b=second.view().pixels();
+    if(a.data()==b.data() || !a[30*401+30] || b[30*401+30] || a[150*401+300] ||
+       !b[150*401+300] || !b.back())return false;
+    TextRaster moved=std::move(first);
+    second=std::move(moved);
+    if(second.view().pixels().data()!=a.data() || !a[30*401+30])return false;
+    // The released inner section can be leased again. A full clear must
+    // discard all its old ink, including the last scanline and odd stride.
+    TextRaster fresh;
+    {Canvas cleared(fresh,401,201);cleared.finish();}
+    return fresh.mapped() && std::ranges::all_of(fresh.view().pixels(),[](auto p){return p==0;}) &&
+           a[30*401+30];
+}
+
+bool failedWicTarget(){
+    TextRaster good;
+    {Canvas initial(good,301,113);initial.panel({0,0,100,40},0xffffffff,0,2);initial.finish();}
+    auto original=good.view().pixels();
+    if(!good.mapped() || !original[10*301+10])return false;
+    {Canvas abandoned(good,301,113);}
+    for(bool force:{false,true}){
+        ScopedWicReadback path(force);
+        try{
+            Canvas failed(good,301,113);
+            failed.unclip(); // unmatched pop puts the D2D target in an error state
+            failed.finish();
+            return false;
+        }catch(const winrt::hresult_error& e){
+            if(e.code()!=D2DERR_POP_CALL_DID_NOT_MATCH_PUSH && e.code()!=D2DERR_PUSH_POP_UNBALANCED)return false;
+        }
+        if(good.view().pixels().data()!=original.data() || !original[10*301+10])return false;
+        TextRaster next;
+        Canvas recovered(next,301,113);
+        recovered.finish();
+        if(next.mapped()==force || !std::ranges::all_of(next.view().pixels(),[](auto p){return p==0;}))return false;
+    }
+    return true;
+}
+
 bool badgeDamage(){
     Frame src(1920,1080),staged(src.w,src.h);
     Rect box{1300,465,360,30},line{1370,465,220,30};
@@ -130,6 +250,32 @@ bool homeRetryBlank(bool lowContrast){
 }
 
 void TestSuite::refactor(){
+    test(textSnapshotLifetime(false) && textSnapshotLifetime(true),
+         L"C owned text snapshots survive replacement, clear and scratch release on both paths");
+    {
+        ScopedWicReadback automatic(false);
+        test(nestedWic(),L"C nested mapped canvases, moves and reused transparent clears are isolated");
+        test(failedWicTarget(),L"C abandoned and failed targets preserve published text and recover on both paths");
+        Frame wide(1920,1080);
+        std::ranges::fill(wide.data,0xff353535u);
+        Frame narrow=wide;
+        Rect plate{742,790,436,60};
+        for(int x:{779,1140})for(int d=-7;d<=7;++d){
+            wide.data[820*wide.w+x+d]=0xffb4b4b4;
+            wide.data[(820+d)*wide.w+x]=0xffb4b4b4;
+        }
+        Blocks name{{0,plate,L"テスト",L"아주 긴 이름의 마법소녀",{plate}}};
+        test(compareWicPaths(wide,narrow,name,Config{},true),
+             L"C mapped and readback speaker contraction and expansion match every byte after trim");
+        Frame dark(960,540),light(960,540);
+        std::ranges::fill(dark.data,0xff151515u);
+        std::ranges::fill(light.data,0xfffafafau);
+        Rect line{438,438,84,42};
+        Blocks dialogue{{1,line,L"台詞",L"같은 대사가 계속 보입니다\n두 번째 줄도 선명합니다",{line}}};
+        Config opt;opt.opacity=.1;
+        test(compareWicPaths(dark,light,dialogue,opt,false) && compareWicPaths(light,dark,dialogue,opt,false),
+             L"C mapped and readback contrast reversals and restorations match every byte");
+    }
     test(badgeDamage(),L"AB clipped pickup badge stages changed rose under stroke outside the OCR line");
     test(borrowedObservations(),L"AB old black frame cannot contaminate a newer white capture");
     test(homeRetryBlank(false),L"AB Home rejection survives one blank on retry and clears after two vacant polls");
@@ -194,6 +340,8 @@ void TestSuite::refactor(){
     Config opt;opt.opacity=.68;
     RefreshLayer layer;
     bool equal=drawCached(layer,frame,captions,opt);
+    test(equal && layer.mappedText()!=ScopedWicReadback::active() &&
+         layer.text().pixels().size_bytes()==full,L"C selected text backend exposes the complete packed raster");
     auto presentFrame=[&](uint64_t revision){
         auto change=layer.publication(revision);
         size_t bytes=history.stage(dib.data,*layer.image(),nullptr,view,1,change);
