@@ -1,4 +1,4 @@
-#include "core.h"
+#include "config.h"
 
 namespace md {
 int tests(std::span<const Str>) {

@@ -46,17 +46,17 @@ void TestSuite::video4() {
             auto hash=banner.hash(view,false);
             bool visual=state.observeUi(banner,view,hash,now,false,skip);
             if(!state.initialized || visual)state.scheduleRefresh(now,false);
-            state.screen=hash;state.initialized=true;
+            state.anchors.screen=hash;state.initialized=true;
         };
         sample(t);
         paint(banner,{0,120,1060,800},0xffeeeeee);
         sample(t+100ms);
         bool armed=state.uiDue(t+170ms);
         auto title=bannerHeading.pixels(view);
-        state.ui.begin(banner,state.screen,{{3,title,L"マギアガチャ",L"마기아 가챠"}});
-        state.showingUi=true;
+        state.anchors.ui.begin(banner,state.anchors.screen,{{3,title,L"マギアガチャ",L"마기아 가챠"}});
+        state.anchors.showingUi=true;
         paint(banner,{0,120,1060,800},0xff424242);
-        auto stale=[&](UiPhase phase){return state.ui.stale(banner,banner.hash(view,false),phase);};
+        auto stale=[&](UiPhase phase){return state.anchors.ui.stale(banner,banner.hash(view,false),phase);};
         bool retained=!stale(UiPhase::autoRequest) && !stale(UiPhase::displayed);
         paint(banner,bannerCards.pixels(view),0xffc0c0c0);
         bool switched=stale(UiPhase::displayed);
@@ -69,19 +69,19 @@ void TestSuite::video4() {
     paint(dark,dark.rect(),0xff252525);
     {
         ScanState state;
-        state.showingUi=state.initialized=true;
-        state.screen=dark.hash(dark.rect(),false);
+        state.anchors.showingUi=state.initialized=true;
+        state.anchors.screen=dark.hash(dark.rect(),false);
         Blocks boxes;
         for(int i=0;i<4;++i)boxes.push_back({3,{100+i*220,210,144,36},L"タブ",L"탭"});
         for(auto route:{ScanRoute::Full, ScanRoute::Commands}) {
             state.route=route;
-            state.ui.begin(dark,state.screen,boxes);
+            state.anchors.ui.begin(dark,state.anchors.screen,boxes);
             auto next=dark;
             paint(next,{215,210,9,36},0xffffffff);
-            auto changed=[&] {return state.ui.stale(next,state.screen,UiPhase::displayed,route==ScanRoute::Commands);};
-            bool digit=changed() && !state.discontinuity(next,state.screen,false);
+            auto changed=[&] {return state.anchors.ui.stale(next,state.anchors.screen,UiPhase::displayed,route==ScanRoute::Commands);};
+            bool digit=changed() && !state.discontinuity(next,state.anchors.screen,false);
             paint(next,boxes[1].box,0xffffffff);
-            test(digit && changed() && state.discontinuity(next,state.screen,false),
+            test(digit && changed() && state.discontinuity(next,state.anchors.screen,false),
                  L"One digit refreshes atomically, half the labels force clear / "+std::to_wstring(int(route)));
         }
     }
@@ -213,9 +213,9 @@ void TestSuite::video4Frames(Ocr& session) {
         snap.begin(base,base.hash(view,false),rows);
         int switches=0, misses=0, falseCuts=0;
         ScanState live;
-        live.ui=snap;
-        live.initialized=live.showingUi=true;
-        live.screen=base.hash(view,false);
+        live.anchors.ui=snap;
+        live.initialized=live.anchors.showingUi=true;
+        live.anchors.screen=base.hash(view,false);
         bool skip=false;
         Str report;
         for(int i=1;i<=(key==39480?60:50);++i){
@@ -227,14 +227,14 @@ void TestSuite::video4Frames(Ocr& session) {
             bool visual=live.observeUi(f,view,hash,now,false,skip);
             bool hard=live.discontinuity(f,hash,false);
             if ((hard || visual) && !stale && i>1) ++falseCuts;
-            live.screen=hash;
+            live.anchors.screen=hash;
             if(!gachaMenu(f,view) || hud!=SceneKind::MenuPopup)++misses;
             bool flip=key==39480 && i>=7 && i<=13;
             if(stale){
                 if(flip)++switches;
                 else ++falseCuts;
                 snap.begin(f,hash,rows);
-                live.ui=snap;
+                live.anchors.ui=snap;
             }
             report+=std::to_wstring(i)+L" "+std::to_wstring(int(hud))+L" "+std::to_wstring(stale)+L"\n";
         }

@@ -221,10 +221,10 @@ void TestSuite::routing() {
     };
     auto now = Clock::now();
     apply(Story);
-    state.display.commit({{1, L"またね"}}, now);
+    state.dialogue.display.commit({{1, L"またね"}}, now);
     bool stayed =
         !apply(Unknown, Prediction{Story, .98f}) && router.provisional() && state.route == ScanRoute::Dialogue;
-    test(stayed && !apply(Unknown, Prediction{Story, .98f}) && !router.provisional() && state.display.inStory(),
+    test(stayed && !apply(Unknown, Prediction{Story, .98f}) && !router.provisional() && state.dialogue.display.inStory(),
          L"HUD story survives first CNN-only frame");
     test(!apply(Unknown, Prediction{MenuPopup, .1f}) && state.route == ScanRoute::Dialogue && apply(MenuPopup) &&
              state.route == ScanRoute::Full && !storyAllowed(MenuPopup) && !storyAllowed(BattleCommand),
@@ -235,11 +235,11 @@ void TestSuite::routing() {
     router.reset();
     state.reset();
     apply(Unknown, Prediction{MapExplore, .87f}, true);
-    state.showingUi = true;
+    state.anchors.showingUi = true;
     Frame scene(1280, 720);
     auto hash = scene.hash(scene.rect(), false);
-    state.ui.begin(scene, hash, {{3, {42, 22, 110, 35}, L"地図", {}}});
-    test(!apply(Unknown, Prediction{MapExplore, .87f}, true) && !state.ui.stale(scene, hash, UiPhase::displayed) &&
+    state.anchors.ui.begin(scene, hash, {{3, {42, 22, 110, 35}, L"地図", {}}});
+    test(!apply(Unknown, Prediction{MapExplore, .87f}, true) && !state.anchors.ui.stale(scene, hash, UiPhase::displayed) &&
              state.route == ScanRoute::Full && apply(Transition, {}, true),
          L"Alt+T stationary full scan ignores classifier settling");
     state.reset();
@@ -251,19 +251,19 @@ void TestSuite::routing() {
                 if ((x / 7 + y / 6) % 3 == 0) scene.data[y * scene.w + x] = 0xffffffff;
     };
     paint(skillAreas[0].pixels(view));
-    state.skills.changed(scene, view, now);
-    state.skills.started(now);
-    state.showingUi = true;
-    auto upper = state.skills.baseline[0];
+    state.anchors.skills.changed(scene, view, now);
+    state.anchors.skills.started(now);
+    state.anchors.showingUi = true;
+    auto upper = state.anchors.skills.baseline[0];
     paint(skillAreas[1].pixels(view));
-    test(!state.skills.changed(scene, view, now + 179ms) && state.skills.changed(scene, view, now + 180ms) &&
-             state.skills.baseline[0] == upper && !state.skills.changed(scene, view, now + 181ms),
+    test(!state.anchors.skills.changed(scene, view, now + 179ms) && state.anchors.skills.changed(scene, view, now + 180ms) &&
+             state.anchors.skills.baseline[0] == upper && !state.anchors.skills.changed(scene, view, now + 181ms),
          L"New ultimate detected with persistent upper banner after cooldown");
-    state.skills.remember({{3, {550, 114, 200, 30}, L"ペネトランスサジッタ", L"기술"}}, view);
+    state.anchors.skills.remember({{3, {550, 114, 200, 30}, L"ペネトランスサジッタ", L"기술"}}, view);
     Blocks menu{{3, {550, 114, 72, 30}, L"ペネ", {}}};
-    bool hadBanner = state.skills.banner.displayed.has_value();
+    bool hadBanner = state.anchors.skills.banner.displayed.has_value();
     apply(MenuPopup);
-    state.skills.restore(menu, view, now);
+    state.anchors.skills.restore(menu, view, now);
     test(hadBanner && menu.front().ja == L"ペネ" && menu.front().ko.empty() && menu.front().box.w == 72,
          L"Menu never inherits detached battle text or geometry");
     Blocks bar{{3, {886, 687, 31, 26}, L"ターゲット変更", {}}};

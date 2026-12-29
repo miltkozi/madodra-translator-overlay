@@ -1,0 +1,29 @@
+#pragma once
+#include "frame.h"
+#include "config.h"
+#include "block.h"
+
+namespace md {
+enum class TextStyle { Ui, SingleLine, Leading, Speaker, Dialogue, Centered };
+class Canvas {
+    struct Impl;
+    std::unique_ptr<Impl> p;
+public:
+    enum class Base { Preserve, Transparent, SpeakerPlate };
+    explicit Canvas(Frame&, Base base=Base::Preserve);
+    ~Canvas();
+    void finish();
+    void clip(Rect);
+    void unclip();
+    void panel(Rect,UINT32,UINT32,float);
+    float textWidth(const Str&,const Str&,float)const;
+    bool text(Rect,const Str&,const Str&,float,UINT32,TextStyle style=TextStyle::Ui);
+};
+bool draw(Frame&,const Frame&,const Blocks&,const Config&,Rect={});
+void trimIdleCanvases(Clock::time_point) noexcept;
+void calibration(Frame&,Rect,const Config&,int active=-1);
+template<class Show>bool retryPresent(Show show){
+    for(int i=0;i<3;++i){if(show())return true;if(i<2)Sleep(5);}
+    return false;
+}
+}

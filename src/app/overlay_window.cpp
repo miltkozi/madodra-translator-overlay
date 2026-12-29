@@ -57,12 +57,13 @@ void OverlayWindow::create(HINSTANCE instance, HWND parent) {
     SetWindowLongPtrW(window, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
 }
 
-void OverlayWindow::show(Rect r, const Frame& f) {
-    present(window, r, f);
+void OverlayWindow::show(Rect r, const Frame& f, unsigned generation, const Damage& damage) {
+    present(window, r, f, generation, damage);
     ShowWindow(window, SW_SHOWNOACTIVATE);
 }
 
 void OverlayWindow::begin(const Config& cfg, Rect r) {
+    invalidatePresentation();
     client = r;
     auto v = viewport(r.w, r.h);
     auto line = Frame::capture({r.x + v.x, r.y + v.y + int(v.h * cinemaSampleY), v.w, 1});
@@ -80,6 +81,7 @@ void OverlayWindow::commit(Config& cfg) {
 }
 
 void OverlayWindow::hide() {
+    invalidatePresentation();
     editing = false;
     selected = -1;
     if (GetCapture() == window) ReleaseCapture();

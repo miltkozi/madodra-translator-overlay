@@ -1,4 +1,5 @@
-#include "ui_ocr.h"
+#include "translation.h"
+
 namespace md {
 static constexpr std::wstring_view allowedEndpoint=L"http://127.0.0.1:18082";
 static INTERNET_PORT portOf(const Str& endpoint){
@@ -39,77 +40,6 @@ Server::~Server(){
     WinHttpCloseHandle(connection);WinHttpCloseHandle(session);
 }
 
-namespace {
-// WinHTTP may still own the POST body or read buffer after cancellation.
-// The callback releases them only on the final HANDLE_CLOSING notification.
-struct HttpState{
-    winrt::handle event{CreateEventW(nullptr,FALSE,FALSE,nullptr)};
-    std::string post;
-    std::array<char,8192> buffer{};
-    std::atomic<DWORD> stage{},count{};
-    static void CALLBACK callback(HINTERNET,DWORD_PTR ctx,DWORD code,void*,DWORD bytes)noexcept{
-        auto s=reinterpret_cast<HttpState*>(ctx);
-        if(!s)return;
-        if(code==WINHTTP_CALLBACK_STATUS_HANDLE_CLOSING){delete s;return;}
-        if(code==WINHTTP_CALLBACK_STATUS_HANDLE_CREATED)return;
-        s->count=bytes;s->stage=code;SetEvent(s->event.get());
-    }
-    void wait(DWORD expected,const Cancel& cancelled,Clock::time_point deadline){
-        for(;;){
-            require(!cancelled(),"Request cancelled");
-            require(Clock::now()<deadline,"HTTP request deadline exceeded");
-            auto rc=WaitForSingleObject(event.get(),15);
-            if(rc==WAIT_TIMEOUT)continue;
-            require(rc==WAIT_OBJECT_0 && stage==expected,"서버 응답 없음");return;
-        }
-    }
-};
-struct ActiveRequest{
-    std::atomic<HINTERNET> value;
-    void close(){if(auto r=value.exchange(nullptr))WinHttpCloseHandle(r);}
-    ~ActiveRequest(){close();}
-};
-}
-std::string Server::request(const wchar_t* route,std::string_view body,Cancel stop){
-    auto deadline=Clock::now()+(body.empty()?2s:12s);
-    require(!stop(),"Request cancelled");
-    auto r=WinHttpOpenRequest(connection,body.empty()?L"GET":L"POST",route,nullptr,nullptr,nullptr,0);
-    require(r!=nullptr,"HTTP request failed");
-    ActiveRequest owner{r};
-    auto pending=std::make_unique<HttpState>();
-    auto state=pending.get();
-    winrt::check_bool(bool(state->event));
-    state->post=body;
-    DWORD policy=WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
-    winrt::check_bool(WinHttpSetOption(r,WINHTTP_OPTION_REDIRECT_POLICY,&policy,sizeof(policy)));
-    winrt::check_bool(WinHttpSetTimeouts(r,500,500,1000,body.empty()?1250:10000));
-    auto context=reinterpret_cast<DWORD_PTR>(state);
-    winrt::check_bool(WinHttpSetOption(r,WINHTTP_OPTION_CONTEXT_VALUE,&context,sizeof(context)));
-    constexpr DWORD flags=WINHTTP_CALLBACK_FLAG_HANDLES|WINHTTP_CALLBACK_FLAG_SENDREQUEST_COMPLETE|
-        WINHTTP_CALLBACK_FLAG_HEADERS_AVAILABLE|WINHTTP_CALLBACK_FLAG_READ_COMPLETE|WINHTTP_CALLBACK_FLAG_REQUEST_ERROR;
-    require(WinHttpSetStatusCallback(r,HttpState::callback,flags,0)!=WINHTTP_INVALID_STATUS_CALLBACK,"HTTP callback failed");
-    pending.release();
-    auto wait=[&](DWORD stage){
-        state->wait(stage,stop,deadline);
-        require(Clock::now()<deadline,"HTTP request deadline exceeded");
-    };
-    winrt::check_bool(WinHttpSendRequest(r,L"Content-Type: application/json; charset=utf-8\r\n",DWORD(-1),
-        body.empty()?nullptr:state->post.data(),DWORD(body.size()),DWORD(body.size()),context));
-    wait(WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE);
-    winrt::check_bool(WinHttpReceiveResponse(r,nullptr));
-    wait(WINHTTP_CALLBACK_STATUS_HEADERS_AVAILABLE);
-    DWORD code=0,n=sizeof(code);
-    require(WinHttpQueryHeaders(r,WINHTTP_QUERY_STATUS_CODE|WINHTTP_QUERY_FLAG_NUMBER,nullptr,&code,&n,nullptr) && code==200,"서버 요청 실패");
-    std::string data;
-    for(;;){
-        winrt::check_bool(WinHttpReadData(r,state->buffer.data(),DWORD(state->buffer.size()),nullptr));
-        wait(WINHTTP_CALLBACK_STATUS_READ_COMPLETE);
-        DWORD got=state->count;
-        if(!got)break;
-        data.append(state->buffer.data(),got);require(data.size()<4194304,"Response too large");
-    }
-    return data;
-}
 bool Server::healthy(Cancel stop){
     try{request(L"/health",{},std::move(stop));return true;}catch(...){return false;}
 }
@@ -141,147 +71,10 @@ void Server::launch(const Config& cfg,Cancel stop){
     job=std::move(group);
 }
 
-Str parseResponse(const JsonObject& json){
-    auto choice=json.GetNamedArray(L"choices").GetObjectAt(0);
-    require(str(choice,L"finish_reason")==L"stop","Translation incomplete");
-    auto result=trim(str(choice.GetNamedObject(L"message"),L"content"));
-    require(!result.empty(),"Empty translation");return result;
-}
 Str Server::translate(const Str& ja,const History& h,Cancel cancel,bool ui){
     auto reply=request(L"/v1/chat/completions",utf(payload(ja,h,ui).Stringify()),cancel);
     auto json=JsonObject::Parse(wide(reply));
     if(json.HasKey(L"timings"))speed=json.GetNamedObject(L"timings").GetNamedNumber(L"predicted_per_second",0);
     return parseResponse(json);
-}
-namespace {
-bool speakerEcho(std::wstring_view label,std::wstring_view prefix,std::wstring_view translated){
-    if(label.empty() || prefix.empty() || (prefix.back()!=L'：' && prefix.back()!=L':'))return false;
-    prefix.remove_suffix(1);
-    if(prefix.empty())return false;
-    Str canonical(prefix);
-    repairSpeaker(canonical);
-    if(label==prefix || label==translated || label==glossaryLabel(canonical))return true;
-    // Legacy model spellings observed on the two event nameplates.
-    return (prefix==L"凪星そらな" && label==L"굴성지나") ||
-           (prefix==L"エリュー・アリアドネ・ミクニ" && label.ends_with(L"아리아드네 미쿠니"));
-}
-}
-Str stripSpeaker(Str s,std::wstring_view prefix,std::wstring_view body,std::wstring_view translatedName){
-    auto colon=s.find_first_of(L"：:");
-    if(!prefix.empty() && body.find_first_of(L"：:")==body.npos && colon<s.find_first_of(L"\r\n")){
-        auto digit=[](wchar_t c){return (c>=L'0' && c<=L'9') || (c>=L'０' && c<=L'９');};
-        bool numeric=colon>0 && colon+1<s.size() && digit(s[colon-1]) && digit(s[colon+1]);
-        if(!numeric && speakerEcho(trim(s.substr(0,colon)),prefix,translatedName))
-            s=trim(s.substr(colon+1));
-    }
-    require(!s.empty(),"Empty dialogue");return s;
-}
-namespace {
-// Desktop inspection in stop() belongs to the scan thread. Workers only
-// observe the shared cancellation flag and write their own result slots.
-bool dispatchStory(size_t count,const Cancel& stop,const auto& request){
-    if(count<2){
-        if(count)request(0,stop);
-        return !stop();
-    }
-    std::atomic_size_t next{};
-    std::atomic_bool halt{};
-    std::mutex mutex;
-    std::condition_variable cv;
-    std::exception_ptr failure;
-    size_t running=std::min<size_t>(4,count);
-    std::vector<std::jthread> workers;
-    auto worker=[&](std::stop_token token){
-        try{
-            Apartment apartment;
-            Cancel cancel=[&]{return halt.load() || token.stop_requested();};
-            while(!cancel()){
-                auto i=next++;
-                if(i>=count)break;
-                request(i,cancel);
-            }
-        }catch(...){
-            std::lock_guard guard(mutex);
-            if(!failure)failure=std::current_exception();
-            halt=true;
-        }
-        {std::lock_guard guard(mutex);--running;}
-        cv.notify_one();
-    };
-    const size_t slots=running;
-    for(size_t i=0;i<slots;++i)workers.emplace_back(worker);
-    for(;;){
-        if(stop()){halt=true;return false;}
-        std::unique_lock guard(mutex);
-        if(cv.wait_for(guard,10ms,[&]{return running==0;}))break;
-    }
-    if(failure)std::rethrow_exception(failure);
-    return !stop();
-}
-}
-
-Result<void> translateStory(Blocks& blocks,const StoryRequest& ask,Cache& cache,History& history,int turns,
-                            Cancel stop,PendingWrites* staged){
-    return attempt([&]{
-        struct Item{Str prefix,input,key,result;bool fresh=false;};
-        std::vector<Item> plan(blocks.size());
-        std::vector<size_t> pending;
-        Str speaker;
-        for(size_t i=0;i<blocks.size();++i){
-            if(stop())return;
-            auto& b=blocks[i];
-            auto& item=plan[i];
-            if(b.kind==0){
-                if(!knownUiTerm(b.ja))b.ja=fuzzySpeakerMatch(b.ja);
-                speaker=b.ja;
-                item.result=unknownSpeaker(speaker)?speaker:glossaryLabel(speaker);
-            }else item.result=b.ko;
-            if(b.kind==1 && !speaker.empty())item.prefix=speaker+L"：";
-            item.input=item.prefix+b.ja;
-            item.key=(b.kind==1?L"story|":L"ui|")+item.input;
-            if(item.result.empty())item.result=cache.get(item.key);
-            item.fresh=item.result.empty();
-            if(!item.fresh)continue;
-            if(japanese(item.input))pending.push_back(i);
-            else item.result=item.input;
-        }
-        const History empty;
-        if(!dispatchStory(pending.size(),stop,[&](size_t index,const Cancel& cancel){
-            auto i=pending[index];
-            auto& item=plan[i];
-            bool dialogue=blocks[i].kind==1;
-            item.result=ask(item.input,dialogue?history:empty,cancel,!dialogue);
-            require(!item.result.empty(),"Empty story translation");
-        }))return;
-
-        History next=history;
-        Str name;
-        for(size_t i=0;i<blocks.size();++i){
-            auto& b=blocks[i];
-            auto& item=plan[i];
-            if(b.kind==0)name=item.result;
-            if(b.kind!=1)continue;
-            if(item.fresh)item.result=stripSpeaker(std::move(item.result),item.prefix,b.ja,name);
-            if(next.empty() || next.back().first!=item.input){
-                next.emplace_back(item.input,(name.empty()?L"":name+L"：")+item.result);
-                while(next.size()>size_t(turns))next.pop_front();
-            }
-        }
-        if(stop())return;
-        for(size_t i=0;i<blocks.size();++i){
-            auto& item=plan[i];
-            blocks[i].ko=std::move(item.result);
-            if(!item.fresh)continue;
-            if(staged)staged->emplace_back(item.key,blocks[i].ko);
-            else cache.set(item.key,blocks[i].ko);
-        }
-        history=std::move(next);
-    });
-}
-
-Result<void> translate(Blocks& blocks,Server& server,Cache& cache,History& history,int turns,Cancel stop,PendingWrites* staged){
-    return translateStory(blocks,[&](const Str& input,const History& context,const Cancel& cancel,bool ui){
-        return server.translate(input,context,cancel,ui);
-    },cache,history,turns,std::move(stop),staged);
 }
 }

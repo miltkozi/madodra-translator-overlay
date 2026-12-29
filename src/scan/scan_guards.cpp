@@ -68,17 +68,16 @@ bool freshCaption(const Frame& f,Rect r){
 }
 
 bool ScanState::rejectMixedMenu(const Blocks& rows,Rect view,Clock::time_point now){
-    if(route!=ScanRoute::Full || !mixedPages(rows,view,front))return false;
+    if(route!=ScanRoute::Full || !mixedPages(rows,view,anchors.front))return false;
     clearUi();
-    manualStarted=false;
-    automatic={};
-    automatic.changed(now);
-    manualRefreshAt=now+AutoScan::settle;
+    scheduler.automatic={};
+    scheduler.automatic.changed(now);
+    scheduler.scheduleManual(now+AutoScan::settle);
     return true;
 }
 
 bool ScanState::canScanUi(const Frame& f,Rect view,Clock::time_point now)const{
-    if(front.toast || front.reward!=RewardPanel::None || map.active() || display.canAutoScan(now))return true;
+    if(anchors.front.toast || anchors.front.reward!=RewardPanel::None || anchors.map.active() || dialogue.display.canAutoScan(now))return true;
     return route==ScanRoute::Full && operationPrompt(f,view);
 }
 
@@ -108,7 +107,7 @@ bool StoryDisplay::validatePendingTitle(const PendingTitles& source,const Frame&
     })!=0;
 }
 
-bool ScanState::holdIncomplete(const Blocks& rows,bool unmarked,Clock::time_point now){
+bool StoryTracker::holdIncomplete(const Blocks& rows,bool unmarked,Clock::time_point now){
     if(!unmarked || bracketUntil!=Clock::time_point{})return false;
     if(!std::ranges::any_of(rows,[](const Block& b){return b.kind==1 && unclosedDialogue(b.ja);}))return false;
     bracketUntil=now+200ms;

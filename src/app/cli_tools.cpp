@@ -1,4 +1,8 @@
-#include "scan_state.h"
+#include "ui_ocr.h"
+#include "ocr.h"
+#include "translation.h"
+#include "story_tracker.h"
+#include "ui_layout.h"
 #include "cli_tools.h"
 #include "settings_window.h"
 #include <dxgi1_4.h>

@@ -65,17 +65,17 @@ void TestSuite::battleRefresh() {
     auto tab = [&](const Frame& before, const Frame& after) {
         ScanState state;
         state.route = ScanRoute::Commands;
-        state.initialized = state.showingUi = true;
-        state.screen = before.hash(before.rect(), false);
+        state.initialized = state.anchors.showingUi = true;
+        state.anchors.screen = before.hash(before.rect(), false);
         // The only translated box is a fixed guide. The ring alone must invalidate it.
         auto guide=Roi{.411,.955,.073,.023}.pixels(before.rect());
-        state.ui.begin(before, state.screen, {{3, guide, L"スキル切替", L"스킬 전환"}});
-        state.automatic.lastStarted = now - 100ms;
+        state.anchors.ui.begin(before, state.anchors.screen, {{3, guide, L"スキル切替", L"스킬 전환"}});
+        state.scheduler.automatic.lastStarted = now - 100ms;
         auto hash = after.hash(after.rect(), false);
         bool skip = false;
-        return !state.ui.stale(before, state.screen, UiPhase::displayed, true) &&
-               state.observeUi(after, after.rect(), hash, now, false, skip) && state.ui.selectionChanged &&
-               !state.scheduleRefresh(now, state.discontinuity(after, hash, false)) && state.automatic.due(now);
+        return !state.anchors.ui.stale(before, state.anchors.screen, UiPhase::displayed, true) &&
+               state.observeUi(after, after.rect(), hash, now, false, skip) && state.anchors.ui.selectionChanged &&
+               !state.scheduleRefresh(now, state.discontinuity(after, hash, false)) && state.scheduler.automatic.due(now);
     };
     test(tab(a, b) && tab(b, a), L"Tab changes selection immediately despite 900 ms auto cooldown");
     {
@@ -88,49 +88,49 @@ void TestSuite::battleRefresh() {
         observe(a);
         state.initialized = true;
         for (int i = 0; i < 2; ++i) {
-            state.automatic.pending = false;
-            state.automatic.lastStarted = now;
+            state.scheduler.automatic.pending = false;
+            state.scheduler.automatic.lastStarted = now;
             state.clearAfterScan(true, now);
         }
-        bool asleep = !state.automatic.pending && !state.showingUi && !observe(a) && !observe(keysOnly);
+        bool asleep = !state.scheduler.automatic.pending && !state.anchors.showingUi && !observe(a) && !observe(keysOnly);
         test(asleep && observe(b) && !state.scheduleRefresh(now, false) && state.uiDue(now),
              L"Tab rearms Commands after two empty scans and a ring animation gap");
     }
     for (auto route : {ScanRoute::Full, ScanRoute::Commands, ScanRoute::Skills}) {
         ScanState state;
         state.route = route;
-        state.initialized = state.showingUi = true;
-        state.screen = a.hash(a.rect(), false);
+        state.initialized = state.anchors.showingUi = true;
+        state.anchors.screen = a.hash(a.rect(), false);
         // A compact local label on the old rim disappears on the next frame.
         // One changing control out of three is a local refresh (<50%).
-        state.ui.begin(a, state.screen, {{3, {1678, 879, 8, 14}, L"通常攻撃", L"일반 공격"},
+        state.anchors.ui.begin(a, state.anchors.screen, {{3, {1678, 879, 8, 14}, L"通常攻撃", L"일반 공격"},
                                         {3, {810,1031,100,28}, L"スキル切替", L"스킬 전환"},
                                         {3, {1396,1030,35,34}, L"倍速", L"배속"}});
         auto hash = b.hash(b.rect(), false);
         bool skip = false;
         bool changed = state.observeUi(b, b.rect(), hash, now, false, skip);
         bool kept = !state.scheduleRefresh(now, state.discontinuity(b, hash, false)) &&
-                    !state.scheduleRefresh(now + 300ms, false) && state.automatic.due(now + 400ms);
-        bool retry = !state.scheduleRefresh(now + 410ms, false, true) && state.automatic.due(now + 410ms);
-        auto cut = state.screen;
+                    !state.scheduleRefresh(now + 300ms, false) && state.scheduler.automatic.due(now + 400ms);
+        bool retry = !state.scheduleRefresh(now + 410ms, false, true) && state.scheduler.automatic.due(now + 410ms);
+        auto cut = state.anchors.screen;
         cut.fill(240);
         bool hard = (state.scheduleRefresh(now, state.discontinuity(b, cut, false)) == (route != ScanRoute::Skills)) &&
                     state.scheduleRefresh(now, state.discontinuity(b, hash, true));
         bool empty = state.clearAfterScan(true, now);
-        if (route == ScanRoute::Skills) empty = !empty && state.showingUi && state.clearAfterScan(true, now + 180ms);
-        test(changed && kept && retry && hard && empty && !state.showingUi,
+        if (route == ScanRoute::Skills) empty = !empty && state.anchors.showingUi && state.clearAfterScan(true, now + 180ms);
+        test(changed && kept && retry && hard && empty && !state.anchors.showingUi,
              L"Local refresh retains layer, hard change and confirmed empty clear / " + std::to_wstring(int(route)));
     }
     for (bool panel : {false,true}) {
         ScanState state;
         state.route=ScanRoute::Commands;
-        state.initialized=state.showingUi=true;
-        state.screen=a.hash(a.rect(),false);
-        state.ui.begin(a,state.screen,{{3,{1678,879,8,14},L"通常攻撃",{}},{3,{810,1031,100,28},L"スキル切替",{}}});
+        state.initialized=state.anchors.showingUi=true;
+        state.anchors.screen=a.hash(a.rect(),false);
+        state.anchors.ui.begin(a,state.anchors.screen,{{3,{1678,879,8,14},L"通常攻撃",{}},{3,{810,1031,100,28},L"スキル切替",{}}});
         auto hash=b.hash(b.rect(),false);
         bool skip=false;
-        test(state.observeUi(b,b.rect(),hash,now,panel,skip) && state.ui.selectionChanged &&
-             state.ui.replaced && state.discontinuity(b,hash,false),
+        test(state.observeUi(b,b.rect(),hash,now,panel,skip) && state.anchors.ui.selectionChanged &&
+             state.anchors.ui.replaced && state.discontinuity(b,hash,false),
              panel ? L"Panel change preserves half-layer invalidation" : L"Ring change preserves half-layer invalidation");
     }
     Cache cache(scratch / L"swap-cache.json");
@@ -141,16 +141,16 @@ void TestSuite::battleRefresh() {
     test(swap && paints == std::vector<size_t>{2}, L"Replacement publishes once after cached and new labels are ready");
     {
         ScanState state;
-        state.showingUi = true;
-        state.ui.begin(a, {}, {{3, {810, 1031, 100, 28}, L"スキル切替", L"스킬 전환"}});
+        state.anchors.showingUi = true;
+        state.anchors.ui.begin(a, {}, {{3, {810, 1031, 100, 28}, L"スキル切替", L"스킬 전환"}});
         UiAttempt request;
         Blocks missing{{3, {320, 450, 100, 40}, L"未翻訳", {}}};
         request.candidate.begin(b, {}, missing);
         auto failed = translateUi(missing, cache, [](auto&, auto&) -> Str { throw std::runtime_error("offline"); },
                                   [] { return false; }, [&](const Blocks&) { request.commit(state); }, 1, true);
         bool clear = !request.finish(state, missing, now);
-        test(!failed && clear && !request.published && state.automatic.due(now + 900ms) &&
-                 state.ui.stale(b, {}, UiPhase::displayed, true) && state.ui.selectionChanged,
+        test(!failed && clear && !request.published && state.scheduler.automatic.due(now + 900ms) &&
+                 state.anchors.ui.stale(b, {}, UiPhase::displayed, true) && state.anchors.ui.selectionChanged,
              L"All failed replacement requests signal clear and retry without committing candidate");
     }
 

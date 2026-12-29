@@ -1,3 +1,5 @@
+#include "ocr.h"
+#include "translation.h"
 #include "app_controller.h"
 #include "overlay_window.h"
 #include "settings_window.h"
@@ -44,6 +46,7 @@ struct Desktop {
     TrayPill tray{cfg, info};
     SettingsWindow settings{cfg, info};
     OverlayWindow overlay;
+    IdleRelease hiddenDisplay, idleEditor;
     Target game;
     HWND pill{};
     bool active = false, manual = false, modal = false, probe = false, escapeArmed = false;
@@ -261,6 +264,7 @@ struct Desktop {
                 sync();
                 return;
             }
+            idleEditor.active();hiddenDisplay.active();
             if (auto r = attempt([&] { overlay.begin(cfg, game.client); }); !r) {
                 sync();
                 notice(r.error().message);
@@ -375,7 +379,8 @@ struct Desktop {
             refresh();
             return;
         }
-        auto shown = attempt([&] { overlay.show(reply->rect, *reply->layer); });
+        hiddenDisplay.active();
+        auto shown = attempt([&] { overlay.show(reply->rect, *reply->layer, reply->id, reply->damage); });
         if (!shown || (reply->ui && !arm(false))) {
             if (!shown) notice(shown.error().message);
             manual = false;
@@ -420,7 +425,15 @@ struct Desktop {
             PostMessageW(overlay.handle(), WM_CLOSE, 0, 0);
             return;
         }
-        if (!probe) track();
+        if (!probe) {
+            track();
+            const auto now=Clock::now();
+            if(hiddenDisplay.due(!IsWindowVisible(overlay.handle()),now))releaseDisplaySurface();
+            if(idleEditor.due(!overlay.editing,now)){
+                releaseCaptureSurface();
+                releaseRenderScratch();
+            }
+        }
     }
 
     int run() {

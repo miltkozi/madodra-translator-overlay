@@ -1,4 +1,4 @@
-#include "core.h"
+#include "config.h"
 #include "tray_pill.h"
 namespace md {
 void output(Str s){

@@ -1,3 +1,4 @@
+#include "ui_layout.h"
 #include "video8.h"
 
 namespace md {
@@ -257,10 +258,10 @@ void TestSuite::video8Frames(){
                 fill8(moving,{1240,148,152,143},0xff101020);
                 auto state=std::make_unique<ScanState>();
                 auto& s=*state;
-                s.observePanel(f,panel);
+                s.anchors.observePanel(f,panel);
                 UiSnapshot snap;
                 snap.begin(f,screen8(f),rows);
-                verify(panel.w && ink.x>=panel.x && ink.right()<=panel.right() && !s.observePanel(moving,moving.speechPanel(v)) &&
+                verify(panel.w && ink.x>=panel.x && ink.right()<=panel.right() && !s.anchors.observePanel(moving,moving.speechPanel(v)) &&
                        !snap.grew(moving) && !snap.grew(moving) && contains(L"なんの話"),L"10 moving wall outside dual speech ink");
                 auto jitter=f;
                 fill8(jitter,{panel.x-10,164,11,120},0xfff8eee2);
@@ -268,14 +269,14 @@ void TestSuite::video8Frames(){
                 bool jitterFree=true;
                 for(int i=0;i<20;++i){
                     auto& sample=i%2?f:jitter;
-                    jitterFree&=!s.observePanel(sample,sample.speechPanel(v));
+                    jitterFree&=!s.anchors.observePanel(sample,sample.speechPanel(v));
                 }
                 verify(jitterFree,L"P2-1 alternating panel keeps fixed hash grid");
                 auto contracted=f;
                 fill8(contracted,{panel.x,panel.y,30,panel.h},0xff302030);
                 auto inner=contracted.dualBubble(v);
-                verify(inner.x-panel.x==30 && !s.observePanel(contracted,inner) && !snap.grew(contracted) &&
-                       !s.observePanel(f,panel),L"P2-C 30px contraction keeps common interior");
+                verify(inner.x-panel.x==30 && !s.anchors.observePanel(contracted,inner) && !snap.grew(contracted) &&
+                       !s.anchors.observePanel(f,panel),L"P2-C 30px contraction keeps common interior");
                 fill8(jitter,panel,0xff141414);
                 verify(snap.grew(jitter),L"10 actual panel loss");
             }
@@ -297,7 +298,7 @@ void TestSuite::video8Frames(){
                     auto r=word.box;
                     int left=r.right(),right=r.x;
                     for(int y=r.y;y<r.bottom();++y)for(int x=r.x;x<r.right();++x)
-                        if((layer.textLayer.data[size_t(y)*f.w+x]>>24)>160){left=std::min(left,x);right=std::max(right,x);}
+                        if((layer.text().data[size_t(y)*f.w+x]>>24)>160){left=std::min(left,x);right=std::max(right,x);}
                     return left<right && abs(left+right-r.x-r.right())<r.w/4;
                 };
                 verify(id.starts_with(L"11_")?centered(L"詳細"):centered(L"1回引く") && centered(L"10回引く"),
@@ -332,7 +333,7 @@ void TestSuite::video8Frames(){
                     UiSnapshot modal;
                     modal.begin(falsePanel,screen8(falsePanel),rows);
                     auto observer=std::make_unique<ScanState>();
-                    verify(!observer->observePanel(falsePanel,{224,141,326,159}) && foreground(falsePanel,v).close && !falsePanel.dualBubble(v).w && !falsePanel.speechPanel(v).w &&
+                    verify(!observer->anchors.observePanel(falsePanel,{224,141,326,159}) && foreground(falsePanel,v).close && !falsePanel.dualBubble(v).w && !falsePanel.speechPanel(v).w &&
                            !snap.grew(falsePanel) && !modal.grew(f) &&
                            !snap.stale(falsePanel,screen8(falsePanel),UiPhase::autoRequest) &&
                            std::ranges::find(scanned,L"敵情報",&Block::ja)!=scanned.end() &&
@@ -366,41 +367,41 @@ void TestSuite::video8Frames(){
                     auto homeScan=std::make_unique<ScanState>();
                     auto& homeState=*homeScan;
                     homeState.route=ScanRoute::Full;
-                    homeState.screen=screen8(f);
+                    homeState.anchors.screen=screen8(f);
                     bool skip=false;
-                    homeState.observeUi(f,v,homeState.screen,t,false,skip);
-                    homeState.initialized=homeState.showingUi=true;
-                    homeState.ui.begin(f,homeState.screen,rows);
+                    homeState.observeUi(f,v,homeState.anchors.screen,t,false,skip);
+                    homeState.initialized=homeState.anchors.showingUi=true;
+                    homeState.anchors.ui.begin(f,homeState.anchors.screen,rows);
                     auto shown=rows;
                     for(auto& b:shown)if(b.ko.empty())b.ko=L"번역";
-                    homeState.ui.published(shown);
+                    homeState.anchors.ui.published(shown);
                     verify(!homeState.observeUi(bright,v,screen8(bright),t+25ms,false,skip) &&
                            !homeState.discontinuity(bright,screen8(bright),false),L"P1-6 Home background +70 preserves cores");
                     fill8(bright,area,0xff191919);
                     auto hash=screen8(bright);
                     bool change=homeState.observeUi(bright,v,hash,t+50ms,false,skip);
                     bool hard=homeState.discontinuity(bright,hash,false);
-                    auto kept=homeState.ui.retireChanged();
+                    auto kept=homeState.anchors.ui.retireChanged();
                     verify(change && !hard && kept && kept->size()+1==rows.size() &&
                            std::ranges::find(*kept,L"受取",&Block::ja)==kept->end(),L"P1-6 retire only collection label");
                     if(kept){
-                        homeState.ui.begin(bright,hash,*kept);
-                        homeState.screen=hash;
+                        homeState.anchors.ui.begin(bright,hash,*kept);
+                        homeState.anchors.screen=hash;
                         fill8(bright,area,0xff5f5f5f);
                         bool quiet=true;
                         for(int n=0;n<4;++n)quiet&=!homeState.observeUi(bright,v,screen8(bright),t+100ms,false,skip);
                         auto restored=screen8(f);
                         verify(quiet && !homeState.observeUi(f,v,restored,t+125ms,false,skip) &&
-                               homeState.observeUi(f,v,restored,t+150ms,false,skip) && homeState.ui.popupAppeared &&
-                               homeState.ui.coversArrival(rows) && !homeState.ui.coversArrival(*kept) &&
+                               homeState.observeUi(f,v,restored,t+150ms,false,skip) && homeState.anchors.ui.popupAppeared &&
+                               homeState.anchors.ui.coversArrival(rows) && !homeState.anchors.ui.coversArrival(*kept) &&
                                !homeState.discontinuity(f,restored,false) && !homeState.scheduleRefresh(t+150ms,false) &&
                                homeState.uiDue(t+300ms),L"P1-D Home reappears after replacement without background trigger");
                         UiSnapshot missed;
                         missed.begin(f,restored,*kept);
                         verify(!missed.stale(f,restored,UiPhase::displayed) && !missed.stale(f,restored,UiPhase::displayed),
                                L"P1-D unchanged slot cannot schedule an endless OCR loop");
-                        homeState.ui.begin(f,restored,rows);
-                        verify(!homeState.ui.stale(f,restored,UiPhase::displayed),L"P1-D collection reacquired");
+                        homeState.anchors.ui.begin(f,restored,rows);
+                        verify(!homeState.anchors.ui.stale(f,restored,UiPhase::displayed),L"P1-D collection reacquired");
                     }
                 }
                 auto gone=f;
@@ -420,20 +421,20 @@ void TestSuite::video8Frames(){
                 int previous=0;
                 for(auto r:body->lines){
                     int y=r.y+r.h/2;
-                    spaced&=y-previous>60 && !clear8(layer.textLayer,{700,y-15,600,30}) &&
-                            clear8(layer.textLayer,{700,y-42,600,9});
+                    spaced&=y-previous>60 && !clear8(layer.text(),{700,y-15,600,30}) &&
+                            clear8(layer.text(),{700,y-42,600,9});
                     previous=y;
                 }
                 // The screen capture includes a bright mouse pointer beside the
                 // text. It must survive, unlike every high-luminance glyph core.
                 auto cursor=six?Rect{1436,542,21,28}:Rect{1166,530,19,26};
-                verify(clear8(*layer.composite,cursor),L"15/16 mouse pointer untouched");
+                verify(clear8(*layer.image(),cursor),L"15/16 mouse pointer untouched");
                 auto band=narrationBand.pixels(v);
                 bool erased=true;
                 for(int y=band.y;y<band.bottom();++y)for(int x=band.x;x<band.right();++x){
                     if(x>=cursor.x && x<cursor.right() && y>=cursor.y && y<cursor.bottom())continue;
                     auto i=size_t(y)*f.w+x;
-                    if(luminance(f.data[i])>=199 && (layer.composite->data[i]>>24)<250)erased=false;
+                    if(luminance(f.data[i])>=199 && (layer.image()->data[i]>>24)<250)erased=false;
                 }
                 verify(spaced,L"15/16 original pitch");
                 verify(erased,L"15/16 complete erasure");

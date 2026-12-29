@@ -1,0 +1,102 @@
+#pragma once
+#include "scene_router.h"
+#include "banner_page.h"
+#include "plate_projection.h"
+
+namespace md {
+// One instance per worker. A captured frame borrows both its DIB and the
+// associated observations. Revalidation may overwrite the same DIB address.
+class FrameAnalysis {
+    uint64_t epoch=1;
+    const uint32_t* buffer=nullptr;
+    void attach(Frame& f)noexcept{
+        buffer=f.pixels().data();
+        f.facts=this;
+        f.observationEpoch=epoch;
+    }
+    // An older view may still have live pixels, but must never read or
+    // populate the current capture's slots, even if the DIB was reused.
+    static FrameAnalysis* current(const Frame& f)noexcept{
+        auto* owner=f.facts;
+        return owner && f.observationEpoch==owner->epoch && owner->buffer &&
+               owner->buffer==f.pixels().data()?owner:nullptr;
+    }
+    template<class T> struct Slot {
+        uint64_t stamp{};
+        Rect view{};
+        T value{};
+        bool current(uint64_t e,Rect v)const{return stamp==e && view==v;}
+    };
+    Slot<MapHud> map;
+    Slot<BannerPage> banner;
+    struct Plate {
+        uint64_t stamp{};
+        Rect view{};
+        int center{};
+        Rect result{};
+    };
+    std::array<Plate,4> plates{};
+    size_t nextPlate=0;
+    PlateProjection projection;
+public:
+    Slot<GuideLayout> layout,keyboard;
+    Slot<bool> movie,film,cinema,reward,gacha,transition;
+    Slot<Rect> speech,dual;
+    Slot<Foreground> front;
+    Slot<CommandSelection> command;
+    Slot<unsigned> pickups;
+    Slot<SceneKind> hud;
+
+    FrameAnalysis()=default;
+    FrameAnalysis(const FrameAnalysis&)=delete;
+    FrameAnalysis& operator=(const FrameAnalysis&)=delete;
+    uint64_t captureEpoch()const noexcept{return epoch;}
+    void invalidate()noexcept{++epoch;buffer=nullptr;nextPlate=0;}
+    Result<Frame> capture(Rect region){
+        invalidate();
+        auto frame=Frame::capture(region);
+        if(frame)attach(*frame);
+        return frame;
+    }
+    // Offline replays own their input pixels and explicitly start a new epoch.
+    Frame borrow(const Frame& source){
+        invalidate();
+        Frame f; f.w=source.w;f.h=source.h;f.dib=source.pixels();attach(f);
+        return f;
+    }
+    template<class T,class Fn>
+    static T get(const Frame& f,Rect view,Slot<T> FrameAnalysis::* field,Fn&& read){
+        auto* owner=current(f);
+        if(!owner)return read();
+        auto& self=*owner;
+        auto& slot=self.*field;
+        if(!slot.current(self.epoch,view)){
+            slot.value=read();
+            slot.view=view;slot.stamp=self.epoch;
+        }
+        return slot.value;
+    }
+    // Large observations stay in place. Uncached frames use caller-local storage.
+    static const MapHud& mapFor(const Frame&,Rect,std::optional<MapHud>&);
+    static const BannerPage& bannerFor(const Frame&,Rect,std::optional<BannerPage>&);
+
+    template<class Fn> static Rect plate(const Frame& frame,Rect view,Rect band,Fn&& read){
+        int cy=band.y+band.h/2;
+        auto* owner=current(frame);
+        if(!owner){
+            PlateProjection local(frame,view,cy);
+            return read(local);
+        }
+        auto& self=*owner;
+        for(const auto& entry:self.plates){
+            if(entry.stamp!=self.epoch || entry.view!=view || entry.center!=cy)continue;
+            auto r=entry.result;
+            return r.w?Rect{r.x,band.y,r.w,band.h}:Rect{};
+        }
+        self.projection.measure(frame,view,cy);
+        auto result=read(self.projection);
+        self.plates[self.nextPlate++%self.plates.size()]={self.epoch,view,cy,result};
+        return result;
+    }
+};
+}

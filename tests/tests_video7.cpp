@@ -75,27 +75,27 @@ void TestSuite::v7Units(){
         auto cap=mode==0?420ms:mode==1?120ms:100ms;
         for(auto d=0ms;d<cap;d+=25ms){
             sig[1].fill((d/25ms)%2?190:70);
-            state.observeStory(sig,t+d,d==0ms);
+            state.dialogue.observeStory(sig,t+d,d==0ms);
         }
-        test(!state.storyPass(t+cap-1ms,210,mode==1,mode==2) &&
-             state.storyPass(t+cap,210,mode==1,mode==2).has_value(),
+        test(!state.dialogue.storyPass(t+cap-1ms,210,mode==1,mode==2) &&
+             state.dialogue.storyPass(t+cap,210,mode==1,mode==2).has_value(),
              L"V7 noisy lower deadline "+std::to_wstring(cap.count()));
     }
     ScanState fade;
-    fade.lowerEmpty=true;
+    fade.dialogue.lowerEmpty=true;
     Signature sig{};
-    for(int i=1;i<=4;++i){sig[7].fill(uint8_t(12*i));fade.observeStory(sig,t+25ms*i,false);}
-    test(fade.centerPending && fade.storyPass(t+310ms,210,false)==NarrationScan::Confirmed,L"V7 cumulative narration fade");
+    for(int i=1;i<=4;++i){sig[7].fill(uint8_t(12*i));fade.dialogue.observeStory(sig,t+25ms*i,false);}
+    test(fade.dialogue.centerPending && fade.dialogue.storyPass(t+310ms,210,false)==NarrationScan::Confirmed,L"V7 cumulative narration fade");
     ScanState verified;
-    verified.lowerEmpty=true;
+    verified.dialogue.lowerEmpty=true;
     sig[3].fill(120);
     sig[3].front()=0;
-    test(!different(verified.story,sig,true,false),L"V7 empty title ignores background changes");
+    test(!different(verified.dialogue.story,sig,true,false),L"V7 empty title ignores background changes");
     sig[3].front()=255;
-    test(different(verified.story,sig,true,false),L"V7 new gold title rearms scan");
-    verified.acceptVerified(sig,NarrationScan::Skip);
-    verified.observeStory(sig,t,false);
-    test(verified.centerPending && !verified.storyPending && verified.storyPass(t+210ms,210,false)==NarrationScan::Confirmed,
+    test(different(verified.dialogue.story,sig,true,false),L"V7 new gold title rearms scan");
+    verified.dialogue.acceptVerified(sig,NarrationScan::Skip);
+    verified.dialogue.observeStory(sig,t,false);
+    test(verified.dialogue.centerPending && !verified.dialogue.storyPending && verified.dialogue.storyPass(t+210ms,210,false)==NarrationScan::Confirmed,
          L"V7 lower revalidation retains center baseline");
     {
         Frame plate(1920,1080);
@@ -404,24 +404,24 @@ void TestSuite::video7(Ocr& engine,const Str& tier,ReplayFrames& replay){
             require(v.w==3840 && v.h==2160,"V7 requires native frames");
             auto layout=storyLayout(cfg,f,v);
             while((now-start)*30<std::chrono::seconds(i+1)){
-                bool retired=s.retireLine(f,now);
-                s.observeStory(storyHashes(f,v,layout),now,!s.initialized || retired);
+                bool retired=s.dialogue.retireLine(f,now);
+                s.dialogue.observeStory(storyHashes(f,v,layout),now,!s.initialized || retired);
                 s.initialized=true;
-                if(auto mode=s.storyPass(f,v,layout,layout.cinematic && f.cinema(v),now)){
+                if(auto mode=s.dialogue.storyPass(f,v,layout,layout.cinematic && f.cinema(v),now)){
                     ++scans;
                     auto rows=scan(f,false,*mode);
-                    if(s.acceptStoryRead(rows,cut==2 && complete(rows,cut),*mode,now)){
+                    if(s.dialogue.acceptStoryRead(rows,cut==2 && complete(rows,cut),*mode,now)){
                         auto id=StoryDisplay::identity(rows);
-                        if(s.display.inspect(id)!=StoryDisplay::Action::keep){
-                            s.display.commit(std::move(id),now);
-                            s.display.setLayer(rows,layout.subtitles,f.cinema(v));
-                            s.display.rememberInk(f,v);
+                        if(s.dialogue.display.inspect(id)!=StoryDisplay::Action::keep){
+                            s.dialogue.display.commit(std::move(id),now);
+                            s.dialogue.display.setLayer(rows,layout.subtitles,f.cinema(v));
+                            s.dialogue.display.rememberInk(f,v);
                         }
                     }
                 }
-                if(complete(s.display.layer,cut)){if(first<0)first=i;}
+                if(complete(s.dialogue.display.layer,cut)){if(first<0)first=i;}
                 else if(first>=0)++lost;
-                now=std::min(now+25ms,s.nextStoryWake(now,layout));
+                now=std::min(now+25ms,s.dialogue.nextStoryWake(now,layout));
             }
         }
         if(!cut)check(scans==1,L"45-frame glitch OCR scans "+std::to_wstring(scans));
@@ -447,20 +447,20 @@ void TestSuite::video7(Ocr& engine,const Str& tier,ReplayFrames& replay){
             s.observeUi(frame,v,hash,now,false,skip);
             if(i==90){
                 auto rows=scan(frame,true);
-                visible=s.route==ScanRoute::Full && s.front.toast && contains7(rows,notice);
-                s.ui.begin(frame,hash,rows);
-                s.showingUi=true;
+                visible=s.route==ScanRoute::Full && s.anchors.front.toast && contains7(rows,notice);
+                s.anchors.ui.begin(frame,hash,rows);
+                s.anchors.showingUi=true;
             }
             if(visible && !retired && s.route==ScanRoute::Map){
-                retired=s.discontinuity(frame,hash,changed) && s.noticeFadeUntil==now+500ms;
+                retired=s.discontinuity(frame,hash,changed) && s.anchors.noticeFadeUntil==now+500ms;
                 Blocks echo{{3,hudBox(v,1360,1010,2480,1100),notice,{}}};
                 s.filterFadingNotice(echo,v,now+499ms);
                 stale|=!echo.empty();
-                s.showingUi=false;
+                s.anchors.showingUi=false;
             }
-            if(i>=120)stale|=s.front.toast || !retired;
+            if(i>=120)stale|=s.anchors.front.toast || !retired;
             if(i==120)stale|=contains7(scan(frame,true),L"解放");
-            s.screen=hash;s.initialized=true;
+            s.anchors.screen=hash;s.initialized=true;
         }
         check(visible && retired && !stale,L"4037–4043 corridor retirement and 500 ms suppression");
     }

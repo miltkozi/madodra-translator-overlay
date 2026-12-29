@@ -1,3 +1,4 @@
+#include "ui_layout.h"
 #include "video6.h"
 
 namespace md {
@@ -25,12 +26,12 @@ void primeMenu(ScanState& state,const Frame& f,const Blocks& rows){
     state.reset();
     auto v=f.rect();
     bool skip=false;
-    state.screen=f.hash(v,false);
-    state.observeUi(f,v,state.screen,Clock::now(),false,skip);
-    state.ui.begin(f,state.screen,rows);
-    state.ui.published(rows);
-    state.initialized=state.showingUi=true;
-    state.automatic={};
+    state.anchors.screen=f.hash(v,false);
+    state.observeUi(f,v,state.anchors.screen,Clock::now(),false,skip);
+    state.anchors.ui.begin(f,state.anchors.screen,rows);
+    state.anchors.ui.published(rows);
+    state.initialized=state.anchors.showingUi=true;
+    state.scheduler.automatic={};
 }
 bool menuTick(ScanState& state,const Frame& f){
     auto v=f.rect();
@@ -38,8 +39,8 @@ bool menuTick(ScanState& state,const Frame& f){
     auto hash=f.hash(v,false);
     bool changed=state.observeUi(f,v,hash,Clock::now(),false,skip);
     bool hard=state.discontinuity(f,hash,false);
-    state.screen=hash;
-    if(changed || hard)state.scheduleRefresh(Clock::now(),hard,state.ui.newModal(f));
+    state.anchors.screen=hash;
+    if(changed || hard)state.scheduleRefresh(Clock::now(),hard,state.anchors.ui.newModal(f));
     return hard;
 }
 bool contains6(const Blocks& rows,std::wstring_view text){
@@ -95,25 +96,25 @@ void auditMenuTransitions(TestSuite& suite,const auto& load,const auto& scan){
             auto f=load(sequence.front());
             auto rows=scan(f,sequence.front(),Dialogue);
             ScanState state;
-            state.display.layer=rows;
-            state.display.displayed=StoryDisplay::identity(rows);
-            state.display.rememberInk(f,f.rect());
+            state.dialogue.display.layer=rows;
+            state.dialogue.display.displayed=StoryDisplay::identity(rows);
+            state.dialogue.display.rememberInk(f,f.rect());
             bool present=std::ranges::find(rows,4,&Block::kind)!=rows.end();
             bool retired=false;
             auto t=Clock::now();
             for(auto& key:sequence){
                 auto next=load(key);
                 auto v=next.rect();
-                state.observeStory(storyHashes(next,v,storyLayout(suite.cfg,next,v)),t,false);
-                state.display.rememberInk(next,v);
-                retired|=state.display.retireTitle(next);
+                state.dialogue.observeStory(storyHashes(next,v,storyLayout(suite.cfg,next,v)),t,false);
+                state.dialogue.display.rememberInk(next,v);
+                retired|=state.dialogue.display.retireTitle(next);
                 if(key==sequence.front())present&=!retired;
                 t+=100ms;
             }
             auto g=load(sequence.back());
             auto after=scan(g,sequence.back(),Dialogue);
             suite.test(present && retired && std::ranges::find(after,4,&Block::kind)==after.end() &&
-                 std::ranges::find(state.display.layer,1,&Block::kind)!=state.display.layer.end(),
+                 std::ranges::find(state.dialogue.display.layer,1,&Block::kind)!=state.dialogue.display.layer.end(),
                  L"V6 bright title retires independently "+sequence.front());
         }
         for(Str key:{L"@4368",L"@4368.3"}){
@@ -134,15 +135,15 @@ void auditMenuTransitions(TestSuite& suite,const auto& load,const auto& scan){
         UiAttempt manual;
         ScanState request;
         auto view=grid.rect();
-        request.screen=grid.hash(view,false);
-        manual.candidate.begin(grid,request.screen,rows);
+        request.anchors.screen=grid.hash(view,false);
+        manual.candidate.begin(grid,request.anchors.screen,rows);
         auto phase=UiPhase::manualRequest;
-        auto stable=manual.candidate.stale(grid,request.screen,phase);
+        auto stable=manual.candidate.stale(grid,request.anchors.screen,phase);
         auto movedHash=scroll.hash(view,false);
         bool stale=manual.candidate.stale(scroll,movedHash,phase);
         bool interrupted=request.discontinuity(scroll,movedHash,false,phase,&manual.candidate);
         if(!stale && !interrupted)manual.commit(request);
-        suite.test(!stable && stale && !manual.published && !request.showingUi,
+        suite.test(!stable && stale && !manual.published && !request.anchors.showingUi,
              L"V6 manual exchange translation cannot publish a scrolled grid");
         // One product moves while the header, footer and other controls
         // stay put. Use pixels from the real scroll at that cell only.
@@ -161,7 +162,7 @@ void auditMenuTransitions(TestSuite& suite,const auto& load,const auto& scan){
             ScanState partial;
             primeMenu(partial,grid,subset);
             bool hard=menuTick(partial,moved);
-            auto stableRows=partial.ui.retireChanged();
+            auto stableRows=partial.anchors.ui.retireChanged();
             pruned=!hard && stableRows && contains6(*stableRows,L"交換所") &&
                    contains6(*stableRows,L"まとめて交換") && stableRows->size()+1==subset.size() &&
                    std::ranges::count(*stableRows,L"プリズムストーン",&Block::ja)==1 &&
@@ -171,13 +172,13 @@ void auditMenuTransitions(TestSuite& suite,const auto& load,const auto& scan){
         ScanState state;
         primeMenu(state,grid,rows);
         bool refresh=menuTick(state,scroll);
-        auto kept=state.ui.retireChanged();
-        suite.test(state.automatic.pending && (refresh || (kept && !contains6(*kept,L"オープンヴェイス"))),
+        auto kept=state.anchors.ui.retireChanged();
+        suite.test(state.scheduler.automatic.pending && (refresh || (kept && !contains6(*kept,L"オープンヴェイス"))),
              L"V6 exchange scroll retires obsolete items");
         auto fresh=scan(settled,L"@4285",Full);
         primeMenu(state,settled,fresh);
         menuTick(state,exit);
-        suite.test(state.automatic.pending && !state.holdingMenu,L"V6 exchange exit refreshes grid");
+        suite.test(state.scheduler.automatic.pending && !state.anchors.holdingMenu,L"V6 exchange exit refreshes grid");
     }
     if(suite.hasFixture(dir/L"shop-1072.4.png")){
         auto grid=load(L"@shop-1071"),modal=load(L"@shop-1072.4"),exit=load(L"@shop-1077");
@@ -231,11 +232,11 @@ void auditModels(TestSuite& suite,Ocr& engine,const auto& load,const auto& scan)
             if(title!=shown.end())title->ko=expected;
             auto now=Clock::now();
             ScanState state;
-            auto& display=state.display;
+            auto& display=state.dialogue.display;
             display.commit(StoryDisplay::identity(shown),now);
             display.setLayer(shown,first.film(first.rect()),first.cinema(first.rect()));
             display.rememberInk(first,first.rect());
-            bool changed=state.retireLine(middle,now+40ms);
+            bool changed=state.dialogue.retireLine(middle,now+40ms);
             Blocks replacement;
             display.preserveTitle(last,replacement);
             suite.test(valid && changed && display.layer.size()==1 && display.layer.front().ko==expected &&
@@ -422,12 +423,12 @@ bool TestSuite::video6(Ocr& engine){
         for(auto& b:rows)b.ko=glossaryLabel(b.ja);
         primeMenu(state,f,rows);
         bool hard=menuTick(state,g);
-        auto pruned=state.ui.retireChanged();
+        auto pruned=state.anchors.ui.retireChanged();
         test(routeFor(router.classify(g,g.rect()))==Full && contains6(rows,L"交換") &&
              foreground(f,f.rect()).reward==RewardPanel::None && foreground(g,g.rect()).reward==RewardPanel::None &&
              contains6(rows,L"プリズムストーン") && !contains6(rows,L"タップして次へ") &&
-             !hard && !pruned && state.showingUi && state.ui.tracksLabels() &&
-             state.holdingMenu && !state.automatic.pending,
+             !hard && !pruned && state.anchors.showingUi && state.anchors.ui.tracksLabels() &&
+             state.anchors.holdingMenu && !state.scheduler.automatic.pending,
              L"V6 shop grid survives jumping mascot");
     }
     for(auto [key,title]:std::initializer_list<std::pair<Str,Str>>{
@@ -467,15 +468,15 @@ bool TestSuite::video6(Ocr& engine){
             auto layout=storyLayout(cfg,f,f.rect());
             auto stamp=Clock::time_point{}+10s;
             auto sig=storyHashes(f,f.rect(),layout);
-            state.observeStory(sig,stamp,true);
-            state.observeStory(sig,stamp+33ms,false);
-            test(layout.subtitles && state.nextStoryWake(stamp+50ms,layout)==stamp+60ms &&
-                 !state.storyPass(stamp+59ms,layout.debounce,false,layout.subtitles) &&
-                 state.storyPass(stamp+60ms,layout.debounce,false,layout.subtitles)==NarrationScan::Skip &&
-                 !state.storyPass(stamp+60ms,layout.debounce,false),
+            state.dialogue.observeStory(sig,stamp,true);
+            state.dialogue.observeStory(sig,stamp+33ms,false);
+            test(layout.subtitles && state.dialogue.nextStoryWake(stamp+50ms,layout)==stamp+60ms &&
+                 !state.dialogue.storyPass(stamp+59ms,layout.debounce,false,layout.subtitles) &&
+                 state.dialogue.storyPass(stamp+60ms,layout.debounce,false,layout.subtitles)==NarrationScan::Skip &&
+                 !state.dialogue.storyPass(stamp+60ms,layout.debounce,false),
                  L"V6 automatic subtitle timing "+key);
         }
-        test(state.refreshGuides(f,f.rect(),true,cache,Clock::now()) && state.guides.size()==2 &&
+        test(state.dialogue.refreshGuides(f,f.rect(),true,cache,Clock::now()) && state.dialogue.guides.size()==2 &&
              storyLayout(cfg,f,f.rect()).subtitles && f.movie(f.rect()) && guides.size()==2 &&
              guides[0].ko==L"일시 정지/재생" && guides[1].ko==L"건너뛰기" &&
              (cue.empty()?rows.empty():contains6(rows,cue)),L"V6 movie controls and subtitle "+key);
@@ -505,15 +506,15 @@ bool TestSuite::video6(Ocr& engine){
         auto now=Clock::now();
         ScanState state;
         state.route=Dialogue;
-        state.display.commit(StoryDisplay::identity(rows),now);
-        state.display.setLayer(rows,f.film(f.rect()),f.cinema(f.rect()));
-        state.display.rememberInk(f,f.rect());
+        state.dialogue.display.commit(StoryDisplay::identity(rows),now);
+        state.dialogue.display.setLayer(rows,f.film(f.rect()),f.cinema(f.rect()));
+        state.dialogue.display.rememberInk(f,f.rect());
         bool hadBody=std::ranges::find(rows,1,&Block::kind)!=rows.end();
         auto scene=router.classify(g,g.rect());
         state.selectRoute(scene,router.provisional(),false);
         bool paused=state.flash.suppress(state.route==Pause,[&]{state.reset();});
-        bool retired=paused || state.retireLine(g,now+40ms);
-        test(hadBody && retired && state.display.layer.empty() && !state.display.inStory(),
+        bool retired=paused || state.dialogue.retireLine(g,now+40ms);
+        test(hadBody && retired && state.dialogue.display.layer.empty() && !state.dialogue.display.inStory(),
              L"V6 blank frame retires a displayed line "+wipe);
     }
     auto skip=load(L"f5401");

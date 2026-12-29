@@ -1,3 +1,4 @@
+#include "scan_state.h"
 #include "settings_window.h"
 #include "overlay_window.h"
 #include "tray_pill.h"
@@ -22,7 +23,7 @@ void TestSuite::workerRegressions() {
         fillBand(lower, 0xffffffff);
         SceneRouter router;
         ScanState state;
-        state.showingUi = true;
+        state.anchors.showingUi = true;
         state.reset();
         bool skip = true;
         auto tick = [&](Clock::time_point t) {
@@ -31,19 +32,19 @@ void TestSuite::workerRegressions() {
             state.selectRoute(kind, router.provisional(), false);
             auto hash = frame.hash(view, false);
             state.observeUi(frame, view, hash, t, false, skip);
-            state.screen = hash;
+            state.anchors.screen = hash;
             state.initialized = true;
         };
         tick(now);
-        const bool seeded = skip && state.skills.seeded && router.provisional() == provisional &&
-                            state.skills.baseline[0] == frame.hash(skillAreas[0].pixels(view), true) &&
-                            state.skills.baseline[1] == frame.hash(lower, true);
+        const bool seeded = skip && state.anchors.skills.seeded && router.provisional() == provisional &&
+                            state.anchors.skills.baseline[0] == frame.hash(skillAreas[0].pixels(view), true) &&
+                            state.anchors.skills.baseline[1] == frame.hash(lower, true);
         tick(now + 100ms);
         tick(now + 500ms);
         const bool held = skip && state.route == ScanRoute::Skills;
         fillBand({lower.x + 20, lower.y + 14, 125, 25}, 0xff141414);
         tick(now + 600ms);
-        test(seeded && held && !skip && state.automatic.pending,
+        test(seeded && held && !skip && state.scheduler.automatic.pending,
              provisional ? L"Dismissed skills survive provisional Full and classifier settling"
                          : L"Dismissed skills seed both bright bands until a real change");
         if (provisional) {
@@ -53,18 +54,18 @@ void TestSuite::workerRegressions() {
             fillBand(skillAreas[0].pixels(view), 0xff121212);
             fillBand(lower, 0xff121212);
             tick(now + 700ms);
-            const bool heldDark = skip && state.skills.seeded && state.skills.baseline[1] == Frame::Hash{};
+            const bool heldDark = skip && state.anchors.skills.seeded && state.anchors.skills.baseline[1] == Frame::Hash{};
             fillBand({lower.x + 20, lower.y + 14, 125, 25}, 0xffffffff);
             tick(now + 800ms);
-            test(heldDark && !skip && state.automatic.pending,
+            test(heldDark && !skip && state.scheduler.automatic.pending,
                  L"Zero ink is a valid baseline for a new skill during classifier settling");
         }
     }
     {
         ScanState state;
         state.route = ScanRoute::Dialogue;
-        state.display.commit({{1, L"またね"}}, now);
-        state.display.layer = {{1, {500, 800, 200, 64}, L"またね", L"또 봐"}};
+        state.dialogue.display.commit({{1, L"またね"}}, now);
+        state.dialogue.display.layer = {{1, {500, 800, 200, 64}, L"またね", L"또 봐"}};
         Frame modal(1920, 1080);
         std::fill(modal.data.begin(), modal.data.end(), 0xff181824);
         for (int y : {426, 623}) std::fill_n(modal.data.begin() + y * modal.w + 175, 1575, 0xffdddddd);
@@ -74,14 +75,14 @@ void TestSuite::workerRegressions() {
         bool waiting = true, cleared = false;
         auto result = attempt([&] {
             auto hud = SceneRouter::anchors(modal, modal.rect());
-            if (state.dismissForModal(hud, now, [&] { cleared = waiting && state.display.layer.empty(); }))
+            if (state.dismissForModal(hud, now, [&] { cleared = waiting && state.dialogue.display.layer.empty(); }))
                 throw std::runtime_error("Request cancelled");
         });
         waiting = false;
         auto handled = attempt([&] { return state.acceptStory(result); });
         test(!result && cleared && handled && !*handled && !state.acceptStory(Result<void>{}) &&
-                 !state.display.inStory() && !state.display.canAutoScan(now + 899ms) &&
-                 state.display.canAutoScan(now + 900ms),
+                 !state.dialogue.display.inStory() && !state.dialogue.display.canAutoScan(now + 899ms) &&
+                 state.dialogue.display.canAutoScan(now + 900ms),
              L"In-flight modal clears immediately and rejects both cancellation errors and late subtitles");
         state.route = ScanRoute::Dialogue;
         test(!attempt([&] { return state.acceptStory(result); }), L"Ordinary story errors still surface");
@@ -89,15 +90,15 @@ void TestSuite::workerRegressions() {
     {
         ScanState state;
         state.route = ScanRoute::Skills;
-        state.showingUi = true;
-        state.skills.remember({{3, {550, 114, 200, 30}, L"ペネトランスサジッタ", L"기술"}}, {0, 0, 1280, 720});
-        bool held = !state.clearAfterScan(true, now) && state.showingUi && state.automatic.pending;
-        state.automatic.pending = false;
-        bool recovered = !state.clearAfterScan(false, now + 180ms) && state.showingUi;
-        bool retry = !state.clearAfterScan(true, now + 360ms) && state.showingUi;
-        state.automatic.changed(now + 460ms);
-        test(held && recovered && retry && state.clearAfterScan(true, now + 540ms) && !state.showingUi &&
-                 !state.skills.banner.displayed && !state.automatic.pending,
+        state.anchors.showingUi = true;
+        state.anchors.skills.remember({{3, {550, 114, 200, 30}, L"ペネトランスサジッタ", L"기술"}}, {0, 0, 1280, 720});
+        bool held = !state.clearAfterScan(true, now) && state.anchors.showingUi && state.scheduler.automatic.pending;
+        state.scheduler.automatic.pending = false;
+        bool recovered = !state.clearAfterScan(false, now + 180ms) && state.anchors.showingUi;
+        bool retry = !state.clearAfterScan(true, now + 360ms) && state.anchors.showingUi;
+        state.scheduler.automatic.changed(now + 460ms);
+        test(held && recovered && retry && state.clearAfterScan(true, now + 540ms) && !state.anchors.showingUi &&
+                 !state.anchors.skills.banner.displayed && !state.scheduler.automatic.pending,
              L"Skills clear on two consecutive empty refreshes, never on one miss");
     }
 }
@@ -107,57 +108,57 @@ void TestSuite::timing() {
         const auto t = Clock::time_point{} + 10s;
         ScanState state;
         Signature sig{};
-        state.observeStory(sig, t, true);
-        state.observeStory(sig, t + 33ms, false);
-        test(state.nextStoryWake(t + 25ms, cfg) == t + 35ms &&
-             state.nextStoryWake(t + 35ms, cfg) == t + 210ms &&
-             !state.storyPass(t + 34ms, 210, true) && state.storyPass(t + 35ms, 210, true) &&
-             !state.storyPass(t + 209ms, 210, false) && state.storyPass(t + 210ms, 210, false),
+        state.dialogue.observeStory(sig, t, true);
+        state.dialogue.observeStory(sig, t + 33ms, false);
+        test(state.dialogue.nextStoryWake(t + 25ms, cfg) == t + 35ms &&
+             state.dialogue.nextStoryWake(t + 35ms, cfg) == t + 210ms &&
+             !state.dialogue.storyPass(t + 34ms, 210, true) && state.dialogue.storyPass(t + 35ms, 210, true) &&
+             !state.dialogue.storyPass(t + 209ms, 210, false) && state.dialogue.storyPass(t + 210ms, 210, false),
              L"Diamond probe and ordinary typewriter wake independently");
         auto film = cfg.layout(true, true);
-        test(state.nextStoryWake(t + 50ms, film) == t + 60ms &&
-             !state.storyPass(t + 59ms, 210, true, film.subtitles) &&
-             state.storyPass(t + 60ms, 210, false, film.subtitles) == NarrationScan::Skip,
+        test(state.dialogue.nextStoryWake(t + 50ms, film) == t + 60ms &&
+             !state.dialogue.storyPass(t + 59ms, 210, true, film.subtitles) &&
+             state.dialogue.storyPass(t + 60ms, 210, false, film.subtitles) == NarrationScan::Skip,
              L"Movie pills settle at 60 ms even with a spurious diamond");
         sig[1][10]=12;
         sig[1][11]=24;
         sig[1][12]=18;
-        state.observeStory(sig, t + 33ms, false);
-        test(state.stable == t + 33ms && !state.storyPass(t + 210ms, 210, false),
+        state.dialogue.observeStory(sig, t + 33ms, false);
+        test(state.dialogue.stable == t + 33ms && !state.dialogue.storyPass(t + 210ms, 210, false),
              L"Three faint first-glyph samples cannot inherit blank time");
-        test(!state.storyPass(t + 67ms, 210, true) && !state.storyPass(t + 92ms, 210, false, true) &&
-             !state.storyPass(t + 242ms, 210, false) && state.storyPass(t + 243ms, 210, false),
+        test(!state.dialogue.storyPass(t + 67ms, 210, true) && !state.dialogue.storyPass(t + 92ms, 210, false, true) &&
+             !state.dialogue.storyPass(t + 242ms, 210, false) && state.dialogue.storyPass(t + 243ms, 210, false),
              L"Another glyph restarts all lower timers");
         auto resumed=sig;
         std::fill_n(resumed[1].begin()+20,5,uint8_t{16});
         test(!Frame::changed(sig[1],resumed[1],true) && different(sig,resumed,false,false),
              L"Faint glyphs after a mid-line pause rearm the typewriter");
-        state.display.emptyOnce = true;
-        test(state.nextStoryWake(t + 58ms, film) == t + 103ms &&
-             !state.storyPass(t + 102ms, 210, true) && !state.storyPass(t + 102ms, 210, false, true) &&
-             state.storyPass(t + 103ms, 210, false, true), L"Empty confirmation retains its 70 ms guard");
-        state.display.emptyOnce = false;
-        state.storyPending = false;
-        state.lowerEmpty = true;
-        test(state.nextStoryWake(t + 60ms, cfg) == t + 210ms &&
-             !state.storyPass(t + 209ms, 210, false) &&
-             state.storyPass(t + 210ms, 210, false) == NarrationScan::Confirmed,
+        state.dialogue.display.emptyOnce = true;
+        test(state.dialogue.nextStoryWake(t + 58ms, film) == t + 103ms &&
+             !state.dialogue.storyPass(t + 102ms, 210, true) && !state.dialogue.storyPass(t + 102ms, 210, false, true) &&
+             state.dialogue.storyPass(t + 103ms, 210, false, true), L"Empty confirmation retains its 70 ms guard");
+        state.dialogue.display.emptyOnce = false;
+        state.dialogue.storyPending = false;
+        state.dialogue.lowerEmpty = true;
+        test(state.dialogue.nextStoryWake(t + 60ms, cfg) == t + 210ms &&
+             !state.dialogue.storyPass(t + 209ms, 210, false) &&
+             state.dialogue.storyPass(t + 210ms, 210, false) == NarrationScan::Confirmed,
              L"Center narration retains the full 210 ms settle");
     }
     {
         const auto t = Clock::time_point{} + 10s;
         ScanState state;
-        state.automatic.changed(t);
+        state.scheduler.automatic.changed(t);
         test(!state.uiDue(t + 114ms) && state.uiDue(t + 115ms), L"Steady full UI settles at 115 ms");
         state.route = ScanRoute::Map;
-        state.panel = {1,1,120,60};
+        state.anchors.panel = {1,1,120,60};
         test(!state.uiDue(t + 164ms) && state.uiDue(t + 165ms), L"Map speech waits for 165 ms of stable text");
         state.route = ScanRoute::Full;
-        state.panel = {};
-        state.banner.emplace();
+        state.anchors.panel = {};
+        state.anchors.banner.emplace();
         test(!state.uiDue(t + 169ms) && state.uiDue(t + 170ms), L"Banner still waits 170 ms");
-        state.banner.reset();
-        state.automatic.empty(t);
+        state.anchors.banner.reset();
+        state.scheduler.automatic.empty(t);
         test(!state.uiDue(t + 169ms) && state.uiDue(t + 170ms), L"Empty UI retry retains its original settle");
     }
     {

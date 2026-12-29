@@ -1,5 +1,7 @@
 #pragma once
-#include "scan_state.h"
+#include "config.h"
+#include "presentation.h"
+namespace md { class Ocr; }
 namespace md {
 constexpr UINT ready=WM_APP+2;
 struct Target{
@@ -18,6 +20,7 @@ struct Reply{
     Rect rect{};
     std::shared_ptr<const Frame> layer;
     bool dismiss=false,ui=false;
+    Damage damage{};
 };
 class AppController{
     struct Worker;

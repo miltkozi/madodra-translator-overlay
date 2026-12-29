@@ -163,7 +163,7 @@ void auditSmallViews(TestSuite& suite,const Path& base){
         ScanState state;
         primeMenu(state,a,{{3,label,L"オープンヴェイス",L"오픈 베이스"}});
         suite.test(foreground(a,v).reward==RewardPanel::None && foreground(b,v).reward==RewardPanel::None &&
-                   !menuTick(state,b) && !menuTick(state,a) && !state.ui.replaced,
+                   !menuTick(state,b) && !menuTick(state,a) && !state.anchors.ui.replaced,
                    L"V6 reduced shop grid stays stable "+width);
         Blocks empty;
         finishUi(r,v,empty,false);

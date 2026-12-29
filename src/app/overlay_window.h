@@ -1,5 +1,6 @@
 #pragma once
-#include "core.h"
+#include "presentation.h"
+#include "config.h"
 namespace md {
 int hitRegion(const Config&,Rect,int,int,int active=-1,bool cycle=false);
 void storeRegions(Config&,const Config&,bool);
@@ -17,7 +18,7 @@ class OverlayWindow{
 public:
     bool editing=false;
     void create(HINSTANCE,HWND);
-    void show(Rect,const Frame&);
+    void show(Rect,const Frame&,unsigned generation=0,const Damage& damage={});
     void begin(const Config&,Rect);
     void cycle();
     void commit(Config&);

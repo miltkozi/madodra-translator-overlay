@@ -1,3 +1,4 @@
+#include "frame_observations.h"
 #include "app_controller.h"
 #include "video8.h"
 
@@ -22,19 +23,20 @@ void benchmarkRefresh(TestSuite& suite,Ocr& engine,const Str& tier){
     auto state=std::make_unique<ScanState>();
     auto& s=*state;
     s.route=ScanRoute::Full;
-    s.screen=screen8(first);
+    s.anchors.screen=screen8(first);
     bool skip=false;
     auto start=Clock::now();
-    s.observeUi(first,v,s.screen,start,false,skip);
-    s.ui.begin(first,s.screen,rows);
-    s.initialized=s.showingUi=true;
+    s.observeUi(first,v,s.anchors.screen,start,false,skip);
+    s.anchors.ui.begin(first,s.anchors.screen,rows);
+    s.initialized=s.anchors.showingUi=true;
     SceneRouter router;
     router.open(root/L"ocr_gpu");
     RefreshLayer layer;
     require(!rows.empty() && drawCached(layer,first,rows,opt),"Benchmark render failed");
-    const auto* storage=layer.composite->data.data();
+    const auto* storage=layer.snapshot()->data.data();
     size_t copies=0;
-    Frame captured(first.w,first.h);
+    Frame buffer(first.w,first.h);
+    FrameAnalysis analysis;
     std::vector<double> gaps,updates;
     std::mutex lock;
     std::condition_variable wake;
@@ -48,13 +50,14 @@ void benchmarkRefresh(TestSuite& suite,Ocr& engine,const Str& tier){
         last=began;
         auto deadline=captureDeadline(began,opt.pollMs(true));
         const auto& input=*sequence[size_t(i)%sequence.size()];
-        std::ranges::copy(input.data,captured.data.begin());
+        std::ranges::copy(input.data,buffer.data.begin());
+        auto captured=analysis.borrow(buffer);
         auto now=Clock::now();
         router.classify(captured,v);
         auto hash=screen8(captured);
-        auto changed=s.observePanel(captured,captured.speechPanel(v));
+        auto changed=s.anchors.observePanel(captured,captured.speechPanel(v));
         s.observeUi(captured,v,hash,now,changed,skip);
-        s.screen=hash;
+        s.anchors.screen=hash;
         auto before=Clock::now();
         if(auto frame=s.refreshFrame(layer,captured,false,now,deadline)){
             Reply reply{1,v,std::move(frame),false,true};

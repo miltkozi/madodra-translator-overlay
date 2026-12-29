@@ -1,3 +1,5 @@
+#include "ocr.h"
+#include "translation.h"
 #include "settings_window.h"
 #include <commctrl.h>
 #include <imm.h>

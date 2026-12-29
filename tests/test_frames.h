@@ -1,5 +1,5 @@
 #pragma once
-#include "core.h"
+#include "frame.h"
 
 namespace md {
 using Fixture = std::shared_ptr<const Frame>;

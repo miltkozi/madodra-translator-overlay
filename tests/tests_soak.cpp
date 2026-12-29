@@ -55,11 +55,11 @@ void textChecks(TestSuite& suite){
     for(Str line:{L"（ええっ!? どういうこと？",L"「ひょっとして"}){
         ScanState state;
         auto t=Clock::time_point{}+10s;
-        state.stable=t-210ms;
+        state.dialogue.stable=t-210ms;
         Blocks rows{{1,{1253,1743,1111,105},line,{}}};
-        suite.test(!state.holdIncomplete(rows,false,t) && state.holdIncomplete(rows,true,t) &&
-                   !state.storyPass(t+199ms,210,false) && state.storyPass(t+200ms,210,false) &&
-                   state.storyPass(t+35ms,210,true) && !state.holdIncomplete(rows,true,t+200ms) &&
+        suite.test(!state.dialogue.holdIncomplete(rows,false,t) && state.dialogue.holdIncomplete(rows,true,t) &&
+                   !state.dialogue.storyPass(t+199ms,210,false) && state.dialogue.storyPass(t+200ms,210,false) &&
+                   state.dialogue.storyPass(t+35ms,210,true) && !state.dialogue.holdIncomplete(rows,true,t+200ms) &&
                    !unclosedDialogue(L"（ええっ!?\nひょっとして…）"),L"V6 soak one bracket retry or diamond "+line);
     }
 }
@@ -275,17 +275,17 @@ void replayTyping(TestSuite& suite,Ocr& engine,const Str& tier,const Path& folde
                 routed&=state.route==ScanRoute::Map && panel.w>0;
                 fullWidth&=f.speechInkBounds(panel).right()>=MulDiv(1460,v.w,3840);
             }
-            bool change=state.observePanel(f,panel);
+            bool change=state.anchors.observePanel(f,panel);
             bool visual=state.observeUi(f,v,hash,now,change,skip);
-            bool hard=switched || (state.showingUi && state.discontinuity(f,hash,false));
+            bool hard=switched || (state.anchors.showingUi && state.discontinuity(f,hash,false));
             if(!state.initialized || hard || visual)
-                if(state.scheduleRefresh(now,hard,state.front.toast))state.showingUi=false;
+                if(state.scheduleRefresh(now,hard,state.anchors.front.toast))state.anchors.showingUi=false;
             state.initialized=true;
-            state.screen=hash;
+            state.anchors.screen=hash;
             if(state.route!=ScanRoute::Map || !state.uiDue(now) || skip)continue;
             if(i>=20 && panel.w && eligible<0)eligible=i;
-            state.automatic.pending=false;
-            state.automatic.lastStarted=now;
+            state.scheduler.automatic.pending=false;
+            state.scheduler.automatic.lastStarted=now;
             auto rows=engine.scan(f,v,suite.cfg,true).value();
             log+=L"\n"+std::to_wstring(i);
             bool body=false;
@@ -306,8 +306,8 @@ void replayTyping(TestSuite& suite,Ocr& engine,const Str& tier,const Path& folde
                 if(first<0)first=i;
             }
             if(!rows.empty()){
-                state.ui.begin(f,hash,rows);
-                state.showingUi=true;
+                state.anchors.ui.begin(f,hash,rows);
+                state.anchors.showingUi=true;
             }
         }
     }
@@ -325,10 +325,10 @@ void checkMapDelay(TestSuite& suite,const Frame& f,int id){
     state.route=ScanRoute::Map;
     bool skip=false;
     auto t=Clock::time_point{}+10s;
-    bool panel=state.observePanel(f,f.speechPanel(v));
+    bool panel=state.anchors.observePanel(f,f.speechPanel(v));
     state.observeUi(f,v,f.hash(v,false),t,panel,skip);
     state.scheduleRefresh(t,false);
-    suite.test(state.panel.w && !state.uiDue(t+164ms) && state.uiDue(t+165ms),
+    suite.test(state.anchors.panel.w && !state.uiDue(t+164ms) && state.uiDue(t+165ms),
                L"V6 soak map bubble waits through typing "+std::to_wstring(id));
 }
 
@@ -353,12 +353,12 @@ void filmExit(TestSuite& suite,const Path& path){
     ScanState state;
     Blocks words{{1,{1367,1842,1112,191},L"あなたたちを放っておいてまで\n優先することじゃなかったわ",{}}};
     auto t=Clock::time_point{}+20s;
-    state.display.setLayer(words,true,false);
-    state.display.commit(StoryDisplay::identity(words),t);
-    bool exit=state.expireStoryLayout(false,false,t+40ms);
+    state.dialogue.display.setLayer(words,true,false);
+    state.dialogue.display.commit(StoryDisplay::identity(words),t);
+    bool exit=state.dialogue.expireStoryLayout(false,false,t+40ms);
     Blocks old{{1,{1431,1841,1006,186},L"あなたたちを放ってあいてまで\n優先することじゃなかったわ",{}}};
-    state.display.filterFilmEcho(gone,old,t+500ms);
-    state.display.filterFilmEcho(film,words,t+500ms);
+    state.dialogue.display.filterFilmEcho(gone,old,t+500ms);
+    state.dialogue.display.filterFilmEcho(film,words,t+500ms);
     suite.test(exit && old.empty() && !words.empty(),L"V6 film exit rejects repeated fragment without fresh contrast");
 }
 }
@@ -393,18 +393,18 @@ void TestSuite::soak(Ocr& engine,const Str& tier,ReplayFrames& replay){
         auto f=load(id);
         auto rows=scan(f,id);
         ScanState state;
-        state.showingUi=true;
-        state.automatic.lastStarted=now;
-        state.front=foreground(f,f.rect());
+        state.anchors.showingUi=true;
+        state.scheduler.automatic.lastStarted=now;
+        state.anchors.front=foreground(f,f.rect());
         bool reject=state.rejectMixedMenu(rows,f.rect(),now);
         bool mixed=id==38976 || id==39249 || id==53979;
-        test(!rows.empty() && reject==mixed && (!reject || (!state.showingUi && !state.uiDue(now+114ms) &&
+        test(!rows.empty() && reject==mixed && (!reject || (!state.anchors.showingUi && !state.uiDue(now+114ms) &&
              state.uiDue(now+115ms))),L"V6 soak Full crossfade recovery "+std::to_wstring(id)+L" "+tier);
     }
     for(int id:{33111,34420}){
         auto f=load(id);
         ScanState state;
-        state.display.storyEndedAt=now;
+        state.dialogue.display.storyEndedAt=now;
         test(state.canScanUi(f,f.rect(),now+115ms) && !state.canScanUi(load(34316),f.rect(),now+115ms) &&
              hasText(scan(f,id),L"スキップ"),L"V6 soak operation confirmation exception "+std::to_wstring(id)+L" "+tier);
     }

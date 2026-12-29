@@ -56,13 +56,13 @@ bool coinCompleteness(const Frame& source,const Blocks& initial,const Blocks& ro
     auto waiting=std::make_unique<ScanState>();
     auto& s=*waiting;
     s.route=ScanRoute::Full;
-    s.showingUi=true;
-    s.ui.begin(blank,screen8(blank),controls);
-    s.ui.published(controls);
+    s.anchors.showingUi=true;
+    s.anchors.ui.begin(blank,screen8(blank),controls);
+    s.anchors.ui.published(controls);
     auto t=Clock::time_point{}+1s;
     auto hash=screen8(f);
-    if(s.ui.stale(f,hash,UiPhase::displayed) || !s.ui.stale(f,hash,UiPhase::displayed) ||
-       !s.ui.popupAppeared || s.scheduleRefresh(t,false))return false;
+    if(s.anchors.ui.stale(f,hash,UiPhase::displayed) || !s.anchors.ui.stale(f,hash,UiPhase::displayed) ||
+       !s.anchors.ui.popupAppeared || s.scheduleRefresh(t,false))return false;
     int paints=0;
     bool quantityOnly=mode==CoinRetry::QuantityTypoOnly || mode==CoinRetry::MovedQuantityOnly;
     bool titleOnly=mode==CoinRetry::TitleOnly || mode==CoinRetry::TitleTypoOnly;
@@ -78,7 +78,7 @@ bool coinCompleteness(const Frame& source,const Blocks& initial,const Blocks& ro
     for(int pass=0;pass<2;++pass){
         auto now=t+115ms+pass*170ms;
         if(!s.uiDue(now))return false;
-        s.automatic.pending=false;
+        s.scheduler.automatic.pending=false;
         if(pass){
             if((omit || mode==CoinRetry::NewCard) && !std::erase_if(found,missing))return false;
             if(titleOnly && !std::erase_if(found,[](const Block& b){return b.ja==L"所持数";}))return false;
@@ -144,11 +144,11 @@ bool coinCompleteness(const Frame& source,const Blocks& initial,const Blocks& ro
                 }
             }
             if(mode!=CoinRetry::MovedBeforePoll)
-                for(int poll=0;poll<3;++poll)s.ui.stale(f,hash,UiPhase::displayed);
+                for(int poll=0;poll<3;++poll)s.anchors.ui.stale(f,hash,UiPhase::displayed);
         }
         if(s.deferPopup(found,now,Trigger::Popup,&f))return false;
         UiAttempt request;
-        request.candidate.begin(f,hash,found,&s.ui);
+        request.candidate.begin(f,hash,found,&s.anchors.ui);
         int callbacks=0;
         auto result=translateUi(found,cache,[&](const Str& text,const Cancel&){
             if(!pass || (mode==CoinRetry::SplitFailure && text==L"どに使用します。"))
@@ -160,11 +160,11 @@ bool coinCompleteness(const Frame& source,const Blocks& initial,const Blocks& ro
             ++paints;
             request.commit(s);
         },1,true);
-        if(!request.finish(s,found,now) || !s.showingUi || callbacks!=1)return false;
-        if(!pass && (result || paints || !s.popupRetried || s.uiDue(now+169ms)))return false;
+        if(!request.finish(s,found,now) || !s.anchors.showingUi || callbacks!=1)return false;
+        if(!pass && (result || paints || !s.popupRetried() || s.uiDue(now+169ms)))return false;
         if(pass && (result.has_value()!=(mode!=CoinRetry::SplitFailure) || request.published!=publish))return false;
     }
-    return paints==int(publish) && !s.popupRetried && !s.uiDue(t+1s);
+    return paints==int(publish) && !s.popupRetried() && !s.uiDue(t+1s);
 }
 
 enum class ManualHover { Held, Independent, Failed, Published };
@@ -175,40 +175,41 @@ bool manualHover(const Frame& blank,const Frame& card,const Blocks& controls,Man
     auto t=Clock::time_point{}+10s;
     bool skip=false;
     s.route=ScanRoute::Full;
-    s.screen=screen8(blank);
-    s.observeUi(blank,blank.rect(),s.screen,t,false,skip);
-    s.ui.begin(blank,s.screen,controls);
-    s.initialized=s.showingUi=true;
-    s.manualStarted=scenario==ManualHover::Held;
-    s.manualRefreshAt=t+(scenario==ManualHover::Independent?250ms:400ms);
+    s.anchors.screen=screen8(blank);
+    s.observeUi(blank,blank.rect(),s.anchors.screen,t,false,skip);
+    s.anchors.ui.begin(blank,s.anchors.screen,controls);
+    s.initialized=s.anchors.showingUi=true;
+
+    s.scheduler.scheduleManual(t+(scenario==ManualHover::Independent?250ms:400ms));
+    if(scenario==ManualHover::Held)s.scheduler.consume();
     auto poll=[&](const Frame& frame,auto at){
         auto hash=screen8(frame);
         bool visual=s.observeUi(frame,frame.rect(),hash,at,false,skip);
         bool hard=s.discontinuity(frame,hash,false);
-        s.screen=hash;
+        s.anchors.screen=hash;
         return !hard && (!visual || !s.scheduleRefresh(at,false));
     };
-    if(!poll(card,t+30ms) || !poll(card,t+60ms) || s.popupAt!=t+175ms ||
+    if(!poll(card,t+30ms) || !poll(card,t+60ms) || s.popupAt()!=t+175ms ||
        s.manualDue(t+120ms) || !s.manualDue(t+175ms))return false;
     if(scenario==ManualHover::Failed || scenario==ManualHover::Published){
-        if(s.manualTrigger(t+175ms)!=Trigger::Popup || s.beginManual(t+175ms)!=Trigger::Popup || s.manualStarted)return false;
-        s.automatic.pending=false;
-        s.automatic.lastStarted=t+175ms;
+        if(s.manualTrigger(t+175ms)!=Trigger::Popup || s.beginManual(t+175ms)!=Trigger::Popup || s.scheduler.manualStarted())return false;
+        s.scheduler.automatic.pending=false;
+        s.scheduler.automatic.lastStarted=t+175ms;
         if(scenario==ManualHover::Published){
             UiAttempt request;
             request.commit(s,true);
-            return !s.popupPending() && s.manualStarted && !s.manualDue(t+400ms);
+            return !s.popupPending() && s.scheduler.manualStarted() && !s.manualDue(t+400ms);
         }
         // A guides-only read uses the popup's retry, not the +400 ms request.
-        if(!s.deferPopup(controls,t+175ms,Trigger::Popup) || !s.popupRetried || s.popupAt!=t+345ms)return false;
+        if(!s.deferPopup(controls,t+175ms,Trigger::Popup) || !s.popupRetried() || s.popupAt()!=t+345ms)return false;
         return poll(blank,t+205ms) && s.popupPending() && poll(blank,t+235ms) &&
                !s.popupPending() && !s.manualDue(t+345ms) && !s.manualDue(t+399ms) &&
                s.manualTrigger(t+400ms)==Trigger::Ordinary && s.beginManual(t+400ms)==Trigger::Ordinary &&
-               !s.manualDue(t+401ms) && s.showingUi && s.holdingMenu;
+               !s.manualDue(t+401ms) && s.anchors.showingUi && s.anchors.holdingMenu;
     }
     return poll(blank,t+90ms) && s.popupPending() && poll(blank,t+120ms) &&
            !s.popupPending() && !s.manualDue(t+120ms) && !s.manualDue(t+175ms) &&
-           s.manualDue(t+250ms)==(scenario==ManualHover::Independent) && s.showingUi && s.holdingMenu && !s.automatic.pending;
+           s.manualDue(t+250ms)==(scenario==ManualHover::Independent) && s.anchors.showingUi && s.anchors.holdingMenu && !s.scheduler.automatic.pending;
 }
 
 // Validate the completion guard separately from scheduling. An obsolete
@@ -220,8 +221,8 @@ bool staleOrdinaryResult(const ScanState& confirmed,const Frame& card,const Bloc
     if(!s.deferPopup(controls,t+175ms,Trigger::Popup,&card))return false;
     auto finished=late?t+360ms:t+250ms;
     if(!s.deferPopup(empty?Blocks{}:controls,finished,Trigger::Ordinary,&card))return false;
-    return s.popupRetried && s.popupAt==t+345ms && s.automatic.pending && s.showingUi &&
-           s.holdingMenu && s.ui.hasArrival() && s.manualTrigger(t+345ms)==Trigger::Popup;
+    return s.popupRetried() && s.popupAt()==t+345ms && s.scheduler.automatic.pending && s.anchors.showingUi &&
+           s.anchors.holdingMenu && s.anchors.ui.hasArrival() && s.manualTrigger(t+345ms)==Trigger::Popup;
 }
 
 enum class ManualSchedule { Settle, Retry, Withdraw, Exhaust };
@@ -230,12 +231,12 @@ bool coalescedManual(const ScanState& confirmed,const Frame& blank,const Frame& 
                      Blocks complete,Clock::time_point t,ManualSchedule scenario,ScanState* rejected=nullptr){
     auto state=std::make_unique<ScanState>(confirmed);
     auto& s=*state;
-    s.manualStarted=false;
-    s.manualRefreshAt=t+(scenario==ManualSchedule::Settle?120ms:250ms);
-    if(s.beginManual(t+120ms)!=Trigger::None || s.manualStarted)return false;
+
+    s.scheduler.scheduleManual(t+(scenario==ManualSchedule::Settle?120ms:250ms));
+    if(s.beginManual(t+120ms)!=Trigger::None || s.scheduler.manualStarted())return false;
     auto first=s.beginManual(t+175ms);
-    if(first!=Trigger::Popup || s.manualStarted)return false;
-    s.automatic.pending=false;
+    if(first!=Trigger::Popup || s.scheduler.manualStarted())return false;
+    s.scheduler.automatic.pending=false;
     auto partial=complete;
     bool exhaust=scenario==ManualSchedule::Exhaust;
     if(exhaust){
@@ -247,39 +248,39 @@ bool coalescedManual(const ScanState& confirmed,const Frame& blank,const Frame& 
         UiAttempt attempt;
         if(attempt.canPublish(s,complete,partial) || !attempt.finish(s,complete,t+175ms))return false;
     }else if(!s.deferPopup(controls,t+175ms,first,&card))return false;
-    if(!s.popupRetried || s.popupAt!=t+345ms)return false;
+    if(!s.popupRetried() || s.popupAt()!=t+345ms)return false;
     // Selection happens before the synchronous OCR call. No capture is
     // authorized by the ordinary deadline during either settle interval.
-    if(s.beginManual(t+250ms)!=Trigger::None || s.manualStarted || !s.automatic.pending ||
-       !s.showingUi || !s.holdingMenu || !s.ui.hasArrival())return false;
+    if(s.beginManual(t+250ms)!=Trigger::None || s.scheduler.manualStarted() || !s.scheduler.automatic.pending ||
+       !s.anchors.showingUi || !s.anchors.holdingMenu || !s.anchors.ui.hasArrival())return false;
     if(scenario==ManualSchedule::Withdraw){
         bool skip=false;
         auto hash=screen8(blank);
         for(auto at:{t+255ms,t+270ms}){
             s.observeUi(blank,blank.rect(),hash,at,false,skip);
-            s.screen=hash;
+            s.anchors.screen=hash;
             if(at==t+255ms && (!s.popupPending() || s.manualDue(at)))return false;
         }
-        return !s.popupPending() && !s.popupRetried && s.beginManual(t+270ms)==Trigger::Ordinary &&
-               s.manualStarted && !s.manualDue(t+345ms) && s.showingUi && s.holdingMenu;
+        return !s.popupPending() && !s.popupRetried() && s.beginManual(t+270ms)==Trigger::Ordinary &&
+               s.scheduler.manualStarted() && !s.manualDue(t+345ms) && s.anchors.showingUi && s.anchors.holdingMenu;
     }
-    if(s.manualDue(t+344ms) || !s.popupRetried || s.popupAt!=t+345ms)return false;
+    if(s.manualDue(t+344ms) || !s.popupRetried() || s.popupAt()!=t+345ms)return false;
     auto next=t+345ms;
     auto retry=s.beginManual(next);
     if(exhaust){
         if(retry!=Trigger::Popup || s.deferPopup(partial,next,retry,&card))return false;
         UiAttempt omitted;
         if(omitted.canPublish(s,partial,partial) || !omitted.finish(s,partial,next) ||
-           s.popupPending() || s.popupRetried || s.automatic.pending)return false;
+           s.popupPending() || s.popupRetried() || s.scheduler.automatic.pending)return false;
         if(rejected)*rejected=s;
         auto observe=[&](const Frame& f,Clock::time_point at){
             bool skip=false;
             auto hash=screen8(f);
             if(s.observeUi(f,f.rect(),hash,at,false,skip))s.scheduleRefresh(at,false);
-            s.screen=hash;
+            s.anchors.screen=hash;
         };
         observe(card,t+370ms);
-        if(s.beginManual(t+370ms)!=Trigger::None || !s.showingUi || !s.holdingMenu)return false;
+        if(s.beginManual(t+370ms)!=Trigger::None || !s.anchors.showingUi || !s.anchors.holdingMenu)return false;
         observe(blank,t+400ms);
         if(s.manualDue(t+400ms))return false;
         observe(blank,t+430ms);
@@ -292,45 +293,45 @@ bool coalescedManual(const ScanState& confirmed,const Frame& blank,const Frame& 
         retry=s.beginManual(next);
     }
     if(retry!=Trigger::Popup || s.deferPopup(complete,next,retry,&card))return false;
-    s.automatic.pending=false;
+    s.scheduler.automatic.pending=false;
     UiAttempt request;
-    request.candidate.begin(card,screen8(card),complete,&s.ui);
+    request.candidate.begin(card,screen8(card),complete,&s.anchors.ui);
     for(auto& row:complete)if(row.ko.empty())row.ko=L"복구";
     if(!request.canPublish(s,complete,complete))return false;
     request.commit(s,true);
-    return request.finish(s,complete,next) && s.manualStarted && !s.popupPending() &&
-           !s.popupRetried && !s.manualDue(next+1s);
+    return request.finish(s,complete,next) && s.scheduler.manualStarted() && !s.popupPending() &&
+           !s.popupRetried() && !s.manualDue(next+1s);
 }
 
 bool replaceRejectedWithModal(ScanState& s,const Frame& modal,Ocr& engine,const Config& cfg,Clock::time_point now){
-    if(!s.showingUi || !s.ui.hasRejectedCard() || s.manualDue(now))return false;
+    if(!s.anchors.showingUi || !s.anchors.ui.hasRejectedCard() || s.manualDue(now))return false;
     auto view=viewport(modal.w,modal.h);
     auto hash=screen8(modal);
     bool skip=false;
-    bool changed=s.observePanel(modal,modal.speechPanel(view));
+    bool changed=s.anchors.observePanel(modal,modal.speechPanel(view));
     s.observeUi(modal,view,hash,now,changed,skip);
     bool hard=s.discontinuity(modal,hash,false);
-    bool newModal=s.ui.newModal(modal);
-    if(!hard || !newModal || !s.scheduleRefresh(now,hard,newModal) || s.ui.hasRejectedCard())return false;
+    bool newModal=s.anchors.ui.newModal(modal);
+    if(!hard || !newModal || !s.scheduleRefresh(now,hard,newModal) || s.anchors.ui.hasRejectedCard())return false;
     // Worker::clear(false) retires the old snapshot after scheduling the new one.
     s.clearUi();
-    s.screen=hash;
-    if(s.showingUi || s.holdingMenu || s.ui.tracksLabels() || s.ui.hasArrival() || s.ui.hasRejectedCard() ||
-       s.popupPending() || s.popupRetried || !s.automatic.due(now))return false;
+    s.anchors.screen=hash;
+    if(s.anchors.showingUi || s.anchors.holdingMenu || s.anchors.ui.tracksLabels() || s.anchors.ui.hasArrival() || s.anchors.ui.hasRejectedCard() ||
+       s.popupPending() || s.popupRetried() || !s.scheduler.automatic.due(now))return false;
     auto trigger=s.beginManual(now);
     if(trigger!=Trigger::Ordinary || s.manualDue(now))return false;
-    s.automatic.pending=false;
+    s.scheduler.automatic.pending=false;
     auto found=engine.scan(modal,view,storyLayout(cfg,modal,view),true).value();
     if(s.deferPopup(found,now,trigger,&modal) || std::ranges::find(found,L"敵情報",&Block::ja)==found.end() ||
        std::ranges::find(found,L"弱点属性",&Block::ja)==found.end())return false;
     UiAttempt request;
-    request.candidate.begin(modal,hash,found,&s.ui);
+    request.candidate.begin(modal,hash,found,&s.anchors.ui);
     for(auto& row:found)if(row.ko.empty())row.ko=L"번역";
     if(!request.canPublish(s,found,found))return false;
     request.commit(s,true);
-    s.ui.published(found);
-    return request.finish(s,found,now) && s.showingUi && s.ui.tracksLabels() &&
-           !s.ui.newModal(modal) && !s.ui.hasRejectedCard() && !s.manualDue(now+1s);
+    s.anchors.ui.published(found);
+    return request.finish(s,found,now) && s.anchors.showingUi && s.anchors.ui.tracksLabels() &&
+           !s.anchors.ui.newModal(modal) && !s.anchors.ui.hasRejectedCard() && !s.manualDue(now+1s);
 }
 
 bool shiftedHover(const ScanState& confirmed,const Frame& source,const Frame& background,
@@ -338,15 +339,15 @@ bool shiftedHover(const ScanState& confirmed,const Frame& source,const Frame& ba
     auto state=std::make_unique<ScanState>(confirmed);
     auto& s=*state;
     if(!s.deferPopup(controls,t+175ms,Trigger::Popup) || !s.deferPopup(controls,t+345ms,Trigger::Popup))return false;
-    auto poll=[&](const Frame& frame){return s.ui.stale(frame,screen8(frame),UiPhase::displayed);};
+    auto poll=[&](const Frame& frame){return s.anchors.ui.stale(frame,screen8(frame),UiPhase::displayed);};
     if(withdraw && (poll(background) || poll(background)))return false;
     auto moved=background;
     auto area=acquire8.pixels(source.rect());
     for(int y=area.y;y<area.bottom();++y)
         std::copy_n(source.data.data()+size_t(y)*source.w+area.x,area.w,
                     moved.data.data()+size_t(y+dy)*moved.w+area.x+dx);
-    return !poll(moved) && poll(moved) && s.ui.popupAppeared &&
-           !s.scheduleRefresh(t+1s,false) && !s.popupRetried && s.uiDue(t+1115ms);
+    return !poll(moved) && poll(moved) && s.anchors.ui.popupAppeared &&
+           !s.scheduleRefresh(t+1s,false) && !s.popupRetried() && s.uiDue(t+1115ms);
 }
 }
 
@@ -373,35 +374,35 @@ void TestSuite::video8Popup(Ocr& engine,const Str& model,const Str& id,const Fra
     auto state=std::make_unique<ScanState>();
     auto& s=*state;
     s.route=ScanRoute::Full;
-    s.screen=screen8(before);
+    s.anchors.screen=screen8(before);
     bool skip=false;
-    s.observeUi(before,v,s.screen,t,false,skip);
-    s.ui.begin(before,s.screen,initial);
-    s.initialized=s.showingUi=true;
-    s.automatic.lastStarted=t;
+    s.observeUi(before,v,s.anchors.screen,t,false,skip);
+    s.anchors.ui.begin(before,s.anchors.screen,initial);
+    s.initialized=s.anchors.showingUi=true;
+    s.scheduler.automatic.lastStarted=t;
     auto hash=screen8(f);
-    bool inFlight=s.ui.stale(f,hash,UiPhase::autoRequest);
+    bool inFlight=s.anchors.ui.stale(f,hash,UiPhase::autoRequest);
     bool first=s.observeUi(f,v,hash,t+30ms,false,skip);
-    s.screen=hash;
+    s.anchors.screen=hash;
     bool second=s.observeUi(f,v,hash,t+60ms,false,skip);
     bool cut=s.discontinuity(f,hash,false);
-    verify(removed && !initial.empty() && !inFlight && !first && second && s.ui.popupAppeared &&
-           !cut && !s.scheduleRefresh(t+60ms,cut) && s.uiDue(t+200ms) && s.showingUi,L"settled in-place refresh");
+    verify(removed && !initial.empty() && !inFlight && !first && second && s.anchors.ui.popupAppeared &&
+           !cut && !s.scheduleRefresh(t+60ms,cut) && s.uiDue(t+200ms) && s.anchors.showingUi,L"settled in-place refresh");
     if(!reveal){
         auto copyState=std::make_unique<ScanState>(s);
         auto& retry=*copyState;
         auto vacant=screen8(before);
         bool quiet=retry.deferPopup(initial,t+175ms,Trigger::Popup) && retry.uiDue(t+345ms) &&
-                   retry.deferPopup(initial,t+345ms,Trigger::Popup) && retry.showingUi && !retry.uiDue(t+1s);
-        for(int i=0;i<5;++i)quiet&=!retry.ui.stale(f,hash,UiPhase::displayed);
+                   retry.deferPopup(initial,t+345ms,Trigger::Popup) && retry.anchors.showingUi && !retry.uiDue(t+1s);
+        for(int i=0;i<5;++i)quiet&=!retry.anchors.ui.stale(f,hash,UiPhase::displayed);
         // A single dropped frame is not a confirmed withdrawal.
-        quiet&=!retry.ui.stale(before,vacant,UiPhase::displayed);
-        for(int i=0;i<3;++i)quiet&=!retry.ui.stale(f,hash,UiPhase::displayed);
-        for(int i=0;i<2;++i)quiet&=!retry.ui.stale(before,vacant,UiPhase::displayed);
-        verify(quiet && !retry.ui.stale(f,hash,UiPhase::displayed) &&
-               retry.ui.stale(f,hash,UiPhase::displayed) && retry.ui.popupAppeared &&
+        quiet&=!retry.anchors.ui.stale(before,vacant,UiPhase::displayed);
+        for(int i=0;i<3;++i)quiet&=!retry.anchors.ui.stale(f,hash,UiPhase::displayed);
+        for(int i=0;i<2;++i)quiet&=!retry.anchors.ui.stale(before,vacant,UiPhase::displayed);
+        verify(quiet && !retry.anchors.ui.stale(f,hash,UiPhase::displayed) &&
+               retry.anchors.ui.stale(f,hash,UiPhase::displayed) && retry.anchors.ui.popupAppeared &&
                !retry.scheduleRefresh(t+1s,false) && retry.uiDue(t+1115ms) &&
-               !retry.popupRetried && !retry.deferPopup(rows,t+1115ms,Trigger::Popup),
+               !retry.popupRetried() && !retry.deferPopup(rows,t+1115ms,Trigger::Popup),
                L"P1-1 rejected card stays quiet until withdrawal then rearms on identical hover");
     }
     if(!reveal){
@@ -446,19 +447,19 @@ void TestSuite::video8Popup(Ocr& engine,const Str& model,const Str& id,const Fra
                L"R10 P1-B no third scan at 370 ms after exhaustion, withdrawal and re-hover recover");
         // Fork directly from the rejected +345 ms state, before any vacant poll.
         auto hidden=std::make_unique<ScanState>(*rejected);
-        hidden->showingUi=false;
-        verify(hidden->ui.hasRejectedCard() && hidden->manualTrigger(t+370ms)==Trigger::Ordinary,
+        hidden->anchors.showingUi=false;
+        verify(hidden->anchors.ui.hasRejectedCard() && hidden->manualTrigger(t+370ms)==Trigger::Ordinary,
                L"R11 hidden snapshot rejection cannot suppress an ordinary scan");
         hidden->clearUi();
-        verify(!hidden->ui.hasRejectedCard() && !hidden->ui.hasArrival() && !hidden->ui.tracksLabels() &&
-               !hidden->holdingMenu && hidden->manualDue(t+370ms),
+        verify(!hidden->anchors.ui.hasRejectedCard() && !hidden->anchors.ui.hasArrival() && !hidden->anchors.ui.tracksLabels() &&
+               !hidden->anchors.holdingMenu && hidden->manualDue(t+370ms),
                L"R11 clearing a rejected snapshot retires its probes and keeps the ordinary deadline");
         auto pending=std::make_unique<ScanState>(s);
-        pending->manualRefreshAt=t+250ms;
-        bool retryArmed=pending->deferPopup(initial,t+175ms,Trigger::Popup,&f) && pending->popupRetried;
+        pending->scheduler.scheduleManual(t+250ms);
+        bool retryArmed=pending->deferPopup(initial,t+175ms,Trigger::Popup,&f) && pending->popupRetried();
         pending->clearUi();
-        verify(retryArmed && !pending->popupPending() && !pending->popupRetried && !pending->automatic.pending &&
-               !pending->ui.hasArrival() && !pending->ui.popupAppeared && !pending->manualDue(t+249ms) &&
+        verify(retryArmed && !pending->popupPending() && !pending->popupRetried() && !pending->scheduler.automatic.pending &&
+               !pending->anchors.ui.hasArrival() && !pending->anchors.ui.popupAppeared && !pending->manualDue(t+249ms) &&
                pending->manualTrigger(t+250ms)==Trigger::Ordinary,
                L"R11 clearing a pending retry cancels only its popup work");
         auto enemy=folder/L"11_enemy_info_boxwitch.jpg";
@@ -519,18 +520,18 @@ void TestSuite::video8Popup(Ocr& engine,const Str& model,const Str& id,const Fra
         auto& hover=*rejected;
         bool held=hover.deferPopup(initial,t+175ms,Trigger::Popup) && hover.deferPopup(initial,t+345ms,Trigger::Popup);
         auto quiet=[&](const Frame& frame){
-            return !hover.ui.stale(frame,screen8(frame),UiPhase::displayed);
+            return !hover.anchors.ui.stale(frame,screen8(frame),UiPhase::displayed);
         };
         held&=quiet(shifted) && quiet(f) && quiet(f) && quiet(f);
         verify(held,L"R5 P1-1 one changed-vacancy frame cannot rearm");
         auto blink=std::make_unique<ScanState>(s);
         bool coincident=blink->deferPopup(initial,t+175ms,Trigger::Popup) &&
-            !blink->ui.stale(shifted,screen8(shifted),UiPhase::displayed) &&
+            !blink->anchors.ui.stale(shifted,screen8(shifted),UiPhase::displayed) &&
             blink->deferPopup(initial,t+345ms,Trigger::Popup);
-        for(int poll=0;poll<3;++poll)coincident&=!blink->ui.stale(f,hash,UiPhase::displayed);
+        for(int poll=0;poll<3;++poll)coincident&=!blink->anchors.ui.stale(f,hash,UiPhase::displayed);
         verify(coincident,L"R5 P1-1 rejection during one blank retains the last confirmed card");
         verify(quiet(shifted) && quiet(shifted) && quiet(f) &&
-               hover.ui.stale(f,hash,UiPhase::displayed) && hover.ui.popupAppeared &&
+               hover.anchors.ui.stale(f,hash,UiPhase::displayed) && hover.anchors.ui.popupAppeared &&
                !hover.scheduleRefresh(t+1s,false) && hover.uiDue(t+1115ms),
                L"R5 P1-1 +50 vertical band on withdrawal rearms identical acquire");
         auto graphic=before;
@@ -538,12 +539,12 @@ void TestSuite::video8Popup(Ocr& engine,const Str& model,const Str& id,const Fra
             graphic.data[size_t(y)*f.w+x]+=0x505050;
         auto retry=std::make_unique<ScanState>(s);
         auto steady=[&](const Frame& frame){
-            return !retry->ui.stale(frame,screen8(frame),UiPhase::displayed);
+            return !retry->anchors.ui.stale(frame,screen8(frame),UiPhase::displayed);
         };
         bool suppressed=retry->deferPopup(initial,t+175ms,Trigger::Popup) && retry->deferPopup(initial,t+345ms,Trigger::Popup) &&
                         steady(graphic) && steady(f) && steady(f) && steady(f);
         verify(suppressed && steady(graphic) && steady(graphic) && steady(f) &&
-               retry->ui.stale(f,hash,UiPhase::displayed) && retry->ui.popupAppeared &&
+               retry->anchors.ui.stale(f,hash,UiPhase::displayed) && retry->anchors.ui.popupAppeared &&
                !retry->scheduleRefresh(t+1s,false) && retry->uiDue(t+1115ms),
                L"R6 P1-1 unrelated +80 rectangle loses original strokes and rearms");
         // Texture with more edges than the original card must
@@ -554,7 +555,7 @@ void TestSuite::video8Popup(Ocr& engine,const Str& model,const Str& id,const Fra
         *retry=s;
         verify(retry->deferPopup(initial,t+175ms,Trigger::Popup) && retry->deferPopup(initial,t+345ms,Trigger::Popup) &&
                steady(textured) && steady(textured) && steady(f) &&
-               retry->ui.stale(f,hash,UiPhase::displayed) && retry->ui.popupAppeared,
+               retry->anchors.ui.stale(f,hash,UiPhase::displayed) && retry->anchors.ui.popupAppeared,
                L"R6 P1-1 re-hover survives a denser vacant texture");
         verify(shiftedHover(s,f,before,initial,t,-80,0,false),
                L"R7 P1-1 rejected acquire moves 80 px left without a blank frame");
@@ -603,10 +604,10 @@ void TestSuite::video8Popup(Ocr& engine,const Str& model,const Str& id,const Fra
             Blocks found=rows;
             for(auto& b:found)b.ko.clear();
             held&=waiting.uiDue(at);
-            waiting.automatic.pending=false;
-            held&=!waiting.deferPopup(found,at,Trigger::Popup) && waiting.popupAt!=Clock::time_point{};
+            waiting.scheduler.automatic.pending=false;
+            held&=!waiting.deferPopup(found,at,Trigger::Popup) && waiting.popupAt()!=Clock::time_point{};
             UiAttempt request;
-            request.candidate.begin(f,hash,found,&waiting.ui);
+            request.candidate.begin(f,hash,found,&waiting.anchors.ui);
             int callbacks=0;
             auto translated=translateUi(found,cache,[&](const Str& source,const Cancel&){
                 if(!attempt && (!coin || source.contains(L"キオク")))
@@ -623,12 +624,12 @@ void TestSuite::video8Popup(Ocr& engine,const Str& model,const Str& id,const Fra
                 ++paints;
                 request.commit(waiting);
             },1,true);
-            held&=request.finish(waiting,found,at) && waiting.showingUi && callbacks==1;
-            if(!attempt)held&=!translated && !paints && !request.published && waiting.popupRetried &&
-                !waiting.uiDue(at+169ms) && waiting.ui.stale(f,hash,UiPhase::displayed) && waiting.ui.popupAppeared;
+            held&=request.finish(waiting,found,at) && waiting.anchors.showingUi && callbacks==1;
+            if(!attempt)held&=!translated && !paints && !request.published && waiting.popupRetried() &&
+                !waiting.uiDue(at+169ms) && waiting.anchors.ui.stale(f,hash,UiPhase::displayed) && waiting.anchors.ui.popupAppeared;
             else held&=translated.has_value() && request.published && paints==1 &&
-                !waiting.popupRetried && waiting.popupAt==Clock::time_point{} &&
-                !waiting.ui.stale(f,hash,UiPhase::displayed);
+                !waiting.popupRetried() && waiting.popupAt()==Clock::time_point{} &&
+                !waiting.anchors.ui.stale(f,hash,UiPhase::displayed);
         }
         verify(held,coin?L"P1-2 cached A-Q title and quantity wait for translated body":
                          L"P1-B cached guides cannot commit until nameplate translation succeeds");
@@ -636,22 +637,22 @@ void TestSuite::video8Popup(Ocr& engine,const Str& model,const Str& id,const Fra
         UiAttempt failed;
         verify(budget->deferPopup(initial,t+175ms,Trigger::Popup) && !budget->deferPopup(rows,t+345ms,Trigger::Popup) &&
                !failed.canPublish(*budget,rows,initial) && failed.finish(*budget,rows,t+345ms) &&
-               budget->showingUi && !budget->uiDue(t+1s) &&
-               !budget->ui.stale(f,hash,UiPhase::displayed) &&
-               !budget->ui.stale(f,hash,UiPhase::displayed),L"P1-B one shared OCR and translation retry");
+               budget->anchors.showingUi && !budget->uiDue(t+1s) &&
+               !budget->anchors.ui.stale(f,hash,UiPhase::displayed) &&
+               !budget->anchors.ui.stale(f,hash,UiPhase::displayed),L"P1-B one shared OCR and translation retry");
     }
     auto manualState=std::make_unique<ScanState>(s);
     auto& manual=*manualState;
-    manual.manualStarted=true;
+    manual.scheduler.consume();
     manual.scheduleRefresh(t+60ms,false);
     verify(!s.uiDue(t+174ms) && !manual.manualDue(t+174ms) && manual.manualDue(t+175ms) &&
-           manual.deferPopup({},t+175ms,Trigger::Popup) && manual.showingUi &&
+           manual.deferPopup({},t+175ms,Trigger::Popup) && manual.anchors.showingUi &&
            !manual.manualDue(t+344ms) && manual.manualDue(t+345ms) &&
            !manual.deferPopup({},t+345ms,Trigger::Popup),L"P1-4 manual replacement waits and retries once");
-    verify(!s.ui.coversArrival(initial) && s.ui.coversArrival(rows) &&
-           s.deferPopup(initial,t+175ms,Trigger::Popup) && s.showingUi && !s.uiDue(t+344ms) &&
-           s.ui.stale(f,hash,UiPhase::displayed) && s.ui.popupAppeared &&
-           s.uiDue(t+345ms) && !s.deferPopup(rows,t+345ms,Trigger::Popup) && s.showingUi,
+    verify(!s.anchors.ui.coversArrival(initial) && s.anchors.ui.coversArrival(rows) &&
+           s.deferPopup(initial,t+175ms,Trigger::Popup) && s.anchors.showingUi && !s.uiDue(t+344ms) &&
+           s.anchors.ui.stale(f,hash,UiPhase::displayed) && s.anchors.ui.popupAppeared &&
+           s.uiDue(t+345ms) && !s.deferPopup(rows,t+345ms,Trigger::Popup) && s.anchors.showingUi,
            L"P1-B old controls alone preserve arrival through retry");
     for(int steps:{coin?5:12,20,-20}){
         UiSnapshot gradual;

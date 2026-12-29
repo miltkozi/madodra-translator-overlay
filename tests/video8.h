@@ -1,5 +1,6 @@
 #pragma once
 #include "tests.h"
+#include "refresh_layer.h"
 #include "test_frames.h"
 #include "scan_state.h"
 #include "ui_ocr.h"

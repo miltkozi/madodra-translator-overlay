@@ -1,5 +1,9 @@
 #pragma once
-#include "core.h"
+#include "ocr.h"
+#include "translation.h"
+#include "glossary.h"
+#include "render.h"
+#include "hud_geometry.h"
 
 namespace md {
 class ReplayFrames;
@@ -51,6 +55,7 @@ struct TestSuite {
     void video7(Ocr&,const Str&,ReplayFrames&);
     void v7Units();
     void video8();
+    void refactor();
     void video8Frames();
     void video8Popup(Ocr&,const Str&,const Str&,const Frame&,const Blocks&);
     void soak(Ocr&,const Str&,ReplayFrames&);

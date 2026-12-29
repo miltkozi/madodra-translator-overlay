@@ -77,12 +77,12 @@ void TestSuite::replay5(Ocr& engine){
     auto prime=[&](ScanState& state,const Frame& f,const Blocks& rows){
         auto v=f.rect();
         state.selectRoute(SceneRouter::anchors(f,v),false,false);
-        state.screen=f.hash(v,false);
+        state.anchors.screen=f.hash(v,false);
         bool skip=false;
-        state.observeUi(f,v,state.screen,t,false,skip);
-        state.ui.begin(f,state.screen,rows);
-        state.initialized=state.showingUi=true;
-        state.automatic={};state.automatic.lastStarted=t;
+        state.observeUi(f,v,state.anchors.screen,t,false,skip);
+        state.anchors.ui.begin(f,state.anchors.screen,rows);
+        state.initialized=state.anchors.showingUi=true;
+        state.scheduler.automatic={};state.scheduler.automatic.lastStarted=t;
     };
     auto urgent=[&](ScanState& state,const Frame& g){
         auto v=g.rect();
@@ -99,11 +99,11 @@ void TestSuite::replay5(Ocr& engine){
         prime(collection,before,home);
         auto moved=moving.hash(moving.rect(),false);
         for(auto& b:home)if(b.ko.empty())b.ko=L"번역";
-        collection.ui.published(home);
-        bool changed=collection.ui.stale(moving,moved,UiPhase::displayed);
+        collection.anchors.ui.published(home);
+        bool changed=collection.anchors.ui.stale(moving,moved,UiPhase::displayed);
         bool cut=collection.discontinuity(moving,moved,false);
-        auto kept=collection.ui.retireChanged();
-        test(hasLabel(home,L"受取") && changed && collection.ui.collectionMoved && !cut && kept &&
+        auto kept=collection.anchors.ui.retireChanged();
+        test(hasLabel(home,L"受取") && changed && collection.anchors.ui.collectionMoved && !cut && kept &&
              !kept->empty() && !hasLabel(*kept,L"受取") &&
              !collection.scheduleRefresh(t+40ms,cut) && collection.uiDue(t+40ms),
              L"V5 C02 moving F key retires only the old collection box");
@@ -140,7 +140,7 @@ void TestSuite::replay5(Ocr& engine){
         auto hash=g.hash(g.rect(),false);
         test(underlinedCommand(f,f.rect())==CommandSelection::Attack &&
              underlinedCommand(g,g.rect())==CommandSelection::Skill &&
-             state.ui.stale(g,hash,UiPhase::displayed,true) && state.ui.replaced &&
+             state.anchors.ui.stale(g,hash,UiPhase::displayed,true) && state.anchors.ui.replaced &&
              state.discontinuity(g,hash,false),L"V5 C03 switch on the first moved action underline");
         for(auto [prior,flip,rest]:std::initializer_list<std::tuple<Str,Str,Str>>{
             {L"c03_008",L"c03_016",L"c03_020"},{L"c03_035",L"c03_071",L"c03_074"},
@@ -154,14 +154,14 @@ void TestSuite::replay5(Ocr& engine){
                 auto changed=live.observeUi(frame,frame.rect(),screen,now,false,skip);
                 auto cut=live.discontinuity(frame,screen,false);
                 if(changed || cut)live.scheduleRefresh(now,cut);
-                live.screen=screen;
+                live.anchors.screen=screen;
                 return live.uiDue(now);
             };
             auto change=t+40ms;
             bool immediate=observe(moving,change);
             auto initial=scan(moving);
-            live.ui.begin(moving,live.screen,initial);
-            live.automatic.pending=false;live.automatic.lastStarted=change;
+            live.anchors.ui.begin(moving,live.anchors.screen,initial);
+            live.scheduler.automatic.pending=false;live.scheduler.automatic.lastStarted=change;
             bool follow=observe(after,change+std::chrono::milliseconds(rest==L"c03_074"?100:133));
             auto rows=follow?scan(after):initial;
             bool skill=rest!=L"c03_074";
@@ -219,13 +219,13 @@ void TestSuite::replay5(Ocr& engine){
         auto observe=[&](const Frame& image){
             auto hash=image.hash(image.rect(),false);
             dismissed.observeUi(image,image.rect(),hash,t,false,skip);
-            dismissed.screen=hash;
+            dismissed.anchors.screen=hash;
             dismissed.initialized=true;
         };
         observe(portal);
-        bool movement=Frame::changed(dismissed.screen,moving.hash(moving.rect(),false),false);
+        bool movement=Frame::changed(dismissed.anchors.screen,moving.hash(moving.rect(),false),false);
         observe(moving);
-        bool held=skip && !dismissed.hudChanged;
+        bool held=skip && !dismissed.anchors.hudChanged;
         observe(load(L"c05_144"));
         test(movement && held && !skip,L"R3 Esc ignores portal motion until pickup ink disappears");
         auto shifted=load(L"c07_033");
@@ -241,7 +241,7 @@ void TestSuite::replay5(Ocr& engine){
             auto rows=scan(f);
             bool ok=hasLabel(rows,L"A-Qチップ×300") && hasLabel(rows,L"メニュー");
             if(id!=L"c05_055")ok&=hasLabel(rows,L"エンハンスグロウ×100") &&
-                !state.ui.stale(f,f.hash(f.rect(),false),UiPhase::displayed);
+                !state.anchors.ui.stale(f,f.hash(f.rect(),false),UiPhase::displayed);
             auto layer=render(f,rows);
             for(int i=0;i<(id==L"c05_055"?1:2);++i){
                 int y=300+155*i;

@@ -1,3 +1,4 @@
+#include "ui_layout.h"
 #include "video8.h"
 
 namespace md {
@@ -62,11 +63,11 @@ void TestSuite::video8(){
         auto state=std::make_unique<ScanState>();
         auto& s=*state;
         s.route=ScanRoute::Map;
-        s.panel=r;
-        s.dualPanel=true;
-        for(auto dt=0ms;dt<600ms;dt+=30ms)s.automatic.changed(t+dt);
+        s.anchors.panel=r;
+        s.anchors.dualPanel=true;
+        for(auto dt=0ms;dt<600ms;dt+=30ms)s.scheduler.automatic.changed(t+dt);
         check(!s.uiDue(t+599ms) && s.uiDue(t+600ms),L"10 moving bubble deadline");
-        s.dualPanel=false;
+        s.anchors.dualPanel=false;
         check(!s.uiDue(t+600ms) && s.uiDue(t+735ms),L"10 single panel still waits for typing");
         auto reads=[&](Str clock){
             auto rows=narration({{1,{380,152,200,26},L"9月16日",{}},{1,{426,198,108,26},clock,{}},
@@ -100,20 +101,20 @@ void TestSuite::video8(){
         auto state=std::make_unique<ScanState>();
         auto& s=*state;
         s.route=ScanRoute::Dialogue;
-        s.display.commit(StoryDisplay::identity(words),t);
+        s.dialogue.display.commit(StoryDisplay::identity(words),t);
         s.initialized=true;
-        s.screen=screen8(base);
+        s.anchors.screen=screen8(base);
         bool skip=false;
         auto hash=screen8(pan);
         bool motion=s.observeUi(pan,pan.rect(),hash,t,false,skip);
         RefreshLayer layer;
         bool ok=drawCached(layer,base,words,opt);
-        auto now=layer.lastRefresh+100ms;
-        s.automatic.pending=true;
+        auto now=layer.refreshedAt()+100ms;
+        s.scheduler.automatic.pending=true;
         auto shown=s.refreshFrame(layer,pan,true,now,Clock::now()+25ms);
-        check(ok && Frame::changed(s.screen,hash,false) && !motion && shown &&
+        check(ok && Frame::changed(s.anchors.screen,hash,false) && !motion && shown &&
               !s.backgroundReady(false),L"P1-1 pan keeps unchanged story refreshed despite pending UI");
-        s.storyPending=true;
+        s.dialogue.storyPending=true;
         check(!s.backgroundReady(true) && !refreshBackground(layer,base,now+100ms),
               L"P1-2 published buffer remains immutable during presentation");
         shown.reset();
@@ -122,8 +123,8 @@ void TestSuite::video8(){
         check(!refreshBackground(layer,base,now+200ms),L"P1-2 one-bit bucket crossing stays quiet");
         fill8(base,base.rect(),0xfffafafau);
         bool refreshed=refreshBackground(layer,base,now+300ms);
-        check(refreshed && !layer.patches.front().lines.empty() &&
-              layer.patches.front().lines.front().protectedInk,L"P1-8 white text preserves dark backing");
+        check(refreshed && !layer.regions().front().lines.empty() &&
+              layer.regions().front().lines.front().protectedInk,L"P1-8 white text preserves dark backing");
         Rect narrow{438,438,84,42};
         Blocks wide{{1,narrow,L"台詞",L"같은 대사가 계속 보입니다\n두 번째 줄도 선명합니다",{narrow}}};
         Config translucent;
@@ -147,27 +148,27 @@ void TestSuite::video8(){
             Rect patchArea{320,432,76,13};
             fill8(patchFrame,patchArea,light?0xfffafafa:0xff151515);
             bool detected=drawCached(local,source,wide,translucent) &&
-                          refreshBackground(local,patchFrame,local.lastRefresh+1s);
-            auto& firstLine=local.patches.front().lines.front();
+                          refreshBackground(local,patchFrame,local.refreshedAt()+1s);
+            auto& firstLine=local.regions().front().lines.front();
             int affected=0;
             for(auto offset:firstLine.glyphs){
                 int x=int(offset)%source.w,y=int(offset)/source.w;
                 affected+=x>=patchArea.x && x<patchArea.right() && y>=patchArea.y && y<patchArea.bottom();
             }
-            composite(patchFrame,*local.composite).save(scratch/(light?L"v8-local.png":L"v8-local-dark.png"));
+            composite(patchFrame,*local.image()).save(scratch/(light?L"v8-local.png":L"v8-local-dark.png"));
             check(detected && affected>=50 && firstLine.protectedInk &&
-                  !local.patches.front().lines.back().protectedInk &&
-                  refreshBackground(local,source,local.lastRefresh+1s) && !firstLine.protectedInk,
+                  !local.regions().front().lines.back().protectedInk &&
+                  refreshBackground(local,source,local.refreshedAt()+1s) && !firstLine.protectedInk,
                   light?L"P1-E localized white reversal under light glyphs":L"P1-E localized black reversal under dark glyphs");
             RefreshLayer cache;
             bool covered=drawCached(cache,source,wide,translucent) &&
-                         refreshBackground(cache,reverse,cache.lastRefresh+1s);
-            const auto& patch=cache.patches.front();
+                         refreshBackground(cache,reverse,cache.refreshedAt()+1s);
+            const auto& patch=cache.regions().front();
             int extended=0;
-            auto preview=composite(reverse,*cache.composite);
+            auto preview=composite(reverse,*cache.image());
             for(int y=0;y<source.h;++y)for(int x=0;x<source.w;++x){
                 size_t i=size_t(y)*source.w+x;
-                if(!(cache.textLayer.data[i]>>24))continue;
+                if(!(cache.text().data[i]>>24))continue;
                 extended+=x<narrow.x || x>=narrow.right();
                 covered&=std::ranges::any_of(patch.lines,[&](const auto& line){
                     auto a=line.box;
@@ -177,26 +178,26 @@ void TestSuite::video8(){
             for(auto& line:patch.lines){
                 auto i=size_t(line.box.y)*source.w+line.box.x;
                 int gap=luminance(patch.ink.color)-luminance(preview.data[i]);
-                covered&=(light?gap:-gap)>=105 && (cache.composite->data[i]>>24)<255;
+                covered&=(light?gap:-gap)>=105 && (cache.image()->data[i]>>24)<255;
             }
-            check(covered && extended>200 && patch.lines.size()>=2 && premultiplied(*cache.composite),
+            check(covered && extended>200 && patch.lines.size()>=2 && premultiplied(*cache.image()),
                   light?L"P1-E wide wrapped light ink on white":L"P1-E wide wrapped dark ink on black");
             preview.save(scratch/(light?L"v8-contrast.png":L"v8-contrast-dark.png"));
         }
         fill8(base,base.rect(),0xff7d7d7d);
         fill8(pan,pan.rect(),0xff858585);
         RefreshLayer subtle;
-        check(drawCached(subtle,base,wide,translucent) && refreshBackground(subtle,pan,subtle.lastRefresh+1s) &&
-              std::ranges::none_of(subtle.patches.front().lines,[](const auto& line){return line.protectedInk;}) &&
-              (subtle.composite->data[size_t(narrow.y+4)*base.w+narrow.x+4]>>24)<=26,
+        check(drawCached(subtle,base,wide,translucent) && refreshBackground(subtle,pan,subtle.refreshedAt()+1s) &&
+              std::ranges::none_of(subtle.regions().front().lines,[](const auto& line){return line.protectedInk;}) &&
+              (subtle.image()->data[size_t(narrow.y+4)*base.w+narrow.x+4]>>24)<=26,
               L"P2-I low opacity 125 to 133 never snaps to opaque");
         // A stationary Japanese stroke directly under a Korean glyph
         // must be treated identically on first draw and first refresh.
-        auto stroke=std::ranges::find_if(subtle.patches.front().lines.front().glyphs,[&](uint32_t i){
+        auto stroke=std::ranges::find_if(subtle.regions().front().lines.front().glyphs,[&](uint32_t i){
             int x=int(i)%base.w,y=int(i)/base.w;
             return x>=narrow.x+4 && x<narrow.right()-4 && y>=narrow.y+2 && y<narrow.bottom()-3;
         });
-        bool consistent=stroke!=subtle.patches.front().lines.front().glyphs.end();
+        bool consistent=stroke!=subtle.regions().front().lines.front().glyphs.end();
         if(consistent){
             Rect line{int(*stroke)%base.w,int(*stroke)/base.w,2,3};
             fill8(base,line,0xfffafafa);
@@ -204,13 +205,13 @@ void TestSuite::video8(){
             RefreshLayer initial,repaint;
             Frame plain(base.w,base.h);
             consistent=drawCached(initial,base,wide,translucent) && draw(plain,base,wide,translucent) &&
-                       plain.data==initial.composite->data && drawCached(repaint,pan,wide,translucent);
-            auto start=*initial.composite;
-            consistent&=initial.patches.front().lines.front().protectedInk &&
-                        refreshBackground(initial,pan,initial.lastRefresh+1s) &&
-                        initial.composite->data==repaint.composite->data;
+                       plain.data==initial.image()->data && drawCached(repaint,pan,wide,translucent);
+            auto start=*initial.image();
+            consistent&=initial.regions().front().lines.front().protectedInk &&
+                        refreshBackground(initial,pan,initial.refreshedAt()+1s) &&
+                        initial.image()->data==repaint.image()->data;
             for(size_t i=0;i<start.data.size();++i)
-                consistent&=abs(int(start.data[i]>>24)-int(initial.composite->data[i]>>24))<=3;
+                consistent&=abs(int(start.data[i]>>24)-int(initial.image()->data[i]>>24))<=3;
         }
         check(consistent,L"P2-I stationary stroke keeps initial and refreshed alpha consistent");
         Rect left{60,100,128,32},right{602,100,128,32};
@@ -218,13 +219,13 @@ void TestSuite::video8(){
         group.push_back({3,right,L"別",L"별도",{right}});
         RefreshLayer fair;
         bool drawn=drawCached(fair,base,group,opt);
-        fair.budget=0ms;
-        auto last=fair.patches.back().samples;
-        bool deferred=refreshBackground(fair,pan,fair.lastRefresh+1s,Clock::now()+1s) &&
-                      fair.cursor==10 && fair.patches.back().samples==last;
+        fair.setBudget(0ms);
+        auto last=fair.regions().back().samples;
+        bool deferred=refreshBackground(fair,pan,fair.refreshedAt()+1s,Clock::now()+1s) &&
+                      fair.nextPatch()==10 && fair.regions().back().samples==last;
         fill8(pan,pan.rect(),0xff656565);
-        check(drawn && deferred && refreshBackground(fair,pan,fair.lastRefresh+1s,Clock::now()+1s) &&
-              fair.cursor==0 && fair.patches.back().samples!=last,L"P2-A deferred component first next pass");
+        check(drawn && deferred && refreshBackground(fair,pan,fair.refreshedAt()+1s,Clock::now()+1s) &&
+              fair.nextPatch()==0 && fair.regions().back().samples!=last,L"P2-A deferred component first next pass");
         auto dialogue=words.front();
         dialogue.box={210,378,540,32};dialogue.lines={dialogue.box};
         opt.regions[1]={.18,.70,.64,.06};opt.original=true;
@@ -261,18 +262,18 @@ void TestSuite::video8(){
         RefreshLayer layer;
         Block name{0,plate,L"テスト",L"아주 긴 이름의 마법소녀",{plate}};
         bool ok=drawCached(layer,wide,{name},cfg);
-        auto old=layer.patches.front().bounds;
-        bool changed=refreshBackground(layer,narrow,layer.lastRefresh+100ms);
-        auto cur=layer.patches.front().bounds;
-        check(ok && changed && old.w>cur.w && clear8(*layer.composite,{old.x,old.y,cur.x-old.x,old.h}),
+        auto old=layer.regions().front().bounds;
+        bool changed=refreshBackground(layer,narrow,layer.refreshedAt()+100ms);
+        auto cur=layer.regions().front().bounds;
+        check(ok && changed && old.w>cur.w && clear8(*layer.image(),{old.x,old.y,cur.x-old.x,old.h}),
               L"P2-6 narrower speaker erases previous footprint");
         auto fits=[&](Rect r){
-            return !clear8(layer.textLayer,r) && clear8(layer.textLayer,{0,0,r.x,wide.h}) &&
-                   clear8(layer.textLayer,{r.right(),0,wide.w-r.right(),wide.h}) &&
-                   clear8(layer.textLayer,{0,0,wide.w,r.y}) && clear8(layer.textLayer,{0,r.bottom(),wide.w,wide.h-r.bottom()});
+            return !clear8(layer.text(),r) && clear8(layer.text(),{0,0,r.x,wide.h}) &&
+                   clear8(layer.text(),{r.right(),0,wide.w-r.right(),wide.h}) &&
+                   clear8(layer.text(),{0,0,wide.w,r.y}) && clear8(layer.text(),{0,r.bottom(),wide.w,wide.h-r.bottom()});
         };
-        check(fits(cur) && refreshBackground(layer,wide,layer.lastRefresh+1s) && fits(old) &&
-              !clear8(layer.textLayer,{old.x,old.y,cur.x-old.x,old.h}),L"P2-G speaker refits after contraction and expansion");
+        check(fits(cur) && refreshBackground(layer,wide,layer.refreshedAt()+1s) && fits(old) &&
+              !clear8(layer.text(),{old.x,old.y,cur.x-old.x,old.h}),L"P2-G speaker refits after contraction and expansion");
     }
     for(int mode:{0,1,2}){
         Config opt;
@@ -289,9 +290,9 @@ void TestSuite::video8(){
         RefreshLayer layer;
         Frame direct(f.w,f.h);
         bool ok=drawCached(layer,f,captions,loaded) && draw(direct,f,captions,loaded);
-        check(ok && loaded.bgRefresh==mode && premultiplied(layer.textLayer) && premultiplied(*layer.composite) &&
-              closePixels(*layer.composite,direct),L"12 PBGRA overlapping feather and D2D "+std::to_wstring(mode));
-        auto start=layer.lastRefresh;
+        check(ok && loaded.bgRefresh==mode && premultiplied(layer.text()) && premultiplied(*layer.image()) &&
+              closePixels(*layer.image(),direct),L"12 PBGRA overlapping feather and D2D "+std::to_wstring(mode));
+        auto start=layer.refreshedAt();
         auto next=f;
         fill8(next,{138,92,248,91},0xff614223);
         for(int x=200;x<315;x+=12)fill8(next,{x,128,4,26},0xffeeeeee);
@@ -301,8 +302,8 @@ void TestSuite::video8(){
         RefreshLayer fresh;
         check(!early && changed==(mode!=0) && !refreshBackground(layer,next,start+interval*2) &&
               !refreshBackground(layer,Frame(320,180),start+1s) &&
-              drawCached(fresh,mode?next:f,captions,loaded) && premultiplied(*layer.composite) &&
-              layer.composite->data==fresh.composite->data,L"12 partial refresh equals fresh ink mask "+std::to_wstring(mode));
+              drawCached(fresh,mode?next:f,captions,loaded) && premultiplied(*layer.image()) &&
+              layer.image()->data==fresh.image()->data,L"12 partial refresh equals fresh ink mask "+std::to_wstring(mode));
     }
     if(fs::exists(dir/L"v6-C07/46.png") && fs::exists(dir/L"v6-C07/72.png")){
         auto base=replayFixture(dir/L"v6-C07/46.png");

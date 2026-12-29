@@ -1,0 +1,80 @@
+#pragma once
+#include "translation.h"
+#include "app_controller.h"
+#include "frame_observations.h"
+#include "scan_state.h"
+#include "refresh_layer.h"
+#include "ui_ocr.h"
+
+namespace md {
+// Only the worker thread owns these resources. Its lifetime is nested in
+// the COM apartment, and all UI messages carry the current generation.
+struct AppController::Worker {
+    AppController& app;
+    const Config& initial;
+    bool probe;
+    Server server;
+    Cache cache;
+    Ocr engine;
+    History history;
+    SceneRouter router;
+    FrameAnalysis analysis;
+    unsigned seen = 0;
+    State task;
+    Config& cfgNow = task.config;
+    ScanState s;
+    Clock::time_point nextHealth = Clock::now(), now{};
+    Rect region{}, view{}, panel{};
+    Config layout;
+    RefreshLayer refreshLayer;
+    IdleRelease idle;
+    uint64_t revision=0;
+    bool publishLayer(std::shared_ptr<const Frame> frame, RefreshLayer& cacheEntry, bool ui){
+        // Issue in publication order, including nested retirement during revalidation.
+        return app.publish({seen,region,std::move(frame),false,ui,cacheEntry.publication(++revision)});
+    }
+    SceneKind scene = SceneKind::Unknown;
+    bool skills = false, battle = false, cinema = false, autoUi = false, storyMode = false;
+    Frame::Hash screen{};
+
+    Worker(AppController& owner, const Config& config, bool probing)
+        : app(owner), initial(config), probe(probing), server(config.host),
+          cache(root / config.cache, 20000, probing) {
+        if (probe) return;
+        router.open(root / L"ocr_gpu");
+        if (!cache.writable)
+            app.warn(L"캐시를 안전하게 읽지 못했습니다. 이번 실행에서는 디스크에 저장하지 않습니다.");
+        else if (cache.recovered)
+            app.warn(L"손상된 캐시를 건너뛰고 새 캐시로 시작합니다.");
+    }
+
+    bool stop() const { return app.closing || app.generation != seen || app.clearRequested || app.busy(); }
+
+    void resetScan(bool sameWindow=true);
+    bool retireHeading(const Frame& frame, Clock::time_point time);
+    int pollMs() const;
+    void clear(bool dismiss=false);
+    std::shared_ptr<const Frame> render(const Frame&, const Blocks&, RefreshLayer* cached=nullptr);
+    void serviceServer();
+    bool prepareOcr();
+    bool pauseFrame(bool paused, const Frame& frame);
+    bool flash(const Frame& source) { return pauseFrame(transition(source,view),source); }
+    bool modalInterrupted(SceneKind hud);
+    bool storyLayoutChanged(const Frame& fresh);
+    bool publishStory(const Frame& frame, const Blocks& text);
+    bool retireLine(const Frame& frame, Clock::time_point time);
+    bool retireMenuLabels(const Frame& frame);
+    bool classifyFrame(const Frame& frame);
+    Result<Blocks> recognize(const Frame& source, const Config& config, bool ui, NarrationScan mode=NarrationScan::Auto);
+    bool uiCurrent(UiSnapshot& snapshot, bool& interrupted);
+    void retryUi(bool interrupted);
+    std::optional<Frame> storyCurrent(const PendingTitles& source, Blocks& proposed, bool centered);
+    bool publishVerified(const PendingTitles& titles,Blocks& rows,bool centered);
+    void processStory(const Frame& frame);
+    using Trigger=ScanState::ManualTrigger;
+    Trigger beginUiScan(const Frame& frame);
+    void processUi(const Frame& frame);
+    void tick(Clock::time_point deadline);
+    void runLoop();
+};
+}

@@ -16,21 +16,21 @@ void TestSuite::bubbleReplay(Ocr& session) {
         auto view = frame.rect();
         auto hash = frame.hash(view, false);
         clean &= SceneRouter::anchors(frame, view) == SceneKind::MapExplore || i >= 320;
-        bool change = state.observePanel(frame, frame.speechPanel(view));
+        bool change = state.anchors.observePanel(frame, frame.speechPanel(view));
         bool visual = state.observeUi(frame, view, hash, now, change, skip);
-        bool hard = state.showingUi && state.discontinuity(frame, hash, false);
+        bool hard = state.anchors.showingUi && state.discontinuity(frame, hash, false);
         if (!state.initialized || hard || visual) {
             if (state.scheduleRefresh(now, hard, i == 290)) {
-                state.showingUi = false;
+                state.anchors.showingUi = false;
                 if (i == 298) cleared = true;
             }
         }
-        state.screen = hash;
+        state.anchors.screen = hash;
         state.initialized = true;
         report += L"F" + std::to_wstring(2*i) + (change ? L" change" : L" stable") + (hard ? L" clear" : L"");
         if (state.uiDue(now)) {
-            state.automatic.pending = false;
-            state.automatic.lastStarted = now;
+            state.scheduler.automatic.pending = false;
+            state.scheduler.automatic.lastStarted = now;
             auto rows = session.scan(frame, view, cfg, true);
             auto active = frame.dualBubble(view);
             Str text;
@@ -43,8 +43,8 @@ void TestSuite::bubbleReplay(Ocr& session) {
                     if (b.ja == L"スキップ") clean &= b.box.x > frame.w*83/100 && b.box.right() < frame.w*91/100;
                     if (b.ja == L"次へ") clean &= b.box.x > frame.w*95/100;
                 }
-                state.ui.begin(frame, hash, *rows);
-                state.showingUi = !rows->empty();
+                state.anchors.ui.begin(frame, hash, *rows);
+                state.anchors.showingUi = !rows->empty();
             }
             clean &= !text.contains(L"中中") && text.contains(L"[早送り]") && text.contains(L"[スキップ]") &&
                      text.contains(L"[次へ]");
@@ -64,10 +64,10 @@ void TestSuite::clipRegressions() {
     auto now = Clock::time_point{} + 20s;
     auto prime = [&](ScanState& state, const Frame& f, ScanRoute route) {
         state.route = route;
-        state.initialized = state.showingUi = true;
-        state.screen = f.hash(f.rect(), false);
-        state.ui.begin(f, state.screen, {});
-        state.automatic.lastStarted = now - 80ms;
+        state.initialized = state.anchors.showingUi = true;
+        state.anchors.screen = f.hash(f.rect(), false);
+        state.anchors.ui.begin(f, state.anchors.screen, {});
+        state.scheduler.automatic.lastStarted = now - 80ms;
     };
     auto label = [](Str text) {
         Block b{3, {40, 20, 220, 48}, std::move(text), {}};
@@ -103,13 +103,13 @@ void TestSuite::clipRegressions() {
     for (auto [phase, percent] : {std::pair{UiPhase::displayed, 25}, {UiPhase::autoRequest, 30},
                                   {UiPhase::manualRequest, 35}}) {
         ScanState state;
-        state.ui.begin(bar, {}, {});
+        state.anchors.ui.begin(bar, {}, {});
         Frame::Hash changed{};
         auto limit = changed.size() * percent / 100;
         std::fill_n(changed.begin(), limit, uint8_t{240});
-        bool kept = !state.discontinuity(bar, changed, false, phase) && !state.ui.stale(bar, changed, phase);
+        bool kept = !state.discontinuity(bar, changed, false, phase) && !state.anchors.ui.stale(bar, changed, phase);
         changed[limit] = 240;
-        test(kept && state.discontinuity(bar, changed, false, phase) && state.ui.stale(bar, changed, phase),
+        test(kept && state.discontinuity(bar, changed, false, phase) && state.anchors.ui.stale(bar, changed, phase),
              L"Request and snapshot agree at scene-cut threshold " + std::to_wstring(percent));
     }
     {
@@ -122,7 +122,7 @@ void TestSuite::clipRegressions() {
         auto left = bubble(true), right = bubble(false);
         ScanState state;
         state.selectRoute(MapExplore, false, true);
-        state.ui.begin(right, {}, {});
+        state.anchors.ui.begin(right, {}, {});
         UiAttempt attempt;
         attempt.candidate.begin(left, {}, {});
         auto inflight = [&](const Frame& f) {
@@ -151,15 +151,15 @@ void TestSuite::clipRegressions() {
     ScanState story;
     auto presentStory = [&](bool film, bool cinema) {
         story.route = ScanRoute::Dialogue;
-        story.display.commit({{1, L"台詞"}}, now);
-        story.display.setLayer({{1,{250,900,280,60},L"台詞",L"대사"}}, film, cinema);
+        story.dialogue.display.commit({{1, L"台詞"}}, now);
+        story.dialogue.display.setLayer({{1,{250,900,280,60},L"台詞",L"대사"}}, film, cinema);
     };
     presentStory(true, true);
-    test(!story.expireStoryLayout(true, false, now) && story.expireStoryLayout(false, false, now) &&
-             story.storyPending && story.stable == now && story.display.layer.empty() && !story.display.inStory() &&
-             !story.expireStoryLayout(false, false, now), L"Film mask expires once at movie exit before debounce");
+    test(!story.dialogue.expireStoryLayout(true, false, now) && story.dialogue.expireStoryLayout(false, false, now) &&
+             story.dialogue.storyPending && story.dialogue.stable == now && story.dialogue.display.layer.empty() && !story.dialogue.display.inStory() &&
+             !story.dialogue.expireStoryLayout(false, false, now), L"Film mask expires once at movie exit before debounce");
     presentStory(false, true);
-    test(story.expireStoryLayout(false, false, now) && story.display.layer.empty(),
+    test(story.dialogue.expireStoryLayout(false, false, now) && story.dialogue.display.layer.empty(),
          L"Cinematic shift invalidates the old story geometry");
 
     auto clips = dir / L"clips";
@@ -191,7 +191,7 @@ void TestSuite::clipRegressions() {
             ScanState state;
             prime(state, before, ScanRoute::Skills);
             auto hash = after.hash(after.rect(), false);
-            cuts += Frame::sceneCut(state.screen, hash, 25);
+            cuts += Frame::sceneCut(state.anchors.screen, hash, 25);
             steady &= !state.discontinuity(after, hash, false) && state.discontinuity(after, hash, true);
         }
         test(steady && cuts > 0, L"All 13 same-route effect intervals keep Skills / actual cuts " + std::to_wstring(cuts));
@@ -199,8 +199,8 @@ void TestSuite::clipRegressions() {
     {
         auto film = load(L"1198.5"), scene = load(L"1198.9");
         presentStory(film.film(film.rect()), film.cinema(film.rect()));
-        test(story.display.showingFilm && !scene.film(scene.rect()) &&
-                 story.expireStoryLayout(scene.film(scene.rect()), scene.cinema(scene.rect()), now),
+        test(story.dialogue.display.showingFilm && !scene.film(scene.rect()) &&
+                 story.dialogue.expireStoryLayout(scene.film(scene.rect()), scene.cinema(scene.rect()), now),
              L"4K 1198.5 to 1198.9 immediate film exit");
     }
     {
@@ -212,7 +212,7 @@ void TestSuite::clipRegressions() {
         filterForeground(left, left.rect(), boxes);
         test(r.w && l.w && r.x > right.w/2 && l.right() < left.w/2 &&
                  boxes.size() == 1 && boxes.front().ja == L"左" &&
-                 !state.discontinuity(right, state.screen, false) && state.discontinuity(left, state.screen, false),
+                 !state.discontinuity(right, state.anchors.screen, false) && state.discontinuity(left, state.anchors.screen, false),
              L"4K active bubble crop excludes railing and immediately drops the dim speaker");
     }
     for (auto [a,b] : {std::pair{L"1153.9",L"1154.1"}, std::pair{L"2298.93",L"2299.1"}}) {
@@ -220,10 +220,10 @@ void TestSuite::clipRegressions() {
         ScanState state;
         prime(state, initial, ScanRoute::Full);
         auto hash = modal.hash(modal.rect(), false);
-        bool fade = state.ui.newModal(modal);
+        bool fade = state.anchors.ui.newModal(modal);
         bool clear = state.scheduleRefresh(now, state.discontinuity(modal,hash,false), fade);
         state.route = ScanRoute::Skills;
-        test(fade && clear && state.showingUi && state.automatic.due(now) &&
+        test(fade && clear && state.anchors.showingUi && state.scheduler.automatic.due(now) &&
                  state.discontinuity(modal,hash,false), Str(L"Late close mark immediately invalidates Full and Skills / ") + b);
     }
 }

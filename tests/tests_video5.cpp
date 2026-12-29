@@ -196,14 +196,14 @@ void TestSuite::video5(){
         ScanState s;
         Cache cache(scratch/L"story5.json");
         auto now=Clock::now();
-        auto refresh=[&]{return s.refreshGuides(f,f.rect(),true,cache,now+=200ms);};
-        bool ok=refresh() && s.guides.size()==5;
+        auto refresh=[&]{return s.dialogue.refreshGuides(f,f.rect(),true,cache,now+=200ms);};
+        bool ok=refresh() && s.dialogue.guides.size()==5;
         paint(f,{1472,2050,234,96},0xffcccccc);
         paint(f,{2780,2050,174,96},0xffcccccc);
-        if(ok)s.guides.pop_back();
-        ok&=refresh() && s.guides.size()==5;
+        if(ok)s.dialogue.guides.pop_back();
+        ok&=refresh() && s.dialogue.guides.size()==5;
         paint(f,{0,2050,3840,110},0xff141414);
-        test(ok && refresh() && s.guides.empty(),L"V5 merge partial guide reads and clear on key loss");
+        test(ok && refresh() && s.dialogue.guides.empty(),L"V5 merge partial guide reads and clear on key loss");
     }
     {
         auto film=recordings()/L"v4_c/keyframes/1562_center_madoka.png";
@@ -212,11 +212,11 @@ void TestSuite::video5(){
             Cache cache(scratch/L"layout5.json");
             ScanState s;
             auto t=Clock::now();
-            bool ok=s.refreshGuides(old,old.rect(),true,cache,t) && s.guides.size()==5;
+            bool ok=s.dialogue.refreshGuides(old,old.rect(),true,cache,t) && s.dialogue.guides.size()==5;
             ok&=movie.film(movie.rect()) && storyKeys(movie,movie.rect()) &&
-                s.refreshGuides(movie,movie.rect(),true,cache,t+40ms) && s.guides.empty();
+                s.dialogue.refreshGuides(movie,movie.rect(),true,cache,t+40ms) && s.dialogue.guides.empty();
             paint(old,{1472,2050,234,96},0xffcccccc);
-            test(ok && s.refreshGuides(old,old.rect(),true,cache,t+80ms) && s.guides.size()==4,
+            test(ok && s.dialogue.refreshGuides(old,old.rect(),true,cache,t+80ms) && s.dialogue.guides.size()==4,
                  L"V5 film suppresses guides and layout re-entry requires fresh ink");
         }else recordSkip(L"film keyboard fixture / 1562_center_madoka");
     }
@@ -260,11 +260,11 @@ void TestSuite::video5(){
         auto hash=f.hash(f.rect(),false);
         s.selectRoute(SceneRouter::anchors(f,f.rect()),false,false);
         for(int i=0;i<4;++i){
-            auto change=s.observePanel(f,f.speechPanel(f.rect()));
+            auto change=s.anchors.observePanel(f,f.speechPanel(f.rect()));
             s.observeUi(f,f.rect(),hash,now+500ms*i,change,skip);
-            s.initialized=true;s.screen=hash;
+            s.initialized=true;s.anchors.screen=hash;
         }
-        test(skip && !s.hudChanged,L"V5 Esc keeps unchanged HUD dismissed / "+id);
+        test(skip && !s.anchors.hudChanged,L"V5 Esc keeps unchanged HUD dismissed / "+id);
     }
     for(Str id:{L"c2125",L"e4069",L"e4144",L"f5502",L"g6320",L"g6334",L"g6976",L"h7345"}){
         auto f=load5(id);
@@ -319,9 +319,9 @@ void TestSuite::video5(){
         auto f=load5(L"h7447"),g=load5(L"h7754");
         ScanState state;
         state.route=ScanRoute::Map;
-        state.initialized=state.showingUi=true;
-        state.ui.begin(f,f.hash(f.rect(),false),{});
-        state.map=mapHud(f,f.rect());
+        state.initialized=state.anchors.showingUi=true;
+        state.anchors.ui.begin(f,f.hash(f.rect(),false),{});
+        state.anchors.map=mapHud(f,f.rect());
         auto now=Clock::now();
         bool skip=false;
         auto hash=g.hash(g.rect(),false);

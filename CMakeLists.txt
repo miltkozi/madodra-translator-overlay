@@ -15,23 +15,42 @@ add_library(MadodraCore STATIC
     src/app/overlay_window.cpp
     src/app/settings_window.cpp
     src/app/tray_pill.cpp
+    src/scene/foreground.cpp
     src/scene/frame_analysis.cpp
+    src/scene/hud_layout.cpp
     src/scene/scene_model.cpp
     src/scene/scene_router.cpp
+    src/ocr/guide_split.cpp
     src/ocr/hud_captions.cpp
+    src/ocr/narration.cpp
     src/ocr/ocr.cpp
     src/ocr/ocr_gpu_bridge.cpp
     src/ocr/ocr_text.cpp
+    src/ocr/ui_captions.cpp
+    src/ocr/ui_grouping.cpp
     src/ocr/ui_ocr.cpp
     src/ocr/ui_recovery.cpp
+    src/scan/popup_evidence.cpp
     src/scan/scan_guards.cpp
     src/scan/scan_state.cpp
     src/scan/scan_worker.cpp
+    src/scan/story_tracker.cpp
+    src/scan/story_worker.cpp
+    src/scan/ui_anchor_observer.cpp
+    src/scan/ui_snapshot.cpp
+    src/scan/ui_worker.cpp
+    src/scan/worker_services.cpp
     src/translate/glossary.cpp
+    src/translate/http_request.cpp
     src/translate/model.cpp
     src/translate/plamo.cpp
+    src/translate/story_translation.cpp
     src/translate/ui_translation.cpp
+    src/render/caption_layout.cpp
+    src/render/erase.cpp
+    src/render/gdi_surface.cpp
     src/render/graphics.cpp
+    src/render/refresh_layer.cpp
 )
 set_target_properties(MadodraCore PROPERTIES CXX_STANDARD 23 CXX_STANDARD_REQUIRED YES CXX_EXTENSIONS OFF)
 set_property(TARGET MadodraCore PROPERTY MSVC_RUNTIME_LIBRARY MultiThreaded)
@@ -46,7 +65,7 @@ target_include_directories(MadodraCore PUBLIC
 )
 target_compile_definitions(MadodraCore PUBLIC UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN _WIN32_WINNT=0x0A00)
 target_compile_options(MadodraCore PUBLIC "$<$<COMPILE_LANGUAGE:CXX>:/utf-8;/W4;/WX;/permissive-;/EHsc;/Zc:__cplusplus>")
-target_precompile_headers(MadodraCore PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:${CMAKE_CURRENT_SOURCE_DIR}/src/core.h>")
+target_precompile_headers(MadodraCore PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:${CMAKE_CURRENT_SOURCE_DIR}/src/pch.h>")
 target_link_libraries(MadodraCore PUBLIC d2d1 dwrite windowscodecs windowsapp winhttp shell32 dwmapi psapi comctl32 imm32 dxgi)
 
 set_source_files_properties(src/app/dialog.rc PROPERTIES
@@ -65,7 +84,13 @@ target_link_libraries(MadodraOverlay PRIVATE MadodraCore)
 add_executable(MadodraTests WIN32
     src/app/main.cpp
     src/app/dialog.rc
+    # Start the longest replay compilations first after the shared PCH.
+    tests/tests_video8_frames.cpp
+    tests/tests_video6.cpp
+    tests/tests_video5.cpp
+    tests/tests_video8_popups.cpp
     tests/tests.cpp
+    tests/tests_refactor.cpp
     tests/test_frames.cpp
     tests/test_scaling.cpp
     tests/tests_battle.cpp
@@ -79,15 +104,11 @@ add_executable(MadodraTests WIN32
     tests/tests_soak.cpp
     tests/tests_v4_final.cpp
     tests/tests_video4.cpp
-    tests/tests_video5.cpp
-    tests/tests_video6.cpp
     tests/tests_video6_menu.cpp
     tests/tests_video6_scales.cpp
     tests/tests_video7.cpp
     tests/tests_video8.cpp
     tests/tests_video8_bench.cpp
-    tests/tests_video8_frames.cpp
-    tests/tests_video8_popups.cpp
     tests/tests_video8_sweeps.cpp
 )
 set_target_properties(MadodraTests PROPERTIES CXX_STANDARD 23 CXX_STANDARD_REQUIRED YES CXX_EXTENSIONS OFF)

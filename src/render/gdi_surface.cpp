@@ -1,0 +1,99 @@
+#include "render.h"
+#include "presentation.h"
+
+namespace md {
+size_t PresentationHistory::stage(std::span<uint32_t> bits,const Frame& frame,HWND wnd,
+                                  Rect dest,unsigned id,const Damage& change){
+    // A failed copy or presentation invalidates the baseline until success.
+    const auto previous=std::exchange(revision,0);
+    const auto pixels=frame.pixels();
+    require(frame.w>0 && frame.h>0 && pixels.size()==size_t(frame.w)*frame.h &&
+            bits.size()==pixels.size(),"Invalid presentation surface");
+    bool partial=previous && previous==change.baseline && change.revision>previous &&
+                 wnd==window && generation==id && rect==dest && dest.w==frame.w && dest.h==frame.h &&
+                 change.count && change.count<=change.areas.size();
+    if(partial)for(size_t i=0;i<change.count;++i){
+        auto r=change.areas[i];
+        if(r.x<0 || r.y<0 || r.w<=0 || r.h<=0 || r.w>frame.w-r.x || r.h>frame.h-r.y){
+            partial=false;
+            break;
+        }
+    }
+    if(!partial){
+        memcpy(bits.data(),pixels.data(),pixels.size_bytes());
+        return pixels.size_bytes();
+    }
+    size_t bytes=0;
+    for(size_t i=0;i<change.count;++i){
+        auto r=change.areas[i];
+        for(int y=r.y;y<r.bottom();++y){
+            const auto offset=size_t(y)*frame.w+r.x;
+            memcpy(bits.data()+offset,pixels.data()+offset,size_t(r.w)*4);
+        }
+        bytes+=size_t(r.w)*r.h*4;
+    }
+    return bytes;
+}
+
+namespace {
+class Surface {
+    int width,height;
+    HDC screen=GetDC(nullptr),dc=CreateCompatibleDC(screen);
+    HBITMAP dib{};
+    HGDIOBJ prev{};
+    void* bits{};
+    void release(){
+        if(prev)SelectObject(dc,prev);
+        if(dib)DeleteObject(dib);
+        if(dc)DeleteDC(dc);
+        if(screen)ReleaseDC(nullptr,screen);
+    }
+public:
+    bool fits(int w,int h)const{return width==w && height==h;}
+    std::span<uint32_t> pixels()const{return {static_cast<uint32_t*>(bits),size_t(width)*height};}
+    bool capture(Rect r)const{return BitBlt(dc,0,0,r.w,r.h,screen,r.x,r.y,SRCCOPY)!=0;}
+    bool show(HWND wnd,Rect r)const{
+        POINT dest{r.x,r.y},src{};SIZE sz{width,height};
+        BLENDFUNCTION alpha{AC_SRC_OVER,0,255,AC_SRC_ALPHA};
+        return UpdateLayeredWindow(wnd,screen,&dest,&sz,dc,&src,0,&alpha,ULW_ALPHA)!=0;
+    }
+    Surface(const Surface&)=delete;
+    Surface& operator=(const Surface&)=delete;
+    Surface(int w,int h):width(w),height(h){
+        BITMAPINFO bi{};bi.bmiHeader={sizeof(BITMAPINFOHEADER),w,-h,1,32,BI_RGB};
+        dib=CreateDIBSection(screen,&bi,DIB_RGB_COLORS,&bits,nullptr,0);
+        if(dib && dc)prev=SelectObject(dc,dib);
+        if(!screen || !prev || !bits){release();throw std::runtime_error("DIB allocation failed");}
+    }
+    ~Surface(){release();}
+};
+
+thread_local std::unique_ptr<Surface> captureDib,displayDib;
+thread_local PresentationHistory history;
+}
+void invalidatePresentation() noexcept {history.invalidate();}
+void releaseCaptureSurface() noexcept {captureDib.reset();}
+void releaseDisplaySurface() noexcept {history.invalidate();displayDib.reset();}
+
+Result<Frame> Frame::capture(Rect r){
+    return attempt([&]{
+        require(r.w>0 && r.h>0,"Invalid capture size");
+        if(!captureDib || !captureDib->fits(r.w,r.h))
+            captureDib=std::make_unique<Surface>(r.w,r.h);
+        require(captureDib->capture(r),"Desktop capture failed");
+        GdiFlush();
+        Frame f;f.w=r.w;f.h=r.h;
+        f.dib=captureDib->pixels();
+        return f;
+    });
+}
+void present(HWND wnd,Rect r,const Frame& f,unsigned generation,const Damage& change){
+    if(!displayDib || !displayDib->fits(f.w,f.h)){
+        history.invalidate();
+        displayDib=std::make_unique<Surface>(f.w,f.h);
+    }
+    history.stage(displayDib->pixels(),f,wnd,r,generation,change);
+    require(retryPresent([&]{return displayDib->show(wnd,r);}),"Overlay update failed");
+    history.accepted(wnd,r,generation,change.revision);
+}
+}

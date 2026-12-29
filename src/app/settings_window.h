@@ -1,5 +1,5 @@
 #pragma once
-#include "core.h"
+#include "config.h"
 namespace md {
 enum Command:int{
     story=1,scan,edit,visible,original,terms,autoScan,

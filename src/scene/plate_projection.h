@@ -1,5 +1,5 @@
 #pragma once
-#include "ui_layout.h"
+#include "hud_geometry.h"
 
 namespace md {
 // Horizontal brightness profile mirrored around the two center pixels.
@@ -9,10 +9,12 @@ class PlateProjection {
     int radius;
     std::vector<int> peaks;
 public:
-    PlateProjection(const Frame& frame,Rect view,int cy){
+    PlateProjection()=default;
+    PlateProjection(const Frame& frame,Rect view,int cy){measure(frame,view,cy);}
+    void measure(const Frame& frame,Rect view,int cy){
         auto dx=[&](int n){return MulDiv(n,view.w,3840);};
         radius=std::max(dx(1000),dx(880)+dx(115)+1)+2;
-        peaks.resize(2*radius);
+        peaks.assign(2*radius,0);
         int mid=view.x+view.w/2;
         int height=MulDiv(30,view.h,2160);
         int left=mid-radius;

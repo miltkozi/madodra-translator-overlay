@@ -1,0 +1,94 @@
+#pragma once
+#include "ui_snapshot.h"
+
+namespace md {
+inline auto captureDeadline(Clock::time_point started,int poll){
+    return started+std::chrono::milliseconds(poll);
+}
+
+struct AutoScan {
+    static constexpr auto settle = 115ms;
+    Clock::time_point changedAt{}, lastStarted{}, firstChange{};
+    bool pending = false, verified = false, urgent = false;
+
+    void changed(Clock::time_point t, bool immediate = false) {
+        if (!pending) firstChange = t;
+        changedAt = t;
+        pending = true;
+        verified = false;
+        urgent = immediate;
+    }
+
+    void empty(Clock::time_point t) {
+        urgent = false;
+        if (!verified) {
+            firstChange = changedAt = t;
+            pending = true;
+            verified = true;
+        }
+    }
+
+    bool due(Clock::time_point t) const {
+        return pending && (urgent || ((t - changedAt >= (verified ? 170ms : settle) || t - firstChange >= 600ms) &&
+                            (lastStarted == Clock::time_point{} || t - lastStarted >= 900ms)));
+    }
+};
+
+enum class ManualTrigger : uint8_t { None, Ordinary, Popup };
+// Frozen at capture time. OCR completion can cross a deadline.
+struct ScanTicket {
+    ManualTrigger trigger;
+    bool retry;
+    bool manual;
+};
+
+class PopupLifecycle {
+    struct Idle {};
+    struct Settling { Clock::time_point due; };
+    struct RetryPending { Clock::time_point due; };
+    using PopupPhase=std::variant<Idle,Settling,RetryPending>;
+    static_assert(sizeof(PopupPhase)<=16);
+    static_assert(std::is_trivially_copyable_v<PopupPhase>);
+    static_assert(std::is_nothrow_move_constructible_v<PopupPhase>);
+    PopupPhase phase{Idle{}};
+public:
+    bool pending()const{return !std::holds_alternative<Idle>(phase);}
+    bool retrying()const{return std::holds_alternative<RetryPending>(phase);}
+    Clock::time_point deadline()const{
+        if(auto* p=std::get_if<Settling>(&phase))return p->due;
+        if(auto* p=std::get_if<RetryPending>(&phase))return p->due;
+        return {};
+    }
+    void cancel(){phase=Idle{};}
+    void schedule(Clock::time_point now){
+        if(!pending())phase=Settling{now+AutoScan::settle};
+    }
+    // OCR misses and failed translations consume the same retry.
+    bool miss(Clock::time_point now,UiSnapshot& visible){
+        if(!retrying()){phase=RetryPending{now+170ms};return true;}
+        visible.rejectArrival();
+        cancel();
+        return false;
+    }
+};
+
+class ScanScheduler {
+    bool consumed=false;
+    Clock::time_point ordinaryAt{};
+public:
+    AutoScan automatic;
+    Clock::time_point retry{};
+    bool manualStarted()const{return consumed;}
+    void consume(){consumed=true;}
+    void rearm(){consumed=false;}
+    void scheduleManual(Clock::time_point when){ordinaryAt=when;rearm();}
+    ManualTrigger select(Clock::time_point now,const PopupLifecycle& popup,
+                         bool showing,const UiSnapshot& ui)const{
+        // Keep an independent ordinary deadline through settle, retry and
+        // rejection. Only publication or an ordinary read consumes it.
+        if(showing && popup.pending())return now>=popup.deadline()?ManualTrigger::Popup:ManualTrigger::None;
+        if(!consumed && now>=ordinaryAt && (!showing || !ui.hasRejectedCard()))return ManualTrigger::Ordinary;
+        return ManualTrigger::None;
+    }
+};
+}

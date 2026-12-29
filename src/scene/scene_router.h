@@ -1,5 +1,5 @@
 #pragma once
-#include "ui_layout.h"
+#include "hud_geometry.h"
 namespace md {
 enum class SceneKind { Story, BattleCommand, BattleAction, MapExplore, MenuPopup, Transition, Unknown };
 enum class CommandSelection { None, Attack, Skill };
@@ -80,9 +80,4 @@ public:
     SceneKind combine(SceneKind hud,std::optional<Prediction>);
     SceneKind classify(const Frame&,Rect);
 };
-inline bool allowNarration(NarrationScan mode,const Frame& frame,Rect view) {
-    return mode==NarrationScan::Confirmed ||
-           (mode==NarrationScan::Auto && SceneRouter::anchors(frame,view)==SceneKind::Story);
-}
-
 }

@@ -1,4 +1,5 @@
-#include "core.h"
+#include "ocr.h"
+#include "translation.h"
 namespace md {
 // Only the caller reads the desktop, renders, or mutates blocks. Pool threads
 // share the WinHTTP connection, but every request owns its callback state.

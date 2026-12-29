@@ -25,33 +25,33 @@ void TestSuite::auditV4() {
     {
         ScanState s;
         Signature sig{};
-        s.observeStory(sig,t,true);
+        s.dialogue.observeStory(sig,t,true);
         for (int i=1;i<=5;++i) {
             sig[7].fill(i%2?240:0);
-            s.observeStory(sig,t+i*40ms,false);
+            s.dialogue.observeStory(sig,t+i*40ms,false);
         }
-        test(!s.storyPass(t+209ms,210,false) && s.storyPass(t+210ms,210,false)==NarrationScan::Skip &&
-             !s.storyPass(t+34ms,210,true) && s.storyPass(t+35ms,210,true)==NarrationScan::Skip,
+        test(!s.dialogue.storyPass(t+209ms,210,false) && s.dialogue.storyPass(t+210ms,210,false)==NarrationScan::Skip &&
+             !s.dialogue.storyPass(t+34ms,210,true) && s.dialogue.storyPass(t+35ms,210,true)==NarrationScan::Skip,
              L"Center animation cannot starve initial lower OCR or diamond");
-        s.storyPending=false;
-        bool held=!s.storyPass(t+500ms,210,false);
-        s.lowerEmpty=true;
-        test(held && s.storyPass(t+500ms,210,false)==NarrationScan::Confirmed,
+        s.dialogue.storyPending=false;
+        bool held=!s.dialogue.storyPass(t+500ms,210,false);
+        s.dialogue.lowerEmpty=true;
+        test(held && s.dialogue.storyPass(t+500ms,210,false)==NarrationScan::Confirmed,
              L"Center-only timer requires an empty lower band");
-        s.display.commit({{1,L"旧"}},t);
-        s.display.confirmEmpty(true);
+        s.dialogue.display.commit({{1,L"旧"}},t);
+        s.dialogue.display.confirmEmpty(true);
         sig[1].fill(240);
-        s.observeStory(sig,t+600ms,false);
-        test(!s.display.emptyOnce && !s.storyPass(t+670ms,210,false) && s.storyPass(t+810ms,210,false),
+        s.dialogue.observeStory(sig,t+600ms,false);
+        test(!s.dialogue.display.emptyOnce && !s.dialogue.storyPass(t+670ms,210,false) && s.dialogue.storyPass(t+810ms,210,false),
              L"Fresh text after one miss restores full debounce");
     }
     {
         ScanState s;
-        s.banner.emplace();
-        s.banner->heading.fill(240);
-        for (int i=0;i<=12;++i) s.automatic.changed(t+i*50ms);
+        s.anchors.banner.emplace();
+        s.anchors.banner->heading.fill(240);
+        for (int i=0;i<=12;++i) s.scheduler.automatic.changed(t+i*50ms);
         bool bright=!s.uiDue(t+599ms) && s.uiDue(t+600ms);
-        s.banner->heading.fill(0);
+        s.anchors.banner->heading.fill(0);
         test(bright && s.uiDue(t+600ms),L"Bright or changing banner cannot bypass 600 ms bound");
         Frame f(1920,1080);
         auto v=f.rect();
@@ -59,21 +59,21 @@ void TestSuite::auditV4() {
         for(int x:{86,108})for(int y:{929,949,969})fill(f,{x-3,y-3,7,7},0xffeeeeee);
         fill(f,{1080,1030,24,30},0xffffeeee);
         Rect control{1220,645,200,42};
-        s.screen=f.hash(v,false);
-        s.ui.begin(f,s.screen,{{3,control,L"10回引く",{}}});
+        s.anchors.screen=f.hash(v,false);
+        s.anchors.ui.begin(f,s.anchors.screen,{{3,control,L"10回引く",{}}});
         auto flare=f;
         fill(flare,bannerCards.pixels(v),0xffe5e5e5);
         auto hash=flare.hash(v,false);
-        test(s.ui.stale(flare,hash,UiPhase::displayed) && !s.discontinuity(flare,hash,false) &&
-             !s.ui.stale(flare,hash,UiPhase::autoRequest),L"Carousel flare allows an atomic refresh without a clear");
+        test(s.anchors.ui.stale(flare,hash,UiPhase::displayed) && !s.discontinuity(flare,hash,false) &&
+             !s.anchors.ui.stale(flare,hash,UiPhase::autoRequest),L"Carousel flare allows an atomic refresh without a clear");
         fill(f,{1395,648,12,34},0xffffffff);
-        test(s.ui.stale(f,f.hash(v,false),UiPhase::displayed) && !s.ui.replaced,
+        test(s.anchors.ui.stale(f,f.hash(v,false),UiPhase::displayed) && !s.anchors.ui.replaced,
              L"Draw counter changes refresh independently of page heading");
         s.reset();
         s.initialized=true;
-        s.screen=f.hash(v,false);
+        s.anchors.screen=f.hash(v,false);
         s.clearAfterScan(true,t);
-        s.automatic.pending=false;
+        s.scheduler.automatic.pending=false;
         s.clearAfterScan(true,t+900ms);
         fill(f,{0,135,f.w,810},0xffeeeeee);
         auto next=f.hash(v,false);
@@ -82,7 +82,7 @@ void TestSuite::auditV4() {
         fill(f,{0,900,120,100},0xff262626);
         auto now=t+1000ms;
         bool early=s.observeUi(f,v,next,now,false,skip);
-        s.screen=next;
+        s.anchors.screen=next;
         bool later=s.observeUi(f,v,next,now+40ms,false,skip);
         if(later)s.scheduleRefresh(now+40ms,false);
         test(!early && later && s.uiDue(now+210ms),L"Interior replacement rearms a dormant non-banner menu");
@@ -95,21 +95,21 @@ void TestSuite::auditV4() {
         fill(menu,footer,0xffeeeeee);
         ScanState s;
         s.route=ScanRoute::Full;
-        s.initialized=s.showingUi=true;
-        s.screen=menu.hash(view,false);
-        s.ui.begin(menu,s.screen,{{3,footer,L"戻る",L"돌아가기"}});
+        s.initialized=s.anchors.showingUi=true;
+        s.anchors.screen=menu.hash(view,false);
+        s.anchors.ui.begin(menu,s.anchors.screen,{{3,footer,L"戻る",L"돌아가기"}});
         bool skip=false;
         auto tick=[&](int ms, UINT32 color){
             fill(menu,{0,90,1280,540},color);
             auto hash=menu.hash(view,false);
             auto now=t+std::chrono::milliseconds(ms);
             bool refresh=s.observeUi(menu,view,hash,now,false,skip);
-            if(refresh && s.scheduleRefresh(now,s.discontinuity(menu,hash,false)))s.showingUi=false;
-            s.screen=hash;
+            if(refresh && s.scheduleRefresh(now,s.discontinuity(menu,hash,false)))s.anchors.showingUi=false;
+            s.anchors.screen=hash;
             return refresh;
         };
         test(!tick(0,0xffbbbbbb) && !tick(40,0xff242424) &&
-             !tick(80,0xffbbbbbb) && tick(120,0xffbbbbbb) && s.interiorRefresh && s.showingUi && !s.ui.replaced &&
+             !tick(80,0xffbbbbbb) && tick(120,0xffbbbbbb) && s.anchors.interiorRefresh && s.anchors.showingUi && !s.anchors.ui.replaced &&
              s.uiDue(t+290ms) && !tick(300,0xffbbbbbb),
              L"Visible unchanged footer survives a single flash and sustained interior replacement rearms in place");
     }
@@ -185,11 +185,11 @@ void TestSuite::finalFrames(Ocr& engine) {
     {
         auto base=load(L"3950.4"), flare=load(L"3961.3");
         ScanState s;
-        s.screen=base.hash(base.rect(),false);
+        s.anchors.screen=base.hash(base.rect(),false);
         auto boxes=engine.scan(base,base.rect(),cfg,true).value();
-        s.ui.begin(base,s.screen,boxes);
+        s.anchors.ui.begin(base,s.anchors.screen,boxes);
         auto hash=flare.hash(flare.rect(),false);
-        bool refresh=s.ui.stale(flare,hash,UiPhase::displayed);
+        bool refresh=s.anchors.ui.stale(flare,hash,UiPhase::displayed);
         test(!boxes.empty() && refresh && !s.discontinuity(flare,hash,false),
              L"C1 real 3961.3 purple flare retains Christmas layer");
     }
@@ -198,10 +198,10 @@ void TestSuite::finalFrames(Ocr& engine) {
         ScanState s;
         Cache local(scratch/L"guide-retry.json");
         auto t=Clock::time_point{}+1s;
-        s.refreshGuides(f,f.rect(),true,local,t);
-        bool full=s.guides.size()==5;
-        if(full)s.guides.pop_back();
-        test(full && s.refreshGuides(f,f.rect(),true,local,t+120ms) && s.guides.size()==5,
+        s.dialogue.refreshGuides(f,f.rect(),true,local,t);
+        bool full=s.dialogue.guides.size()==5;
+        if(full)s.dialogue.guides.pop_back();
+        test(full && s.dialogue.refreshGuides(f,f.rect(),true,local,t+120ms) && s.dialogue.guides.size()==5,
              L"C4 missing guide slot reacquired with steady keyboard anchors");
         auto center=engine.scan(f,f.rect(),cfg,false,false,NarrationScan::Confirmed).value();
         test(!center.empty() && engine.scan(f,f.rect(),cfg,false,false,NarrationScan::Skip)->empty(),
@@ -249,13 +249,13 @@ void TestSuite::finalFrames(Ocr& engine) {
                 if(kind!=SceneKind::Story){force=true;continue;}
                 auto cinema=image.cinema(v);
                 auto layout=cfg.layout(cinema,image.film(v));
-                s.observeStory(storyHashes(image,v,layout),stamp,force);
+                s.dialogue.observeStory(storyHashes(image,v,layout),stamp,force);
                 force=false;
                 bool diamond=image.hasAdvanceDiamond(v,cinema);
-                auto step=s.storyPass(stamp,210,diamond);
+                auto step=s.dialogue.storyPass(stamp,210,diamond);
                 if(!step)continue;
-                s.storyPending=false;
-                if(*step==NarrationScan::Confirmed)s.centerPending=false;
+                s.dialogue.storyPending=false;
+                if(*step==NarrationScan::Confirmed)s.dialogue.centerPending=false;
                 int frame=i*3;
                 log+=std::to_wstring(frame)+(diamond?L" diamond\n":L" debounce\n");
                 if(start==1590){

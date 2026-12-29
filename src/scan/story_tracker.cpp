@@ -1,0 +1,340 @@
+#include "story_tracker.h"
+#include "scan_samples.h"
+#include "ui_ocr.h"
+
+namespace md {
+// Measure both frames at the same stroke and gap locations, even when
+// the background brightens past the threshold used to select the strokes.
+static std::pair<int,int> narrationLevels(const StoryInk& head, const Frame& frame) {
+    auto light = frame.hash(head.region, false);
+    int strokes=0, gaps=0, ink=0, spaces=0;
+    for (size_t i=0;i<head.samples.size();++i) {
+        if (head.samples[i]>=120) { strokes+=light[i]; ++ink; }
+        if (!head.samples[i]) { gaps+=light[i]; ++spaces; }
+    }
+    if (ink<24 || spaces<24) return {};
+    return {strokes/ink-gaps/spaces, gaps/spaces};
+}
+
+// Compare old bright strokes only: extending the line adds ink, but does not
+// remove the initial glyphs. Use the OCR baseline, not an empty ROI margin.
+bool StoryInk::lost(const Frame& frame, bool checkContrast) const {
+    if (!region.w) return false;
+    auto fresh = checkContrast?frame.narrationHash(region):frame.hash(region,true);
+    int ink = 0, gone = 0;
+    for (size_t i = 0; i < samples.size(); ++i) {
+        if (samples[i] < 120) continue;
+        ++ink;
+        // Enter at 120, release below 85 with a substantial drop.
+        // A stationary stroke near either boundary remains latched.
+        gone += fresh[i]<85 && int(samples[i])-fresh[i]>=46;
+    }
+    if (ink >= 24 && gone * 100 >= ink * 46) return true;
+    // A fade to a brighter scene keeps the old glyph positions bright.
+    // Compare them to the original gaps, which are now equally bright.
+    if (!checkContrast || baselineContrast<=0) return false;
+    const auto [contrast, background]=narrationLevels(*this,frame);
+    return background>145 && contrast<20 && contrast*2<=baselineContrast;
+}
+
+void TitleInk::remember(const Frame& f,const Block& row){
+    // New dialogue can appear while the same title is fading. Do not
+    // rebase the original glyphs on a partially transparent frame.
+    if(caption==row.ja && width==f.w && height==f.h && strokes.size()>=8)return;
+    width=f.w;height=f.h;
+    caption=row.ja;
+    auto r=row.box;
+    strokes.clear();
+    strong=false;
+    if(r.x<0 || r.y<0 || r.w<=0 || r.h<=0 || r.right()>f.w || r.bottom()>f.h)return;
+    std::array<int,6> columns{};
+    const int step=std::max(1,r.h/32),gap=std::max(1,r.h/14);
+    auto pixels=f.pixels();
+    for(int y=r.y;y<r.bottom();y+=step)for(int x=r.x+gap;x<r.right();x+=step){
+        size_t i=size_t(y)*f.w+x;
+        auto p=pixels[i];
+        int red=p>>16&255,green=p>>8&255,blue=p&255;
+        if(red<115 || red-blue<22 || red-green<4 || green-blue<8)continue;
+        int contrast=luminance(p)-luminance(pixels[i-gap]);
+        if(contrast>=40)strokes.push_back({i,i-gap,contrast});
+        if(contrast>=60)++columns[(x-r.x)*6/r.w];
+    }
+    // A ceiling edge or the last bright letter of a fading heading
+    // cannot seed a fresh baseline across the entire name.
+    // At 320 px a whole glyph is only a few source samples wide.
+    int required=std::clamp(MulDiv(f.w,1,320),1,3);
+    strong=strokes.size()>=8 && std::ranges::count_if(columns,[](int n){return n>=2;})>=required;
+}
+bool TitleInk::lost(const Frame& f,int percent)const{
+    if(strokes.size()<8)return false;
+    if(width!=f.w || height!=f.h)return true;
+    auto pixels=f.pixels();
+    int64_t baseline=0,remaining=0;
+    for(auto [ink,gap,contrast]:strokes){
+        if(ink>=pixels.size())return true;
+        baseline+=contrast;
+        remaining+=std::clamp(luminance(pixels[ink])-luminance(pixels[gap]),0,contrast);
+    }
+    return remaining*100<baseline*percent;
+}
+
+void StoryDisplay::rememberInk(const Frame& frame, Rect) {
+    heads = {};
+    remainingLines.clear();
+    centered = false;
+    auto heading=std::ranges::find(layer,4,&Block::kind);
+    if(heading==layer.end())title={};
+    else title.remember(frame,*heading);
+    for (auto& b : layer) {
+        if (b.kind != 0 && b.kind != 1) continue;
+        auto r = b.lines.empty() ? b.box : b.lines.front();
+        if (b.kind == 1) {
+            centered = b.narration;
+            // A repeated opening word or unchanged first row must not keep
+            // the old ending alive. Only track ink that has already appeared.
+            if(!centered){
+                if(r.w>3*r.h){
+                    Rect tail{r.x+3*r.h,r.y,r.w-3*r.h,r.h};
+                    remainingLines.push_back({tail,frame.hash(tail,true)});
+                }
+                for(size_t i=1;i<b.lines.size();++i)
+                    remainingLines.push_back({b.lines[i],frame.hash(b.lines[i],true)});
+            }else{
+                for(size_t i=1;i<b.lines.size();++i){
+                    remainingLines.push_back({b.lines[i],frame.narrationHash(b.lines[i])});
+                }
+            }
+            r.w = std::min(r.w, 3 * r.h);
+        }
+        heads[b.kind] = {r, b.kind==1 && centered?frame.narrationHash(r):frame.hash(r,true)};
+        if (b.kind==1 && centered) heads[1].baselineContrast=narrationLevels(heads[1],frame).first;
+    }
+}
+
+bool StoryDisplay::retireTitle(const Frame& f,Clock::time_point now){
+    // Retire the vanished heading without waiting for the typewriter
+    // debounce or clearing the unchanged speaker and dialogue beneath it.
+    // A bounded scan may seed the title during fade-in. Retire at the
+    // visible fade edge even when that first sample was slightly dim.
+    if(!title.lost(f,45))return false;
+    std::erase_if(layer,[](const Block& b){return b.kind==4;});
+    retiredTitle=std::exchange(title,TitleInk{});
+    titleRetry=now+800ms;
+    displayed=identity(layer);
+    return true;
+}
+
+void StoryDisplay::preserveTitle(const Frame& f,Blocks& rows,Clock::time_point now)const{
+    // OCR can still read the outgoing text on a diamond-triggered scan.
+    // A different high-contrast heading may appear during the cooldown.
+    if(now<titleRetry)std::erase_if(rows,[&](const Block& row){
+        if(row.kind!=4)return false;
+        if(retiredTitle.matches(row.ja))return retiredTitle.lost(f,65);
+        TitleInk candidate;
+        candidate.remember(f,row);
+        return !candidate.fresh();
+    });
+    if(std::ranges::find(rows,4,&Block::kind)!=rows.end() || !title.present(f))return;
+    for(const auto& b:layer)if(b.kind==4)rows.push_back(b);
+}
+
+bool StoryDisplay::replaced(const Frame& frame) const {
+    return heads[0].lost(frame) || heads[1].lost(frame,centered) ||
+           std::ranges::any_of(remainingLines,[&](const StoryInk& line){return line.lost(frame,centered);});
+}
+
+// Four dialogue quadrants keep a single newly typed kana visible in a wide ROI.
+Signature storyHashes(const Frame& f, Rect view, const Config& cfg) {
+    Signature sig{};
+    for (size_t i = 0; i < 4; ++i) {
+        if ((i == 2 && !cfg.choices) || (i == 3 && !cfg.episode)) continue;
+        auto r = cfg.regions[i].pixels(view);
+        if(cfg.subtitles && i!=1)continue;
+        if (i != 1) {
+            sig[i] = i==3?f.episodeHash(r):f.hash(r,true);
+            continue;
+        }
+        for (int j = 0; j < 4; ++j) {
+            int x = j % 2 ? r.w / 2 : 0, y = j / 2 ? r.h / 2 : 0;
+            int width = j % 2 ? r.w - x : r.w / 2, height = j / 2 ? r.h - y : r.h / 2;
+            sig[j ? 3 + j : 1] = f.hash({r.x + x, r.y + y, width, height}, true,true,false,cfg.subtitles);
+        }
+    }
+    if(!cfg.subtitles)sig[7] = f.narrationHash(narrationBand.pixels(view));
+    return sig;
+}
+
+static bool dialogueInkChanged(const Frame::Hash& a,const Frame::Hash& b){
+    // A single sample suffices at the edge of a blank interval. After
+    // a pause within a line, count newly lit cells before the faint
+    // antialiased strokes reach the ordinary per-cell motion threshold.
+    auto occupied=[](const Frame::Hash& band){return std::ranges::count_if(band,[](uint8_t c){return c!=0;});};
+    auto before=occupied(a),after=occupied(b);
+    return (!before)!=(!after) || std::abs(after-before)>=5;
+}
+
+bool different(const Signature& a, const Signature& b, bool title, bool center) {
+    for (size_t i = 0; i < a.size() - (center ? 0 : 1); ++i) {
+        // Ignore a few shimmering pixels around the speaker and title.
+        if (i==0 || i==3) {
+            if(i==3 && title && a[i].front()!=b[i].front())return true;
+            // With no gold ink in either title sample, these cells are scenery.
+            if ((i==0 || (title && a[i].front())) && changedCells(a[i],b[i])>42) return true;
+        } else if (Frame::changed(a[i], b[i], true)) return true;
+        else if ((i==1 || (i>=4 && i<=6)) && dialogueInkChanged(a[i],b[i])) return true;
+    }
+    return false;
+}
+
+void StoryTracker::acceptVerified(const Signature& next,NarrationScan mode){
+    // A lower-only OCR retry never examined the center. Leave its accepted
+    // baseline intact so the next observation can detect an arriving title.
+    std::copy_n(next.begin(),next.size()-(mode==NarrationScan::Skip),story.begin());
+}
+
+void StoryTracker::observeStory(const Signature& next, Clock::time_point now, bool force) {
+    bool lower=force || different(next,story,true,false);
+    bool center=force || Frame::changed(next[7],story[7],true);
+    if (lower) {
+        bracketUntil={};
+        display.emptyOnce=false;
+        dirtyStory(now);
+        // Keep the growth deadline through balanced churn as glyphs move
+        // into place. Only a clear loss of ink cancels it early.
+        int added=0,lost=0;
+        for(int i:{1,4,5,6})for(size_t k=0;k<story[i].size();++k){
+            added+=!story[i][k] && next[i][k];
+            lost+=story[i][k] && !next[i][k];
+        }
+        if(lost>=5 && lost>added*2)lastGrowth={};
+        else if(added>=5 && added>lost*2 && !force)lastGrowth=now;
+        lowerEmpty=false;
+    }
+    if (center) {
+        if (display.centered) display.emptyOnce=false;
+        centerStable=now;
+        centerPending=true;
+    }
+    // Accumulate sub-threshold changes against the last accepted title
+    // signature instead of continually moving the baseline with each tick.
+    auto baseline=story[3],middle=story[7];
+    story=next;
+    if(!center)story[7]=middle;
+    if(!force && baseline.front()==next[3].front() && changedCells(baseline,next[3])<=42)
+        story[3]=baseline;
+}
+
+Clock::time_point StoryTracker::nextStoryWake(Clock::time_point captured, const Config& layout) const {
+    const int delay = display.delay(layout.debounce);
+    if (storyPending) {
+        if(captured<bracketUntil)return bracketUntil;
+        // Probe the diamond once at its earliest deadline, then keep polling
+        // for it until the ordinary typewriter deadline. A miss always uses
+        // the independent empty-frame confirmation interval.
+        bool probe = !display.emptyOnce && !layout.subtitles && captured < stable + diamondSettle;
+        auto due = stable + storyDelay(delay, probe, layout.subtitles && !display.emptyOnce);
+        if(!display.emptyOnce){
+            if(layout.subtitles)due=std::min(due,firstDirty+subtitleCap);
+            else if(stable>firstDirty && captured<firstDirty+diamondCap)due=std::min(due,firstDirty+diamondCap);
+            else due=std::min(due,std::max(firstDirty+dialogueCap,lastGrowth+std::chrono::milliseconds(delay)));
+        }
+        if (captured < due) return due;
+    } else if (centerPending && lowerEmpty) {
+        auto due = centerStable + std::chrono::milliseconds(delay);
+        if (captured < due) return due;
+    }
+    return Clock::time_point::max();
+}
+
+std::optional<NarrationScan> StoryTracker::storyPass(Clock::time_point now, int debounce, bool diamond, bool subtitles) const {
+    const int delay=display.delay(debounce);
+    if(storyPending && !diamond && now<bracketUntil)return {};
+    const auto cap=subtitles?subtitleCap:diamond?diamondCap:dialogueCap;
+    bool typing=!diamond && !subtitles && now-lastGrowth<std::chrono::milliseconds(delay);
+    if (storyPending && (display.emptyOnce || typing || now-firstDirty<cap) &&
+        !storyReady(now-stable,delay,diamond && !display.emptyOnce,subtitles && !display.emptyOnce)) return {};
+    // The joint pass still reads the lower band first. Only a confirmed
+    // empty lower band permits the independent center timer to drive a scan.
+    if (centerPending && (storyPending || lowerEmpty) && storyReady(now-centerStable,delay,false))
+        return NarrationScan::Confirmed;
+    if (storyPending) return NarrationScan::Skip;
+    return {};
+}
+
+std::optional<NarrationScan> StoryTracker::storyPass(const Frame& frame,Rect view,const Config& layout,
+                                                   bool cinema,Clock::time_point now)const{
+    bool diamond=storyPending && !display.emptyOnce && !layout.subtitles &&
+                 (now-stable>=diamondSettle || now-firstDirty>=diamondCap) && frame.hasAdvanceDiamond(view,cinema);
+    return storyPass(now,layout.debounce,diamond,layout.subtitles);
+}
+
+bool StoryTracker::acceptStoryRead(const Blocks& rows,bool centered,NarrationScan pass,Clock::time_point now){
+    storyPending=false;
+    // A title can precede an intertitle by several ticks.
+    lowerEmpty=centered || std::ranges::all_of(rows,[](const Block& b){return b.kind==4;});
+    if(pass==NarrationScan::Confirmed)centerPending=false;
+    if(lowerEmpty && display.centered && pass==NarrationScan::Skip){
+        centerPending=true;
+        return false;
+    }
+    if(!display.confirmEmpty(rows.empty()))return true;
+    if(display.centered){
+        centerPending=true;
+        centerStable=now;
+    }else{
+        dirtyStory(now);
+    }
+    return false;
+}
+
+bool StoryTracker::refreshGuides(const Frame& frame, Rect view, bool enabled, Cache& cache, Clock::time_point now) {
+    auto strip=enabled?guideLayout(frame,view):GuideLayout::None;
+    if(strip!=GuideLayout::Movie && frame.film(view))strip=GuideLayout::None;
+    bool changed=false;
+    if(strip!=guideStrip || strip==GuideLayout::None){
+        guideCheck={};
+        changed=!guides.empty();
+        guides.clear();
+        guideStrip=strip;
+    }
+    if(strip!=GuideLayout::Story && strip!=GuideLayout::ShortStory && strip!=GuideLayout::Movie)return changed;
+    size_t count=strip==GuideLayout::Movie?2:strip==GuideLayout::Story?5:3;
+    if(guides.size()==count || (guideCheck!=Clock::time_point{} && now-guideCheck<120ms))return changed;
+    guideCheck=now;
+    // Confirm each slot once. A transient flare can hide arbitrary subsets.
+    for(auto& next:storyGuides(frame,view,&cache)){
+        if(std::ranges::find(guides,next.box.x,[](const Block& b){return b.box.x;})!=guides.end())continue;
+        guides.push_back(std::move(next));
+        changed=true;
+    }
+    std::ranges::sort(guides,{},[](const Block& b){return b.box.x;});
+    return changed;
+}
+
+bool StoryTracker::retireLine(const Frame& frame,Clock::time_point now){
+    if(!display.replaced(frame))return false;
+    // Speaker and dialogue are independent of the upper-left heading.
+    Blocks remaining;
+    display.retireTitle(frame,now);
+    display.preserveTitle(frame,remaining,now);
+    display.commit(StoryDisplay::identity(remaining),now);
+    if(!remaining.empty()){
+        display.layer=std::move(remaining);
+        display.heads={};
+        display.remainingLines.clear();
+        display.centered=false;
+    }
+    dirtyStory(now);
+    return true;
+}
+
+bool StoryTracker::expireStoryLayout(bool film, bool cinema, Clock::time_point now) {
+    if (display.layer.empty() ||
+        (display.showingFilm == film && display.showingCinema == (cinema && !film))) return false;
+    if(display.showingFilm && !film)display.filmExitUntil=now+3s;
+    display.commit({}, now);
+    bracketUntil={};
+    dirtyStory(now);
+    return true;
+}
+}

@@ -1,0 +1,365 @@
+#include "ui_snapshot.h"
+#include "scan_samples.h"
+#include "ui_ocr.h"
+
+namespace md {
+// Compare signed horizontal and vertical differences at the original
+// sample positions. Unrelated edges elsewhere do not count as retained ink.
+static bool lostCardInk(const auto& vacant,const auto& original,const auto& current){
+    int edges=0,kept=0;
+    auto compare=[&](size_t i,size_t j){
+        int before=int(original[i])-original[j];
+        int background=int(vacant[i])-vacant[j];
+        // A stroke already present on the vacant tile is not card evidence.
+        if(abs(before)<=62 || (before>0?background:-background)>62)return;
+        int after=int(current[i])-current[j];
+        ++edges;
+        kept+=(before>0?after:-after)>=38;
+    };
+    for(size_t i=0;i<original.size();++i){
+        if(i%12)compare(i,i-1);
+        if(i>=12)compare(i,i-12);
+    }
+    return edges>=6 && kept*3<edges;
+}
+
+static bool sameSlot(const Block& a,const Block& b){
+    auto r=a.box,s=b.box;
+    return a.kind==b.kind &&
+           2*(std::min(r.right(),s.right())-std::max(r.x,s.x))>=std::min(r.w,s.w) &&
+           2*(std::min(r.bottom(),s.bottom())-std::max(r.y,s.y))>=std::min(r.h,s.h);
+}
+
+static bool sameLabel(const Block& a,const Block& b){
+    return a.ja==b.ja && sameSlot(a,b);
+}
+
+// Tiles locate the card, not its individual rows. Exclude published labels
+// before following the connected title, paragraph and footer, in any order.
+std::vector<const Block*> UiSnapshot::arrivalRows(const Blocks& rows)const{
+    std::vector<const Block*> pendingRows,card;
+    if(arrivals.empty())return card;
+    for(const auto& row:rows){
+        if(strip==GuideLayout::Home && row.ja!=L"受取")continue;
+        if(!japanese(row.ja) && row.ko.empty())continue;
+        bool existing=visible.empty()
+            ? std::ranges::any_of(boxes,[&](const Box& b){return b.region==row.box ||
+                  std::ranges::find(row.lines,b.region)!=row.lines.end();})
+            : std::ranges::any_of(visible,[&](const Block& b){return !b.ko.empty() && sameLabel(row,b);});
+        if(!existing)pendingRows.push_back(&row);
+    }
+    auto tile=arrivals.front();
+    auto connected=[&](Rect a,Rect b){
+        int dx=std::max(a.x,b.x)-std::min(a.right(),b.right());
+        int dy=std::max(a.y,b.y)-std::min(a.bottom(),b.bottom());
+        return (dx<=tile.w/8 && dy<=tile.h/2) || (dy<=0 && dx<=tile.w/3);
+    };
+    std::vector<Rect> cluster=arrivals;
+    for(size_t i=0;i<cluster.size() && !pendingRows.empty();++i){
+        auto region=cluster[i];
+        std::erase_if(pendingRows,[&](const Block* b){
+            if(!connected(region,b->box))return false;
+            card.push_back(b);
+            cluster.push_back(b->box);
+            return true;
+        });
+    }
+    return card;
+}
+
+// A retry can spell every label differently. Register the captured ink
+// before deciding whether the previous card's missing rows still matter.
+std::optional<POINT> UiSnapshot::cardOffset(const std::vector<const Block*>& rows,const Frame* frame)const{
+    const auto& card=pendingCard;
+    if(card.required.empty())return POINT{};
+    std::vector<POINT> offsets{{0,0}};
+    auto propose=[&](int x,int y){
+        if(std::ranges::none_of(offsets,[&](POINT p){return p.x==x && p.y==y;}))
+            offsets.push_back({x,y});
+    };
+    bool subset=true;
+    std::optional<POINT> shared;
+    for(auto b:rows){
+        bool known=false;
+        for(const auto& old:card.required){
+            if(b->kind!=old.kind)continue;
+            Rect r=b->box;
+            bool exact=b->ja==old.ja;
+            if(exact){
+                known=true;
+                if(!shared)shared=POINT{r.x-old.box.x,r.y-old.box.y};
+            }
+            auto proposeBox=[&](Rect a,bool matched){
+                if(!matched && (std::max(a.h,r.h)>2*std::min(a.h,r.h) ||
+                                std::max(a.w,r.w)>2*std::min(a.w,r.w)))return;
+                propose(r.x-a.x,r.y-a.y);
+                // A changed reading can resize a centered or right-aligned box.
+                propose(r.x-a.x+(r.w-a.w)/2,r.y-a.y+(r.h-a.h)/2);
+                propose(r.right()-a.right(),r.y-a.y);
+            };
+            proposeBox(old.box,exact);
+            // A split or truncated reading may be the only remaining anchor.
+            if(old.lines.size()>1)for(auto line:old.lines)proposeBox(line,false);
+        }
+        subset&=known;
+    }
+    if(!frame || card.signatures.empty())return shared.value_or(POINT{});
+    auto aligned=[&](POINT delta){
+        size_t needed=card.signatures.size()/2+1,remaining=card.signatures.size();
+        for(const auto& stamp:card.signatures){
+            if(remaining<needed)return false;
+            --remaining;
+            Rect r=stamp.region;
+            r.x+=delta.x;
+            r.y+=delta.y;
+            if(r.x<0 || r.y<0 || r.right()>frame->w || r.bottom()>frame->h)continue;
+            TileInk ink{};
+            popupDetail(*frame,r,&ink);
+            if(sameBackdrop(stamp.ink,ink) && --needed==0)return true;
+        }
+        return false;
+    };
+    for(auto delta:offsets)if(aligned(delta))return delta;
+    // Search around each plausible anchor for independent OCR jitter.
+    int radius=std::clamp(arrivals.front().w/24,2,16);
+    for(auto delta:offsets)for(int dy=-radius;dy<=radius;++dy)for(int dx=-radius;dx<=radius;++dx){
+        POINT adjusted{delta.x+dx,delta.y+dy};
+        if(aligned(adjusted))return adjusted;
+    }
+    // A strict label subset alone cannot prove replacement. Otherwise
+    // mismatching image samples at every proposed location retire the card.
+    return subset?shared:std::nullopt;
+}
+
+static std::vector<Rect> cardLines(const Block& block){
+    Rect box=block.box;
+    std::vector<Rect> lines;
+    // A shortened detection can still carry line metadata from the full
+    // paragraph. Only the part inside its current OCR box is evidence.
+    for(auto line:block.lines){
+        int x=std::max(line.x,box.x),y=std::max(line.y,box.y);
+        int w=std::min(line.right(),box.right())-x,h=std::min(line.bottom(),box.bottom())-y;
+        if(w>0 && h>0)lines.push_back({x,y,w,h});
+    }
+    if(lines.empty() || (lines.size()==1 && lines.front()==box)){
+        // Some backends supply only a box and explicit line breaks.
+        int count=1+int(std::ranges::count(block.ja,L'\n'));
+        lines.clear();
+        for(int i=0;i<count;++i){
+            int y=box.y+i*box.h/count;
+            lines.push_back({box.x,y,box.w,box.y+(i+1)*box.h/count-y});
+        }
+    }
+    return lines;
+}
+
+bool UiSnapshot::rememberArrival(const Blocks& rows,const Frame* frame){
+    auto card=arrivalRows(rows);
+    if(card.empty())return false;
+    auto registered=cardOffset(card,frame);
+    if(!registered)pendingCard={};
+    auto delta=registered.value_or(POINT{});
+    // A registered card may be regrouped on retry. Keep each current
+    // translation unit, and retire an old one only if every source band
+    // has a distinct observation of the same kind in the new capture.
+    Blocks required;
+    struct Band {int kind;Rect box;};
+    std::vector<Band> available;
+    for(auto b:card){
+        auto& slot=required.emplace_back(b->kind,b->box,b->ja,Str{},cardLines(*b));
+        for(auto r:slot.lines)available.push_back({slot.kind,r});
+    }
+    for(auto& old:pendingCard.required){
+        old.box.x+=delta.x;
+        old.box.y+=delta.y;
+        for(auto& line:old.lines){
+            line.x+=delta.x;
+            line.y+=delta.y;
+        }
+        bool complete=std::ranges::all_of(old.lines,[&](Rect line){
+            auto found=std::ranges::find_if(available,[&](const Band& band){
+                auto r=band.box;
+                // Measure coverage against the original line. A smaller
+                // rectangle contained in it is not sufficient by itself.
+                return old.kind==band.kind &&
+                       2*(std::min(line.right(),r.right())-std::max(line.x,r.x))>line.w &&
+                       2*(std::min(line.bottom(),r.bottom())-std::max(line.y,r.y))>line.h;
+            });
+            if(found==available.end())return false;
+            available.erase(found);
+            return true;
+        });
+        if(!complete)required.push_back(std::move(old));
+    }
+    pendingCard.required=std::move(required);
+    // Sample the actual text rectangles, independent of tile boundaries.
+    // Empty surroundings and adjacent moving scenery must not cast votes.
+    pendingCard.signatures.clear();
+    if(frame)for(const auto& slot:pendingCard.required){
+        Rect r=slot.box;
+        if(r.x<0 || r.y<0 || r.w<=0 || r.h<=0 || r.right()>frame->w || r.bottom()>frame->h)continue;
+        TileInk ink{};
+        if(popupDetail(*frame,r,&ink).first>0)pendingCard.signatures.push_back({r,ink});
+    }
+    return true;
+}
+
+bool UiSnapshot::coversArrival(const Blocks& recognized,const Blocks* translated)const{
+    auto card=arrivalRows(recognized);
+    if(card.empty() || card.size()<pendingCard.required.size())return false;
+    auto present=[&](const Block& required){
+        const auto& output=translated?*translated:recognized;
+        return std::ranges::any_of(output,[&](const Block& row){
+            return (!translated || !row.ko.empty()) && sameLabel(required,row);
+        });
+    };
+    return std::ranges::all_of(pendingCard.required,present) &&
+           std::ranges::all_of(card,[&](const Block* b){return present(*b);});
+}
+
+// Compare the original sample positions at small pixel offsets, rather
+// than moving by a whole cell of the coarse 12x12 detector. Only rejected
+// cards need this search, and a static background never enters it.
+static bool nearbyCard(const Frame& f,Rect tile,const auto& card){
+    std::array<uint8_t,144> shifted{};
+    for(int dy=-4;dy<=4;++dy)for(int dx=-4;dx<=4;++dx){
+        if(!dx && !dy)continue;
+        Rect r{tile.x+dx,tile.y+dy,tile.w,tile.h};
+        if(r.x<0 || r.y<0 || r.right()>f.w || r.bottom()>f.h)continue;
+        popupDetail(f,r,&shifted);
+        if(sameBackdrop(card,shifted))return true;
+    }
+    return false;
+}
+
+void UiSnapshot::observeTiles(const Frame& f,bool pan){
+    for(auto& t:emptyTiles){
+        auto previous=t.current;
+        auto [edges,lum]=popupDetail(f,t.region,&t.current);
+        int lastEdges=std::exchange(t.prevEdges,edges);
+        int lastLum=std::exchange(t.prevLum,lum);
+        t.strong=t.paired=t.separated=false;
+
+        bool suppressed=t.rejection==CardRejection::Suppressed;
+        bool lost=suppressed && lostCardInk(t.quiet,t.card,t.current);
+        bool vacant=t.arrivalEdges && (edges<=std::max(2,t.arrivalEdges/4) || sameBackdrop(t.quiet,t.current));
+        bool resurfaced=t.rejection==CardRejection::Rearmed && !sameBackdrop(t.quiet,t.current);
+        bool returning=resurfaced && (sameBackdrop(t.card,t.current) || nearbyCard(f,t.region,t.card));
+        int gain=edges-t.edges,drop=t.meanLum-lum;
+        bool strong=returning || gain>=22 || (drop>=20 && gain>=14) || (guideOnly && gain>=12) ||
+                    (drop>=45 && lum<110 && edges>=16);
+        // Thin strokes can be diluted by area averaging. Accept weaker
+        // evidence only on quiet tiles and only in a stable adjacent pair.
+        bool paired=t.edges<=8 && gain>=8;
+        int residual=0,drift=0;
+        std::array<unsigned,24> runs{};
+        // Once the exposed backdrop changes, a new card may have fewer
+        // edges than the background. Also test for displaced lettering
+        // against the original quiet image, independently of registration.
+        const auto& reference=resurfaced?t.priorQuiet:t.quiet;
+        int offset=resurfaced?t.priorLum-lum:drop;
+        if(strong || paired || lost || resurfaced)for(size_t i=0;i<t.current.size();++i){
+            if(abs(int(t.current[i])-reference[i]+offset)>=38){
+                ++residual;
+                runs[i/12]|=1u<<(i%12);
+                runs[12+i%12]|=1u<<(i/12);
+            }
+            drift+=abs(int(t.current[i])-previous[i])>=32;
+        }
+        // Each 0-to-1 transition starts a run. A disk or a rectangle
+        // has at most one run in any row or column.
+        t.separated=std::ranges::any_of(runs,[](unsigned bits){
+            return std::popcount(bits & ~(bits<<1))>=2;
+        });
+        // Losing the old strokes can mean that the lettering moved.
+        // Test sparse, separated detail against the original empty region
+        // before allowing a new image to become the vacant baseline.
+        bool replacement=(lost || resurfaced) && edges>=8 && t.separated && residual>=7 &&
+                         residual<=int(t.current.size()/3);
+        if((lost || vacant) && !replacement){
+            t.settled=0;
+            if(++t.vacantPolls>=2){
+                if(suppressed){
+                    t.priorQuiet=t.quiet;
+                    t.priorLum=t.meanLum;
+                    t.rejection=CardRejection::Rearmed;
+                }
+                t.arrivalEdges=t.vacantPolls=0;
+                t.quiet=t.current;
+                t.edges=edges;
+                t.meanLum=lum;
+                std::erase(arrivals,t.region);
+            }
+            continue;
+        }
+        t.vacantPolls=0;
+        if(suppressed && (sameBackdrop(t.card,t.current) || nearbyCard(f,t.region,t.card))){
+            t.settled=0;
+            continue;
+        }
+        strong=(strong && residual>=5) || replacement;
+        paired&=residual>=7 && residual<=int(t.current.size()/2);
+        auto mask=strong || paired?spatialInk(f,t.region):0;
+        bool still=std::popcount(mask^t.lastInk)<=5;
+        bool moved=t.settled && !still && abs(lum-lastLum)>8;
+        bool rebase=pan && (!tracksLabels() || (!strong && !paired) || moved);
+        if(rebase || (!strong && !paired)){
+            t.settled=0;
+            if(rebase && !t.arrivalEdges){
+                t.rejection=CardRejection::None;
+                t.quiet=t.current;
+                t.edges=edges;
+                t.meanLum=lum;
+            }
+            continue;
+        }
+        t.lastInk=mask;
+        if(still && abs(edges-lastEdges)<=4 && abs(lum-lastLum)<=8)
+            t.settled=std::min(2,t.settled+1);
+        else t.settled=1;
+        t.strong=t.settled>=2 && strong;
+        t.paired=t.settled>=2 && paired && drift<=4;
+    }
+
+    // Evaluate neighbors only after all signatures belong to this poll.
+    for(auto& t:emptyTiles){
+        bool corroborated=t.paired && std::ranges::any_of(emptyTiles,[&](const PopupTile& other){
+            if(!other.paired || !(t.separated || other.separated))return false;
+            if(t.prevEdges-t.edges+other.prevEdges-other.edges<22)return false;
+            int dx=abs(t.region.x-other.region.x),dy=abs(t.region.y-other.region.y);
+            return (!dx && dy==t.region.h) || (!dy && dx==t.region.w);
+        });
+        if(!t.strong && !corroborated)continue;
+        // Keep the last confirmed signature through a transient blank,
+        // including one that coincides with a failed translation callback.
+        t.card=t.current;
+        t.rejection=CardRejection::None;
+        t.arrivalEdges=t.prevEdges;
+        if(std::ranges::find(arrivals,t.region)==arrivals.end())arrivals.push_back(t.region);
+        popupAppeared=true;
+    }
+    if(arrivals.empty())pendingCard={};
+}
+
+bool UiSnapshot::hasRejectedCard()const{
+    return std::ranges::any_of(emptyTiles,[](const PopupTile& tile){
+        return tile.rejection==CardRejection::Suppressed;
+    }) || std::ranges::any_of(collectionProbes,[](const CollectionProbe& probe){
+        return probe.state==CollectionState::Rejected;
+    });
+}
+
+void UiSnapshot::rejectArrival(){
+    for(auto& tile:emptyTiles)if(std::ranges::find(arrivals,tile.region)!=arrivals.end()){
+        tile.rejection=CardRejection::Suppressed;
+        tile.settled=0;
+    }
+    for(auto& probe:collectionProbes)if(probe.state==CollectionState::Confirmed){
+        probe.state=CollectionState::Rejected;
+        probe.candidate=false;
+    }
+    arrivals.clear();
+    pendingCard={};
+    popupAppeared=false;
+}
+}

@@ -1,3 +1,4 @@
+#include "frame_observations.h"
 #include "scene_router.h"
 #include "ui_ocr.h"
 #include "../ocr_gpu/madodra_ocr_gpu.h"
@@ -468,7 +469,8 @@ Blocks Ocr::scanGpu(const Frame& f,Rect view,const Config& cfg,bool ui,bool skil
         }else{
             auto modal=foreground(f,view);
             if(!modal.toast && guideLayout(f,view)==GuideLayout::Corridor){
-                auto hud=mapHud(f,view);
+                std::optional<MapHud> scratch;
+                const auto& hud=FrameAnalysis::mapFor(f,view,scratch);
                 // Exclude the moving portal, the counter and all icons from
                 // detection. Keep the native strip even on an empty read.
                 for(int i=0;i<3;++i)if(hud.pickups&(1u<<i)){

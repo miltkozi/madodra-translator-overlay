@@ -1,3 +1,4 @@
+#include "frame_observations.h"
 #include "scene_router.h"
 #include "ui_ocr.h"
 
@@ -326,7 +327,8 @@ void applyHudCaptions(const Frame& f,Rect v,Blocks& rows,bool skills){
             rows.push_back({3,area,s.ja,s.ko,{area},true});
         }
     }
-    auto hud=mapHud(f,v);
+    std::optional<MapHud> scratch;
+    const auto& hud=FrameAnalysis::mapFor(f,v,scratch);
     if(layout==GuideLayout::Corridor || hud.path==PathChoice::Single)pathCaptions(rows,f,v,hud);
 }
 }

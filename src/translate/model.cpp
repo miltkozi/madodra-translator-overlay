@@ -1,4 +1,6 @@
-#include "ui_layout.h"
+#include "hud_geometry.h"
+#include "ocr.h"
+#include "cache.h"
 namespace md {
 Str errorText(){
     try{throw;}catch(const winrt::hresult_error& e){return Str(e.message());}

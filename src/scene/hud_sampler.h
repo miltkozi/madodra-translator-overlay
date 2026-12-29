@@ -1,0 +1,253 @@
+#pragma once
+#include "scene_router.h"
+
+namespace md {
+namespace hud_detail {
+// Sample in a 1920x1080 coordinate system inside the client viewport.
+struct Hud {
+    const Frame& f;Rect v;
+    uint32_t at(int x,int y)const{
+        return f.pixels()[size_t(v.y+y*v.h/1080)*f.w+v.x+x*v.w/1920];
+    }
+    int lum(int x,int y)const{
+        return luminance(at(x,y));
+    }
+    int bright(int x,int y,int w,int h,int threshold=185)const{
+        int hits=0;
+        for(int j=0;j<6;++j)for(int i=0;i<10;++i)
+            hits+=lum(x+(2*i+1)*w/20,y+(2*j+1)*h/12)>threshold;
+        return hits;
+    }
+    bool key(int x)const{return bright(x,1030,24,30)>25;}
+    bool keys(std::initializer_list<int> xs)const{
+        return std::ranges::all_of(xs,[&](int x){return key(x);});
+    }
+    bool cap(int x)const{
+        // Keycap fill stays near white over even the brightest cinematic.
+        return bright(x,1030,24,30,220)>29;
+    }
+    // Independent of bar/plate detection: the observatory omits Space
+    // and I but keeps all four of the right-hand story shortcuts.
+    GuideLayout storyKeyboard()const{
+        if(keys({1137,1360})){
+            bool space=key(645),log=key(902);
+            if(space && log)return GuideLayout::Story;
+            // A single partially sampled keycap must not turn a normal
+            // plate into the observatory's four-shortcut layout.
+            if(keys({1515,1765}))return space || log?GuideLayout::Story:GuideLayout::ShortStory;
+        }
+        return GuideLayout::None;
+    }
+    GuideLayout layout()const{
+        using enum GuideLayout;
+        if(!supportedView(v.w,v.h))return None;
+        // At low resolutions a keycap spans only a few averaged pixels.
+        // Require the separate mouse glyph beside R even on small clients:
+        // party menus and upgrade dialogs share both outer caps.
+        if(f.movie(v))return Movie;
+        int movieLum=v.h<=360?208:220;
+        auto movieKey=[&](int x){return bright(x,1030,24,30,movieLum)>(v.h<=360?23:29);};
+        if(movieKey(1745) && movieKey(1540) && bright(1600,1030,24,30,movieLum)>20 &&
+           !movieKey(1400) && !movieKey(1137))return movieKey(1300)?Cinema:PauseOnly;
+        if(keys({395,650,842,1059,1687}))return Home;
+        if(v.h<300){
+            // A Home cap may straddle two pixels on tiny clients. Require
+            // the full five-key pattern, with three unambiguous anchors.
+            int solid=0,visible=0;
+            for(int x:{395,650,842,1059,1687}){
+                solid+=key(x);
+                visible+=bright(x,1030,24,30,170)>22;
+            }
+            if(solid>=3 && visible==5)return Home;
+        }
+        if(keys({842,1116,1358,1611,1745}))return Corridor;
+        auto keyboard=storyKeyboard();
+        if(keyboard==Story || (keyboard==ShortStory && f.cinema(v)))return keyboard;
+        if(!key(1745) || key(1137))return None;
+
+        // Space and I survive both targeting variants. The raised BS/Esc
+        // cap distinguishes them from the Tab layout even on a lone enemy.
+        if(keys({957,1237,1400,1611})){
+            if(key(420))return Tab;
+            if(key(727))return SingleTab;
+            if(bright(1780,860,90,34)>26)return key(650)?Target:SingleTarget;
+        }
+        if(cap(1400) && cap(1611) && cap(1745) && !cap(957))return Battle;
+        return None;
+    }
+    bool episodeDrawer()const{
+        // The episode list keeps the map keys. Its narrow right border
+        // stays bright against both gutters across most of the list.
+        constexpr int rail=773;
+        int hits=0;
+        for(int y=300;y<900;y+=30){
+            int peak=0;
+            for(int x=rail-2;x<=rail+2;++x)peak=std::max(peak,lum(x,y));
+            int side=std::max(lum(rail-6,y),lum(rail+6,y));
+            hits+=peak>=110 && peak>side+40;
+        }
+        return hits>=16;
+    }
+    bool underline(int x,int y)const{
+        int count=0;
+        for(int i=x-70;i<=x+70;i+=4){
+            int peak=0;
+            for(int d=-3;d<=3;++d)peak=std::max(peak,lum(i,y+d));
+            count+=peak>157 && peak>lum(i,y-6)+32;
+        }
+        return count>=28;
+    }
+    bool ring(int x,int y,bool compact=false)const{
+        // Sample the glowing rim (radius 100), not the bright icon or the
+        // stage behind it. Both inactive buttons shrink to radius ~67.
+        constexpr int offsets[]{100,92,71,38,0,-38,-71,-92,-100,-92,-71,-38,0,38,71,92};
+        int hits=0;
+        for(int i=0;i<16;++i){
+            auto sample=[&](int radius){
+                auto scale=[&](int d){return (d*radius+(d<0?-50:50))/100;};
+                return lum(x+scale(offsets[i]),y+scale(offsets[(i+4)%16]));
+            };
+            if(compact){
+                int rim=std::max({sample(65),sample(66),sample(67),sample(68),sample(69)});
+                if(rim>sample(61)+30 && ++hits>=9)return true;
+                continue;
+            }
+            int peak=std::max({sample(98),sample(100),sample(102)});
+            if(peak>158 && peak>std::max(sample(72),sample(132))+30 && ++hits>=6)return true;
+        }
+        return false;
+    }
+    bool close()const{
+        // Both gold diagonals must be visible against a dim local background.
+        for(int d:{-1,1}){
+            int hits=0;
+            for(int i=-21;i<=21;i+=3){
+                if(abs(i)<6)continue;
+                int x=1835+i*d;
+                hits+=std::max({lum(x-1,51+i),lum(x,51+i),lum(x+1,51+i)})>160 && lum(1835,51+i)<145;
+            }
+            if(hits<7)return false;
+        }
+        return true;
+    }
+    bool formation()const{
+        int bars=0;
+        for(int x=195;x<1080;x+=216){
+            int green=0;
+            for(int i=0;i<80;i+=6){
+                auto p=at(x+i,965);
+                int g=p>>8&255;
+                green+=g>145 && g>int(p&255)+40 && g>int(p>>16&255);
+            }
+            bars+=green>=4;
+        }
+        return bars>=3;
+    }
+    bool queue()const{
+        int rows=0;
+        for(int y=150;y<720;y+=72)rows+=bright(36,y-24,78,52,150)>=6;
+        return rows>=3;
+    }
+    bool rule(int y,int contrast,int minimum=21)const{
+        int hits=0;
+        for(int x=200;x<1720;x+=48){
+            int peak=0;
+            for(int j=-2;j<=2;++j)peak=std::max(peak,lum(x,y+j));
+            int side=std::max(lum(x,y-6),lum(x,y+6));
+            hits+=peak>side+contrast;
+        }
+        return hits>=minimum;
+    }
+    // Each column samples the same physical band. Even when a 1px rail
+    // straddles two rows, both reference rows lie outside that band.
+    bool playerRule(int y,int contrast,int minimum,bool lower=false)const{
+        int row=v.y+y*v.h/1080;
+        int radius=std::max(1,MulDiv(2,v.h,1080));
+        int side=std::max(radius+1,MulDiv(6,v.h,1080))*f.w;
+        auto line=f.pixels().data()+size_t(row)*f.w+v.x;
+        int hits=0,right=0;
+        for(int x=200;x<1720;x+=48){
+            auto p=line+x*v.w/1920;
+            int peak=0;
+            for(int dy=-radius;dy<=radius;++dy)peak=std::max(peak,luminance(p[dy*f.w]));
+            int delta=peak-std::max(luminance(p[-side]),luminance(p[side]));
+            hits+=delta>contrast;
+            right+=x>=960 && delta>contrast+std::clamp((v.h-215)/25,0,6);
+        }
+        return hits>=minimum && (!lower || right>=12);
+    }
+    int rowMean(int y,int left,int right)const{
+        int sum=0;
+        for(int i=0;i<64;++i)sum+=lum(left+(right-left)*(2*i+1)/128,y);
+        return sum/64;
+    }
+    bool noticeEdges()const{
+        // Test both darkening steps at the same lateral positions.
+        // Party and quest panels only have a few coincident steps.
+        int pairs=0;
+        for(int x=180;x<1780;x+=160){
+            int top=rowMean(397,x,x+160)-rowMean(450,x,x+160);
+            int bottom=rowMean(653,x,x+160)-rowMean(596,x,x+160);
+            pairs+=top>10 && bottom>10;
+        }
+        return pairs>=7;
+    }
+    bool notice()const{
+        // Downsampling blends the thin rules into the notice. Test the
+        // two wider step edges and the local text contrast in that case.
+        if(v.h<720){
+            int above=rowMean(397,200,1720),below=rowMean(653,200,1720);
+            int top=rowMean(450,200,1720),bottom=rowMean(596,200,1720);
+            int baseline=(rowMean(481,630,1290)+rowMean(562,630,1290))/2;
+            int ink=0;
+            for(int y=512;y<=534;y+=3)ink=std::max(ink,rowMean(y,630,1290));
+            if(above-top>21 && below-bottom>16 && top<112 && bottom<112 && ink>baseline+14 &&
+               noticeEdges())return true;
+        }
+        if(!rule(426,7,20) || !rule(623,7,20))return false;
+        // Exclude menu rules without a dark translucent surface and dense
+        // lettering in the center. A fading panel loses both cues.
+        int dark=0,edges=0;
+        for(int y=459;y<592;y+=4)for(int x=545;x<1375;x+=8){
+            auto l=lum(x,y);
+            dark+=l<128;
+            edges+=l>162 && l-lum(x+3,y)>48;
+        }
+        return dark>2100 && edges>26;
+    }
+    bool memoryResult()const{
+        // Sharp Result wordmark plus a book/portrait. The blurred copy
+        // behind a reward lacks both edges.
+        auto edges=[&](int x,int y,int w,int h){
+            int n=0;
+            for(int j=y;j<y+h;j+=3)for(int i=x;i<x+w;i+=3)
+                n+=abs(lum(i,j)-lum(i+2,j))>56;
+            return n;
+        };
+        // Result leaves the middle-right footer empty. Exchange and
+        // shop grids retain Help and Quick Menu even when the mascot jumps.
+        if(bright(1285,1025,355,42,140)>=4 || edges(1290,1025,345,42)>26)return false;
+        int quiet=0;
+        for(int x:{112,1808})for(int y=220;y<870;y+=31)quiet+=abs(lum(x,y)-64)<42;
+        // A shop mascot can cross the portrait probe. A sharp page
+        // header in the upper left excludes the full-screen Result.
+        return quiet>=35 && edges(0,0,415,118)<100 && edges(820,98,280,84)>74 && edges(483,378,49,46)>10;
+    }
+    int openingTitle()const{
+        // The limit-break plaque expands vertically around y=523. Track
+        // the top rail and verify its opposite before accepting a title.
+        for(int x:{344,1576}){
+            int peak=0;
+            for(int y=182;y<=444;y+=2)peak=std::max(peak,lum(x,y));
+            if(peak<108)return 0;
+        }
+        for(int y=442;y>=181;y-=3){
+            if(lum(410,y)<lum(410,y-6)+17 && lum(410,y+1)<lum(410,y-6)+17)continue;
+            if(rule(y,18) && (rule(1042-y,18) || rule(1045-y,18)) &&
+               bright(830,y+45,260,68,160)>3)return y+82;
+        }
+        return 0;
+    }
+};
+}
+}

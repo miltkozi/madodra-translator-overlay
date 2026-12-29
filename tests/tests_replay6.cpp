@@ -14,7 +14,7 @@ void playStoryCut(TestSuite& suite,Ocr& engine,const Str& tier,const StoryCut& c
     SceneRouter router;
     router.open(root/L"ocr_gpu");
     ScanState state;
-    auto& display=state.display;
+    auto& display=state.dialogue.display;
     int first=0,second=0,headings=0,badBody=0,badTitle=0,partialPreroll=0;
     bool routed=true,seenFade=false;
     Str log;
@@ -32,15 +32,15 @@ void playStoryCut(TestSuite& suite,Ocr& engine,const Str& tier,const StoryCut& c
         }
         auto layout=storyLayout(suite.cfg,f,v);
         bool cinema=layout.cinematic && f.cinema(v);
-        if(state.expireStoryLayout(layout.subtitles,cinema,now))engine.clearTitle();
-        bool retired=state.retireLine(f,now);
+        if(state.dialogue.expireStoryLayout(layout.subtitles,cinema,now))engine.clearTitle();
+        bool retired=state.dialogue.retireLine(f,now);
         if((retired && display.layer.empty()) || (!retired && display.retireTitle(f,now)))engine.clearTitle();
-        state.observeStory(storyHashes(f,v,layout),now,!state.initialized || switched || retired);
+        state.dialogue.observeStory(storyHashes(f,v,layout),now,!state.initialized || switched || retired);
         state.initialized=true;
-        if(router.provisional() && !state.storyPending){
-            state.dirtyStory(now);
+        if(router.provisional() && !state.dialogue.storyPending){
+            state.dialogue.dirtyStory(now);
         }
-        if(auto pass=state.storyPass(f,v,layout,cinema,now)){
+        if(auto pass=state.dialogue.storyPass(f,v,layout,cinema,now)){
             auto rows=engine.scan(f,v,layout,false,false,*pass).value();
             if(i<0 && cut.id==L"C03a")for(const auto& row:rows)
                 partialPreroll+=row.kind==1 && row.ja!=cut.first;
@@ -51,7 +51,7 @@ void playStoryCut(TestSuite& suite,Ocr& engine,const Str& tier,const StoryCut& c
                 return b.kind==1 && b.narration;
             });
             bool unmarked=!centered && !cinema && !layout.subtitles && !f.hasAdvanceDiamond(v,cinema);
-            if(!state.holdIncomplete(rows,unmarked,now) && state.acceptStoryRead(rows,centered,*pass,now)){
+            if(!state.dialogue.holdIncomplete(rows,unmarked,now) && state.dialogue.acceptStoryRead(rows,centered,*pass,now)){
                 auto next=StoryDisplay::identity(rows);
                 auto action=display.inspect(next);
                 if(action==StoryDisplay::Action::clear){
@@ -81,7 +81,7 @@ void playStoryCut(TestSuite& suite,Ocr& engine,const Str& tier,const StoryCut& c
         while((nextTick-start)*30<std::chrono::seconds(i+preroll+1)){
             auto now=nextTick;
             tick(f,i,now);
-            nextTick=std::min(now+std::chrono::milliseconds(suite.cfg.pollMs(true)),state.nextStoryWake(now,layout));
+            nextTick=std::min(now+std::chrono::milliseconds(suite.cfg.pollMs(true)),state.dialogue.nextStoryWake(now,layout));
             require(nextTick>now,"Story clock must advance");
             if(i<0)continue;
             int bodies=0,titles=0;

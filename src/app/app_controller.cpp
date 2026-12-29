@@ -1,5 +1,7 @@
+#include "ocr.h"
+#include "translation.h"
 #include "app_controller.h"
-#include "scene_router.h"
+#include "hud_geometry.h"
 namespace md {
 Result<Target> discover(const Config& cfg,HWND previous){
     struct Search{

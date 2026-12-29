@@ -105,37 +105,37 @@ void replayMenu(TestSuite& suite,Ocr& engine,const Str& tier,bool shop,ReplayFra
         bool switched=state.selectRoute(scene,router.provisional(),false);
         allFull&=state.route==ScanRoute::Full;
         bool skip=false;
-        bool panel=state.observePanel(frame,frame.speechPanel(v));
+        bool panel=state.anchors.observePanel(frame,frame.speechPanel(v));
         bool visual=state.observeUi(frame,v,hash,now,panel,skip);
         bool changed=false;
-        bool hard=switched || (state.showingUi && state.discontinuity(frame,hash,false));
-        bool modal=state.showingUi && state.ui.newModal(frame);
-        if(!hard && state.showingUi){
-            if(auto kept=state.ui.retireChanged()){
+        bool hard=switched || (state.anchors.showingUi && state.discontinuity(frame,hash,false));
+        bool modal=state.anchors.showingUi && state.anchors.ui.newModal(frame);
+        if(!hard && state.anchors.showingUi){
+            if(auto kept=state.anchors.ui.retireChanged()){
                 visible=*kept;
                 changed=true;
-                state.showingUi=!visible.empty();
+                state.anchors.showingUi=!visible.empty();
             }
         }
         bool first=!state.initialized;
-        if((first || hard || visual || modal) && state.scheduleRefresh(now,hard,modal || state.front.toast)){
+        if((first || hard || visual || modal) && state.scheduleRefresh(now,hard,modal || state.anchors.front.toast)){
             visible.clear();
             changed=true;
-            state.showingUi=false;
-            state.ui={};
+            state.anchors.showingUi=false;
+            state.anchors.ui={};
         }
-        state.screen=hash;
+        state.anchors.screen=hash;
         state.initialized=true;
         // Include the production demo refreshes as well as timer-driven scans.
         bool recorded=shop?(i==46 || i==73 || i==100 || i==127):i==82;
         if(first || state.uiDue(now) || recorded){
             changed=true;
-            state.automatic.pending=false;
-            state.automatic.lastStarted=now;
+            state.scheduler.automatic.pending=false;
+            state.scheduler.automatic.lastStarted=now;
             auto rows=engine.scan(frame,v,suite.cfg,true).value();
             bool fragment=std::ranges::any_of(rows,unlock);
             state.filterFadingNotice(rows,v,now);
-            if(state.showingUi)state.ui.stabilizeExchangeHeading(frame,v,rows);
+            if(state.anchors.showingUi)state.anchors.ui.stabilizeExchangeHeading(frame,v,rows);
             filtered+=fragment && !std::ranges::any_of(rows,unlock);
             log+=L"\nscan "+std::to_wstring(i);
             for(auto& b:rows){
@@ -150,7 +150,7 @@ void replayMenu(TestSuite& suite,Ocr& engine,const Str& tier,bool shop,ReplayFra
                 UiAttempt attempt;
                 attempt.candidate.begin(frame,hash,rows);
                 attempt.commit(state);
-                state.ui.published(rows);
+                state.anchors.ui.published(rows);
                 visible=rows;
             }
         }
@@ -164,7 +164,7 @@ void replayMenu(TestSuite& suite,Ocr& engine,const Str& tier,bool shop,ReplayFra
             if(!present){++missing;log+=L" missing@"+std::to_wstring(i);}
         }else{
             bool shown=std::ranges::any_of(visible,unlock);
-            held+=shown && state.front.toast;
+            held+=shown && state.anchors.front.toast;
             stale+=shown && i>=96;
         }
     }
