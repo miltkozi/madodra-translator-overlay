@@ -132,19 +132,30 @@ static void protectText(Frame& dst,const Frame& src,RefreshLayer::Patch& patch,d
             int bg=luminance(d)+(luminance(px[i])*(255-int(d>>24))+127)/255;
             return light?ink-bg:bg-ink;
         };
-        int threshold=line.protectedInk?108:82;
+        int threshold=line.protectedInk?75:55;
         line.protectedInk=std::ranges::any_of(line.glyphs,[&](uint32_t i){return gap(i)<threshold;});
         if(!line.protectedInk)continue;
         UINT32 tint=light?0x181922u:0xfffdf9u;
         int best=abs(ink-luminance(tint));
-        int target=std::min(best-1,108+int(52*opacity));
+        int target=std::min(best-1,108+int(16*opacity));
         // A bright flank must not darken the already legible interior of
-        // a card. Supply only the missing contrast at each covered pixel.
-        for(int y=r.y;y<r.bottom();++y)for(int x=r.x;x<r.right();++x){
+        // a card. Supply only the missing contrast at each covered pixel,
+        // with a soft feathered apron outside the line box so edges blend.
+        const int apron=std::clamp(r.h/8,3,6);
+        int y0=std::max(0,r.y-apron),y1=std::min(src.h,r.bottom()+apron);
+        int x0=std::max(0,r.x-apron),x1=std::min(src.w,r.right()+apron);
+        for(int y=y0;y<y1;++y)for(int x=x0;x<x1;++x){
             size_t i=size_t(y)*src.w+x;
             int contrast=gap(i);
             if(contrast>=target)continue;
             int alpha=(255*(target-contrast)+best-contrast-1)/(best-contrast);
+            int dx=x<r.x?r.x-x:(x>=r.right()?x-r.right()+1:0);
+            int dy=y<r.y?r.y-y:(y>=r.bottom()?y-r.bottom()+1:0);
+            if(dx || dy){
+                double t=std::max(0.,1.-std::sqrt(double(dx*dx+dy*dy))/(apron+1));
+                alpha=int(std::round(alpha*t*t*(3.-2.*t)));
+                if(alpha<=0)continue;
+            }
             auto& d=dst.data[i];
             UINT32 value=(alpha+((d>>24)*(255-alpha)+127)/255)<<24;
             for(int k:{0,8,16})value|=(((tint>>k&255)*alpha+(d>>k&255)*(255-alpha)+127)/255)<<k;
@@ -302,7 +313,7 @@ bool refreshBackground(RefreshLayer& cache,const Frame& src,Clock::time_point no
         for(size_t i=0;i<n;++i)if(included[i]){
             auto& patch=cache.patches[i];
             CaptionInk ignored;
-            eraseBlock(dst,src,cache.blocks[i],cache.blocks,cache.cfg,env,ignored,&patch.ink,live);
+            eraseBlock(dst,src,cache.blocks[i],cache.blocks,cache.cfg,env,ignored,&patch.ink,false);
             if(cache.blocks[i].kind==0 && patch.layout!=current[i]){
                 refitSpeaker(cache.textLayer,patch,current[i],cache.blocks[i],cache.cfg);
                 measureLines(patch,cache.text(),current[i]);

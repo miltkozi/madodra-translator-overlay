@@ -220,7 +220,9 @@ static bool eraseLightInk(Frame& dst,const Frame& src,Rect b,UINT32 rgb,double o
 }
 static void feather(Frame& dst,const Frame& src,Rect b,UINT32 rgb,bool dialogue,double opacity,bool guide,int limit,bool fast=false){
     if(b.w<=0 || b.h<=0)return;
-    if(luminance(rgb)<145 && eraseLightInk(dst,src,b,rgb,opacity,guide,limit,dialogue && luminance(rgb)<55,fast))return;
+    const int lumBg=luminance(rgb);
+    const bool warmGold=lumBg>=120 && int(rgb>>16&255)>int(rgb&255)+55;
+    if(lumBg<145 && !warmGold && eraseLightInk(dst,src,b,rgb,opacity,guide,limit,dialogue && lumBg<55,fast))return;
     int fx=std::max(4,int(b.h*(dialogue?.95:.36))),fy=std::clamp(b.h/8,2,9);
     int left=std::max(0,b.x-fx-2),right=std::min(dst.w,b.right()+fx+2);
     if(guide){left=b.x;right=b.right();}
@@ -240,7 +242,9 @@ static void feather(Frame& dst,const Frame& src,Rect b,UINT32 rgb,bool dialogue,
                 UINT32 p=pixels[size_t(y)*src.w+x];
                 auto delta=[&](int shift){return int((p>>shift)&255)-int((rgb>>shift)&255);};
                 int lum=(3*delta(16)+6*delta(8)+delta(0))/10;
-                if(lum>55 || lum< -78 || std::max({delta(0),delta(8),delta(16)})>82)continue;
+                if(luminance(rgb)>=180){
+                    if(std::abs(lum)>28 || std::max({std::abs(delta(0)),std::abs(delta(8)),std::abs(delta(16))})>35)continue;
+                }else if(lum>40 || lum< -78 || std::max({delta(0),delta(8),delta(16)})>64)continue;
                 for(int c=0;c<3;++c)sum[c]+=sign*int((p>>(c*8))&255);
                 count+=sign;
             }

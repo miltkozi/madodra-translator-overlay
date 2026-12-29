@@ -688,39 +688,50 @@ Blocks Ocr::scanGpu(const Frame& f,Rect view,const Config& cfg,bool ui,bool skil
             return headings;
         });
     };
+    auto recoverSpeaker=[&]{
+        // Resolve known cast variants before starting a redundant OCR batch.
+        if (name && !knownUiTerm(name->ja)) {
+            Blocks corrected{*name};
+            normalizeGlossary(corrected);
+            if (knownUiTerm(corrected.front().ja)) name->ja=std::move(corrected.front().ja);
+        }
+        // A pale uniform can defeat the first detector. Re-read just the plate
+        // with the near-white lettering isolated; do not replace known names.
+        if(!cfg.subtitles && (!name || (japanese(name->ja) && !knownUiTerm(name->ja)))){
+            Frame plate(speaker.w,speaker.h);
+            for(int y=0;y<speaker.h;++y)for(int x=0;x<speaker.w;++x){
+                auto px=f.pixels()[size_t(y+speaker.y)*f.w+speaker.x+x];
+                auto value=std::clamp((luminance(px)-172)*4,0,255);
+                plate.data[size_t(y)*speaker.w+x]=0xff000000u|UINT32(value)*0x010101u;
+            }
+            for(auto& line:gpu->read(plate,plate.rect(),false,*this)){
+                auto& r=line.box;
+                repairSpeaker(line.ja);
+                if((!knownUiTerm(line.ja) && line.ja!=L"A-Q") || r.h<view.h/60 || abs(2*r.x+r.w-speaker.w)>speaker.w/3)continue;
+                line.kind=0;
+                r.x+=speaker.x;r.y+=speaker.y;
+                int width=std::min(r.w,int(line.ja.size())*r.h*85/100);
+                r.x=speaker.x+(speaker.w-width)/2;r.w=width;line.lines={r};
+                name=std::move(line);
+                break;
+            }
+        }
+    };
     if(!body){
+        if(!cfg.subtitles && storyKeys(f,view) && f.hasAdvanceDiamond(view,cinematic)){
+            recoverSpeaker();
+            if(name){
+                result.insert(result.begin(),std::move(*name));
+                appendTitle(false);
+                return result;
+            }
+        }
         if(result.empty() && !name && !cfg.subtitles && allowNarration(mode,f,view))
             result=readNarration(f,view,[&](const Frame& frame,Rect r){return gpu->wideStory(frame,r,*this);});
         if(storyKeys(f,view))appendTitle(true);
         return result;
     }
-    // Resolve known cast variants before starting a redundant OCR batch.
-    if (name && !knownUiTerm(name->ja)) {
-        Blocks corrected{*name};
-        normalizeGlossary(corrected);
-        if (knownUiTerm(corrected.front().ja)) name->ja=std::move(corrected.front().ja);
-    }
-    // A pale uniform can defeat the first detector. Re-read just the plate
-    // with the near-white lettering isolated; do not replace known names.
-    if(!cfg.subtitles && (!name || (japanese(name->ja) && !knownUiTerm(name->ja)))){
-        Frame plate(speaker.w,speaker.h);
-        for(int y=0;y<speaker.h;++y)for(int x=0;x<speaker.w;++x){
-            auto px=f.pixels()[size_t(y+speaker.y)*f.w+speaker.x+x];
-            auto value=std::clamp((luminance(px)-172)*4,0,255);
-            plate.data[size_t(y)*speaker.w+x]=0xff000000u|UINT32(value)*0x010101u;
-        }
-        for(auto& line:gpu->read(plate,plate.rect(),false,*this)){
-            auto& r=line.box;
-            repairSpeaker(line.ja);
-            if((!knownUiTerm(line.ja) && line.ja!=L"A-Q") || r.h<view.h/60 || abs(2*r.x+r.w-speaker.w)>speaker.w/3)continue;
-            line.kind=0;
-            r.x+=speaker.x;r.y+=speaker.y;
-            int width=std::min(r.w,int(line.ja.size())*r.h*85/100);
-            r.x=speaker.x+(speaker.w-width)/2;r.w=width;line.lines={r};
-            name=std::move(line);
-            break;
-        }
-    }
+    recoverSpeaker();
     if(!name && !cinematic && !cfg.subtitles && body->lines.size()==1 && !storyKeys(f,view) &&
        body->ja.find_first_of(L"。、！？」…!?")==Str::npos)return result;
     if(name)result.insert(result.begin(),std::move(*name));

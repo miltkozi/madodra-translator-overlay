@@ -145,7 +145,10 @@ void AppController::Worker::refreshVisible(const Frame* captured,Clock::time_poi
         if(!fresh){refreshLayer.beginAttempt(started);return;}
         captured=&extra.emplace(std::move(*fresh));
     }
-    if(auto layer=s.refreshFrame(refreshLayer,*captured,storyMode,started,std::min(limit,started+interval)))
+    // We already hold the captured frame; do not discard a 2-6 ms paint because
+    // 4K BitBlt or frame classification consumed most of the 33/40 ms poll window.
+    auto deadline=std::max(std::min(limit,started+interval),Clock::now()+refreshBudget+4ms);
+    if(auto layer=s.refreshFrame(refreshLayer,*captured,storyMode,started,deadline))
         publishLayer(std::move(layer),refreshLayer,s.anchors.showingUi);
 }
 

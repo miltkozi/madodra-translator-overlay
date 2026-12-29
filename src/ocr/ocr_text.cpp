@@ -219,7 +219,7 @@ void repairDialogue(Str& s){
         if((!pos || !katakana(s[pos-1])) && (end==s.size() || !katakana(s[end])))s[pos+3]=L'ン';
     }
     static constexpr Correction common[]{
-        {L"名ブけて…",L"名づけて…"},
+        {L"名ブけて…",L"名づけて…"},{L"ロブけ",L"口づけ"},{L"ロづけ",L"口づけ"},
         {L"～っ！？",L"〜っ!?"},{L"～っ!？",L"〜っ!?"},{L"～っ!?",L"〜っ!?"},{L"～っ！?",L"〜っ!?"},
         {L"シーカーß",L"シーカーβ"},{L"無慈悲1に",L"無慈悲に"},
         {L"それが起まるのなら",L"それが起きるのなら"},{L"新しくでき方、",L"新しくできた、"},
