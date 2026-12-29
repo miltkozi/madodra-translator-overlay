@@ -343,10 +343,29 @@ void fastLauncherTests(TestSuite& suite,const Path& work){
     auto cuda=base/cudaDirectory/L"bin/x64";
     for(auto dir:{portable.parent_path(),local.parent_path(),legacy,cuda})fs::create_directories(dir);
     for(auto name:cudaFiles)fixtureImage(cuda/name);
-    saveFile(script,L"rem compatible fixture only");
     saveFile(fallback,L"rem legacy fixture only");
     saveFile(portable,L"猫 => 고양이\n");
     Config cfg;
+    // Resolve before any setup has been saved, even with a real legacy file.
+    fs::create_directories(legacy/L"glossaries");
+    saveFile(legacy/glossaryRelative,L"猫 => 레거시\n");
+    for(auto bundled:{base/L"runtime/plamo3-fast",base/L"plamo3-fast"}){
+        fs::create_directories(bundled/L"glossaries");
+        auto cmd=bundled/L"plamo3-madoka.cmd",terms=bundled/glossaryRelative;
+        saveFile(cmd,L"rem bundled fixture");
+        auto launch=fastLaunchCommand(base,cfg,legacy);
+        suite.test(launch.commandLine.contains(cmd.make_preferred().wstring()) && launch.terms==portable &&
+                   configuredGlossaryPath(base,cfg)==portable,L"Before setup prefer bundled launcher and root glossary");
+        saveFile(terms,L"猫 => 번들\n");
+        suite.test(fastLaunchCommand(base,cfg,legacy).terms==terms && configuredGlossaryPath(base,cfg)==terms,
+                   L"Before setup editor and launcher both prefer bundled terms over legacy");
+        fs::remove(cmd);
+    }
+    auto external=fastLaunchCommand(base,cfg,legacy);
+    suite.test(external.commandLine.contains(fallback.wstring()) && external.terms==portable &&
+               configuredGlossaryPath(base,cfg)==portable && fs::is_regular_file(legacy/glossaryRelative),
+               L"Removing bundled CMD keeps editor and external Fast launch on root glossary");
+    saveFile(script,L"rem compatible fixture only");
     auto choice=[](SetupModel model){return InstalledServer{SetupBackend::Plamo3Fast,model,true};};
     applySetup(base,cfg,choice(Two),legacy);
     auto command=fastLaunchCommand(base,cfg,legacy);
@@ -384,11 +403,12 @@ void fastLauncherTests(TestSuite& suite,const Path& work){
     applySetup(base,cfg,eight,legacy);
     Config saved;saved.load(file);
     auto allowed=fastLaunchCommand(base,saved,legacy);
-    suite.test(saved.installed==eight && allowed.commandLine.contains(fallback.wstring()) &&
+    suite.test(saved.installed==eight && allowed.terms==portable && allowed.commandLine.contains(fallback.wstring()) &&
                allowed.commandLine.contains(modelFilename(Eight)) && allowed.commandLine.contains(modelFilename(Small)) &&
                allowed.commandLine.ends_with(suffix(portable)),L"Legacy Fast accepts 8B primary with 0.8B draft");
     suite.test(fastLaunchCommand(base,Config{},legacy).commandLine.ends_with(suffix(portable)),
                L"Original unconfigured launcher also forwards the portable glossary");
+    fs::remove(legacy/glossaryRelative);
     auto unsafeBase=work/L"unsafe%TEMP%";
     suite.test(!attempt([&]{fastLaunchCommand(unsafeBase,saved,legacy);}),
                L"Fast rejects command expansion in a portable glossary path");
@@ -547,6 +567,8 @@ void TestSuite::downloader(){
     profile(L"RTX 5070 Ti missing runtime",16,12,0,13000,false,false,Plamo3Fast,Eight,true,true,false);
     profile(L"RTX 4060",8,8,9,13000,false,false,Plamo3Fast,Two,false,true,false);
     profile(L"GTX 1650",4,7,5,13000,true,false,Plamo3Fast,Small,false,false,false);
+    profile(L"A100 sm_80",40,8,0,13000,true,false,LlamaCppVulkan,Eight,false,false,true);
+    profile(L"H100 sm_90",80,9,0,13000,true,false,LlamaCppVulkan,Eight,false,false,true);
     profile(L"GTX 1080",8,6,1,13000,true,false,LlamaCppVulkan,Two,false,false,true);
     profile(L"RX 7800 XT",16,0,0,0,false,true,LlamaCppVulkan,Eight,false,false,false);
     profile(L"Intel Arc",6,0,0,0,false,false,LlamaCppVulkan,Two,false,false,true);

@@ -17,26 +17,34 @@ bool managedEndpoint(const Config& cfg){
 Path glossaryPath(const Path& base,const Path& launcher,SetupBackend backend){
     auto local=base/glossaryRelative,fast=launcher/glossaryRelative;
     std::error_code ec;
-    if(backend==SetupBackend::LlamaCppVulkan && fs::is_regular_file(local,ec))return local;
+    if(fs::is_regular_file(local,ec)){
+        if(backend==SetupBackend::LlamaCppVulkan)return local;
+        // Prefer launcher terms only inside the app tree. Resolve junctions and
+        // keep edits local on other drives or if containment cannot be verified.
+        auto relative=fs::relative(fast,base,ec);
+        if(ec || relative.empty() || *relative.begin()==L"..")return local;
+    }
     return fs::is_regular_file(fast,ec)?fast:local;
+}
+// Before setup there is no saved architecture. Prefer either bundled layout
+// and consult the developer installation only if neither has a launcher.
+static Path defaultFastDirectory(const Path& base,const Path& legacy){
+    for(const auto& dir:{base/L"runtime/plamo3-fast",base/L"plamo3-fast"}){
+        for(const auto& candidate:{dir,dir/L"multi-arch",dir/L"blackwell"}){
+            std::error_code ec;
+            if(fs::is_regular_file(candidate/L"plamo3-madoka.cmd",ec))return candidate;
+        }
+    }
+    return legacy;
 }
 Path configuredGlossaryPath(const Path& base,const Config& cfg){
     auto backend=cfg.configuredBackend();
-    if(backend==SetupBackend::Plamo3Fast){
-        if(!cfg.installed)return glossaryPath(base,runtime,backend);
+    if(backend==SetupBackend::Plamo3Fast && cfg.installed){
         // Keep settings accessible when a saved launcher has since gone away.
         auto dir=attempt([&]{return checkedFastDirectory(base,*cfg.installed);});
         return dir?glossaryPath(base,*dir,backend):base/glossaryRelative;
     }
-    auto path=glossaryPath(base,fastDirectory(base,cfg.installed->blackwell),backend);
-    std::error_code ec;
-    if(!fs::is_regular_file(path,ec)){
-        // A Vulkan-only config has no CUDA architecture selection. The sole
-        // existing glossary may be in the Blackwell or legacy installation.
-        path=glossaryPath(base,fastDirectory(base,true),backend);
-        if(!fs::is_regular_file(path,ec))path=glossaryPath(base,runtime,backend);
-    }
-    return path;
+    return glossaryPath(base,defaultFastDirectory(base,runtime),backend);
 }
 Str serverArguments(const Config& cfg){
     require(managedEndpoint(cfg),"External endpoint is connect-only");
@@ -52,7 +60,7 @@ Str serverArguments(const Config& cfg){
            (server.draft?model(SetupModel::Small):L"none");
 }
 FastLaunch fastLaunchCommand(const Path& base,const Config& cfg,const Path& legacy){
-    auto dir=cfg.installed?checkedFastDirectory(base,*cfg.installed,legacy):legacy;
+    auto dir=cfg.installed?checkedFastDirectory(base,*cfg.installed,legacy):defaultFastDirectory(base,legacy);
     auto script=dir/L"plamo3-madoka.cmd";
     script.make_preferred();
     require(fs::is_regular_file(script),"plamo3-madoka.cmd 경로를 확인하세요.");
@@ -66,9 +74,18 @@ FastLaunch fastLaunchCommand(const Path& base,const Config& cfg,const Path& lega
                 "Fast 실행기 또는 용어집 경로를 확인하세요.");
         return L"\""+value+L"\"";
     };
+    auto arguments=serverArguments(cfg);
+    if(dir!=legacy && fs::is_regular_file(dir/L"plamo3_engine.dll")){
+        // Re-evaluate the visible ordinal after a hardware or environment change.
+        // The child inherits the same CUDA visibility and device order.
+        auto hw=probeHardware(base);
+        require(recommendSetup(hw).backend==SetupBackend::Plamo3Fast && hw.cudaOrdinal>=0,
+                "지원되는 CUDA GPU가 없습니다. Vulkan을 선택하세요.");
+        arguments+=L" --device "+std::to_wstring(hw.cudaOrdinal);
+    }
     // The launcher supplies a default first. Python argparse keeps the last
     // --glossary, so pass the very same path that the UI will edit.
-    auto line=L"cmd.exe /d /v:off /s /c \""+quoted(script)+L" "+serverArguments(cfg)+
+    auto line=L"cmd.exe /d /v:off /s /c \""+quoted(script)+L" "+arguments+
               L" --glossary "+quoted(terms)+L"\"";
     return {std::move(terms),std::move(line)};
 }

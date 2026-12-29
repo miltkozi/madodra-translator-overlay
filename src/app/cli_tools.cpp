@@ -128,6 +128,16 @@ void mock(Blocks& blocks) {
 
 int cli(const std::vector<Str>& args, const Config& cfg) {
     if (args[0] == L"--self-test") return tests(std::span<const Str>(args).subspan(1));
+    if (args.size() == 1 && args[0] == L"--test-fast-launch") {
+        // Exercise the actual launch planner without starting or stopping a server.
+        auto launch = fastLaunchCommand(root, cfg);
+        JsonObject result;
+        put(result, L"command", launch.commandLine);
+        put(result, L"terms", launch.terms.wstring());
+        put(result, L"editor", glossaryFile().wstring());
+        output(Str(result.Stringify()));
+        return 0;
+    }
     if (args[0] == L"--test-settings-gui") {
         require(args.size() == 2 || args.size() == 3, "Specify output PNG and optional DPI");
         unsigned dpi = args.size() == 3 ? std::stoul(args[2]) : 144;

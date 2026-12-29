@@ -1,4 +1,5 @@
 build/
+dist/
 logs/
 ocr_gpu/
 qa/

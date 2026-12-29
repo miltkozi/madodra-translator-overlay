@@ -41,6 +41,11 @@ bool addFilters(TestSuite& suite,std::wstring_view tokens){
     for(;;){
         auto sep=tokens.find(L',');
         auto name=tokens.substr(0,sep);
+        // Focused test groups implemented in tests_model.cpp.
+        if(name==L"model"){
+            suite.filters.emplace_back(L"storage");
+            name=L"requests";
+        }
         if(std::ranges::find(suites,name,&SuiteEntry::name)==std::end(suites) &&
            std::ranges::find(parts,name)==std::end(parts))return false;
         suite.filters.emplace_back(name);
@@ -64,6 +69,7 @@ int tests(std::span<const Str> args) {
     if(args.size()==1 && args.front()==L"--list"){
         for(auto& suite:suites)output(Str(suite.name));
         for(auto part:parts)output(Str(part));
+        output(L"model (storage,requests)");
         return 0;
     }
     // Use the checkout as the fixture root for a normal Ninja build.

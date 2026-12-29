@@ -8,6 +8,7 @@ struct HardwareProbe {
     bool nvidia{};
     int major{},minor{},cuDriverVersion{};
     bool hasAllThreeCuda13Dlls{},hasLocalLlamaServer{},hasFastServer{},legacyFast{};
+    int cudaOrdinal=-1; // Visible CUDA ordinal, independent of DXGI enumeration order.
 };
 struct SetupRecommendation {
     SetupBackend backend;

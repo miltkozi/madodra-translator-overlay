@@ -6,6 +6,10 @@ Windows 10 버전 2004 이상에서 마기아 엑세드라의 일본어 대사�
 
 ## 모델·런타임 원클릭 설치
 
+GitHub Releases에서 `MadodraOverlay-<버전>-win64.zip`을 받아 쓰기 가능한 폴더에 **전체 압축을 풀고** `MadodraOverlay.exe`를 실행하세요. Fast는 경로에 `%`가 있으면 시작하지 않습니다. 배포본에는 OCR 모델, 용어집, Fast 엔진과 전용 Python이 포함됩니다. 시스템 Python이나 pip는 필요 없습니다.
+
+앱은 VC++ 런타임을 정적으로 링크합니다(/MT). GPU OCR에 필요한 x64 `msvcp140.dll`, `msvcp140_1.dll`, `vcruntime140.dll`, `vcruntime140_1.dll`은 `ocr_gpu/`에, Python용 VCRUNTIME 두 파일은 전용 Python 폴더에 들어 있습니다. 별도 VC++ 설치는 필요 없습니다. OCR DLL이 누락되면 압축을 다시 풀거나 [Microsoft VC++ 재배포 가능 패키지(x64)](https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist)를 확인하세요.
+
 이미 로컬 번역 서버를 사용하고 있다면 이 과정을 건너뛰세요. 설치 창은 설정에서 직접 열 때만 표시됩니다.
 
 1. **제어 및 설정 → 모델·런타임 원클릭 설치...** 를 누르세요. 감지된 GPU, 전용 VRAM, CUDA 지원 여부와 권장 서버를 확인합니다.
@@ -15,10 +19,12 @@ Windows 10 버전 2004 이상에서 마기아 엑세드라의 일본어 대사�
 
 | GPU와 드라이버 | 권장 서버 | 설치 범위 |
 | --- | --- | --- |
-| NVIDIA GTX 16 시리즈~RTX 50 시리즈 중 `sm_75` 이상, CUDA 드라이버 API 13.0 이상 | `plamo3-fast` (CUDA) | `sm_120`은 Blackwell, 나머지는 멀티 아키텍처 빌드를 사용합니다. CUDA 13 DLL 세 개가 모두 있으면 런타임 다운로드는 0 MB입니다. |
-| AMD, Intel, `sm_75` 미만 NVIDIA 또는 CUDA 13을 지원하지 않는 드라이버 | `llama.cpp` (Vulkan) | Vulkan 지원 드라이버가 필요합니다. 로컬 서버가 없으면 Windows x64 서버와 필요한 DLL을 설치합니다. |
+| NVIDIA `sm_75`, `sm_86`, `sm_89`, `sm_120` 이상(major ≥ 12), CUDA 드라이버 API 13.0 이상 | `plamo3-fast` (CUDA) | 지원 GPU가 여러 개면 전용 VRAM이 가장 큰 GPU를 선택해 실행기에 전달합니다. CUDA 13 DLL 세 개가 모두 있으면 런타임 다운로드는 0 MB입니다. |
+| AMD, Intel, 그 외 NVIDIA(`sm_80` A100, `sm_90` H100 등) 또는 CUDA 13을 지원하지 않는 드라이버 | `llama.cpp` (Vulkan) | Vulkan 지원 드라이버가 필요합니다. 로컬 서버가 없으면 Windows x64 서버와 필요한 DLL을 설치합니다. |
 
-Fast 실행기(`plamo3-madoka.cmd`)와 그 실행 환경은 별도 준비가 필요합니다. 앱은 `runtime/plamo3-fast/`와 `plamo3-fast/`에서 해당 빌드의 `blackwell/` 또는 `multi-arch/` 하위 폴더와 각 상위 폴더를 확인합니다. 기존 외부 Blackwell 실행기는 **8B 주 모델 전용**이며 0.8B 드래프트를 함께 사용할 수 있습니다. 2B 또는 0.8B를 주 모델로 선택한 뒤 호환 실행기가 사라지면 설정 저장과 서버 시작을 중단합니다. 호환 실행기를 복구하거나 설치 창에서 Vulkan을 선택하세요. CUDA DLL 설치에는 GPU 드라이버가 포함되지 않습니다.
+설치 창은 CUDA 연산 능력 major 12 이상을 Fast 후보로 표시합니다. 현재 엔진의 major 12 이후 세대 호환성은 확인되지 않았습니다. 실행되지 않으면 Vulkan을 선택하세요. Fast 실행기를 직접 실행할 때도 `--device`를 생략하면 CUDA에 보이는 지원 GPU 중 메모리가 가장 큰 장치를 사용합니다.
+
+원클릭 설치를 적용하면 Fast는 배포본의 `runtime/plamo3-fast/plamo3-madoka.cmd`로 8B, 2B, 0.8B 주 모델을 실행할 수 있습니다. 앱은 `runtime/plamo3-fast/`, `plamo3-fast/` 순으로 각 폴더의 `blackwell/` 또는 `multi-arch/` 하위 폴더를 먼저 확인하고 상위 폴더의 실행기를 찾습니다. 기존 외부 Blackwell 실행기는 **8B 주 모델 전용**입니다. CUDA DLL 설치에는 GPU 드라이버가 포함되지 않습니다.
 
 모델은 `models/`에, CUDA DLL은 `runtime/cuda13/bin/x64/`에, Vulkan 서버는 `runtime/llama-vulkan/`에 저장됩니다. 기존 모델의 SHA-256이 공식 정보와 같으면 다시 받지 않습니다. 진행 중인 다운로드를 취소하거나 검증에 실패하면 해당 `.part` 파일을 삭제합니다. 갑자기 종료돼 임시 파일이 남아도 같은 파일을 다시 받을 수 있습니다. 이미 검증을 마친 파일은 남을 수 있습니다. 설치가 성공하면 선택한 서버와 모델을 `config.json`에 저장하며 설치 중에는 번역 캐시를 초기화하지 않습니다.
 
@@ -74,20 +80,31 @@ Fast가 사용하는 CUDA 검색 위치는 앱의 로컬 런타임, 실제 엔�
 - **자동 UI 스캔**은 메뉴가 약 170ms, 지도 말풍선은 약 160ms 동안 안정되면 시작합니다. 일반적인 재스캔 간격은 900ms입니다. 가챠 배경 영상과 배너 전환을 구분하고, 파티 번호처럼 일부만 달라지면 새 번역이 준비될 때 바꿉니다. 메뉴나 명령 화면에서 표시 중인 항목의 절반 이상이 동시에 바뀌면 이전 번역을 먼저 지웁니다. 흰 전환 화면에서도 왼쪽 위 보상 알림은 읽습니다. **Alt+T**로 표시한 번역은 Esc 또는 Alt+T로 닫습니다.
 - **전체 UI**는 GPU 모드에서 원본 프레임을 전달하고 동일한 인식 입력을 재사용합니다. Windows OCR은 4K 화면을 1080p로 줄인 뒤 작거나 흐린 글자를 원본에서 다시 확인합니다. 두 모드 모두 캐시에서 찾은 번역부터 표시합니다. 같은 문구는 한 번만 요청하고 서버 슬롯 수에 맞춰 최대 4개까지 동시에 처리합니다. 번역 요청은 건당 12초로 제한하며 일부 번역이 실패해도 성공한 항목은 그대로 표시됩니다.
 - **외관과 동작**에서 글꼴, 크기 80~150%, 배경 불투명도를 조절해 미리 볼 수 있습니다. 설정은 실행 파일 옆 `config.json`에 바로 저장됩니다. 기본값 복원은 표시 영역과 번역 동작을 초기화하며 용어집과 캐시는 보존합니다.
-- **용어집과 캐시**에서 원문과 번역을 각각 511자 이내로 입력하고 추가하세요. 같은 원문은 중복 등록하지 않습니다. **Fast**는 실제로 사용하는 `plamo3-madoka.cmd` 폴더의 `glossaries\madoka_exedra.txt`를 우선합니다. **Vulkan**은 앱 폴더의 `glossaries\madoka_exedra.txt`를 우선합니다. 한쪽에만 파일이 있으면 그 파일을 사용합니다. Fast를 시작할 때는 앱에서 선택한 파일을 마지막 `--glossary` 인자로 전달합니다. 두 위치에 모두 파일이 없으면 Fast 시작 시 앱 폴더에 빈 용어집을 만듭니다.
+- **용어집과 캐시**에서 원문과 번역을 각각 511자 이내로 입력하고 추가하세요. 같은 원문은 중복 등록하지 않습니다. **Fast**는 앱 폴더 안에서 실행할 때 해당 `plamo3-madoka.cmd` 폴더의 `glossaries\madoka_exedra.txt`를 우선합니다. 기존 외부 Fast 실행기와 **Vulkan**은 앱 폴더의 `glossaries\madoka_exedra.txt`를 우선합니다. 한쪽에만 파일이 있으면 그 파일을 사용합니다. Fast를 시작할 때는 앱에서 선택한 파일을 마지막 `--glossary` 인자로 전달합니다. 두 위치에 모두 파일이 없으면 Fast 시작 시 앱 폴더에 빈 용어집을 만듭니다.
 - 관리 서버가 실행 중일 때는 **용어집 파일 열기**와 용어 추가가 현재 서버의 파일을 사용합니다. 다음 실행에 사용할 서버를 바꾼 경우 현재 서버를 중지하면 새 설정에 맞는 용어집으로 전환합니다.
 - 앱이 실행한 **Vulkan** 서버에는 현재 요청에 등장한 용어만 [PLaMo의 공식 용어집 옵션](https://huggingface.co/pfnet/plamo-3-translate-8b-GGUF#specifying-terms-with-a-glossary)인 `chat_template_kwargs.glossary`로 보냅니다. 긴 용어 안에서만 발견된 짧은 용어는 제외합니다. 앱에서 추가한 용어는 다음 새 번역부터 사용합니다. **Fast**는 실행기가 지정한 용어집을 서버 시작 시 읽습니다. 외부에서 실행한 서버에는 앱이 용어집을 보내지 않습니다.
 - 기존 결과까지 다시 번역하려면 **번역 캐시 비우기**를 누르고 0.25~4초 안에 다시 눌러 확인하세요. 창을 벗어나면 취소됩니다. 읽기 오류가 발생하면 저장을 중단하며 손상된 파일은 `.corrupt` 사본을 남긴 뒤 초기화합니다. `cache.json`에는 원문과 번역이 최대 2만 건 저장됩니다.
 
 ## 서버와 고급 옵션
 
-- 번역 서버는 `http://127.0.0.1:18082`만 지원합니다. 8080과 8081을 비롯한 다른 포트는 연결 전에 차단됩니다. 앱은 직접 시작한 서버만 중지하거나 종료 시 정리합니다. 원클릭 설치 전의 관리 서버 경로는 기존 `F:\Local LLM\runtimes\plamo3-fast\plamo3-madoka.cmd`입니다.
+- 번역 서버는 `http://127.0.0.1:18082`만 지원합니다. 8080과 8081을 비롯한 다른 포트는 연결 전에 차단됩니다. 앱은 직접 시작한 서버만 중지하거나 종료 시 정리합니다. 원클릭 설치 전에도 앱 옆의 Fast 실행기와 해당 용어집을 우선하며 실행기가 없는 경우에만 기존 외부 설치를 찾습니다. 모델과 런타임을 받으려면 **설치 및 적용**을 먼저 완료하세요.
 - Fast의 기본 실행 인자는 `--port 18082 --slots 4 --max-ctx 4096`입니다. `config.json`의 `server_slots`(1~8), `server_ctx`로 조정하세요. Vulkan은 `--host 127.0.0.1 --port 18082`, `-ngl 99 --ctx-size 4096 --parallel 4`로 실행합니다. 슬롯이나 문맥 길이를 늘리면 GPU 메모리 사용량이 증가할 수 있습니다.
 - 이전 버전에서 다른 포트를 지정했다면 앱을 종료한 뒤 `config.json`의 `endpoint`를 `http://127.0.0.1:18082`로, `managed_port`를 `18082`로 변경하고 서버 설정도 맞추세요. `--endpoint`와 `--port`에도 같은 제한이 적용됩니다.
 - 고급 설정은 앱 종료 후 `config.json`에서 수정할 수 있습니다. `speaker`, `dialogue`, `choices`, `episode_title`은 16:9 화면 기준 왼쪽·위·너비·높이의 비율입니다. `alt_keys` 기본 순서는 STRHOGA입니다. `titles`는 세로줄로 구분한 창 제목 부분 일치 목록이고 `class`는 창 클래스입니다.
 - 게임 파일과 프로세스 메모리에는 접근하지 않습니다. 데스크톱에서 보이는 픽셀을 읽으므로 다른 창이 가리면 OCR 결과가 달라집니다. 다른 창에서도 표시 유지를 켜면 해당 위치를 계속 읽습니다. Windows 캡처 제외 기능은 모든 녹화 도구나 게임 보안 프로그램과의 호환성을 보장하지 않습니다.
 
 ## 빌드와 검증
+
+### 배포 ZIP 만들기 (개발자용)
+
+Windows x64 PowerShell 7에서 검증된 빌드와 별도 Fast 폴더를 준비하세요. `scripts/release-inputs.sha256`에는 배포할 로컬 파일과 해시가 고정되어 있습니다. 새 빌드나 모델로 교체할 때는 검증 후 해당 행을 갱신하세요. `-CrtDir`에는 VS 2022의 `VC/Redist/MSVC/14.44.35112/x64/Microsoft.VC143.CRT`를 지정할 수 있습니다. 첫 실행은 Python 및 휠을 `build/release-cache/`에 내려받습니다.
+
+```powershell
+./scripts/package-release.ps1 -Version v1.0.0 -FastDir D:\artifacts\plamo3-fast
+./scripts/verify-release.ps1 -ZipPath dist/MadodraOverlay-v1.0.0-win64.zip -ModelPath D:\artifacts\plamo-3-translate-0.8b-Q4_K_M.gguf -CudaBin D:\cuda13\bin\x64
+```
+
+검증에는 VS x64 `dumpbin.exe`, 대화형 Windows 데스크톱, CUDA 13 호환 NVIDIA GPU와 드라이버, 세 모델과 CUDA DLL, 임시 공간 약 9 GB, 비어 있는 18082 포트가 필요합니다. 2B와 8B 경로는 `-Model2Path`, `-Model8Path`로 지정할 수 있습니다. 임시 폴더에서 ZIP 내용과 종속성, 설정 화면, 실제 GPU OCR, 설치 전후 실행기와 용어집 경로, GPU 자동 선택 및 일본어→한국어 번역을 확인합니다. 2B와 0.8B 드래프트 조합(K=5)은 실행기 검증용이며 설정 창에서는 8B에만 드래프트를 적용합니다. 배포할 파일은 `dist/`의 ZIP과 `SHA256SUMS.txt`입니다.
 
 릴리스 검증 시 PowerShell에서 `$env:MADODRA_STRICT_TESTS='1'`을 지정한 후 전체 `--self-test`를 실행하세요. 누락된 참조 파일이나 GPU 모델로 검사를 건너뛰면 실패 코드가 반환됩니다. V8 검사에는 `qa/v8_refs/`의 원본 21개와 5S, v6M 모델이 필요합니다.
 

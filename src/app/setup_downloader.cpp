@@ -62,22 +62,22 @@ void detectCuda(HardwareProbe& result,LUID adapter,unsigned nvidiaCount){
     if(!init || !count || !version || !device || !attr || init(0) || count(&n) || version(&result.cuDriverVersion))return;
     // Hybrid/virtual display adapters can expose a different DXGI LUID.
     // In that case use an unambiguous CUDA device name, never another adapter's VRAM.
-    int matches=0,fallbackMajor=0,fallbackMinor=0;
+    int matches=0,fallbackMajor=0,fallbackMinor=0,fallbackOrdinal=-1;
     for(int i=0;i<n;++i){
         int id=0,major=0,minor=0;
         if(device(&id,i) || attr(&major,75,id) || attr(&minor,76,id))continue;
         LUID current{};unsigned mask{};
         if(luid && !luid(reinterpret_cast<char*>(&current),&mask,id) &&
            std::bit_cast<uint64_t>(current)==std::bit_cast<uint64_t>(adapter)){
-            result.major=major;result.minor=minor;return;
+            result.major=major;result.minor=minor;result.cudaOrdinal=i;return;
         }
         char description[256]{};
         if((name && !name(description,sizeof(description),id) && wide(description)==result.gpu) ||
            (n==1 && nvidiaCount==1)){
-            ++matches;fallbackMajor=major;fallbackMinor=minor;
+            ++matches;fallbackMajor=major;fallbackMinor=minor;fallbackOrdinal=i;
         }
     }
-    if(matches==1){result.major=fallbackMajor;result.minor=fallbackMinor;}
+    if(matches==1){result.major=fallbackMajor;result.minor=fallbackMinor;result.cudaOrdinal=fallbackOrdinal;}
 }
 }
 
@@ -156,19 +156,32 @@ void applySetup(const Path& base,Config& current,const InstalledServer& selected
 HardwareProbe probeHardware(const Path& base){
     HardwareProbe result;
     com_ptr<IDXGIFactory1> factory;
-    LUID selected{};unsigned nvidiaCount=0;
+    std::vector<DXGI_ADAPTER_DESC1> adapters;
+    unsigned nvidiaCount=0;
     if(SUCCEEDED(CreateDXGIFactory1(__uuidof(IDXGIFactory1),factory.put_void()))){
         for(UINT i=0;;++i){
             com_ptr<IDXGIAdapter1> item;DXGI_ADAPTER_DESC1 desc{};
             if(FAILED(factory->EnumAdapters1(i,item.put())))break;
             if(FAILED(item->GetDesc1(&desc)) || (desc.Flags&DXGI_ADAPTER_FLAG_SOFTWARE))continue;
             if(desc.VendorId==0x10de)++nvidiaCount;
-            if(desc.DedicatedVideoMemory<result.vramBytes)continue;
-            result.gpu=desc.Description;result.vramBytes=desc.DedicatedVideoMemory;
-            selected=desc.AdapterLuid;result.nvidia=desc.VendorId==0x10de;
+            adapters.push_back(desc);
         }
     }
-    if(result.nvidia)detectCuda(result,selected,nvidiaCount);
+    // Prefer the largest supported CUDA device. Retain the largest display
+    // adapter for Vulkan if none can run this Fast engine.
+    bool foundFast=false;
+    for(const auto& desc:adapters){
+        HardwareProbe candidate;
+        candidate.gpu=desc.Description;candidate.vramBytes=desc.DedicatedVideoMemory;
+        candidate.nvidia=desc.VendorId==0x10de;
+        if(candidate.nvidia)detectCuda(candidate,desc.AdapterLuid,nvidiaCount);
+        bool fast=recommendSetup(candidate).backend==SetupBackend::Plamo3Fast;
+        // Keep the first adapter on a VRAM tie, including zero-VRAM devices.
+        if(&desc==&adapters.front() || (fast && !foundFast) ||
+           (fast==foundFast && candidate.vramBytes>result.vramBytes)){
+            result=std::move(candidate);foundFast=fast;
+        }
+    }
     auto fast=fastDirectory(base,recommendSetup(result).blackwell);
     result.hasFastServer=regular(fast/L"plamo3-madoka.cmd");
     result.legacyFast=result.hasFastServer && legacyLauncher(fast,runtime);
@@ -180,7 +193,9 @@ HardwareProbe probeHardware(const Path& base){
     return result;
 }
 SetupRecommendation recommendSetup(const HardwareProbe& hw){
-    bool fast=hw.nvidia && (hw.major>7 || (hw.major==7 && hw.minor>=5)) && hw.cuDriverVersion>=13000;
+    const bool supported=(hw.major==7 && hw.minor==5) ||
+                         (hw.major==8 && (hw.minor==6 || hw.minor==9)) || hw.major>=12;
+    bool fast=hw.nvidia && supported && hw.cuDriverVersion>=13000;
     return {fast?SetupBackend::Plamo3Fast:SetupBackend::LlamaCppVulkan,
             hw.vramBytes>=10*GiB?SetupModel::Eight:hw.vramBytes>=6*GiB?SetupModel::Two:SetupModel::Small,
             fast && hw.major==12 && hw.minor==0,fast && !hw.hasAllThreeCuda13Dlls,
