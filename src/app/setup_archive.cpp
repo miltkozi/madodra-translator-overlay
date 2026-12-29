@@ -178,6 +178,19 @@ std::string_view filename(Bytes bytes){
         if(path.empty())return {}; // Explicit directory
     }
 }
+void validateOverlayPath(std::string_view path){
+    valid(path.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._+-/")==path.npos);
+    while(!path.empty()){
+        auto end=path.find('/');
+        auto stem=path.substr(0,end);
+        Str base=wide(stem.substr(0,stem.find('.')));
+        for(auto& c:base)if(c>=L'a' && c<=L'z')c-=32;
+        valid(base!=L"CON" && base!=L"NUL" && base!=L"PRN" && base!=L"AUX" &&
+              !(base.size()==4 && (base.starts_with(L"COM") || base.starts_with(L"LPT")) && iswdigit(base[3])));
+        if(end==path.npos)break;
+        path.remove_prefix(end+1);
+    }
+}
 struct File {Str name;Bytes data;unsigned method,size,crc;};
 std::vector<File> directory(Bytes zip,Package package){
     valid(zip.size()>=22);
@@ -200,7 +213,12 @@ std::vector<File> directory(Bytes zip,Package package){
         auto leaf=filename(name);
         valid(!(flags&~0x080eu) && (method==0 || method==8) && !u16(zip,pos+34) &&
               ((attr>>16)&0170000)!=0120000 && !(attr&FILE_ATTRIBUTE_REPARSE_POINT));
-        total+=size;valid(size<=1024u*1024*1024 && total<=(2ull<<30));
+        total+=size;valid(size<=1024u*1024*1024 && total<=((package==Package::Overlay?1ull:2ull)<<30));
+        if(package==Package::Overlay){
+            std::string_view path(reinterpret_cast<const char*>(name.data()),len);
+            validateOverlayPath(path);
+            if(!leaf.empty())leaf=path;
+        }
         valid(u32(localArea,local)==0x04034b50 && u16(localArea,local+6)==flags &&
               u16(localArea,local+8)==method && u16(localArea,local+26)==len &&
               std::ranges::equal(slice(localArea,local+30,len),name));
@@ -208,15 +226,20 @@ std::vector<File> directory(Bytes zip,Package package){
                              u32(localArea,local+22)==size);
         auto data=slice(localArea,local+30+len+u16(localArea,local+28),packed);
         if(!method)valid(size==packed);
-        if(!leaf.empty() && allowed(leaf,package)){
+        if(!leaf.empty() && (package==Package::Overlay || allowed(leaf,package))){
             Str lower=wide(leaf);
             for(auto& c:lower)if(c>=L'A' && c<=L'Z')c+=32;
-            valid(size && seen.insert(lower).second);
+            valid((size || package==Package::Overlay) && seen.insert(lower).second);
             files.push_back({wide(leaf),data,method,size,crc});
         }
         pos+=46+len+u16(zip,pos+30)+u16(zip,pos+32);
     }
     valid(pos==end && !files.empty());
+    if(package==Package::Overlay){
+        auto prefix=files.front().name.substr(0,files.front().name.find('/')+1);
+        if(!prefix.empty() && std::ranges::all_of(files,[&](const File& f){return f.name.starts_with(prefix);}))
+            for(auto& f:files)f.name.erase(0,prefix.size());
+    }
     return files;
 }
 }
@@ -234,11 +257,22 @@ void extractArchive(const Path& archive,const Path& target,Package package,const
     std::unique_ptr<void,decltype(&UnmapViewOfFile)> view(MapViewOfFile(mapping.get(),FILE_MAP_READ,0,0,0),UnmapViewOfFile);
     winrt::check_pointer(view.get());
     auto files=directory({static_cast<const uint8_t*>(view.get()),size_t(size.QuadPart)},package);
+    if(package==Package::Overlay)valid(fs::is_empty(target));
     std::vector<Path> created;
     try{
         for(auto& f:files){
             cancelled(stop);
             auto path=target/f.name;
+            if(package==Package::Overlay){
+                auto dir=target;
+                for(auto& component:Path(f.name).parent_path()){
+                    dir/=component;
+                    fs::create_directory(dir);
+                    auto flags=GetFileAttributesW(dir.c_str());
+                    valid(flags!=INVALID_FILE_ATTRIBUTES && (flags&FILE_ATTRIBUTE_DIRECTORY) &&
+                          !(flags&FILE_ATTRIBUTE_REPARSE_POINT));
+                }
+            }
             auto h=CreateFileW(path.c_str(),GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
             if(h==INVALID_HANDLE_VALUE)winrt::throw_last_error();
             winrt::handle file(h);created.push_back(path);

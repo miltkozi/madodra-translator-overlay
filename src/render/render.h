@@ -1,9 +1,9 @@
 #pragma once
 #include "frame.h"
-#include "config.h"
 #include "block.h"
 
 namespace md {
+struct Config;
 class TextRaster;
 enum class TextStyle { Ui, SingleLine, Leading, Speaker, Dialogue, Centered };
 class Canvas {
@@ -21,7 +21,8 @@ public:
     float textWidth(const Str&,const Str&,float)const;
     bool text(Rect,const Str&,const Str&,float,UINT32,TextStyle style=TextStyle::Ui);
 };
-bool draw(Frame&,const Frame&,const Blocks&,const Config&,Rect={});
+// Progressive UI passes can reserve space for detections that aren't drawn yet.
+bool draw(Frame&,const Frame&,const Blocks&,const Config&,Rect={},std::span<const Block> obstacles={});
 void trimIdleCanvases(Clock::time_point) noexcept;
 void calibration(Frame&,Rect,const Config&,int active=-1);
 template<class Show>bool retryPresent(Show show){

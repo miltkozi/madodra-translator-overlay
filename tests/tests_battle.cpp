@@ -1,3 +1,5 @@
+#include "test_frames.h"
+#include "translation.h"
 #include "tests.h"
 #include "scan_state.h"
 #include "ui_ocr.h"
@@ -176,8 +178,7 @@ void TestSuite::battleRefresh() {
     // anchor decisions separately from the model so the HUD can be audited.
     if (hasFixture(frames / L"10660.jpg") && hasFixture(frames / L"22095.jpg")) {
         Str report;
-        auto inspect = [&](const Path& path) {
-            auto f = Frame::load(path);
+        auto inspect = [&](const Path& path,const Frame& f) {
             auto v = viewport(f.w, f.h);
             auto hud = SceneRouter::anchors(f, v);
             report += path.stem().wstring() + L"," + std::to_wstring(int(hud)) + L"," +
@@ -195,22 +196,28 @@ void TestSuite::battleRefresh() {
             {11207,11228}, {11232,11245}, {21979,22009}, {22062,22076}, {22095,22095}};
         bool timeline = true;
         int actions = 0;
-        for (auto [first, last] : {std::pair{10660,11250}, std::pair{21945,22095}})
+        auto sample = [&](int i){return frames / (std::to_wstring(i) + L".jpg");};
+        for (auto [first, last] : {std::pair{10660,11250}, std::pair{21945,22095}}) {
+            ReplayFrames sequence(first,last+1,sample);
             for (int i = first; i <= last; ++i) {
                 bool command = std::ranges::any_of(commands, [i](auto t) { return i>=t.first && i<=t.second; });
-                auto hud = inspect(frames / (std::to_wstring(i) + L".jpg"));
+                auto hud = inspect(sample(i),*sequence.next());
                 timeline &= (hud == BattleCommand) == command;
                 if (hud == BattleAction && std::ranges::any_of(actionStrip,[i](auto t){return i>=t.first && i<=t.second;}))
                     ++actions;
             }
+        }
         test(timeline, L"Video 2 command timeline / 742 samples at 100 ms");
         test(actions == 431, L"R/T/M-only battle actions / " + std::to_wstring(actions));
         bool correct = true;
-        for (auto& file : fs::directory_iterator(root / L"refs/jp")) {
-            if (file.path().extension() != L".png" && file.path().extension() != L".jpg") continue;
-            auto name = file.path().stem().wstring();
+        std::vector<Path> refs;
+        for (auto& file : fs::directory_iterator(root / L"refs/jp"))
+            if (file.path().extension() == L".png" || file.path().extension() == L".jpg") refs.push_back(file.path());
+        ReplayFrames shots(refs);
+        for (const auto& file : refs) {
+            auto name = file.stem().wstring();
             bool command = name.ends_with(L"221050") || name.ends_with(L"221636");
-            correct &= (inspect(file.path()) == BattleCommand) == command;
+            correct &= (inspect(file,*shots.next()) == BattleCommand) == command;
         }
         saveFile(frames / L"anchors.csv", report);
         test(correct, L"Battle command exclusivity across Japanese screenshots");

@@ -7,12 +7,27 @@
 #include "ui_ocr.h"
 
 namespace md {
+// Each capture invalidates the preceding DIB. Finish rendering before the
+// publication check captures again, even for a fully cached translation.
+template<class Current,class Render>
+bool renderValidatedUi(Current current,Render render){
+    auto live=current();
+    if(!live)return false;
+    render(*live);
+    return current().has_value();
+}
+
 // Only the worker thread owns these resources. Its lifetime is nested in
 // the COM apartment, and all UI messages carry the current generation.
 struct AppController::Worker {
     AppController& app;
     bool probe;
     Server server;
+    Config activeTranslationCfg;
+    RemoteProbe remoteProbe;
+    unsigned translationGeneration=1;
+    bool remoteOnline=false;
+    Str reportedFailure;
     Cache cache;
     Ocr engine;
     History history;
@@ -37,7 +52,7 @@ struct AppController::Worker {
     Frame::Hash screen{};
 
     Worker(AppController& owner, const Config& config, bool probing)
-        : app(owner), probe(probing), server(config.host),
+        : app(owner), probe(probing), server(config), activeTranslationCfg(config),
           cache(root / config.cache, 20000, probing) {
         if (probe) return;
         router.open(root / L"ocr_gpu");
@@ -53,7 +68,8 @@ struct AppController::Worker {
     bool retireHeading(const Frame& frame, Clock::time_point time);
     int pollMs() const;
     void clear(bool dismiss=false);
-    std::shared_ptr<const Frame> render(const Frame&, const Blocks&, RefreshLayer* cached=nullptr);
+    std::shared_ptr<const Frame> render(const Frame&,const Blocks&,RefreshLayer* cached=nullptr,
+                                        std::span<const Block> obstacles={});
     void serviceServer();
     bool prepareOcr();
     bool pauseFrame(bool paused, const Frame& frame);
@@ -65,7 +81,7 @@ struct AppController::Worker {
     bool retireUiLabels(const Frame& frame);
     bool classifyFrame(const Frame& frame);
     Result<Blocks> recognize(const Frame& source, const Config& config, bool ui, NarrationScan mode=NarrationScan::Auto);
-    bool uiCurrent(UiSnapshot& snapshot, bool& interrupted);
+    std::optional<Frame> uiCurrent(UiSnapshot& snapshot, bool& interrupted);
     void retryUi(bool interrupted,const ScanTicket&);
     std::optional<Frame> storyCurrent(const PendingTitles& source, Blocks& proposed, bool centered);
     bool publishVerified(const PendingTitles& titles,Blocks& rows,bool centered);

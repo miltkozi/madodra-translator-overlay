@@ -66,13 +66,13 @@ constexpr Slot paths[]{
     {1476,2360,L"矢印をタップしてください",L"화살표를 탭해 주세요",1960,2045}
 };
 
-void addSlots(Blocks& out,const Frame& f,Rect v,std::span<const Slot> slots,Cache* cache=nullptr,bool check=false){
+void addSlots(Blocks& out,const Frame& f,Rect v,std::span<const Slot> slots,Cache* cache=nullptr,bool check=false,const TranslationKeys& keys={}){
     for(auto& slot:slots){
         auto r=hudBox(v,slot.left,slot.top,slot.right,slot.bottom);
         if(check && f.strokeCount(r)<10)continue;
         Str ko=slot.ko;
         if(cache){
-            Str key=Str(L"ui|")+slot.ja;
+            Str key=keys.ui+slot.ja;
             auto old=cache->get(key);
             if(old.empty())cache->set(key,ko);
             else ko=std::move(old);
@@ -82,12 +82,12 @@ void addSlots(Blocks& out,const Frame& f,Rect v,std::span<const Slot> slots,Cach
 }
 }
 
-Blocks storyGuides(const Frame& f,Rect v,Cache* cache){
+Blocks storyGuides(const Frame& f,Rect v,Cache* cache,const TranslationKeys& keys){
     auto layout=guideLayout(f,v);
     Blocks out;
-    if(layout==GuideLayout::Movie){addSlots(out,f,v,movieControls,cache);return out;}
+    if(layout==GuideLayout::Movie){addSlots(out,f,v,movieControls,cache,false,keys);return out;}
     if(layout!=GuideLayout::Story && layout!=GuideLayout::ShortStory)return {};
-    addSlots(out,f,v,std::span(story).subspan(layout==GuideLayout::Story?0:2),cache,true);
+    addSlots(out,f,v,std::span(story).subspan(layout==GuideLayout::Story?0:2),cache,true,keys);
     return out;
 }
 

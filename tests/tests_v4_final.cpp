@@ -1,3 +1,5 @@
+#include "test_frames.h"
+#include "cache.h"
 #include "tests.h"
 #include "scan_state.h"
 #include "ui_ocr.h"
@@ -177,7 +179,7 @@ void TestSuite::auditV4() {
     }
 }
 
-void TestSuite::finalFrames(Ocr& engine) {
+void TestSuite::finalFrames(TimedOcr& engine) {
     auto qa=dir/L"v4-final", frames=qa/L"fixtures";
     if(!fs::exists(frames/L"3961.3.png"))frames=root/L"build/qa/v4-final/fixtures";
     if(!hasFixture(frames/L"3961.3.png"))return;
@@ -225,9 +227,9 @@ void TestSuite::finalFrames(Ocr& engine) {
         visible.layer=engine.scan(f,f.rect(),cfg,false,false,NarrationScan::Confirmed).value();
         visible.rememberInk(f,f.rect());
         int cleared=372;
+        ReplayFrames fade(342,372,[&](int i){return frames/(L"fade-"+std::to_wstring(i)+L".png");});
         for (int i=342;i<372;++i) {
-            auto fresh=load(L"fade-"+std::to_wstring(i));
-            if (visible.replaced(fresh)) { cleared=i;break; }
+            if (visible.replaced(*fade.next())) { cleared=i;break; }
         }
         test(visible.centered && cleared>=346 && cleared<=358,
              L"C4 narration retires at F"+std::to_wstring(cleared)+L" during bright fade");
@@ -240,10 +242,13 @@ void TestSuite::finalFrames(Ocr& engine) {
             Str log;
             bool force=true;
             std::array<int,3> scans{};
+            ReplayFrames sequence(0,190,[&](int i){
+                return frames/(std::to_wstring(start)+L"-"+std::to_wstring(1000+i).substr(1)+L".jpg");
+            });
             for (int i=0;i<190;++i) {
                 auto stamp=Clock::time_point{}+10s+100ms*i;
-                auto path=std::to_wstring(start)+L"-"+std::to_wstring(1000+i).substr(1)+L".jpg";
-                auto image=Frame::load(frames/path);
+                auto owner=sequence.next();
+                const auto& image=*owner;
                 auto v=image.rect();
                 auto kind=router.classify(image,v);
                 if(kind!=SceneKind::Story){force=true;continue;}

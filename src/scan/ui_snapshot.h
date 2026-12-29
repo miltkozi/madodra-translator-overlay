@@ -109,6 +109,7 @@ class UiSnapshot {
     bool withdrawn(const Blocks&,const Frame&)const;
     void stabilizeExchangeHeading(const Frame&,Rect,Blocks&) const;
     void published(const Blocks& rows){visible=rows;}
+    std::span<const Block> detectedRows()const{return visible;}
     std::optional<Blocks> retirePlate(Rect);
     std::optional<Blocks> retireChanged();
     bool canPrune() const{return !changedLabels.empty() && !visible.empty();}

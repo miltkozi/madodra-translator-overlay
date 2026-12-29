@@ -1,3 +1,4 @@
+#include "cache.h"
 #include "tests.h"
 #include "scan_state.h"
 #include "ui_ocr.h"
@@ -15,12 +16,12 @@ Path recordings(){
     }
     return {};
 }
-Frame load5(const Str& id){
+Fixture load5(const Str& id){
     auto folder=recordings()/(L"v5_"+id.substr(0,1))/L"keyframes";
     for(auto& item:fs::directory_iterator(folder)){
         if(item.path().extension()!=L".png" || !item.path().stem().wstring().starts_with(id.substr(1)))continue;
-        auto f=*fixtureFrame(item.path());
-        require(f.w==3840 && f.h==2160,"Expected a native V5 fixture");
+        auto f=fixtureFrame(item.path());
+        require(f->w==3840 && f->h==2160,"Expected a native V5 fixture");
         return f;
     }
     throw std::runtime_error(utf(L"Missing V5 frame "+id));
@@ -151,7 +152,7 @@ void TestSuite::video5(){
                  L"V5 automatic menu at 4K and 480 / "+path.stem().wstring());
         }
         for(Str id:{L"g6106",L"h7347",L"c2126"}){
-            auto f=average480(load5(id));
+            auto f=average480(*load5(id));
             Blocks rows;
             auto route=automatic(f);
             finishUi(f,f.rect(),rows,route==ScanRoute::Skills);
@@ -184,7 +185,8 @@ void TestSuite::video5(){
     }else recordSkip(L"real Kazuko fixture / 1719_kazuko");
     for(auto [id,name,half]:std::initializer_list<std::tuple<Str,Str,int>>{
         {L"c2354",L"鹿目まどか",238},{L"b1818",L"巴マミ",159},{L"g6710",L"美樹さやか",238},{L"f5094",L"A-Q",100}}){
-        auto f=load5(id);
+        auto fOwner=load5(id);
+        const auto& f=*fOwner;
         Rect box{1560,name==L"A-Q"?1470:1594,720,108};
         Frame layer(f.w,f.h);
         auto ko=name==L"A-Q"?Str(L"A-Q"):glossaryLabel(name);
@@ -192,7 +194,7 @@ void TestSuite::video5(){
              L"V5 no ink on stars / "+name);
     }
     {
-        auto f=load5(L"c2354");
+        auto f=*load5(L"c2354");
         ScanState s;
         Cache cache(scratch/L"story5.json");
         auto now=Clock::now();
@@ -208,7 +210,7 @@ void TestSuite::video5(){
     {
         auto film=recordings()/L"v4_c/keyframes/1562_center_madoka.png";
         if(fs::exists(film)){
-            auto old=load5(L"c2354"),movie=Frame::load(film);
+            auto old=*load5(L"c2354"),movie=Frame::load(film);
             Cache cache(scratch/L"layout5.json");
             ScanState s;
             auto t=Clock::now();
@@ -221,7 +223,8 @@ void TestSuite::video5(){
         }else recordSkip(L"film keyboard fixture / 1562_center_madoka");
     }
     {
-        auto f=load5(L"c2125");
+        auto fOwner=load5(L"c2125");
+        const auto& f=*fOwner;
         for(int w:{320,480}){
             Frame scaled(w,w*9/16);
             for(int y=0;y<scaled.h;++y)for(int x=0;x<w;++x)
@@ -234,7 +237,8 @@ void TestSuite::video5(){
         }
     }
     {
-        auto f=load5(L"c2125");
+        auto fOwner=load5(L"c2125");
+        const auto& f=*fOwner;
         for(Str word:{L"被ダメアップ",L"被ダメカット",L"攻撃力アップ",L"スピードアップ",L"HP回復",
                       L"MP回復",L"バリア",L"シールド",L"単体攻撃",L"全体攻撃",L"隣接攻撃",L"全回復"}){
             Rect r{3010,1370,482,86};
@@ -245,7 +249,8 @@ void TestSuite::video5(){
         }
     }
     {
-        auto f=load5(L"c2125");
+        auto fOwner=load5(L"c2125");
+        const auto& f=*fOwner;
         for(Str word:{L"全回復",L"超単体攻撃",L"大攻撃力アップ",L"再全回復"}){
             Blocks rows{{3,{3010,1370,482,86},word,{}}};
             finishUi(f,f.rect(),rows,false);
@@ -253,7 +258,8 @@ void TestSuite::video5(){
         }
     }
     for(Str id:{L"b1593",L"h7754",L"b1469",L"a0386",L"h7590",L"e4330"}){
-        auto f=load5(id);
+        auto fOwner=load5(id);
+        const auto& f=*fOwner;
         ScanState s;
         bool skip=true;
         auto now=Clock::now();
@@ -267,7 +273,8 @@ void TestSuite::video5(){
         test(skip && !s.anchors.hudChanged,L"V5 Esc keeps unchanged HUD dismissed / "+id);
     }
     for(Str id:{L"c2125",L"e4069",L"e4144",L"f5502",L"g6320",L"g6334",L"g6976",L"h7345"}){
-        auto f=load5(id);
+        auto fOwner=load5(id);
+        const auto& f=*fOwner;
         bool single=id==L"g6976" || id==L"e4069";
         Blocks rows;
         finishUi(f,f.rect(),rows,false);
@@ -284,7 +291,8 @@ void TestSuite::video5(){
              L"V5 a guide-only first miss retains the skill title");
     }
     for(Str id:{L"c2126",L"d3043",L"e4118",L"f5505",L"g6106",L"h7347"}){
-        auto f=load5(id);
+        auto fOwner=load5(id);
+        const auto& f=*fOwner;
         Blocks rows;
         finishUi(f,f.rect(),rows,true);
         test(SceneRouter::anchors(f,f.rect())==SceneKind::BattleAction && rows.size()==2 &&
@@ -292,7 +300,8 @@ void TestSuite::video5(){
              L"V5 cinematic guide without T / "+id);
     }
     for(Str id:{L"a0386",L"a0409",L"a0694",L"e4503",L"f5804"}){
-        auto f=load5(id);
+        auto fOwner=load5(id);
+        const auto& f=*fOwner;
         auto v=f.rect();
         Blocks rows{{3,{1500,970,450,62},L"解放",{}},{3,{3020,1910,180,64},L"パーティ",{}}};
         filterForeground(f,v,rows);
@@ -300,7 +309,8 @@ void TestSuite::video5(){
         test(foreground(f,v).toast && rows.size()==1 && rows.front().ja==L"解放",L"V5 isolate unlock / "+id);
     }
     for(Str id:{L"b1605",L"c2310",L"d3531",L"e4330",L"g6624",L"h7590"}){
-        auto f=load5(id),base=load5(L"d3529");
+        auto fOwner=load5(id),baseOwner=load5(L"d3529");
+        const auto& f=*fOwner,&base=*baseOwner;
         UiSnapshot ui;
         ui.begin(base,base.hash(base.rect(),false),{});
         auto reward=foreground(f,f.rect()).reward;
@@ -310,13 +320,15 @@ void TestSuite::video5(){
     }
     for(auto [id,mask]:std::initializer_list<std::pair<Str,unsigned>>{
         {L"b1593",7},{L"c2022",3},{L"h7447",3},{L"h8062",7},{L"g6632",1}}){
-        auto f=load5(id);
+        auto fOwner=load5(id);
+        const auto& f=*fOwner;
         auto map=mapHud(f,f.rect());
         test(SceneRouter::anchors(f,f.rect())==SceneKind::MapExplore && map.pickups==mask,
              L"V5 pickup rows / "+id+L" mask "+std::to_wstring(map.pickups));
     }
     {
-        auto f=load5(L"h7447"),g=load5(L"h7754");
+        auto fOwner=load5(L"h7447"),gOwner=load5(L"h7754");
+        const auto& f=*fOwner,&g=*gOwner;
         ScanState state;
         state.route=ScanRoute::Map;
         state.initialized=state.anchors.showingUi=true;
@@ -329,20 +341,23 @@ void TestSuite::video5(){
              state.discontinuity(g,hash,false),L"V5 same-route branch replaces pickups immediately");
     }
     {
-        auto a=load5(L"b1593"),b=load5(L"h8062");
+        auto aOwner=load5(L"b1593"),bOwner=load5(L"h8062");
+        const auto& a=*aOwner,&b=*bOwner;
         auto v=a.rect();
         UiSnapshot snap;
         snap.begin(a,a.hash(v,false),{});
         auto first=mapHud(a,v),second=mapHud(b,v);
         test(first.pickups==second.pickups && first.changed(second) && snap.changedHud(b),
              L"V5 pickup replacement with the same stack height");
-        auto branch=load5(L"h7754");
+        auto branchOwner=load5(L"h7754");
+        const auto& branch=*branchOwner;
         auto blank=branch;
         paint(blank,hudBox(v,1295,1400,2795,1526),0xffefe7de);
         snap.begin(blank,blank.hash(v,false),{});
         test(mapHud(blank,v).bubble && snap.changedHud(branch),
              L"V5 text appears inside an already open empty branch balloon");
-        auto one=load5(L"b1469");
+        auto oneOwner=load5(L"b1469");
+        const auto& one=*oneOwner;
         snap.begin(one,one.hash(v,false),{});
         auto closed=one;
         paint(closed,hudBox(v,1200,850,1910,980),0xff303030);
@@ -350,7 +365,8 @@ void TestSuite::video5(){
              mapHud(closed,v).path==PathChoice::None,L"V5 one-way D routes to Map and invalidates on departure");
     }
     for(Str id:{L"b1469",L"c2167",L"h7754"}){
-        auto f=load5(id);
+        auto fOwner=load5(id);
+        const auto& f=*fOwner;
         Blocks rows;
         finishUi(f,f.rect(),rows,false);
         bool pair=id!=L"b1469";
@@ -360,12 +376,13 @@ void TestSuite::video5(){
     }
 }
 
-void TestSuite::video5Frames(Ocr& engine){
+void TestSuite::video5Frames(TimedOcr& engine){
     if(recordings().empty()){recordSkip(L"V5 recording fixtures unavailable");return;}
     SceneRouter router;
     router.open(root/L"ocr_gpu");
     auto scan=[&](const Str& id,std::initializer_list<std::wstring_view> expected,bool ui=true,bool skills=false){
-        auto f=load5(id);
+        auto fOwner=load5(id);
+        const auto& f=*fOwner;
         auto v=f.rect();
         router.reset();
         auto route=routeFor(router.classify(f,v));
@@ -384,7 +401,8 @@ void TestSuite::video5Frames(Ocr& engine){
     };
     for(auto [id,next]:std::initializer_list<std::pair<Str,Str>>{
         {L"c2354",L"c2359"},{L"c2359",L"c2391"},{L"g6710",L"g6718"},{L"h7971",L"h7974"}}){
-        auto f=load5(id),g=load5(next);
+        auto fOwner=load5(id),gOwner=load5(next);
+        const auto& f=*fOwner,&g=*gOwner;
         auto v=f.rect();
         StoryDisplay display;
         display.layer=engine.scan(f,v,cfg,false).value();
@@ -428,7 +446,8 @@ void TestSuite::video5Frames(Ocr& engine){
     scan(L"h7447",{L"A-Qチップ×300",L"エンハンスグロウ×100"});
     scan(L"b1593",{L"A-Qチップ×200",L"エンハンスグロウ×80"});
     {
-        auto f=load5(L"b1469");
+        auto fOwner=load5(L"b1469");
+        const auto& f=*fOwner;
         auto rows=scan(L"b1469",{L"分岐路へ向かう",L"推奨属性"});
         std::erase_if(rows,[](const Block& b){return b.ja!=L"推奨" && b.ja!=L"推奨属性";});
         Frame layer(f.w,f.h);
@@ -442,7 +461,8 @@ void TestSuite::video5Frames(Ocr& engine){
              L"R3 single branch sword and power clear with both captions covered");
     }
     {
-        auto f=load5(L"f5816");
+        auto fOwner=load5(L"f5816");
+        const auto& f=*fOwner;
         auto rows=scan(L"f5816",{L"こころの器"});
         auto it=std::ranges::find(rows,L"こころの器",&Block::ja);
         Frame layer(f.w,f.h);
@@ -452,7 +472,8 @@ void TestSuite::video5Frames(Ocr& engine){
     }
     scan(L"h7754",{L"この道を曲がった先に何か気配を感じる・・・",L"現在のパーティ",L"ゴールへ向かう",L"矢印",L"メニュー"});
     {
-        auto f=load5(L"h7933");
+        auto fOwner=load5(L"h7933");
+        const auto& f=*fOwner;
         for(Str prefix:{L"目",L"目j",L"密",L"宙",L"E",L"田",L"！"}){
             Rect book{957,747,1256,102},tile{957,1049,1210,109};
             Blocks rows{{3,book,prefix+L"もう何も恐くないEpisode9者ち",{},{book}},
@@ -484,7 +505,8 @@ void TestSuite::video5Frames(Ocr& engine){
                  L"V5 Tab slot includes all five glyphs and excludes the key");
         }
         auto it=std::ranges::find(rows,label,&Block::ja);
-        auto f=load5(id);
+        auto fOwner=load5(id);
+        const auto& f=*fOwner;
         Frame layer(f.w,f.h);
         bool ok=it!=rows.end();
         if(ok){

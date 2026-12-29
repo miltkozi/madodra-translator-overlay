@@ -1,8 +1,10 @@
+#include "translation.h"
 #include "tests.h"
 #include "caption_detail.h"
 #include "frame_observations.h"
 #include "scan_state.h"
 #include "presentation.h"
+#include "worker.h"
 
 namespace md {
 namespace {
@@ -124,6 +126,209 @@ bool failedWicTarget(){
         if(next.mapped()==force || !std::ranges::all_of(next.view().pixels(),[](auto p){return p==0;}))return false;
     }
     return true;
+}
+
+void leadingUiLayout(TestSuite& suite){
+    Frame src(960,540);
+    constexpr uint32_t backdrop=0xff4c4850;
+    std::ranges::fill(src.data,backdrop);
+    // Same two detector rectangles and text as the 2000x1125 character
+    // header, translated horizontally into a smaller synthetic frame.
+    Block header{3,{417,177,154,98},L"桜隠れ\n天音月夜",L"벚꽃 숨기\n아마네 츠쿠요",
+                 {{417,177,154,52},{421,231,150,44}}};
+    const int originalRight=header.box.right()+header.lines.front().h/4;
+    Config cfg;
+    RefreshLayer layer;
+    require(drawCached(layer,src,{header},cfg),"Leading UI render");
+    const auto& patch=layer.regions().front();
+    auto layout=patch.layout;
+    auto text=layer.text().pixels();
+    bool inside=true;
+    size_t tail=0;
+    for(int y=0;y<src.h;++y)for(int x=0;x<src.w;++x){
+        auto offset=size_t(y)*src.w+x;
+        if(!(text[offset]>>24))continue;
+        inside&=x>=layout.x && x<layout.right() && y>=layout.y && y<layout.bottom();
+        if(x>=originalRight+20 && (text[offset]>>24)>200)tail=offset;
+    }
+    suite.test(patch.lines.size()==2 && inside && tail && layout.right()>originalRight &&
+               united(patch.bounds,layout)==patch.bounds,
+               L"Tsukuyo stays on the second line with all ink and shadows inside the leading layout");
+
+    PresentationHistory history;
+    Frame staged(src.w,src.h);
+    history.stage(staged.data,*layer.image(),nullptr,src.rect(),1,layer.publication(1));
+    history.accepted(nullptr,src.rect(),1,1);
+    auto initial=staged.data;
+    // Change only the backdrop beyond the source erase area. The extended
+    // name must participate in contrast refresh and partial presentation.
+    auto paint=[&](Rect box,uint32_t color){
+        for(int y=box.y;y<box.bottom();++y)
+            std::fill_n(src.data.begin()+size_t(y)*src.w+box.x,box.w,color);
+    };
+    int flank=originalRight+20;
+    paint({flank,layout.y,layout.right()-flank,layout.h},0xfffafafa);
+    bool refreshed=refreshBackground(layer,src,layer.refreshedAt()+1s);
+    auto damage=layer.publication(2);
+    auto bytes=history.stage(staged.data,*layer.image(),nullptr,src.rect(),1,damage);
+    history.accepted(nullptr,src.rect(),1,2);
+    suite.test(refreshed && damage.count==1 && united(damage.areas[0],layout)==damage.areas[0] &&
+               bytes<src.pixels().size_bytes() && staged.data!=initial && staged.data==layer.image()->data,
+               L"Leading UI extended glyphs refresh with complete partial damage");
+    std::ranges::fill(src.data,backdrop);
+    bool restored=refreshBackground(layer,src,layer.refreshedAt()+1s);
+    history.stage(staged.data,*layer.image(),nullptr,src.rect(),1,layer.publication(3));
+    history.accepted(nullptr,src.rect(),1,3);
+    suite.test(restored && staged.data==initial && staged.data==layer.image()->data,
+               L"Leading UI contrast refresh leaves no stale shading");
+    // A one-pixel separator may miss every old glyph sample. Recheck the
+    // entire possible extension on a refresh, without another drawCached.
+    const int stop=originalRight+52;
+    const auto initialText=layer.copyText();
+    auto refreshAndStage=[&](uint64_t revision){
+        if(!refreshBackground(layer,src,layer.refreshedAt()+1s))return false;
+        auto change=layer.publication(revision);
+        auto copied=history.stage(staged.data,*layer.image(),nullptr,src.rect(),1,change);
+        history.accepted(nullptr,src.rect(),1,revision);
+        return change.count==1 && united(change.areas[0],layout)==change.areas[0] &&
+               copied<src.pixels().size_bytes() && staged.data==layer.image()->data;
+    };
+    Rect separator{stop,layout.y,1,layout.h};
+    paint(separator,0xffededed);
+    bool shrank=refreshAndStage(4);
+    auto narrower=layer.regions().front().layout;
+    bool clean=true;
+    auto narrowedText=layer.text().pixels();
+    for(int y=layout.y;y<layout.bottom();++y)for(int x=stop;x<layout.right();++x){
+        auto offset=size_t(y)*src.w+x;
+        if(narrowedText[offset] || staged.data[offset])clean=false;
+    }
+    suite.test(shrank && narrower.right()<=stop-3 && narrower.x==layout.x && clean,
+               L"Leading UI retracts on a live separator and clears the full old raster and presentation");
+    paint(separator,backdrop);
+    suite.test(refreshAndStage(5) && layer.regions().front().layout==layout &&
+               layer.regions().front().lines.size()==2 && staged.data==initial &&
+               std::ranges::equal(layer.text().pixels(),initialText.data) &&
+               !refreshBackground(layer,src,layer.refreshedAt()+1s),
+               L"Tsukuyo returns to the original two-line raster after the separator disappears");
+    // Shared text can include a noErase badge outside the erasure graph.
+    // Both draw orders must survive contraction and expansion unchanged.
+    Block badge{3,{430,150,110,26},L"注目",L"추천"};
+    badge.noErase=true;
+    for(bool badgeFirst:{false,true}){
+        Blocks overlap{header,badge};
+        if(badgeFirst)std::ranges::reverse(overlap);
+        RefreshLayer live;
+        require(drawCached(live,src,overlap,cfg),"Overlapping header render");
+        auto index=badgeFirst?1u:0u;
+        auto matchesFresh=[&](uint32_t color,uint64_t revision){
+            const auto old=live.regions()[index].layout;
+            paint(separator,color);
+            if(!refreshBackground(live,src,live.refreshedAt()+1s))return false;
+            RefreshLayer fresh;
+            if(!drawCached(fresh,src,overlap,cfg))return false;
+            const auto next=live.regions()[index].layout;
+            auto change=live.publication(revision);
+            return old!=next && next==fresh.regions()[index].layout && change.count==1 &&
+                   united(change.areas[0],united(old,next))==change.areas[0] &&
+                   std::ranges::equal(live.text().pixels(),fresh.text().pixels()) &&
+                   live.image()->data==fresh.image()->data;
+        };
+        live.publication(1);
+        auto order=badgeFirst?L" / badge first":L" / header first";
+        suite.test(matchesFresh(0xffededed,2),Str(L"Leading UI overlapping badge matches fresh contraction")+order);
+        suite.test(matchesFresh(backdrop,3),Str(L"Leading UI overlapping badge matches fresh expansion")+order);
+    }
+    auto shortLabel=header;
+    shortLabel.ko=L"새\n화면";
+    require(drawCached(layer,src,{shortLabel},cfg),"Leading UI replacement");
+    history.stage(staged.data,*layer.image(),nullptr,src.rect(),2,layer.publication(6));
+    suite.test(tail && !staged.data[tail] && staged.data==layer.image()->data &&
+               layer.regions().front().layout.right()==originalRight,
+               L"Leading UI shorter replacement clears the previous name extension");
+
+    auto bounded=[&]{
+        const auto& region=layer.regions().front();
+        return region.layout.right()>originalRight && region.layout.right()<=stop-3 &&
+               region.bounds.right()<stop;
+    };
+    // The top margin clamps to zero, leaving both margins below the label.
+    auto topHeader=header;
+    const int shift=layout.y-50;
+    topHeader.box.y-=shift;
+    for(auto& line:topHeader.lines)line.y-=shift;
+    Block top{3,{600,0,80,40},L"隣人",L"이웃"};
+    suite.test(drawCached(layer,src,{topHeader,top},cfg) && layer.regions()[1].layout==Rect{590,0,100,60} &&
+               layer.regions()[0].layout.y==50 && layer.regions()[0].layout.right()<590,
+               L"Leading UI reserves the full top-clamped sibling through y=60");
+    top.box.x=0;
+    suite.test(drawCached(layer,src,{top},cfg) && layer.regions()[0].layout==Rect{0,0,100,60},
+               L"Leading UI padding preserves both margins at the top left");
+    Block sibling{3,{stop,249,80,32},L"隣",L"옆",{},true};
+    suite.test(drawCached(layer,src,{header,sibling},cfg) && bounded(),
+               L"Leading UI stops before a sibling overlapping only its lower rows");
+    // Pending and failed labels aren't part of the progress list. Their
+    // full layout, including an unclipped left margin, is still reserved.
+    sibling.clipped=false;
+    sibling.ja=L"隣人";
+    sibling.ko.clear();
+    Blocks detected{header,sibling};
+    Cache cache(suite.scratch/L"leading-progress.json",20,true);
+    Rect pendingLayout{},completeLayout{};
+    bool parity=true;
+    auto show=[&](const Blocks& visible){
+        Frame plain(src.w,src.h);
+        require(drawCached(layer,src,visible,cfg,{},detected),"Progressive layout");
+        parity&=draw(plain,src,visible,cfg,{},detected) && plain.data==layer.image()->data;
+        (visible.size()==1?pendingLayout:completeLayout)=layer.regions().front().layout;
+    };
+    auto progress=translateUi(detected,cache,[](auto&,auto&){return Str(L"이웃");},
+                              []{return false;},show,1);
+    int siblingLeft=sibling.box.x-sibling.box.h/4;
+    suite.test(progress && parity && pendingLayout==completeLayout && pendingLayout.right()>originalRight &&
+               pendingLayout.right()<=siblingLeft-3 && layer.regions().back().layout.x==siblingLeft,
+               L"Leading UI reserves the pending sibling margin through progressive rendering");
+    detected.back().ko.clear();
+    Cache failedCache(suite.scratch/L"leading-failed.json",20,true);
+    pendingLayout={};
+    auto failed=translateUi(detected,failedCache,[](auto&,auto&)->Str{throw std::runtime_error("offline");},
+                            []{return false;},show,1,true);
+    paint({flank,layout.y,1,layout.h},0xffededed);
+    bool reduced=refreshBackground(layer,src,layer.refreshedAt()+1s) &&
+                 layer.regions().front().layout.right()<flank;
+    std::ranges::fill(src.data,backdrop);
+    suite.test(!failed && parity && pendingLayout==completeLayout && reduced &&
+               refreshBackground(layer,src,layer.refreshedAt()+1s) &&
+               layer.regions().front().layout==pendingLayout,
+               L"Leading UI preserves a failed sibling's limit when re-expanding on refresh");
+    paint({stop,180,1,85},0xffededed);
+    suite.test(drawCached(layer,src,{header},cfg) && bounded(),
+               L"Leading UI detects a one-pixel card separator");
+    std::ranges::fill(src.data,backdrop);
+    paint({stop,232,48,21},0xffa68940);
+    suite.test(drawCached(layer,src,{header},cfg) && bounded(),
+               L"Leading UI stops before a colored badge without an OCR box");
+    std::ranges::fill(src.data,backdrop);
+    header.leading=true;
+    suite.test(drawCached(layer,src,{header},cfg,{0,0,stop,src.h}) &&
+               layer.regions().front().layout.right()==stop && layer.regions().front().layout.x==header.box.x,
+               L"Leading UI respects the viewport and explicit left edge");
+    auto roster=header;
+    roster.box=roster.lines.front();
+    roster.lines={roster.box};
+    roster.ja=L"天音月夜";
+    roster.ko=L"아마네 츠쿠요";
+    suite.test(drawCached(layer,src,{roster},cfg) && !layer.regions().front().leading &&
+               layer.regions().front().layout.right()==originalRight,
+               L"Leading UI single-line roster labels retain their original width");
+    auto flattened=header;
+    flattened.ko=L"벚꽃 숨기 아마네 츠쿠요";
+    suite.test(drawCached(layer,src,{flattened},cfg) && !layer.regions().front().leading &&
+               layer.regions().front().layout.right()==originalRight,
+               L"Leading UI requires an explicit translated line break");
+    header.clipped=true;
+    suite.test(drawCached(layer,src,{header},cfg) && layer.regions().front().layout==header.box,
+               L"Leading UI leaves clipped labels in their original boxes");
 }
 
 bool badgeDamage(){
@@ -250,6 +455,47 @@ bool homeRetryBlank(bool lowContrast){
 }
 
 void TestSuite::refactor(){
+    {
+        Frame original(640,360),live(640,360);
+        FrameAnalysis analysis;
+        auto stale=analysis.borrow(original);
+        int captures=0;
+        auto current=[&]() -> std::optional<Frame>{
+            original.data.front()=99;
+            live.data.front()=++captures;
+            if(captures==4)return {};
+            return analysis.borrow(live);
+        };
+        auto render=[&](const Frame& frame){
+            test(frame.data.empty() && frame.pixels().data()==live.data.data() &&
+                 frame.pixels().front()==unsigned(captures) && stale.pixels().front()==99,
+                 L"Progressive UI renders the live validated DIB before recapture");
+        };
+        test(renderValidatedUi(current,render) && captures==2 && !renderValidatedUi(current,render) && captures==4,
+             L"Progressive UI rechecks publication after every render");
+    }
+    {
+        Frame book(960,540);
+        for(int y:{177,868})std::fill_n(book.data.begin()+(y/2)*book.w,book.w,0xffffffffu);
+        auto area=hudBox(book.rect(),1060,732,2120,864);
+        Blocks rows{{3,area,L"記憶の光 Episode",L""}};
+        int calls=0;
+        float score=.899f;
+        auto read=[&](const Frame&,Rect box){
+            ++calls;
+            Blocks hits{{3,box,L"記憶の光 Episode12",L""}};
+            hits.front().confidence=score;
+            return hits;
+        };
+        recoverUiRegions(book,book.rect(),rows,read,false);
+        test(!calls && !numberedEpisode(rows.front().ja),L"WinRT skips confidence-only masked book OCR");
+        recoverUiRegions(book,book.rect(),rows,read,true);
+        test(calls==1 && !numberedEpisode(rows.front().ja),L"Book recovery rejects scores below 0.9");
+        score=.9f;
+        recoverUiRegions(book,book.rect(),rows,read,true);
+        test(calls==2 && numberedEpisode(rows.front().ja) && rows.front().box==area,
+             L"Book recovery accepts exactly 0.9 and restores screen coordinates");
+    }
     test(textSnapshotLifetime(false) && textSnapshotLifetime(true),
          L"C owned text snapshots survive replacement, clear and scratch release on both paths");
     {
@@ -276,6 +522,7 @@ void TestSuite::refactor(){
         test(compareWicPaths(dark,light,dialogue,opt,false) && compareWicPaths(light,dark,dialogue,opt,false),
              L"C mapped and readback contrast reversals and restorations match every byte");
     }
+    leadingUiLayout(*this);
     test(badgeDamage(),L"AB clipped pickup badge stages changed rose under stroke outside the OCR line");
     test(borrowedObservations(),L"AB old black frame cannot contaminate a newer white capture");
     test(homeRetryBlank(false),L"AB Home rejection survives one blank on retry and clears after two vacant polls");

@@ -14,7 +14,26 @@ struct InstalledServer {
     bool blackwell=false,draft=false;
     bool operator==(const InstalledServer&)const=default;
 };
+enum class TranslateProvider { Local, OpenAiCompat, DeepL, AzureTranslator, GoogleTranslate, RemotePlamo, Unconfigured };
+std::wstring_view providerKey(TranslateProvider);
 struct Config {
+    TranslateProvider provider=TranslateProvider::Local;
+    Str externalEndpoint,externalModel,azureRegion,apiKeyDpapi,apiKeyOrigin;
+    Str translationIssue; // Keep the original file untouched until an explicit provider repair.
+    bool deepLPro=false,localOverride=false;
+    bool sameTranslation(const Config& other)const{
+        return provider==other.provider && translationIssue==other.translationIssue &&
+               host==other.host && externalEndpoint==other.externalEndpoint &&
+               externalModel==other.externalModel && azureRegion==other.azureRegion && apiKeyDpapi==other.apiKeyDpapi &&
+               apiKeyOrigin==other.apiKeyOrigin && deepLPro==other.deepLPro;
+    }
+    void copyTranslation(const Config& other){
+        localOverride=false;
+        translationIssue=other.translationIssue;
+        provider=other.provider;externalEndpoint=other.externalEndpoint;externalModel=other.externalModel;
+        azureRegion=other.azureRegion;
+        apiKeyDpapi=other.apiKeyDpapi;apiKeyOrigin=other.apiKeyOrigin;deepLPro=other.deepLPro;
+    }
     std::optional<InstalledServer> installed; // Unset preserves the original managed launcher.
     SetupBackend configuredBackend()const{return installed?installed->backend:SetupBackend::Plamo3Fast;}
     std::array<Roi,4> regions{{{.387,.734,.226,.057},{.156,.791,.688,.149},{.26,.756,.48,.105},{.01,.020,.43,.069}}};
@@ -47,5 +66,5 @@ struct Config {
 };
 void validateEndpoint(const Str&);
 int cli(const std::vector<Str>&,const Config&);
-int desktop(HINSTANCE,Config,bool probe=false);
+int desktop(HINSTANCE,Config,bool probe=false,const Str& updateToken={});
 }

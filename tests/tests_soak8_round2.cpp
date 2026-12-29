@@ -4,7 +4,6 @@ namespace md {
 namespace {
 constexpr auto start=Clock::time_point{}+10s;
 constexpr int widths[]={3840,1920,1280,960,640,320};
-Frame source(int n){return Frame::load(root/L"build/qa/v8-soak"/(std::to_wstring(n)+L".png"));}
 Block label(Rect box,Str text){return {3,box,std::move(text),L"번역",{box}};}
 
 void publish(ScanState& s,const Frame& f,const Blocks& rows,Clock::time_point now){
@@ -23,7 +22,8 @@ void skillBands(TestSuite& suite){
     auto state=std::make_unique<ScanState>();
     auto& s=*state;
     s.route=ScanRoute::Skills;
-    auto f=source(52457);
+    auto fOwner=load8(52457);
+    const auto& f=*fOwner;
     auto v=f.rect();
     auto& watch=s.anchors.skills;
     auto upper=label({1660,365,517,66},L"隣接光ダメージ[強]");
@@ -65,7 +65,7 @@ void skillBands(TestSuite& suite){
 }
 
 void slowSkillPolls(TestSuite& suite){
-    auto f=source(52457);
+    auto f=*load8(52457);
     auto v=f.rect();
     auto upper=label({1660,365,517,66},L"隣接光ダメージ[強]");
     auto lower=label({2714,1811,810,83},L"隣接呪い[強]");
@@ -110,7 +110,8 @@ void slowSkillPolls(TestSuite& suite){
     watch.changed(f,v,start);
     watch.started(start);
     publish(s,f,{old},start);
-    auto bright=source(52460);
+    auto brightOwner=load8(52460);
+    const auto& bright=*brightOwner;
     auto copy=watch;
     Blocks part{label({2757,1809,763,91},L"フィニットチアーズ")};
     bool recovered=copy.needsConfirmation(part,v,start+490ms) && part.front().ja==old.ja;
@@ -144,7 +145,7 @@ void slowSkillPolls(TestSuite& suite){
 void retireCinematicPlate(TestSuite& suite){
     auto state=std::make_unique<ScanState>();
     auto& s=*state;
-    auto f=source(52457);
+    auto f=*load8(52457);
     auto v=f.rect();
     s.route=ScanRoute::Skills;
     auto& watch=s.anchors.skills;
@@ -197,7 +198,8 @@ void battleFlash(TestSuite& suite){
     auto state=std::make_unique<ScanState>();
     auto& s=*state;
     s.route=ScanRoute::Skills;
-    auto base=source(52457);
+    auto baseOwner=load8(52457);
+    const auto& base=*baseOwner;
     auto v=base.rect();
     Blocks rows{label({2706,1803,822,99},L"インフィニットチアーズ"),
                 label({2766,2050,243,96},L"スキップ"),label({3572,2050,236,96},L"一時停止")};
@@ -211,7 +213,8 @@ void battleFlash(TestSuite& suite){
     publish(s,base,rows,t);
     auto last=layer.regions().front().samples;
     for(int id:{52458,52459,52460}){
-        auto f=source(id);
+        auto fOwner=load8(id);
+        const auto& f=*fOwner;
         auto at=t+(id-52457)*33ms;
         auto hash=screen8(f);
         bool visual=s.observeUi(f,v,hash,at,false,skip);
@@ -226,7 +229,8 @@ void battleFlash(TestSuite& suite){
     }
     auto dismissed=base;
     fill8(dismissed,rows.front().box,0xff151515);
-    auto bright=source(52460);
+    auto brightOwner=load8(52460);
+    const auto& bright=*brightOwner;
     suite.test(!s.refreshFrame(layer,dismissed,false,t+132ms,Clock::time_point::max()) &&
                !s.refreshFrame(layer,bright,false,t+600ms,Clock::time_point::max()),
                L"R2 P1-5 dismissed or expired skill cannot borrow flash protection");
@@ -240,8 +244,9 @@ void movingPlate(TestSuite& suite,int width,int first){
     auto state=std::make_unique<ScanState>();
     auto& s=*state;
     s.route=ScanRoute::Skills;
-    auto frame=[&](int id){return width==3840?source(id):scaled6(source(id),width);};
-    auto base=frame(first);
+    auto frame=[&](int id){return scaled8(load8(id),width);};
+    auto baseOwner=frame(first);
+    const auto& base=*baseOwner;
     auto v=base.rect();
     auto rows=cinema?Blocks{
         {3,{2722,1810,810,87},L"インフィニットチアーズ",L"인피니트 치어스"},
@@ -266,7 +271,8 @@ void movingPlate(TestSuite& suite,int width,int first){
     publish(s,base,shown,t);
     auto samples=layer.regions().front().samples;
     for(int id=first+1;id<=last;++id){
-        auto f=frame(id);
+        auto fOwner=frame(id);
+        const auto& f=*fOwner;
         auto at=t+(id-first)*1000ms/30;
         auto h=screen8(f);
         bool visual=s.observeUi(f,v,h,at,false,skip);
@@ -282,8 +288,9 @@ void movingPlate(TestSuite& suite,int width,int first){
                    L"R7 P2-1 moving plate repaints"+name);
         samples=current;
         int x=original.x+original.w*5/6;
-        fill8(f,{x,original.y,original.right()-x,original.h},0xff404040);
-        suite.test(!s.anchors.ui.canRepaint(f,plate),L"R7 P2-1 moving plate missing suffix veto"+name);
+        auto clipped=f;
+        fill8(clipped,{x,original.y,original.right()-x,original.h},0xff404040);
+        suite.test(!s.anchors.ui.canRepaint(clipped,plate),L"R7 P2-1 moving plate missing suffix veto"+name);
     }
 }
 
@@ -294,8 +301,9 @@ void retainedFlash(TestSuite& suite,int width){
     auto& s=*state;
     s.route=ScanRoute::Skills;
     auto& watch=s.anchors.skills;
-    auto frame=[&](int id){return width==3840?source(id):scaled6(source(id),width);};
-    auto base=frame(52468);
+    auto frame=[&](int id){return scaled8(load8(id),width);};
+    auto baseOwner=frame(52468);
+    const auto& base=*baseOwner;
     auto v=base.rect();
     auto read=[&](Rect r,Str name){
         return scaledRows8({label(r,std::move(name)),label({2766,2050,243,96},L"スキップ"),
@@ -320,7 +328,8 @@ void retainedFlash(TestSuite& suite,int width){
     bool provisional=false,confirmed=false,erased=false;
     Str missed,retired,suffix;
     for(int id=52469;id<=52480;++id){
-        auto f=frame(id);
+        auto fOwner=frame(id);
+        const auto& f=*fOwner;
         auto at=t+(id-52468)*1000ms/30;
         if(id==52478){
             auto removed=std::make_unique<ScanState>(s);
@@ -382,12 +391,13 @@ void retainedFlash(TestSuite& suite,int width){
 
 void lateBody(TestSuite& suite){
     for(auto [first,last]:{std::pair{22691,22706},std::pair{20138,20220}}){
-        auto before=source(first),after=source(last);
+        auto beforeOwner=load8(first),afterOwner=load8(last);
+        const auto& before=*beforeOwner;
         Blocks rows{label({2370,756,840,72},L"開催期間")};
         if(first==20138)rows.push_back(label({2166,653,1248,72},L"秋野かえで＆水波レナの新限定キオが封入＆提"));
         for(int w:widths){
-            auto a=w==3840?before:scaled6(before,w);
-            auto b=w==3840?after:scaled6(after,w);
+            auto initial=scaled8(beforeOwner,w),settled=scaled8(afterOwner,w);
+            const auto& a=*initial,&b=*settled;
             auto v=a.rect();
             auto state=std::make_unique<ScanState>();
             auto& s=*state;
@@ -396,9 +406,10 @@ void lateBody(TestSuite& suite){
             publish(s,a,scaledRows8(rows,before.rect(),v),start);
             s.scheduler.automatic={};
             s.scheduler.automatic.lastStarted=start;
+            const auto hash=screen8(b);
             auto see=[&](Clock::time_point t){
-                if(s.observeUi(b,v,screen8(b),t,false,skip))s.scheduleRefresh(t,false);
-                s.anchors.screen=screen8(b);
+                if(s.observeUi(b,v,hash,t,false,skip))s.scheduleRefresh(t,false);
+                s.anchors.screen=hash;
                 return s.anchors.ui.bodyArrived();
             };
             bool held=!see(start+33ms) && !see(start+66ms) && see(start+133ms);
@@ -443,21 +454,25 @@ void recoveryEvidence(TestSuite& suite){
     };
     {
         Blocks dates{label({2370,756,840,72},L"開催期間")};
-        commit(source(22691),dates,0);
-        auto rejected=source(22700);
-        bool first=!poll(source(22698),235) && poll(rejected,335);
+        commit(*load8(22691),dates,0);
+        auto rejectedOwner=load8(22700);
+        const auto& rejected=*rejectedOwner;
+        bool first=!poll(*load8(22698),235) && poll(rejected,335);
         commit(rejected,dates,335);
-        auto finalFrame=source(22706);
-        bool quiet=!poll(source(22704),435) && !poll(finalFrame,500) && !poll(finalFrame,589);
+        auto finalFrameOwner=load8(22706);
+        const auto& finalFrame=*finalFrameOwner;
+        bool quiet=!poll(*load8(22704),435) && !poll(finalFrame,500) && !poll(finalFrame,589);
         bool confirmed=poll(finalFrame,600);
         suite.test(first && quiet && confirmed,L"R5 P1-1 F22698/F22700 rejected, F22704 replaced by held F22706");
     }
     {
-        auto base=source(9629);
+        auto baseOwner=load8(9629);
+        const auto& base=*baseOwner;
         auto area=hudBox(base.rect(),2120,305,3590,1690);
         Blocks guides{label({3172,2050,236,96},L"閉じる"),label({2770,2050,200,96},L"決定")};
         auto left=highlight(base,area,2,2),right=highlight(base,area,50,2);
-        auto body=source(9647);
+        auto bodyOwner=load8(9647);
+        const auto& body=*bodyOwner;
         auto total=[&](const Frame& f){
             int signal=0;
             for(int n:f.hash(area,true))signal+=n;
@@ -472,7 +487,7 @@ void recoveryEvidence(TestSuite& suite){
                    L"R5 P1-3 equal 64-cell highlights cannot consume F9647 recovery");
     }
     {
-        auto base=source(22691);
+        auto base=*load8(22691);
         auto area=hudBox(base.rect(),2170,580,3400,745);
         fill8(base,area,0xff141414);
         auto left=highlight(base,area,2,1),right=highlight(base,area,50,1);
@@ -495,11 +510,13 @@ void recoveryEvidence(TestSuite& suite){
 }
 
 void retryBudget(TestSuite& suite,int first,int last,bool original=false){
-    auto base=source(first);
-    auto v=base.rect();
+    auto native=load8(first);
+    auto v=native->rect();
     auto area=first==9629?hudBox(v,2120,305,3590,1690):
               first==22691?hudBox(v,2170,580,3400,745):hudBox(v,2750,1840,2970,1990);
-    if(!original)fill8(base,area,0xff141414);
+    Frame flat;
+    if(!original){flat=*native;fill8(flat,area,0xff141414);}
+    const auto& base=original?*native:flat;
     auto left=highlight(base,area,2,1),right=highlight(base,area,50,1);
     auto state=std::make_unique<ScanState>();
     auto& s=*state;
@@ -515,10 +532,11 @@ void retryBudget(TestSuite& suite,int first,int last,bool original=false){
     publish(s,base,rows,start);
     s.scheduler.automatic={};
     int attempts=0;
+    const auto leftHash=screen8(left),rightHash=screen8(right);
     for(int n=0;n<20;++n){
         const auto& f=n%4<2?left:right;
         auto t=start+100ms*(n+1);
-        auto h=screen8(f);
+        const auto& h=n%4<2?leftHash:rightHash;
         if(s.observeUi(f,v,h,t,false,skip))s.scheduleRefresh(t,false);
         s.anchors.screen=h;
         if(!s.uiDue(t))continue;
@@ -534,7 +552,8 @@ void retryBudget(TestSuite& suite,int first,int last,bool original=false){
                               L"R4 P2-4 開催期間 vs 開催期問 cannot renew a banner budget");
     suite.test(attempts==1,L"R3 P2-1 alternating 64-cell patterns through equivalent publications"+name+
                L" attempts="+std::to_wstring(attempts));
-    auto real=source(last);
+    auto realOwner=load8(last);
+    const auto& real=*realOwner;
     auto observe=[&](const Frame& f,Clock::time_point at){
         auto h=screen8(f);
         if(s.observeUi(f,v,h,at,false,skip))s.scheduleRefresh(at,false);
@@ -568,7 +587,8 @@ void retryBudget(TestSuite& suite,int first,int last,bool original=false){
 
 void quest(TestSuite& suite){
     {
-        auto f=source(6570);
+        auto fOwner=load8(6570);
+        const auto& f=*fOwner;
         Blocks clean{label({2085,897,142,84},L"推奨"),label({2085,1106,224,87},L"パーティ"),
                      label({3257,1780,198,113},L"挑戦"),label({2542,899,441,92},L"推奨属性")};
         arrangeUi(f,f.rect(),clean);
@@ -580,7 +600,8 @@ void quest(TestSuite& suite){
                    L"R3 P2-2 F06570 clean boxes without condition use physical divider at x2724");
     }
     for(int id:{18363,18446}){
-        auto f=source(id);
+        auto fOwner=load8(id);
+        const auto& f=*fOwner;
         Blocks rows{label(id==18363?Rect{1045,1756,478,89}:Rect{1045,1744,482,89},L"推奨2,530"),
                     label(id==18363?Rect{2249,1756,542,90}:Rect{2245,1740,542,90},L"推奨5,270～")};
         if(id==18363)rows.push_back(label({246,49,548,100},L"メインクエスト"));
@@ -591,7 +612,8 @@ void quest(TestSuite& suite){
         suite.test(captions,L"R2 P2-4 carousel numeric-only power F"+std::to_wstring(id));
     }
     for(int id:{6558,6563}){
-        auto sourceFrame=source(id);
+        auto sourceFrameOwner=load8(id);
+        const auto& sourceFrame=*sourceFrameOwner;
         bool moving=id==6558;
         Blocks rows=moving?Blocks{
             label({3019,487,278,86},L"初回報酬"),label({3024,897,212,84},L"推奨"),
@@ -603,7 +625,8 @@ void quest(TestSuite& suite){
             label({2302,1706,540,71},L"条件パーティ2,670"),label({2405,1784,346,105},L"スキップ"),
             label({3457,1780,198,113},L"挑戦")};
         for(int w:widths){
-            auto f=w==3840?sourceFrame:scaled6(sourceFrame,w);
+            auto scaledFrame=scaled8(sourceFrameOwner,w);
+            const auto& f=*scaledFrame;
             auto v=f.rect();
             auto scaled=scaledRows8(rows,sourceFrame.rect(),v);
             arrangeUi(f,v,scaled);
@@ -623,7 +646,8 @@ void quest(TestSuite& suite){
                        L"R2 P2-5 sword and shifted power columns F"+std::to_wstring(id)+L" "+std::to_wstring(w));
         }
     }
-    auto mission=source(11160);
+    auto missionOwner=load8(11160);
+    const auto& mission=*missionOwner;
     for(int w:{320,640}){
         auto f=scaled6(mission,w);
         Blocks rows{label(hudBox(f.rect(),60,43,661,152),L"ミッション")};

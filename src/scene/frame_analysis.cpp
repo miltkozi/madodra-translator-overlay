@@ -1,4 +1,5 @@
 #include "frame_observations.h"
+#include "config.h"
 #include "scene_router.h"
 #include "plate_projection.h"
 namespace md {

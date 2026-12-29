@@ -1,4 +1,5 @@
 #include "caption_detail.h"
+#include "config.h"
 
 namespace md {
 // Retain the middle third on each channel to reject strokes and sparkles.
@@ -176,7 +177,11 @@ static bool eraseLightInk(Frame& dst,const Frame& src,Rect b,UINT32 rgb,double o
            (y && dist[i-w]<=radius) || (y+1<h && dist[i+w]<=radius))wave.push_back(i);
     }
     auto& known=work.known;known.resize(dist.size());
-    for(size_t i=0;i<dist.size();++i)known[i]=dist[i]>radius;
+    // Cache eligibility as well as visitation. A bright neighbour still
+    // participates in the flood fill, but never contributes to an average.
+    constexpr uint8_t usable=1,brightPixel=2;
+    auto classify=[](UINT32 color){return luminance(color)<=183?usable:brightPixel;};
+    for(size_t i=0;i<dist.size();++i)known[i]=dist[i]>radius?classify(colors[i]):0;
     auto neighbours=[&](int i,auto visit){
         if(i%w)visit(i-1);
         if(i%w+1<w)visit(i+1);
@@ -186,7 +191,7 @@ static bool eraseLightInk(Frame& dst,const Frame& src,Rect b,UINT32 rgb,double o
     auto average=[&](int i){
         int weight=0;std::array<int,3> sums{};
         neighbours(i,[&](int j){
-            if(!known[j] || luminance(colors[j])>183)return;
+            if(known[j]!=usable)return;
             int wt=std::abs(j-i)==1?3:2;
             for(int k=0;k<3;++k)sums[k]+=wt*((colors[j]>>(8*k))&255);
             weight+=wt;
@@ -199,12 +204,28 @@ static bool eraseLightInk(Frame& dst,const Frame& src,Rect b,UINT32 rgb,double o
     size_t firstMasked=wave.size();
     for(size_t i=0;i<wave.size();++i)neighbours(wave[i],[&](int j){
         if(known[j])return;
-        colors[j]=average(j);known[j]=true;wave.push_back(j);
+        colors[j]=average(j);known[j]=classify(colors[j]);wave.push_back(j);
     });
     if(wave.size()==firstMasked)return false;
+    // Most interior pixels use all four neighbours. Keep the same 3:2
+    // horizontal/vertical weights and rounding with a constant divisor.
+    auto smooth=[&](int j){
+        int x=j%w;
+        if(x && x+1<w && j>=w && j+w<w*h &&
+           (known[j-1]&known[j+1]&known[j-w]&known[j+w])==usable){
+            UINT32 result=0;
+            for(int k:{0,8,16}){
+                auto channel=[&](int p){return (colors[p]>>k)&255u;};
+                auto sum=3*(channel(j-1)+channel(j+1))+2*(channel(j-w)+channel(j+w));
+                result|=((sum+5)/10)<<k;
+            }
+            return result;
+        }
+        return average(j);
+    };
     for(int pass=0;pass<4;++pass){
         for(size_t i=firstMasked;i<wave.size();++i){
-            int j=wave[i];colors[j]=average(j);
+            int j=wave[i];colors[j]=smooth(j);known[j]=classify(colors[j]);
         }
         std::reverse(wave.begin()+firstMasked,wave.end());
     }

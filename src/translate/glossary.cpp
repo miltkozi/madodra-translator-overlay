@@ -1,4 +1,5 @@
 #include "ui_ocr.h"
+#include <set>
 
 namespace md {
 extern std::atomic_uint glossaryVersion;
@@ -27,7 +28,7 @@ bool kanji(wchar_t c) {
 GlossaryMatcher::GlossaryMatcher(const Str& text) {
     std::wistringstream input(text);
     std::map<Str, Str> aliases;
-    std::map<Str,size_t> translationIndex;
+    std::set<Str> seen;
     bool characters = false;
     for (Str line; std::getline(input, line);) {
         if (line.starts_with(L"# ===")) {
@@ -39,13 +40,12 @@ GlossaryMatcher::GlossaryMatcher(const Str& text) {
         Str source = trim(line.substr(0, pos)), dest = trim(line.substr(pos + 2));
         if (source.empty() || source.front() == L'#' || dest.empty() ||
             source.contains(L"<|") || dest.contains(L"<|")) continue;
-        auto [entry,added]=translationIndex.emplace(source,translations.size());
-        if(added){
-            longestFirst.push_back(translations.size());
-            translations.emplace_back(source,dest);
-        }else translations[entry->second].second=dest;
+        // First valid entry wins for both prompt terms and UI labels, as in appendTerm.
+        if(!seen.insert(source).second)continue;
+        longestFirst.push_back(translations.size());
+        translations.emplace_back(source,dest);
         if(!japanese(source))continue;
-        if(!labels.emplace(source, dest).second)continue;
+        labels.emplace(source, dest);
         if(characters && source.size()>=4)speakers.push_back(source);
         if (source.size() < 4) continue;
         Str folded = source;
@@ -223,35 +223,40 @@ Str GlossaryMatcher::normalize(Str text, bool shortLabel, bool speaker) const {
     return text;
 }
 
-const GlossaryMatcher& currentGlossary() {
-    thread_local unsigned loaded = 0;
-    thread_local GlossaryMatcher matcher;
-    auto version = glossaryVersion.load();
-    if (version != loaded) {
-        auto update = attempt([] { return GlossaryMatcher(readFile(glossaryFile())); });
-        // A missing file after a backend switch must not leak the previous terms.
-        matcher = update ? std::move(*update) : GlossaryMatcher{};
-        loaded = version;
-    }
-    return matcher;
+std::shared_ptr<const GlossaryMatcher> currentGlossary() {
+    static std::mutex mutex;
+    static unsigned loaded=0;
+    static std::shared_ptr<const GlossaryMatcher> snapshot;
+    static Clock::time_point retryAt{};
+    std::lock_guard lock(mutex);
+    const auto version=glossaryVersion.load();
+    if(version==loaded && snapshot && (retryAt==Clock::time_point{} || Clock::now()<retryAt))
+        return snapshot;
+    auto update=attempt([]{return std::make_shared<const GlossaryMatcher>(readFile(glossaryFile()));});
+    // Never leak the previous backend's terms while the new file is unavailable.
+    snapshot=update?std::move(*update):std::make_shared<const GlossaryMatcher>();
+    retryAt=update?Clock::time_point{}:Clock::now()+1s;
+    loaded=version;
+    return snapshot;
 }
 
 Str fuzzySpeakerMatch(const Str& ocrName){
-    return currentGlossary().speakerMatch(ocrName);
+    return currentGlossary()->speakerMatch(ocrName);
 }
 
 bool knownUiTerm(const Str& word) {
-    return currentGlossary().labels.contains(word);
+    return currentGlossary()->labels.contains(word);
 }
 
 Str glossaryLabel(const Str& word) {
-    const auto& mapping = currentGlossary().labels;
+    auto snapshot=currentGlossary();
+    const auto& mapping = snapshot->labels;
     auto it = mapping.find(word);
     return it == mapping.end() ? Str{} : it->second;
 }
 
 void normalizeGlossary(Blocks& blocks) {
-    auto& matcher = currentGlossary();
-    for (auto& b : blocks) b.ja = matcher.normalize(std::move(b.ja), b.kind == 0 || b.kind == 3, b.kind == 0);
+    auto matcher = currentGlossary();
+    for (auto& b : blocks) b.ja = matcher->normalize(std::move(b.ja), b.kind == 0 || b.kind == 3, b.kind == 0);
 }
 }

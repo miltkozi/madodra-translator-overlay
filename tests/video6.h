@@ -5,7 +5,7 @@
 #include "ui_ocr.h"
 
 namespace md {
-Frame load6(const Path&,const Str&);
+Fixture load6(const Path&,const Str&);
 bool hasLimit(const Blocks&);
 bool contains6(const Blocks&,std::wstring_view);
 void primeMenu(ScanState&,const Frame&,const Blocks&);
@@ -16,5 +16,5 @@ void auditNoticeEdges(TestSuite&,const Path&);
 void auditRuby(TestSuite&,const Frame&,Blocks,const Str&);
 void auditSmallViews(TestSuite&,const Path&);
 void auditText(TestSuite&);
-void replayMenu(TestSuite&,Ocr&,const Str&,bool,ReplayFrames&);
+void replayMenu(TestSuite&,TimedOcr&,const Str&,bool,ReplayFrames&);
 }

@@ -22,6 +22,19 @@ struct Reply{
     bool dismiss=false,ui=false;
     Damage damage{};
 };
+// Enqueue/inspect/finish under AppController::lock. Cancellation callbacks
+// only read busy(), including when already holding that lock.
+class ServerIntent {
+public:
+    enum class Action { idle,start,stop };
+    bool busy()const{return action!=Action::idle;}
+    void queue(Action next,unsigned id){generation=id;action=next;}
+    Action forSnapshot(unsigned id)const{return generation<=id?action.load():Action::idle;}
+    void finish(unsigned id){if(generation<=id)action=Action::idle;}
+private:
+    unsigned generation{};
+    std::atomic<Action> action=Action::idle;
+};
 class AppController{
     struct Worker;
     HWND receiver{};
@@ -35,9 +48,11 @@ class AppController{
     }
     unsigned noteGeneration=0;
     std::atomic_bool closing=false,clearRequested=false;
-    enum class Intent{idle,start,stop};
-    std::atomic<Intent> pending=Intent::idle;
+    using Intent=ServerIntent::Action;
+    ServerIntent pending;
     std::jthread thread;
+    enum class Startup { pending,ready,failed };
+    std::atomic<Startup> startup=Startup::pending;
     void loop(Config,bool);
     void warn(Str,unsigned id=0);
     void reportOcr(Ocr&,unsigned);
@@ -50,10 +65,11 @@ public:
     std::atomic_size_t count=0;
     std::atomic_int speed=0;
     ~AppController();
-    void startThread(HWND,bool);
+    void startThread(HWND,bool,bool restoreManaged=false);
+    void waitForStartup();
     void update(Target,bool active,bool manual,bool skipUi=false);
     void toggleServer();
-    bool busy()const{return pending!=Intent::idle;}
+    bool busy()const{return pending.busy();}
     void shutdown();
     void clearCache();
     std::optional<Reply> take(Str&,Str& tier,Str& status);

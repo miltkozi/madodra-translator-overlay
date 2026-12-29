@@ -246,8 +246,7 @@ void TestSuite::timing() {
         }
     }
     {
-        auto verifyDiamond = [&](const Path& file, bool expected, bool cinema) {
-            auto image = Frame::load(file);
+        auto verifyDiamond = [&](const Path& file, const Frame& image, bool expected, bool cinema) {
             auto view = viewport(image.w, image.h);
             bool seen = image.hasAdvanceDiamond(view, cinema);
             bool ok = expected ? (seen && image.cinema(view) == cinema && !image.whiteout(view))
@@ -261,7 +260,7 @@ void TestSuite::timing() {
             auto path = root / L"refs/jp" / file;
             if (hasFixture(path)) {
                 auto name = std::wstring_view(file);
-                verifyDiamond(path, name.contains(L"220500") || name.contains(L"cutscene"),
+                verifyDiamond(path, *fixtureFrame(path), name.contains(L"220500") || name.contains(L"cutscene"),
                               name.contains(L"cutscene"));
             }
         }
@@ -270,10 +269,13 @@ void TestSuite::timing() {
         if (n && n < std::size(frames)) {
             for (auto part : {L"video_a", L"video_b", L"video_c"}) {
                 auto directory = Path(frames) / part / L"frames_4k";
-                for (auto& entry : fs::directory_iterator(directory)) {
-                    if (entry.path().extension() != L".png") continue;
-                    auto id = entry.path().stem().wstring();
-                    verifyDiamond(entry.path(), id == L"a1526" || id == L"b311" || id == L"b348" || id == L"b391",
+                std::vector<Path> files;
+                for (auto& entry : fs::directory_iterator(directory))
+                    if (entry.path().extension() == L".png") files.push_back(entry.path());
+                ReplayFrames sequence(files);
+                for (const auto& file : files) {
+                    auto id = file.stem().wstring();
+                    verifyDiamond(file, *sequence.next(), id == L"a1526" || id == L"b311" || id == L"b348" || id == L"b391",
                                   id == L"a1526");
                 }
             }
@@ -477,8 +479,9 @@ void TestSuite::snapshots() {
     {
         auto shot = [](Str id) { return root / L"refs/jp" / (L"스크린샷 2026-12-26 " + id + L".png"); };
         if (hasFixture(shot(L"221050")) && hasFixture(shot(L"221052")) && hasFixture(shot(L"221056"))) {
-            auto first = *fixtureFrame(shot(L"221050")), second = *fixtureFrame(shot(L"221052")),
-                 third = *fixtureFrame(shot(L"221056"));
+            auto aFrame = fixtureFrame(shot(L"221050")), bFrame = fixtureFrame(shot(L"221052")),
+                 cFrame = fixtureFrame(shot(L"221056"));
+            const auto& first = *aFrame, &second = *bFrame, &third = *cFrame;
             auto a = first.hash(first.rect(), false), b = second.hash(second.rect(), false),
                  d = third.hash(third.rect(), false);
             Ocr engine;

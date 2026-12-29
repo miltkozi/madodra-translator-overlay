@@ -1,4 +1,5 @@
 #pragma once
+#include "config.h"
 #include "hud_geometry.h"
 #include "render.h"
 

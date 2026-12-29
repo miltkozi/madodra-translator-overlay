@@ -1,8 +1,10 @@
 #include "config.h"
+#include "cli_tools.h"
 #include "core/log.h"
 #include <bit>
 #include "translation.h"
 #include "tray_pill.h"
+#include "updater.h"
 namespace md {
 void output(Str s){
     auto out=GetStdHandle(STD_OUTPUT_HANDLE);
@@ -14,12 +16,28 @@ void output(Str s){
     if(GetConsoleMode(out,&mode))WriteConsoleW(out,s.data(),DWORD(s.size()),&done,nullptr);
     else{auto bytes=utf(s);WriteFile(out,bytes.data(),DWORD(bytes.size()),&done,nullptr);}
 }
-static bool acquireDesktop(winrt::handle& singleton){
-    auto handle=CreateMutexW(nullptr,FALSE,L"Local\\MadodraOverlay.Native");
+// Child processes in the self-test use an isolated singleton and hidden desktop.
+#ifdef MADODRA_TEST_BUILD
+constexpr auto singletonName=L"Local\\MadodraOverlay.Native.Tests";
+constexpr bool testBuild=true;
+void testBeforeCommit(const Path&,HANDLE);
+constexpr BeforeCommit beforeCommit=testBeforeCommit;
+#else
+constexpr auto singletonName=desktopMutex;
+constexpr bool testBuild=false;
+constexpr BeforeCommit beforeCommit=nullptr;
+#endif
+static bool acquireDesktop(winrt::handle& singleton,bool postUpdate){
+    auto handle=CreateMutexW(nullptr,TRUE,singletonName);
     DWORD status=GetLastError();
     singleton.attach(handle);
     winrt::check_bool(bool(singleton));
     if(status==ERROR_ALREADY_EXISTS){
+        if(postUpdate){
+            auto wait=WaitForSingleObject(handle,15000);
+            require(wait==WAIT_OBJECT_0 || wait==WAIT_ABANDONED,"업데이트가 아직 진행 중입니다.");
+            return true;
+        }
         auto msg=showSettingsMessage();
         winrt::check_bool(msg!=0);
         // The first launch may still be creating the tray window.
@@ -41,6 +59,10 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR cmdLine,int){
     if(cmdLine && *cmdLine)SetErrorMode(SEM_FAILCRITICALERRORS|SEM_NOGPFAULTERRORBOX);
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     winrt::handle singleton;
+    struct Release {
+        winrt::handle& mutex;
+        ~Release(){if(mutex)ReleaseMutex(mutex.get());}
+    } release{singleton};
     struct Session {
         ~Session(){ diag::info(L"app",L"Shutdown");diag::stop(); }
     } session;
@@ -53,6 +75,14 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR cmdLine,int){
         std::vector<Str> a(args+1,args+n);LocalFree(args);
         wchar_t exe[32768]{};GetModuleFileNameW(nullptr,exe,32768);
         root=Path(exe).parent_path();
+        if(a.size()==2 && a[0]==L"--apply-update")
+            return runUpdater(testBuild?nullptr:instance,a[1],Path(exe),singletonName,beforeCommit);
+        Str updateToken;
+        if(!a.empty() && a[0]==L"--post-update-cleanup"){
+            require(a.size()==2 && a[1].size()==32 && a[1].find_first_not_of(L"0123456789abcdef")==Str::npos,
+                    "잘못된 업데이트 확인 번호입니다.");
+            updateToken=a[1];a.clear();
+        }
         Config cfg;
         if(!a.empty() && a[0]==L"--self-test")return cli(a,cfg);
         if(a.size()==1 && a.front()==L"--idle-probe")return desktop(instance,cfg,true);
@@ -71,7 +101,7 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR cmdLine,int){
         // Only the first desktop launch owns the release logs. CLI tools and
         // the settings activation path must leave the live log files alone.
         if(a.empty()){
-            if(!acquireDesktop(singleton))return 0;
+            if(!acquireDesktop(singleton,!updateToken.empty()))return 0;
             diag::start(root,instance);
             OSVERSIONINFOW version{};
             version.dwOSVersionInfoSize=sizeof(version);
@@ -84,16 +114,14 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR cmdLine,int){
         stage=L"configuration";
         auto loaded=attempt([&]{cfg.load(root/L"config.json");});
         if(!loaded)throw std::runtime_error(utf(loaded.error().message));
+        if(!cfg.translationIssue.empty())diag::warn(L"config",L"Translation disabled pending settings repair");
         setConfiguredGlossary(configuredGlossaryPath(root,cfg));
         cfg.savedEndpoint=cfg.host;cfg.savedPort=cfg.managedPort;
-        if(port)cfg.managedPort=*port;
-        if(endpoint)cfg.host=*endpoint;
-        else if(port)cfg.host=L"http://127.0.0.1:"+std::to_wstring(*port);
-        validateEndpoint(cfg.host);
+        applyLocalOverride(cfg,endpoint,port);
         stage=L"command";
         if(!a.empty())return cli(a,cfg);
         stage=L"desktop";
-        return desktop(instance,cfg);
+        return desktop(instance,cfg,testBuild && !updateToken.empty(),updateToken);
     }catch(...){
         diag::exception(L"app",stage);
         auto e=errorText();

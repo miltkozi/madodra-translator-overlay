@@ -26,7 +26,10 @@ struct EraseEnv {
     }
     bool tight(const Block& b,Rect r)const{
         // The battlefield ultimate caption sits directly beside its hotkey.
+        // The quest Skip button moves with the panel just below the
+        // crossed swords. Its feather must stay inside the button label.
         return b.kind==3 && (b.clipped || guideRow(r,view) || b.ja==L"必殺技" || b.battleBanner ||
+                             (b.ja==L"スキップ" && inside(r,hudBox(view,1800,1750,3840,1920))) ||
                              bookCaption(b.ja) || (inside(r,pickupBand.pixels(view)) && !inside(r,speech)) ||
                              b.ja.ends_with(L"へ向かう") || b.ja==L"キャンセル" ||
                              (reward && inside(r,stoneBand.pixels(view))));
@@ -62,6 +65,7 @@ EraseEnv makeEraseEnv(const Frame&,Rect);
 bool eraseBlock(Frame&,const Frame&,const Block&,const Blocks&,const Config&,const EraseEnv&,
                 CaptionInk&,const CaptionInk* cached=nullptr,bool fast=false);
 bool drawTextBlocks(TextRaster&,const Frame&,const Blocks&,const Config&,const EraseEnv&,
-                    const std::vector<CaptionInk>&,std::span<RefreshLayer::Patch>);
-void refitSpeaker(TextRaster&,RefreshLayer::Patch&,Rect,const Block&,const Config&);
+                    const std::vector<CaptionInk>&,std::span<RefreshLayer::Patch>,std::span<const Block> obstacles={});
+Rect leadingLayout(const Frame&,Rect view,const Block&,const RefreshLayer::LeadingLayout&);
+void refitCaption(TextRaster&,RefreshLayer::Patch&,Rect,const Block&,const Config&);
 }

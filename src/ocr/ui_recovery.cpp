@@ -236,7 +236,7 @@ void recoverBattle(const Frame& f,Rect v,Blocks& rows,const ReadRegion& read){
 }
 }
 
-void recoverUiRegions(const Frame& f,Rect v,Blocks& rows,const ReadRegion& read){
+void recoverUiRegions(const Frame& f,Rect v,Blocks& rows,const ReadRegion& read,bool hasConfidence){
     if(!supportedView(v.w,v.h))return;
     // A selected Mission tab is gold on a moving gold highlight. Give the
     // native detector just the lettering, excluding the star and red dot.
@@ -258,7 +258,8 @@ void recoverUiRegions(const Frame& f,Rect v,Blocks& rows,const ReadRegion& read)
             break;
         }
     }
-    recoverBook(f,v,rows,read);
+    // WinRT supplies no confidence scores for the masked book pass.
+    if(hasConfidence)recoverBook(f,v,rows,read);
     recoverFormation(f,v,rows,read);
     recoverBattle(f,v,rows,read);
 }

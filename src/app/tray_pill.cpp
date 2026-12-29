@@ -36,7 +36,8 @@ void TrayPill::paint() {
         print({0, 0, unit(24), unit(24)}, L"✦", info.online);
     else {
         Str s = info.linked ? L"MadokaExedra 연결됨" : L"게임 대기 중";
-        s += info.online ? L"   ·   "+info.serverName(cfg)+L" 연결됨" : L"   ·   서버 대기 중";
+        if(cfg.provider!=TranslateProvider::Local)s+=L"   ·   "+info.serverName(cfg)+(info.online?L" 준비됨":L" 확인 필요");
+        else s += info.online ? L"   ·   "+info.serverName(cfg)+L" 연결됨" : L"   ·   서버 대기 중";
         if (info.online && info.speed > 0) s += L"  " + std::to_wstring(info.speed) + L" t/s";
         print({unit(8), 0, unit(508), unit(32)}, info.note.empty() ? s : info.note, info.online);
         const wchar_t* items[] = {L"스토리", L"스캔", L"영역", L"표시", L"원문", L"용어", L"자동 UI", L"캡처", L"설정"};
@@ -56,7 +57,7 @@ void TrayPill::menu() {
     };
     add(options, L"제어 및 설정");
     if (!info.ocrStatus.empty()) add(options, info.ocrStatus);
-    add(serverToggle, info.busy ? L"처리 중…" : info.activeServer ? L"관리 서버 중지" : L"서버 시작");
+    if(cfg.provider==TranslateProvider::Local)add(serverToggle, info.busy ? L"처리 중…" : info.activeServer ? L"관리 서버 중지" : L"서버 시작");
     add(story, L"스토리 자동 번역", cfg.story);
     add(scan, L"전체 화면 한 번 번역", info.scanning);
     add(autoScan, L"자동 UI 스캔", cfg.autoUi);
@@ -67,9 +68,10 @@ void TrayPill::menu() {
     add(episode, L"에피소드 제목", cfg.episode);
     add(choices, L"선택지 인식", cfg.choices);
     add(keep, L"다른 창에서도 표시 유지", cfg.always);
-    add(launchAuto, L"실행 시 서버 시작", cfg.autostart);
+    if(cfg.provider==TranslateProvider::Local)add(launchAuto, L"실행 시 서버 시작", cfg.autostart);
     add(captureShot, L"오버레이 포함 캡처");
     add(openLogs, L"로그 폴더 열기");
+    add(openUpdate,info.updateAvailable?L"★ 새 버전 v"+info.latestVersion+L" 업데이트…":L"업데이트 확인");
     add(quit, L"완전 종료");
     POINT pt{};
     GetCursorPos(&pt);

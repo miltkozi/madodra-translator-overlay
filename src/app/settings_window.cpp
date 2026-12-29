@@ -1,6 +1,7 @@
 #include "ocr.h"
 #include "translation.h"
 #include "settings_window.h"
+#include "updater.h"
 #include "core/log.h"
 #include "window_painter.h"
 #include <commctrl.h>
@@ -56,11 +57,29 @@ static Str backendName(SetupBackend backend){
     return backend==SetupBackend::LlamaCppVulkan?L"llama.cpp":L"plamo3-madoka";
 }
 Str Status::serverName(const Config& cfg)const{
+    if(!cfg.translationIssue.empty())return L"번역 설정 확인 필요";
+    if(cfg.provider==TranslateProvider::AzureTranslator)return L"Azure 번역";
+    if(cfg.provider==TranslateProvider::GoogleTranslate)return L"Google 번역";
+    if(cfg.provider!=TranslateProvider::Local){
+        auto ep=attempt([&]{return translationEndpoint(cfg);});
+        Str name=cfg.provider==TranslateProvider::DeepL?L"DeepL":cfg.provider==TranslateProvider::RemotePlamo?L"원격 PLaMo":L"OpenAI";
+        return name+L" · "+(ep?ep->displayHost:L"주소 확인");
+    }
     if(online && !activeServer)return L"외부 서버";
     return backendName(activeServer.value_or(cfg.configuredBackend()));
 }
+const wchar_t* Status::glossaryNotice(const Config& cfg)const{
+    using enum TranslateProvider;
+    if(cfg.provider==DeepL || cfg.provider==AzureTranslator || cfg.provider==GoogleTranslate)
+        return L"이 PC에서 화자와 원문이 정확히 일치하는 UI 문구에만 적용됩니다.";
+    if(cfg.provider==OpenAiCompat || cfg.provider==RemotePlamo)
+        return L"다음 번역부터 일치하는 용어를 프롬프트에도 보냅니다.";
+    if(online && !activeServer)return L"직접 실행한 로컬 서버의 용어집은 서버에서 관리하세요.";
+    return activeServer.value_or(cfg.configuredBackend())==SetupBackend::LlamaCppVulkan?
+        L"Vulkan은 다음 번역부터 일치하는 용어를 프롬프트에도 보냅니다.":L"Fast 서버를 재시작하면 새 번역부터 적용됩니다.";
+}
 Str Status::pendingNotice(const Config& cfg)const{
-    if(!activeServer || *activeServer==cfg.configuredBackend())return {};
+    if(cfg.provider!=TranslateProvider::Local || !activeServer || *activeServer==cfg.configuredBackend())return {};
     return backendName(cfg.configuredBackend())+L" (다음 시작 시 변경 예정)";
 }
 void SettingsWindow::paint(HDC dc){
@@ -87,21 +106,28 @@ void SettingsWindow::paint(HDC dc){
         p.text({x+26,18,width-30,30},text,12,good?mint:muted);
     };
     badge(406,162,info.linked?L"MadokaExedra 연결됨":L"게임 대기 중",info.linked);
-    auto port=cfg.host.substr(cfg.host.rfind(L':'));
-    badge(578,221,info.serverName(cfg)+L" "+port+(info.online?L" 연결됨":info.activeServer?L" 시작 중":L" 중지됨"),info.online);
+    const bool local=cfg.provider==TranslateProvider::Local;
+    if(local){
+        auto colon=cfg.host.rfind(L':');
+        auto port=colon==Str::npos?Str{}:cfg.host.substr(colon);
+        badge(578,221,info.serverName(cfg)+L" "+port+(info.online?L" 연결됨":info.activeServer?L" 시작 중":L" 중지됨"),info.online);
+    }else badge(578,221,info.serverName(cfg),info.online);
     p.panel({24,64,382,348},card,15);p.panel({418,64,382,348},card,15);
     p.text({44,76,130,34},L"빠른 제어",17,ink,false,true);
     bool external=!managedEndpoint(cfg) || (info.online && !info.activeServer);
-    if(external)p.text({252,78,134,31},L"외부 서버 · 연결 전용",12,muted,true);
+    if(!local)p.text({252,78,134,31},L"외부 번역 모드",12,accent,true);
+    else if(external)p.text({252,78,134,31},L"외부 서버 · 연결 전용",12,muted,true);
     else button(serverToggle,{271,78,115,31},info.busy?L"처리 중…":info.activeServer?L"서버 중지":L"서버 시작",!info.online);
     auto key=[&](int id,Str title){return title+L"   Alt+"+cfg.keys[id-1];};
-    toggle(launchAuto,{40,115,349,32},L"앱 실행 시 서버 자동 시작",cfg.autostart);
+    if(local)toggle(launchAuto,{40,115,349,32},L"앱 실행 시 서버 자동 시작",cfg.autostart);
+    else label(44,118,342,info.online?L"외부 번역 준비됨":L"외부 API / 서버 설정을 확인하세요.");
     toggle(story,{40,147,349,32},key(story,L"스토리 자동 번역"),cfg.story);
     toggle(episode,{40,179,349,32},L"좌상단 에피소드 제목 포함",cfg.episode);
     toggle(choices,{40,211,349,32},L"선택지 번역",cfg.choices);
     toggle(autoScan,{40,243,349,32},key(autoScan,L"자동 UI 스캔"),cfg.autoUi);
     toggle(original,{40,275,349,32},key(original,L"원문 함께 보기"),cfg.original);
-    button(openSetup,{44,312,342,35},L"모델·런타임 원클릭 설치...");
+    button(openSetup,{44,312,169,35},L"로컬 원클릭 설치...");
+    button(openExternal,{221,312,165,35},L"외부 API / 서버...");
     button(scan,{44,356,169,38},key(scan,info.scanning?L"스캔 닫기":L"UI 1회 스캔"),true);
     button(edit,{221,356,165,38},key(edit,L"영역 드래그 조정"));
     p.text({438,76,180,34},L"외관과 동작",17,ink,false,true);
@@ -130,11 +156,19 @@ void SettingsWindow::paint(HDC dc){
     p.text({235,487,24,34},L"→",16,muted,true);
     for(auto& action:actions)button(action.id,action.box,action.label,action.id==addTerm);
     button(clearCache,{579,433,201,34},armed?L"다시 눌러 삭제 확인":L"번역 캐시 비우기  ·  "+std::to_wstring(info.count)+L"건");
-    p.text({45,527,730,30},info.note.empty()?(info.ocrStatus.empty()?L"새 용어는 Vulkan에서 새 번역부터, Fast에서는 서버 재시작 후 적용됩니다.":info.ocrStatus):info.note,13,
+    auto tip=info.glossaryNotice(cfg);
+    p.text({45,527,730,30},info.note.empty()?(info.ocrStatus.empty()?tip:info.ocrStatus):info.note,13,
         info.note.empty()?muted:mint);
-    label(26,570,620,cfg.host+L"    ·    8080 / 8081 사용 차단");
+    if(local)label(26,570,424,cfg.host+L"    ·    8080 / 8081 사용 차단");
+    else{
+        auto ep=attempt([&]{return translationEndpoint(cfg);});
+        label(26,570,424,!cfg.translationIssue.empty()?L"외부 API / 서버에서 번역 설정을 수정하세요.":
+              ep?ep->origin:L"외부 서버 주소를 확인하세요.");
+    }
     auto pending=info.pendingNotice(cfg);
-    p.text({26,596,620,20},pending.empty()?L"창을 닫아도 트레이에서 번역을 계속합니다.":pending,12,pending.empty()?muted:accent);
+    p.text({26,596,424,20},pending.empty()?L"창을 닫아도 트레이에서 번역을 계속합니다.":pending,12,pending.empty()?muted:accent);
+    button(openUpdate,{464,577,206,35},info.updateAvailable?L"v"+info.latestVersion+L" 업데이트 가능":
+           L"v"+Str(appVersion)+L"  ·  업데이트 확인",info.updateAvailable);
     button(quit,{680,577,118,35},L"완전 종료");
 }
 int SettingsWindow::hit(int x,int y)const{
@@ -176,7 +210,10 @@ void SettingsWindow::layout(unsigned requested,const RECT* previewWork){
     LONG w=px(baseW)+borderW,h=px(baseH)+borderH;
     auto x=std::clamp(anchor.left,work.left,std::max(work.left,work.right-w));
     auto y=std::clamp(anchor.top,work.top,std::max(work.top,work.bottom-h));
-    winrt::check_bool(SetWindowPos(window,nullptr,x,y,w,h,SWP_NOACTIVATE|SWP_NOZORDER));
+    // A hidden preview can target a taller work area than the host monitor.
+    // Keep DefWindowProc from clamping it to the host's maximum track size.
+    const UINT flags=SWP_NOACTIVATE|SWP_NOZORDER|(previewWork?SWP_NOSENDCHANGING:0);
+    winrt::check_bool(SetWindowPos(window,nullptr,x,y,w,h,flags));
     InvalidateRect(window,nullptr,TRUE);
 }
 void SettingsWindow::createHidden(HINSTANCE instance){

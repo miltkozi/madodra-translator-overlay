@@ -1,3 +1,5 @@
+#include "test_frames.h"
+#include "cache.h"
 #include "tests.h"
 #include "scan_state.h"
 #include "ui_ocr.h"
@@ -167,7 +169,7 @@ void TestSuite::video4() {
          !accept(L"表光",.86f,true) && accept(L"編成",.90f),L"Icon confidence, stage clutter and command whitelist");
 }
 
-void TestSuite::video4Frames(Ocr& session) {
+void TestSuite::video4Frames(TimedOcr& session) {
     wchar_t location[MAX_PATH]{};
     auto length=GetEnvironmentVariableW(L"MADODRA_VIDEO_V4",location,MAX_PATH);
     if(!length || length>=MAX_PATH){recordSkip(L"MADODRA_VIDEO_V4 missing or too long");return;}
@@ -202,11 +204,13 @@ void TestSuite::video4Frames(Ocr& session) {
     auto frames=qa/L"frames";
     auto tick=[&](int key,int i){
         auto id=std::to_wstring(key)+L"-"+(i<10?L"0":L"")+std::to_wstring(i)+L".png";
-        return Frame::load(frames/id);
+        return frames/id;
     };
     for(int key:{39480,42400}) {
         if(!hasFixture(frames/(std::to_wstring(key)+L"-00.png")))continue;
-        auto base=tick(key,0);
+        ReplayFrames sequence(0,key==39480?61:51,[&](int i){return tick(key,i);});
+        auto baseOwner=sequence.next();
+        const auto& base=*baseOwner;
         auto view=base.rect();
         UiSnapshot snap;
         auto rows=scan(base,true);
@@ -219,7 +223,8 @@ void TestSuite::video4Frames(Ocr& session) {
         bool skip=false;
         Str report;
         for(int i=1;i<=(key==39480?60:50);++i){
-            auto f=tick(key,i);
+            auto owner=sequence.next();
+            const auto& f=*owner;
             auto hash=f.hash(view,false);
             auto hud=SceneRouter::anchors(f,view);
             bool stale=snap.stale(f,hash,UiPhase::autoRequest);
@@ -244,7 +249,10 @@ void TestSuite::video4Frames(Ocr& session) {
     }
     SceneRouter router;
     router.open(root/L"ocr_gpu");
-    auto party=[&](Frame before,Frame after,Str id) {
+    auto party=[&](Path a,Path b,Str id) {
+        ReplayFrames pair({a,b});
+        auto first=pair.next(),second=pair.next();
+        const auto& before=*first,&after=*second;
         router.reset();
         auto route=routeFor(router.classify(before,before.rect()));
         auto next=routeFor(router.classify(after,after.rect()));
@@ -260,8 +268,8 @@ void TestSuite::video4Frames(Ocr& session) {
         test(!boxes.empty() && !snap.stale(before,before.hash(view,false),UiPhase::displayed) &&
              snap.stale(after,after.hash(view,false),UiPhase::displayed), L"V4 party switch "+id);
     };
-    party(Frame::load(file(L"2565")),Frame::load(file(L"2567")),L"2565-2567");
-    party(Frame::load(file(L"2567")),Frame::load(file(L"2574")),L"2567-2574");
+    party(file(L"2565"),file(L"2567"),L"2565-2567");
+    party(file(L"2567"),file(L"2574"),L"2567-2574");
     if(hasFixture(frames/L"2416-02.png")){
         party(tick(2416,0),tick(2416,2),L"241.6-242.0");
         party(tick(36470,0),tick(36470,12),L"3647-3649.4");

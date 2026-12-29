@@ -1,3 +1,4 @@
+#include "translation.h"
 #include "plate_projection.h"
 #include "video6.h"
 
@@ -71,7 +72,8 @@ void auditPlates(TestSuite& suite,const Path& base){
     for(auto [key,name,half]:std::initializer_list<std::tuple<Str,Str,int>>{
         {L"c2746",L"アキナ・アビオラ・アジューニカ",626},{L"c2729",L"エリュー・アリアドネ・ミクニ",586},
         {L"d37370",L"エリュー・アリアドネ・ミクニ",586},{L"a01230",L"鹿目まどか",230}}){
-        auto original=load6(base,key);
+        auto originalOwner=load6(base,key);
+        const auto& original=*originalOwner;
         auto scaled=scaleWidths(original);
         for(size_t index=0;index<scaled.size();++index){
             const int width=replayWidths[index];
@@ -88,7 +90,8 @@ void auditPlates(TestSuite& suite,const Path& base){
     }
     for(Str key:{L"b13220",L"c2190",L"@1316",L"f5263"}){
         if(key==L"@1316" && !suite.hasFixture(suite.dir/L"1316.png"))continue;
-        auto original=load6(base,key);
+        auto originalOwner=load6(base,key);
+        const auto& original=*originalOwner;
         bool shifted=key!=L"f5263";
         auto expected=shifted?GuideLayout::ShortStory:GuideLayout::Story;
         auto scaled=scaleWidths(original);
@@ -105,7 +108,7 @@ void auditPlates(TestSuite& suite,const Path& base){
                        L"V6 keyboard and plate position "+key+L" / "+std::to_wstring(width));
         }
     }
-    auto f=scaled6(load6(base,L"a01230"),320);
+    auto f=scaled6(*load6(base,L"a01230"),320);
     Config bilingual;
     bilingual.original=true;
     for(int h:{3,4}){
@@ -119,7 +122,8 @@ void auditPlates(TestSuite& suite,const Path& base){
 }
 void auditNoticeEdges(TestSuite& suite,const Path& base){
     for(Str key:{L"d34520",L"c2392",L"e119100"}){
-        auto original=load6(base,key);
+        auto originalOwner=load6(base,key);
+        const auto& original=*originalOwner;
         bool notice=key!=L"d34520";
         auto scaled=scaleWidths(original);
         for(size_t index=0;index<scaled.size();++index){
@@ -153,8 +157,10 @@ void auditRuby(TestSuite& suite,const Frame& f,Blocks rows,const Str& key){
                L"V6 ruby mask "+key+L" / "+std::to_wstring(covered)+L" of "+std::to_wstring(total));
 }
 void auditSmallViews(TestSuite& suite,const Path& base){
-    auto jump=load6(base,L"e128160"),land=load6(base,L"e128190"),rank=load6(base,L"e131160");
-    auto plate=load6(base,L"c2746"),story=load6(base,L"a01570");
+    auto jumpOwner=load6(base,L"e128160"),landOwner=load6(base,L"e128190"),rankOwner=load6(base,L"e131160");
+    const auto& jump=*jumpOwner,&land=*landOwner,&rank=*rankOwner;
+    auto plateOwner=load6(base,L"c2746"),storyOwner=load6(base,L"a01570");
+    const auto& plate=*plateOwner,&story=*storyOwner;
     for(int w:{320,352,400,416,640,960}){
         auto a=scaled6(jump,w),b=scaled6(land,w),r=scaled6(rank,w),p=scaled6(plate,w);
         Rect v=a.rect();
@@ -190,7 +196,8 @@ void auditSmallViews(TestSuite& suite,const Path& base){
     for(auto [enter,hold,fade,clear]:std::initializer_list<std::tuple<Str,Str,Str,Str>>{
         {L"c2391.600",L"c2392",L"c2393.600",L"c2395"},
         {L"e119095",L"e119100",L"e119153",L"e119172"}}){
-        auto a=load6(base,enter),b=load6(base,hold),c=load6(base,fade),d=load6(base,clear);
+        auto aOwner=load6(base,enter),bOwner=load6(base,hold),cOwner=load6(base,fade),dOwner=load6(base,clear);
+        const auto& a=*aOwner,&b=*bOwner,&c=*cOwner,&d=*dOwner;
         for(int w:{320,400,640}){
             auto first=scaled6(a,w),held=scaled6(b,w),fading=scaled6(c,w),gone=scaled6(d,w);
             auto v=first.rect();

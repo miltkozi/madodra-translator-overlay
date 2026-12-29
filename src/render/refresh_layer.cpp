@@ -1,4 +1,5 @@
 #include "caption_detail.h"
+#include "config.h"
 #include <emmintrin.h>
 
 namespace md {
@@ -79,12 +80,12 @@ static bool colorsChanged(const Frame& f,const Block& b,const EraseEnv& env,cons
 // once after drawing. Divide small gaps between adjacent lines equally.
 static void measureLines(RefreshLayer::Patch& patch,RasterView text,Rect erase){
     auto r=patch.layout;
-    patch.bounds=erase;
+    patch.bounds=patch.leading?united(erase,r):erase;
     patch.lines.clear();
     if(!r.w || !r.h)return;
     // DirectWrite shadows and glyph overhangs can extend outside a
     // layout box. Restrict clipped plates to their true drawing area.
-    int overhang=patch.layout==erase?0:std::clamp(r.h/16,2,8);
+    int overhang=patch.leading || patch.layout==erase?0:std::clamp(r.h/16,2,8);
     int x0=std::max(0,r.x-overhang),y0=std::max(0,r.y-overhang);
     r={x0,y0,std::min(text.w,r.right()+overhang)-x0,std::min(text.h,r.bottom()+overhang)-y0};
     auto pixels=text.pixels();
@@ -144,6 +145,12 @@ static void protectText(Frame& dst,const Frame& src,RefreshLayer::Patch& patch,d
         const int apron=std::clamp(r.h/8,3,6);
         int y0=std::max(0,r.y-apron),y1=std::min(src.h,r.bottom()+apron);
         int x0=std::max(0,r.x-apron),x1=std::min(src.w,r.right()+apron);
+        if(patch.leading){
+            // Keep contrast protection inside the same obstacle-safe clip
+            // as the text, including when the backdrop changes later.
+            x0=std::max(x0,patch.layout.x);x1=std::min(x1,patch.layout.right());
+            y0=std::max(y0,patch.layout.y);y1=std::min(y1,patch.layout.bottom());
+        }
         for(int y=y0;y<y1;++y)for(int x=x0;x<x1;++x){
             size_t i=size_t(y)*src.w+x;
             int contrast=gap(i);
@@ -211,7 +218,7 @@ Frame RefreshLayer::copyText()const{
 // Use the same post-erasure, pre-composite contrast decision on the first
 // presentation as on every subsequent refresh, including static previews.
 bool composeCaptions(Frame& dst,const Frame& src,const Blocks& blocks,const Config& cfg,Rect view,
-                            RefreshLayer& cache,bool retain){
+                            RefreshLayer& cache,bool retain,std::span<const Block> obstacles){
     auto env=makeEraseEnv(src,view);
     std::vector<CaptionInk> inks(blocks.size());
     cache.patches.resize(blocks.size());
@@ -224,7 +231,7 @@ bool composeCaptions(Frame& dst,const Frame& src,const Blocks& blocks,const Conf
         TextRaster& text;
         ~InitialRead(){text.endInitialRead();}
     } initial{cache.textLayer};
-    if(!drawTextBlocks(cache.textLayer,src,blocks,cfg,env,inks,cache.patches))return false;
+    if(!drawTextBlocks(cache.textLayer,src,blocks,cfg,env,inks,cache.patches,obstacles))return false;
     const auto text=cache.text();
     for(size_t i=0;i<blocks.size();++i){
         auto& patch=cache.patches[i];
@@ -236,19 +243,20 @@ bool composeCaptions(Frame& dst,const Frame& src,const Blocks& blocks,const Conf
     return true;
 }
 
-bool draw(Frame& dst,const Frame& src,const Blocks& blocks,const Config& cfg,Rect view){
+bool draw(Frame& dst,const Frame& src,const Blocks& blocks,const Config& cfg,Rect view,std::span<const Block> obstacles){
     if(blocks.empty())return true;
     if(!view.w)view=viewport(src.w,src.h);
     RefreshLayer temporary;
-    return composeCaptions(dst,src,blocks,cfg,view,temporary,false);
+    return composeCaptions(dst,src,blocks,cfg,view,temporary,false,obstacles);
 }
 
-bool drawCached(RefreshLayer& cache,const Frame& src,const Blocks& blocks,const Config& cfg,Rect view){
+bool drawCached(RefreshLayer& cache,const Frame& src,const Blocks& blocks,const Config& cfg,Rect view,
+                std::span<const Block> obstacles){
     cache.clear();
     if(blocks.empty())return true;
     if(!view.w)view=viewport(src.w,src.h);
     cache.composite=std::make_shared<RefreshLayer::Surface>(src.w,src.h);
-    if(!composeCaptions(cache.composite->pixels,src,blocks,cfg,view,cache,true))return false;
+    if(!composeCaptions(cache.composite->pixels,src,blocks,cfg,view,cache,true,obstacles))return false;
     cache.blocks=blocks;
     cache.cfg=cfg;
     cache.view=view;
@@ -269,9 +277,10 @@ bool refreshBackground(RefreshLayer& cache,const Frame& src,Clock::time_point no
     cache.lastAttempt=now;
     auto env=makeEraseEnv(src,cache.view);
     const size_t n=cache.blocks.size();
-    auto& [current,bounds,dirty,included]=cache.work;
+    auto& [current,bounds,layouts,dirty,included]=cache.work;
     current.resize(n);
     bounds.resize(n);
+    layouts.resize(n);
     dirty.assign(n,false);
     included.resize(n);
     for(size_t i=0;i<n;++i){
@@ -279,10 +288,56 @@ bool refreshBackground(RefreshLayer& cache,const Frame& src,Clock::time_point no
         if(b.noErase)continue;
         const auto& old=cache.patches[i];
         current[i]=env.dirtyBounds(src,b,cache.cfg);
-        if(b.kind!=0)for(auto& line:old.lines)current[i]=current[i].w?united(current[i],line.box):line.box;
+        // Stage proposed layouts separately. A deferred component keeps its
+        // original raster, layout and dirty baseline until it is painted.
+        layouts[i]=old.layout;
+        if(old.leading){
+            layouts[i]=leadingLayout(src,cache.view,b,*old.leading);
+            current[i]=united(current[i],layouts[i]);
+        }else if(b.kind==0)layouts[i]=current[i];
+        else for(auto& line:old.lines)current[i]=current[i].w?united(current[i],line.box):line.box;
         bounds[i]=united(old.bounds,current[i]);
-        dirty[i]=current[i]!=old.bounds || colorsChanged(src,b,env,old);
+        dirty[i]=layouts[i]!=old.layout || current[i]!=old.bounds || colorsChanged(src,b,env,old);
     }
+    // A refit can clear pixels owned by another caption. Replay the shared
+    // raster in draw order once per pass if a refit overlaps a sibling, then
+    // copy only committed regions so deferred components keep their baseline.
+    TextRaster replay;
+    auto refit=[&](size_t index){
+        auto& patch=cache.patches[index];
+        const auto change=united(patch.layout,layouts[index]);
+        bool shared=false;
+        for(size_t j=0;j<n && !shared;++j){
+            if(j==index)continue;
+            // noErase panels have no erasure bounds. Include their stroke
+            // and ordinary captions' glyph overhangs in the overlap test.
+            auto other=cache.blocks[j].noErase?cache.blocks[j].box:united(cache.patches[j].layout,layouts[j]);
+            constexpr int fringe=8;
+            shared=other.x-fringe<change.right() && other.right()+fringe>change.x &&
+                   other.y-fringe<change.bottom() && other.bottom()+fringe>change.y;
+        }
+        if(!shared){
+            refitCaption(cache.textLayer,patch,layouts[index],cache.blocks[index],cache.cfg);
+            return;
+        }
+        if(replay.view().pixels().empty()){
+            std::vector<CaptionInk> inks(n);
+            std::vector<RefreshLayer::Patch> planned(n);
+            for(size_t j=0;j<n;++j){
+                inks[j]=cache.patches[j].ink;
+                planned[j].layout=layouts[j];
+                planned[j].leading=cache.patches[j].leading;
+            }
+            require(drawTextBlocks(replay,src,cache.blocks,cache.cfg,env,inks,planned),"Caption replay failed");
+        }
+        const auto from=replay.view().pixels();
+        auto to=cache.textLayer.writable();
+        for(int y=change.y;y<change.bottom();++y){
+            auto offset=size_t(y)*src.w+change.x;
+            std::copy_n(from.data()+offset,change.w,to.data()+offset);
+        }
+        patch.layout=layouts[index];
+    };
     // Update an entire connected component atomically. Never blend a
     // shared edge twice, and never advance an unpainted patch's baseline.
     const size_t start=cache.cursor;
@@ -310,15 +365,18 @@ bool refreshBackground(RefreshLayer& cache,const Frame& src,Clock::time_point no
         cache.damage.add(area);
         for(int y=area.y;y<area.bottom();++y)
             std::fill_n(dst.data.data()+size_t(y)*dst.w+area.x,area.w,0u);
+        // Measure overlapping lines only after every new glyph is in place.
+        bool refitted=false;
+        for(size_t i=0;i<n;++i)if(included[i] && cache.patches[i].layout!=layouts[i]){
+            refit(i);
+            refitted=true;
+        }
         for(size_t i=0;i<n;++i)if(included[i]){
             auto& patch=cache.patches[i];
             CaptionInk ignored;
             eraseBlock(dst,src,cache.blocks[i],cache.blocks,cache.cfg,env,ignored,&patch.ink,false);
-            if(cache.blocks[i].kind==0 && patch.layout!=current[i]){
-                refitSpeaker(cache.textLayer,patch,current[i],cache.blocks[i],cache.cfg);
-                measureLines(patch,cache.text(),current[i]);
-            }
-            patch.bounds=current[i];
+            if(refitted)measureLines(patch,cache.text(),env.dirtyBounds(src,cache.blocks[i],cache.cfg));
+            else patch.bounds=current[i];
             rememberSamples(src,cache.blocks[i],env,patch);
             dirty[i]=false;
         }

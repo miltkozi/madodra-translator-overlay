@@ -13,12 +13,15 @@ add_library(MadodraCore STATIC
     src/app/app_controller.cpp
     src/app/cli_tools.cpp
     src/app/desktop.cpp
+    src/app/external_window.cpp
     src/app/overlay_window.cpp
     src/app/settings_window.cpp
     src/app/setup_downloader.cpp
     src/app/setup_archive.cpp
     src/app/setup_window.cpp
     src/app/tray_pill.cpp
+    src/app/updater.cpp
+    src/app/update_window.cpp
     src/scene/foreground.cpp
     src/scene/frame_analysis.cpp
     src/scene/hud_layout.cpp
@@ -45,6 +48,9 @@ add_library(MadodraCore STATIC
     src/scan/ui_snapshot.cpp
     src/scan/ui_worker.cpp
     src/scan/worker_services.cpp
+    src/translate/endpoint_policy.cpp
+    src/translate/secret_store.cpp
+    src/translate/protocol.cpp
     src/translate/glossary.cpp
     src/translate/http_request.cpp
     src/translate/model.cpp
@@ -71,7 +77,7 @@ target_include_directories(MadodraCore PUBLIC
 target_compile_definitions(MadodraCore PUBLIC UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN _WIN32_WINNT=0x0A00)
 target_compile_options(MadodraCore PUBLIC "$<$<COMPILE_LANGUAGE:CXX>:/utf-8;/W4;/WX;/permissive-;/EHsc;/Zc:__cplusplus>")
 target_precompile_headers(MadodraCore PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:${CMAKE_CURRENT_SOURCE_DIR}/src/pch.h>")
-target_link_libraries(MadodraCore PUBLIC d2d1 dwrite windowscodecs windowsapp winhttp shell32 dwmapi psapi comctl32 imm32 dxgi bcrypt)
+target_link_libraries(MadodraCore PUBLIC d2d1 dwrite windowscodecs windowsapp winhttp shell32 dwmapi psapi comctl32 imm32 dxgi bcrypt crypt32 ws2_32)
 
 set_source_files_properties(src/app/dialog.rc PROPERTIES
     OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/app/madodra.ico")
@@ -96,6 +102,8 @@ add_executable(MadodraTests WIN32
     tests/tests_video8_popups.cpp
     tests/tests.cpp
     tests/tests_log.cpp
+    tests/tests_external.cpp
+    tests/tests_updater.cpp
     tests/tests_refactor.cpp
     tests/test_frames.cpp
     tests/test_scaling.cpp
@@ -124,5 +132,9 @@ add_executable(MadodraTests WIN32
 set_target_properties(MadodraTests PROPERTIES CXX_STANDARD 23 CXX_STANDARD_REQUIRED YES CXX_EXTENSIONS OFF)
 set_property(TARGET MadodraTests PROPERTY MSVC_RUNTIME_LIBRARY MultiThreaded)
 target_include_directories(MadodraTests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+target_compile_definitions(MadodraTests PRIVATE MADODRA_TEST_BUILD)
+target_compile_definitions(MadodraTests PRIVATE MADODRA_TEST_BUILD)
 target_precompile_headers(MadodraTests REUSE_FROM MadodraCore)
 target_link_libraries(MadodraTests PRIVATE MadodraCore ws2_32)
+# The updater suite audits the production image and stages it in an isolated fixture.
+add_dependencies(MadodraTests MadodraOverlay)

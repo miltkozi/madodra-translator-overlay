@@ -57,19 +57,30 @@ void recoverRubyKana(const Frame& f,Rect band,Blocks& rows,const ReadRegion& rea
 }
 
 void removeRuby(Blocks& lines){
+    auto isHiraganaOnly=[](std::wstring_view text){
+        return !text.empty() && std::ranges::all_of(text,[](wchar_t ch){
+            return (ch>=0x3041 && ch<=0x3096) || ch==0x309d || ch==0x309e || ch==0x30fc;
+        });
+    };
+    auto kanaReading=[](std::wstring_view text){
+        return text.size()>=3 && std::ranges::all_of(text,[](wchar_t ch){
+            return (ch>=0x3041 && ch<=0x3096) || ch==0x309d || ch==0x309e || (ch>=0x30a0 && ch<=0x30ff);
+        });
+    };
     std::vector<bool> skip(lines.size());
     for(size_t i=0;i<lines.size();++i){
         auto ruby=lines[i].box;
+        const bool hiragana=isHiraganaOnly(lines[i].ja);
         for(auto& base:lines){
             auto b=base.box;
             int dy=b.y-ruby.bottom();
             if(dy< -b.h/6 || dy>b.h/2)continue;
             // The medium detector pads the phonetic line more than 5S.
-            // Only relax the height ratio for a close katakana reading.
+            // Relax the height ratio for a close pure-kana reading (hiragana or katakana).
             if(100*ruby.h>=55*b.h){
-                auto& text=lines[i].ja;
-                if(3*ruby.h>2*b.h || dy>b.h/5 || text.size()<3 ||
-                   !std::ranges::all_of(text,[](wchar_t ch){return ch>=0x30a0 && ch<=0x30ff;}))continue;
+                if(3*ruby.h>2*b.h || dy>b.h/5 || !kanaReading(lines[i].ja) || !hasRubyBase(base.ja,b,ruby))continue;
+            }else if(hiragana && !hasRubyBase(base.ja,b,ruby)){
+                continue;
             }
             int overlap=std::min(b.right(),ruby.right())-std::max(b.x,ruby.x);
             if(overlap*2>=ruby.w){base.ruby.push_back(ruby);skip[i]=true;break;}

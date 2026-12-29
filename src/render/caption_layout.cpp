@@ -1,4 +1,5 @@
 #include "caption_detail.h"
+#include "config.h"
 
 namespace md {
 bool drawCaption(Canvas& c,Rect r,const Block& b,const Config& cfg,int height,float em,UINT32 ink,TextStyle style){
@@ -12,8 +13,82 @@ bool drawCaption(Canvas& c,Rect r,const Block& b,const Config& cfg,int height,fl
     return c.text(r,b.ko,cfg.font,em,ink,style) && ok;
 }
 
+namespace {
+Rect paddedCaption(Rect r,const Frame& src,int height,int verticalLimit=INT_MAX){
+    const int dx=std::max(2,height/4),dy=std::min(dx,verticalLimit);
+    // Clamping the origin leaves both margins in the total extent.
+    r.x=std::max(0,r.x-dx);
+    r.y=std::max(0,r.y-dy);
+    r.w=std::min(src.w-r.x,r.w+2*dx);
+    r.h=std::min(src.h-r.y,r.h+2*dy);
+    return r;
+}
+
+std::optional<RefreshLayer::LeadingLayout> leadingLimits(Canvas& canvas,Rect r,const Block& block,
+        std::span<const Block> obstacles,const Frame& src,const EraseEnv& env,bool banner,const Str& font,float em){
+    // DirectWrite's unwrapped layout width is the widest explicit line.
+    const int width=int(std::ceil(canvas.textWidth(block.ko,font,em)));
+    if(width<=r.w)return {};
+    const int pad=std::clamp(int(em/8),3,8);
+    const int edge=std::min(src.w,env.view.right());
+    const int start=block.box.right();
+    if(start<=0 || start>edge || r.y<0 || r.bottom()>src.h)return {};
+    const int growth=std::min({r.w,env.view.w/6,int(std::ceil(4*em))});
+    int end=std::min({edge,r.x+width+pad,r.right()+growth});
+    for(const auto& other:obstacles){
+        // The progress list contains copies. Compare geometry, not addresses.
+        if(other.box.right()<=start)continue;
+        auto a=env.caption(src,other,other.box);
+        if(banner && other.kind==3 && inside(a,bannerBody.pixels(env.view)))
+            a=bannerBody.pixels(env.view);
+        else if(!other.noErase && other.kind!=0 && !env.tight(other,a)){
+            // Pending labels have no sampled vertical limit yet.
+            a=paddedCaption(a,src,other.lines.empty()?a.h:other.lines.front().h);
+        }
+        if(a.bottom()<=r.y || a.y>=r.bottom())continue;
+        const int left=other.leading?other.box.x:a.x;
+        end=std::min(end,left<=r.x?start:left-pad);
+    }
+    return RefreshLayer::LeadingLayout{r,std::max(r.x+2,end),pad,em};
+}
+}
+
+Rect leadingLayout(const Frame& src,Rect view,const Block& block,const RefreshLayer::LeadingLayout& limits){
+    auto r=limits.base;
+    const int start=block.box.right(),pad=limits.pad;
+    const int edge=std::min(src.w,view.right());
+    int end=limits.rightLimit;
+    // Inspect every column, including the usual text margin. Local edges
+    // catch single-pixel rules and colored icons; the longer comparison
+    // stops gradual transitions into another card but allows soft gradients.
+    auto pixels=src.pixels();
+    auto contrast=[](uint32_t a,uint32_t b,int threshold){
+        for(int shift:{0,8,16})
+            if(std::abs(int((a>>shift)&255)-int((b>>shift)&255))>threshold)return true;
+        return false;
+    };
+    const int scanEnd=std::min(edge,end+pad);
+    for(int x=start;x<scanEnd;++x){
+        bool blocked=false;
+        for(int y=r.y;y<r.bottom();++y){
+            const auto row=pixels.data()+size_t(y)*src.w;
+            auto p=row[x];
+            if(contrast(p,row[x-1],20) || contrast(p,row[std::max(start,x-4)],28) ||
+               contrast(p,row[start],44) || (y>r.y && contrast(p,pixels[size_t(y-1)*src.w+x],20))){
+                blocked=true;
+                break;
+            }
+        }
+        if(blocked){end=std::min(end,x-pad);break;}
+    }
+    r.w=std::max(2,end-r.x);
+    return r;
+}
+
 bool drawTextBlocks(TextRaster& dst,const Frame& src,const Blocks& blocks,const Config& cfg,const EraseEnv& env,
-                    const std::vector<CaptionInk>& inks,std::span<RefreshLayer::Patch> patches){
+                    const std::vector<CaptionInk>& inks,std::span<RefreshLayer::Patch> patches,
+                    std::span<const Block> obstacles){
+    if(obstacles.empty())obstacles=blocks;
     Canvas c(dst,src.w,src.h);bool ok=true;size_t i=0;
     bool banner=gachaMenu(src,env.view);
     Rect view=env.view;
@@ -24,7 +99,16 @@ bool drawTextBlocks(TextRaster& dst,const Frame& src,const Blocks& blocks,const 
         if(guide)height=std::min(height,std::max(8,view.h/42));
         bool clipped=env.tight(b,r) || b.kind==0;
         bool description=banner && b.kind==3 && inside(r,bannerBody.pixels(view));
+        auto& patch=patches[i];
         const auto& sampled=inks[i++];
+        if(patch.leading){
+            // Replay the staged geometry exactly. The original detection
+            // list can include pending labels absent from this paint list.
+            c.clip(patch.layout);
+            ok&=drawCaption(c,patch.layout,b,cfg,height,patch.leading->em,sampled.color,TextStyle::Leading);
+            c.unclip();
+            continue;
+        }
         if(b.noErase){
             // Measure the selected font, including the star and any Latin suffix.
             float em=float(r.h*cfg.scale*.58);
@@ -34,7 +118,6 @@ bool drawTextBlocks(TextRaster& dst,const Frame& src,const Blocks& blocks,const 
             ok&=c.text(r,b.ko,cfg.font,em,sampled.color,TextStyle::SingleLine);
             continue;
         }
-        int margin=std::max(2,height/4);
         bool centeredNarration=b.kind==1 && !cfg.subtitles && b.narration;
         if(b.kind==1){
             auto zone=centeredNarration ? narrationBand.pixels(view) : cfg.regions[1].pixels(view);
@@ -46,9 +129,7 @@ bool drawTextBlocks(TextRaster& dst,const Frame& src,const Blocks& blocks,const 
             auto band=bannerBody.pixels(view);
             r.x=band.x;r.w=band.w;
         }else if(!clipped){
-            r.x-=std::min(margin,r.x);r.w=std::min(src.w-r.x,r.w+margin*2);
-            margin=std::min(margin,sampled.margin);
-            r.y-=std::min(margin,r.y);r.h=std::min(src.h-r.y,r.h+margin*2);
+            r=paddedCaption(r,src,height,sampled.margin);
         }
         auto ink=sampled.color;
         bool bounded=b.kind==1 && !cfg.subtitles;
@@ -68,7 +149,15 @@ bool drawTextBlocks(TextRaster& dst,const Frame& src,const Blocks& blocks,const 
         }
         if(sampled.span && (sampled.margin!=INT_MAX || resultGold))
             em=std::min(em,sampled.span*cfg.scale*(ink==0xfff2e0a8?1.10:1.0));
-        patches[i-1].layout=r;
+        if(b.kind==3 && b.lines.size()>1 && b.ko.contains(L'\n') && style==TextStyle::Leading &&
+           !clipped && !description && !b.noErase){
+            patch.leading=leadingLimits(c,r,b,obstacles,src,env,banner,cfg.font,float(em));
+            if(patch.leading){
+                r=leadingLayout(src,view,b,*patch.leading);
+                c.clip(r);
+            }
+        }
+        patch.layout=r;
         // Preserve original vertical line spacing on centered multi-line narration.
         bool spacedNarration=false;
         if(centeredNarration && !cfg.original && b.lines.size()>=2 && b.ko.contains(L'\n')){
@@ -101,11 +190,11 @@ bool drawTextBlocks(TextRaster& dst,const Frame& src,const Blocks& blocks,const 
             }
         }
         if(!spacedNarration)ok&=drawCaption(c,r,b,cfg,height,float(em),ink,style);
-        if(clipped || bounded)c.unclip();
+        if(clipped || bounded || patch.leading)c.unclip();
     }
     c.finish();return ok;
 }
-void refitSpeaker(TextRaster& text,RefreshLayer::Patch& patch,Rect plate,const Block& b,const Config& cfg){
+void refitCaption(TextRaster& text,RefreshLayer::Patch& patch,Rect plate,const Block& b,const Config& cfg){
     auto pixels=text.writable();
     int stride=text.view().w;
     auto old=patch.layout;
@@ -116,7 +205,9 @@ void refitSpeaker(TextRaster& text,RefreshLayer::Patch& patch,Rect plate,const B
     Frame local(plate.w,plate.h);
     Canvas c(local,Canvas::Base::SpeakerPlate);
     int height=b.lines.empty()?plate.h:b.lines.front().h;
-    drawCaption(c,local.rect(),b,cfg,height,float(height*cfg.scale*.80),patch.ink.color,TextStyle::Speaker);
+    const float em=patch.leading?patch.leading->em:float(height*cfg.scale*.80);
+    const auto style=patch.leading?TextStyle::Leading:TextStyle::Speaker;
+    require(drawCaption(c,local.rect(),b,cfg,height,em,patch.ink.color,style),"Caption refit failed");
     c.finish();
     for(int y=0;y<plate.h;++y)
         std::copy_n(local.data.data()+size_t(y)*plate.w,plate.w,pixels.data()+size_t(y+plate.y)*stride+plate.x);

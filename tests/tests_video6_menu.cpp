@@ -78,7 +78,7 @@ struct ShopReplay {
 // Replay real captures on the source clock. OCR is synchronous here so
 // publication and retirement can be checked on every frame, including
 // the first full-menu scan after the toast rails disappear.
-void replayMenu(TestSuite& suite,Ocr& engine,const Str& tier,bool shop,ReplayFrames& replay){
+void replayMenu(TestSuite& suite,TimedOcr& engine,const Str& tier,bool shop,ReplayFrames& replay){
     const Str cut=shop?L"C07":L"C04c";
     const int count=shop?180:120;
     const auto id=cut+L" "+tier;

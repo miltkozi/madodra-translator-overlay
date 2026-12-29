@@ -47,6 +47,7 @@ template<class Fn> auto attempt(Fn&& fn)->Result<std::invoke_result_t<Fn>>{
     }catch(...){return std::unexpected(Error{errorText()});}
 }
 Str readFile(const Path&);
+Str decodeUtf8(std::string_view);
 void saveFile(const Path&,std::wstring_view);
 Str trim(Str s);
 bool appendTerm(const Path&,Str,Str);

@@ -1,9 +1,9 @@
 #pragma once
 #include "frame.h"
-#include "config.h"
 #include "block.h"
 
 namespace md {
+struct Config;
 void splitGuides(const Frame&,Rect,Blocks&);
 bool floorLabel(const Str&,Rect,Rect);
 Str clean(Str);

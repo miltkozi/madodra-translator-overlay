@@ -1,3 +1,4 @@
+#include "translation.h"
 #include "video6.h"
 
 namespace md {
@@ -92,7 +93,7 @@ void postScroll(TestSuite& suite,const Frame& f,const Blocks& rows,const Str& ti
                std::to_wstring(missed)+L" of "+std::to_wstring(ink));
 }
 
-void delayedTitle(TestSuite& suite,Ocr& engine,const Str& tier,ReplayFrames& replay){
+void delayedTitle(TestSuite& suite,TimedOcr& engine,const Str& tier,ReplayFrames& replay){
     // Private pixels are deliberately overwritten to exercise borrowed DIB reuse.
     auto live=*replay.get(suite.dir/L"v6-C02/66.png"),gone=*replay.get(suite.dir/L"v6-C02/158.png");
     auto v=live.rect();
@@ -186,7 +187,7 @@ void checkKeycap(TestSuite& suite,const Frame& frame,Blocks rows,const Str& tier
                L" / "+std::to_wstring(bright)+L" bright source pixels");
 }
 
-void checkShieldScale(TestSuite& suite,Ocr& engine,const Frame& frame,const Str& tier){
+void checkShieldScale(TestSuite& suite,TimedOcr& engine,const Frame& frame,const Str& tier){
     for(int width:{640,1920,3840}){
         auto f=width==frame.w?frame:scaled6(frame,width);
         auto v=f.rect();
@@ -225,7 +226,7 @@ void checkShieldScale(TestSuite& suite,Ocr& engine,const Frame& frame,const Str&
     }
 }
 
-void checkAdvanceScale(TestSuite& suite,Ocr& engine,const Frame& frame,const Str& tier){
+void checkAdvanceScale(TestSuite& suite,TimedOcr& engine,const Frame& frame,const Str& tier){
     for(int width:{320,384,480,1920,3840}){
         auto f=width==frame.w?frame:scaled6(frame,width);
         auto v=f.rect();
@@ -241,7 +242,7 @@ void checkAdvanceScale(TestSuite& suite,Ocr& engine,const Frame& frame,const Str
     }
 }
 
-void replayTyping(TestSuite& suite,Ocr& engine,const Str& tier,const Path& folder,int width,ReplayFrames& replay){
+void replayTyping(TestSuite& suite,TimedOcr& engine,const Str& tier,const Path& folder,int width,ReplayFrames& replay){
     if(!fs::exists(folder/L"map-74.png")){
         suite.recordSkip(L"Map typing frames / tools/extract_soak_fixtures.ps1");
         return;
@@ -260,9 +261,8 @@ void replayTyping(TestSuite& suite,Ocr& engine,const Str& tier,const Path& folde
     replay.sequence(std::move(files));
     for(int i=0;i<=74;++i){
         auto owner=replay.next();
-        Frame reduced;
-        if(width!=owner->w)reduced=scaled6(*owner,width);
-        const Frame& f=reduced.w?reduced:*owner;
+        if(width==320)owner=replay.map320(owner);
+        const Frame& f=*owner;
         auto v=f.rect();
         auto hash=f.hash(v,false);
         while((next-start)*30<std::chrono::seconds(i+1)){
@@ -363,7 +363,7 @@ void filmExit(TestSuite& suite,const Path& path){
 }
 }
 
-void TestSuite::soak(Ocr& engine,const Str& tier,ReplayFrames& replay){
+void TestSuite::soak(TimedOcr& engine,const Str& tier,ReplayFrames& replay){
     auto folder=dir/L"soak";
     if(!fs::exists(folder/L"53999.png")){
         recordSkip(L"V6 soak frames / tools/extract_soak_fixtures.ps1");
@@ -383,14 +383,15 @@ void TestSuite::soak(Ocr& engine,const Str& tier,ReplayFrames& replay){
             L" "+std::to_wstring(b.box.w)+L"x"+std::to_wstring(b.box.h)+L"]";
         return rows;
     };
-    auto load=[&](int id){return *fixtureFrame(folder/(std::to_wstring(id)+L".png"));};
+    auto load=[&](int id){return fixtureFrame(folder/(std::to_wstring(id)+L".png"));};
     const auto now=Clock::time_point{}+10s;
     if(hasFixture(dir/L"4285.png")){
         auto f=Frame::load(dir/L"4285.png");
         postScroll(*this,f,scan(f,4285),tier);
     }
     for(int id:{38976,39249,53979,39010,53940,53999}){
-        auto f=load(id);
+        auto fOwner=load(id);
+        const auto& f=*fOwner;
         auto rows=scan(f,id);
         ScanState state;
         state.anchors.showingUi=true;
@@ -402,14 +403,15 @@ void TestSuite::soak(Ocr& engine,const Str& tier,ReplayFrames& replay){
              state.uiDue(now+115ms))),L"V6 soak Full crossfade recovery "+std::to_wstring(id)+L" "+tier);
     }
     for(int id:{33111,34420}){
-        auto f=load(id);
+        auto fOwner=load(id);
+        const auto& f=*fOwner;
         ScanState state;
         state.dialogue.display.storyEndedAt=now;
-        test(state.canScanUi(f,f.rect(),now+115ms) && !state.canScanUi(load(34316),f.rect(),now+115ms) &&
+        test(state.canScanUi(f,f.rect(),now+115ms) && !state.canScanUi(*load(34316),f.rect(),now+115ms) &&
              hasText(scan(f,id),L"スキップ"),L"V6 soak operation confirmation exception "+std::to_wstring(id)+L" "+tier);
     }
-    for(int id:{54,49473})checkMapDelay(*this,load(id),id);
-    auto dropdown=scan(load(38260),38260);
+    for(int id:{54,49473})checkMapDelay(*this,*load(id),id);
+    auto dropdown=scan(*load(38260),38260);
     bool card=std::ranges::any_of(dropdown,[](const Block& b){
         return b.ja.starts_with(L"ソウル・サルベーション") && b.box.x>=2300 && b.box.right()<=2910;
     });
@@ -419,18 +421,20 @@ void TestSuite::soak(Ocr& engine,const Str& tier,ReplayFrames& replay){
     test(card && section && hasText(dropdown,L"自動編成") && std::ranges::none_of(dropdown,[](const Block& b){
         return b.box.y>950 && b.box.y<1160 && b.box.x<2760 && b.box.right()>3010;
     }),L"V6 soak dropdown divider "+tier);
-    auto condition=scan(load(35965),35965);
-    test(singleLineBack(load(35965),condition,cfg),L"V6 soak single-line Korean Back "+tier);
+    auto condition=scan(*load(35965),35965);
+    test(singleLineBack(*load(35965),condition,cfg),L"V6 soak single-line Korean Back "+tier);
     auto skip=std::ranges::find(condition,L"スキップ",&Block::ja);
     test(skip!=condition.end() && skip->lines.size()==1 && hasText(condition,L"条件パーティ"),
          L"V6 soak skip button independent of requirement "+tier);
-    auto attackFrame=load(17190);
+    auto attackFrameOwner=load(17190);
+    const auto& attackFrame=*attackFrameOwner;
     auto battle=scan(attackFrame,17190);
     checkCommandInk(*this,attackFrame,battle,tier,true);
     test(std::ranges::count_if(battle,[](const Block& b){
         return b.ja==L"通常攻撃" && b.box.y>1750;
     })==1,L"V6 soak one regular attack button "+tier);
-    auto skillFrame=load(16805);
+    auto skillFrameOwner=load(16805);
+    const auto& skillFrame=*skillFrameOwner;
     auto ultimate=scan(skillFrame,16805);
     checkCommandInk(*this,skillFrame,ultimate,tier,false);
     checkKeycap(*this,skillFrame,ultimate,tier);
@@ -439,14 +443,15 @@ void TestSuite::soak(Ocr& engine,const Str& tier,ReplayFrames& replay){
     test(std::ranges::any_of(ultimate,[](const Block& b){return b.ja==L"必殺技" && b.lines.size()==1;}) &&
          std::ranges::none_of(ultimate,[](const Block& b){return b.ja.contains(L'\n') && b.ja.contains(L"付与");}),
          L"V6 soak isolated ultimate and status "+tier);
-    auto event=load(39010);
+    auto eventOwner=load(39010);
+    const auto& event=*eventOwner;
     Blocks titles{{3,{1500,300,1000,88},L"ボクとあの子の火星ぶらり旅",{}},
                   {3,{1500,600,1000,176},L"ボクとあの子の\n火星ぶらり旅",{}}};
     finishUi(event,event.rect(),titles,false);
     test(std::ranges::count(titles,L"나와 그 아이의 화성 산책 여행",&Block::ko)==2,
          L"V6 soak consistent event caption across wrapping "+tier);
-    auto guide=scan(load(36724),36724);
-    checkAdvanceScale(*this,engine,load(36724),tier);
+    auto guide=scan(*load(36724),36724);
+    checkAdvanceScale(*this,engine,*load(36724),tier);
     auto next=std::ranges::find(guide,L"次へ",&Block::ja);
     auto advance=std::ranges::find(guide,L"スキップ",&Block::ja);
     test(guide.size()==2 && next!=guide.end() && next->box.x>=3180 && next->box.right()<=3330 &&
@@ -456,17 +461,17 @@ void TestSuite::soak(Ocr& engine,const Str& tier,ReplayFrames& replay){
     test(!hasText(guide,L"次ヘ") && std::ranges::none_of(guide,[](const Block& b){
         return b.box.y>=2040 && b.box.w<16;
     }),L"V6 soak no keycap sliver "+tier);
-    auto diving=scan(load(28334),28334,false);
+    auto diving=scan(*load(28334),28334,false);
     test(hasText(diving,L"ダイビングの時間"),L"V6 soak diving narration "+tier);
     for(int id:{34345,34445}){
-        auto rows=scan(load(id),id,false);
+        auto rows=scan(*load(id),id,false);
         test(hasText(rows,L"凪星そらな") && hasText(rows,L"ひょっとしてひょっとすると…）"),
              L"V6 soak completed bracket and speaker "+std::to_wstring(id)+L" "+tier);
     }
-    auto broken=scan(load(20382),20382);
+    auto broken=scan(*load(20382),20382);
     test(!hasText(broken,L"Rankの報酬") && !hasText(broken,L"トRańk") && !hasText(broken,L"トRark"),L"V6 soak rank corruption "+tier);
     {
-        auto f=load(19710);
+        auto f=*load(19710);
         auto rows=scan(f,19710);
         UiSnapshot state;
         state.begin(f,f.hash(f.rect(),false),rows);

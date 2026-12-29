@@ -1,17 +1,20 @@
+#include "test_frames.h"
 #include "tests.h"
 #include "scan_state.h"
 #include "ui_ocr.h"
 
 namespace md {
-void TestSuite::bubbleReplay(Ocr& session) {
+void TestSuite::bubbleReplay(TimedOcr& session) {
     auto folder = dir / L"final-signoff";
     if (!hasFixture(folder / L"c1-321.jpg")) return;
     ScanState state;
     state.route = ScanRoute::Map;
     bool skip = false, cleared = false, clean = true;
     Str report, words;
+    ReplayFrames sequence(290,322,[&](int i){return folder / (L"c1-" + std::to_wstring(i) + L".jpg");});
     for (int i = 290; i <= 321; ++i) {
-        auto frame = Frame::load(folder / (L"c1-" + std::to_wstring(i) + L".jpg"));
+        auto owner = sequence.next();
+        const auto& frame = *owner;
         auto now = Clock::time_point{} + std::chrono::milliseconds(i * 1000 / 15);
         auto view = frame.rect();
         auto hash = frame.hash(view, false);
@@ -172,22 +175,32 @@ void TestSuite::clipRegressions() {
     test(hud(L"913") == MenuPopup && hud(L"1213.5") == MapExplore && hud(L"2203.5") == BattleAction,
          L"4K home 913 / corridor 1213.5 / ultimate 2203.5");
     int home = 0, map = 0;
+    std::vector<Path> windows;
     for (auto& file : fs::directory_iterator(clips)) {
         auto id = file.path().stem().wstring();
         if (file.path().extension() != L".jpg") continue;
-        if (id.starts_with(L"912.233-")) home += hud(id) == MenuPopup;
-        if (id.starts_with(L"1212.233-")) map += hud(id) == MapExplore;
+        if (id.starts_with(L"912.233-") || id.starts_with(L"1212.233-")) windows.push_back(file.path());
+    }
+    ReplayFrames samples(windows);
+    for (const auto& path : windows) {
+        auto f = samples.next();
+        auto kind = SceneRouter::anchors(*f,f->rect());
+        if (path.stem().wstring().starts_with(L"912.233-")) home += kind == MenuPopup;
+        else map += kind == MapExplore;
     }
     test(home == 29 && map == 33, L"Complete 15 Hz home (29) and map (33) windows avoid Skills");
     if (hasFixture(clips / L"action-235.jpg")) {
         auto sample = [&](int tick) {
             auto number = std::to_wstring(1000 + tick).substr(1);
-            return load(L"action-" + number);
+            return clips / (L"action-" + number + L".jpg");
         };
         bool steady = true;
         int cuts = 0;
-        for (int frame : {124,158,256,262,268,274,280,286,292,452,458,466,470}) {
-            auto before = sample(frame/2-1), after = sample(frame/2);
+        constexpr int ticks[]{124,158,256,262,268,274,280,286,292,452,458,466,470};
+        ReplayFrames actions(0,int(std::size(ticks))*2,[&](int i){return sample(ticks[i/2]/2-1+i%2);});
+        for (size_t i=0;i<std::size(ticks);++i) {
+            auto prior = actions.next(), current = actions.next();
+            const auto& before = *prior, &after = *current;
             ScanState state;
             prime(state, before, ScanRoute::Skills);
             auto hash = after.hash(after.rect(), false);

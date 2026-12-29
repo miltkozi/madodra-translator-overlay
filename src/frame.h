@@ -18,6 +18,7 @@ public:
     Frame(int width,int height);
     Rect rect()const{return {0,0,w,h};}
     static Frame load(const Path&);
+    static Frame loadPinned(const winrt::file_handle&);
     static Result<Frame> capture(Rect);
     bool cinema(Rect view)const;
     bool film(Rect view)const;

@@ -10,7 +10,7 @@ struct StoryCut {
 
 // Drive the worker's actual timers and publication decisions on the source
 // clock. Keep one OCR engine across cuts, as in the live QA replay.
-void playStoryCut(TestSuite& suite,Ocr& engine,const Str& tier,const StoryCut& cut,ReplayFrames& replay){
+void playStoryCut(TestSuite& suite,TimedOcr& engine,const Str& tier,const StoryCut& cut,ReplayFrames& replay){
     SceneRouter router;
     router.open(root/L"ocr_gpu");
     ScanState state;
@@ -121,7 +121,7 @@ void playStoryCut(TestSuite& suite,Ocr& engine,const Str& tier,const StoryCut& c
 }
 }
 
-void TestSuite::replayStory6(Ocr& engine,const Str& tier,ReplayFrames& replay){
+void TestSuite::replayStory6(TimedOcr& engine,const Str& tier,ReplayFrames& replay){
     if(!fs::exists(dir/L"v6-C03b/125.png")){
         recordSkip(L"V6 story publication replay / tools/extract_v6_fixtures.ps1");
         return;

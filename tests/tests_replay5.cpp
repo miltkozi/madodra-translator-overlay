@@ -1,3 +1,4 @@
+#include "test_frames.h"
 #include "tests.h"
 #include "scan_state.h"
 #include "ui_ocr.h"
@@ -48,13 +49,19 @@ bool hasLabel(const Blocks& rows,std::wstring_view word){
     return std::ranges::find(rows,word,&Block::ja)!=rows.end();
 }
 }
-void TestSuite::replay5(Ocr& engine){
+void TestSuite::replay5(TimedOcr& engine){
     auto folder=dir/L"v5-replay";
     if(!fs::exists(folder/L"c02_069.png")){
         recordSkip(L"V5 production transitions / run tools/extract_v5_fixtures.ps1");
         return;
     }
-    auto load=[&](Str id){return Frame::load(folder/(id+L".png"));};
+    auto path=[&](const Str& id){return folder/(id+L".png");};
+    auto load=[&](const Str& id){return fixtureFrame(path(id));};
+    auto prefetch=[&](std::initializer_list<Str> ids){
+        std::vector<Path> files;
+        for(const auto& id:ids)files.push_back(path(id));
+        return ReplayFrames(std::move(files));
+    };
     SceneRouter router;
     router.open(root/L"ocr_gpu");
     auto scan=[&](const Frame& f){
@@ -93,7 +100,9 @@ void TestSuite::replay5(Ocr& engine){
         return changed && state.discontinuity(g,hash,false) && state.uiDue(now);
     };
     {
-        auto before=load(L"c02_008"),moving=load(L"c02_012");
+        auto beforeBatch=prefetch({L"c02_008",L"c02_012"});
+        auto beforeOwner=beforeBatch.next(),movingOwner=beforeBatch.next();
+        const auto& before=*beforeOwner,&moving=*movingOwner;
         auto home=scan(before);
         ScanState collection;
         prime(collection,before,home);
@@ -107,33 +116,47 @@ void TestSuite::replay5(Ocr& engine){
              !kept->empty() && !hasLabel(*kept,L"受取") &&
              !collection.scheduleRefresh(t+40ms,cut) && collection.uiDue(t+40ms),
              L"V5 C02 moving F key retires only the old collection box");
-        auto f=load(L"c02_069");
+        auto fOwner=load(L"c02_069");
+        const auto& f=*fOwner;
         auto rows=scan(f);
         ScanState state;
         prime(state,f,rows);
-        auto next=load(L"c02_103");
+        auto nextOwner=load(L"c02_103");
+        const auto& next=*nextOwner;
         test(rows.size()==2 && urgent(state,next),L"V5 C02 notice exit refresh bypasses cooldown");
-        for(Str id:{L"c02_046",L"c02_047",L"c02_102"}){
-            auto scene=load(id);
-            auto labelsFound=scan(scene);
-            test(foreground(scene,scene.rect()).toast && labelsFound.size()==2 &&
-                 std::ranges::none_of(labelsFound,[](const Block& b){return b.ja.contains(L"あと");}),
-                 L"R3 unlock excludes countdown on fade / "+id);
+        {
+            const std::initializer_list<Str> ids{L"c02_046",L"c02_047",L"c02_102"};
+            auto batch=prefetch(ids);
+            for(const auto& id:ids){
+                auto owner=batch.next();
+                const auto& scene=*owner;
+                auto labelsFound=scan(scene);
+                test(foreground(scene,scene.rect()).toast && labelsFound.size()==2 &&
+                     std::ranges::none_of(labelsFound,[](const Block& b){return b.ja.contains(L"あと");}),
+                     L"R3 unlock excludes countdown on fade / "+id);
+            }
         }
-        for(Str id:{L"c02_035",L"c02_101",L"c02_107",L"c02_119",L"c02_213",L"c02_230"}){
-            auto g=load(id);
-            auto boxes=scan(g);
-            bool front=foreground(g,g.rect()).toast;
-            auto layer=render(g,boxes);
-            bool clean=std::ranges::none_of(boxes,[&](const Block& b){
-                return front?guideRow(b.box,g.rect()):b.ja.contains(L"記憶の窓") || b.ja.contains(L"メインクエスト");
-            });
-            test(!boxes.empty() && clean && clearMask(layer,{3250,1004,72,72}),
-                 L"V5 C02 no mixed layers or F alpha / "+id);
+        {
+            const std::initializer_list<Str> ids{L"c02_035",L"c02_101",L"c02_107",L"c02_119",L"c02_213",L"c02_230"};
+            auto batch=prefetch(ids);
+            for(const auto& id:ids){
+                auto owner=batch.next();
+                const auto& g=*owner;
+                auto boxes=scan(g);
+                bool front=foreground(g,g.rect()).toast;
+                auto layer=render(g,boxes);
+                bool clean=std::ranges::none_of(boxes,[&](const Block& b){
+                    return front?guideRow(b.box,g.rect()):b.ja.contains(L"記憶の窓") || b.ja.contains(L"メインクエスト");
+                });
+                test(!boxes.empty() && clean && clearMask(layer,{3250,1004,72,72}),
+                     L"V5 C02 no mixed layers or F alpha / "+id);
+            }
         }
     }
     {
-        auto f=load(L"c03_008"),g=load(L"c03_016");
+        auto fBatch=prefetch({L"c03_008",L"c03_016"});
+        auto fOwner=fBatch.next(),gOwner=fBatch.next();
+        const auto& f=*fOwner,&g=*gOwner;
         ScanState state;
         auto attack=scan(f);
         prime(state,f,attack);
@@ -145,7 +168,9 @@ void TestSuite::replay5(Ocr& engine){
         for(auto [prior,flip,rest]:std::initializer_list<std::tuple<Str,Str,Str>>{
             {L"c03_008",L"c03_016",L"c03_020"},{L"c03_035",L"c03_071",L"c03_074"},
             {L"c03_085",L"c03_092",L"c03_096"}}){
-            auto before=load(prior),moving=load(flip),after=load(rest);
+            auto beforeBatch=prefetch({prior,flip,rest});
+            auto beforeOwner=beforeBatch.next(),movingOwner=beforeBatch.next(),afterOwner=beforeBatch.next();
+            const auto& before=*beforeOwner,&moving=*movingOwner,&after=*afterOwner;
             ScanState live;
             prime(live,before,scan(before));
             auto observe=[&](const Frame& frame,Clock::time_point now){
@@ -178,28 +203,45 @@ void TestSuite::replay5(Ocr& engine){
             }
             test(immediate && follow && aligned,L"R3 prompt banner and settled Korean commands / "+rest);
         }
-        for(Str id:{L"c03_140",L"c03_174"}){
-            auto frame=load(id);
-            auto buttons=scan(frame);
-            test(hasLabel(buttons,L"戦闘スキル") && hasLabel(buttons,L"通常攻撃") &&
-                 hasLabel(buttons,L"倍速") && hasLabel(buttons,L"一時停止"),L"V5 C03 compact action controls / "+id);
+        {
+            const std::initializer_list<Str> ids{L"c03_140",L"c03_174"};
+            auto batch=prefetch(ids);
+            for(const auto& id:ids){
+                auto owner=batch.next();
+                const auto& frame=*owner;
+                auto buttons=scan(frame);
+                test(hasLabel(buttons,L"戦闘スキル") && hasLabel(buttons,L"通常攻撃") &&
+                     hasLabel(buttons,L"倍速") && hasLabel(buttons,L"一時停止"),L"V5 C03 compact action controls / "+id);
+            }
         }
     }
     {
-        for(Str id:{L"c04_035",L"c04_045",L"c04_062"}){
-            auto f=load(id);
-            auto rows=scan(f);
-            test(hasLabel(rows,L"必殺技") && hasLabel(rows,L"キャンセル") && !hasLabel(rows,L"国3"),
-                 L"V5 C04 early targeting / "+id);
+        {
+            const std::initializer_list<Str> ids{L"c04_035",L"c04_045",L"c04_062"};
+            auto batch=prefetch(ids);
+            for(const auto& id:ids){
+                auto owner=batch.next();
+                const auto& f=*owner;
+                auto rows=scan(f);
+                test(hasLabel(rows,L"必殺技") && hasLabel(rows,L"キャンセル") && !hasLabel(rows,L"国3"),
+                     L"V5 C04 early targeting / "+id);
+            }
         }
-        for(Str id:{L"c04_080",L"c04_088",L"c04_089",L"c04_326",L"c04_328",L"c04_329"}){
-            auto f=load(id);
-            auto rows=scan(f);
-            test(SceneRouter::anchors(f,f.rect())==SceneKind::BattleAction && hasLabel(rows,L"一時停止") &&
-                 hasLabel(rows,L"スキップ")==(id!=L"c04_080" && id!=L"c04_329") &&
-                 hasLabel(rows,L"倍速")==(id==L"c04_329"),L"V5 C04 flash controls / "+id);
+        {
+            const std::initializer_list<Str> ids{L"c04_080",L"c04_088",L"c04_089",L"c04_326",L"c04_328",L"c04_329"};
+            auto batch=prefetch(ids);
+            for(const auto& id:ids){
+                auto owner=batch.next();
+                const auto& f=*owner;
+                auto rows=scan(f);
+                test(SceneRouter::anchors(f,f.rect())==SceneKind::BattleAction && hasLabel(rows,L"一時停止") &&
+                     hasLabel(rows,L"スキップ")==(id!=L"c04_080" && id!=L"c04_329") &&
+                     hasLabel(rows,L"倍速")==(id==L"c04_329"),L"V5 C04 flash controls / "+id);
+            }
         }
-        auto f=load(L"c04_130"),gone=load(L"c04_145");
+        auto fBatch=prefetch({L"c04_130",L"c04_145"});
+        auto fOwner=fBatch.next(),goneOwner=fBatch.next();
+        const auto& f=*fOwner,&gone=*goneOwner;
         auto rows=scan(f);
         for(auto& b:rows)if(b.ko.empty())b.ko=referenceKo(b.ja);
         SkillWatch watch;
@@ -212,7 +254,9 @@ void TestSuite::replay5(Ocr& engine){
              L"V5 C04 real title wipe overrides banner cooldown and two-miss hold");
     }
     {
-        auto portal=load(L"c05_106"),moving=load(L"c05_110");
+        auto portalBatch=prefetch({L"c05_106",L"c05_110"});
+        auto portalOwner=portalBatch.next(),movingOwner=portalBatch.next();
+        const auto& portal=*portalOwner,&moving=*movingOwner;
         ScanState dismissed;
         dismissed.route=ScanRoute::Map;
         bool skip=true;
@@ -226,43 +270,52 @@ void TestSuite::replay5(Ocr& engine){
         bool movement=Frame::changed(dismissed.anchors.screen,moving.hash(moving.rect(),false),false);
         observe(moving);
         bool held=skip && !dismissed.anchors.hudChanged;
-        observe(load(L"c05_144"));
+        observe(*load(L"c05_144"));
         test(movement && held && !skip,L"R3 Esc ignores portal motion until pickup ink disappears");
-        auto shifted=load(L"c07_033");
+        auto shiftedOwner=load(L"c07_033");
+        const auto& shifted=*shiftedOwner;
         auto reward=scan(shifted);
         test(hasLabel(reward,L"戦う使命を課された者たち") && clearMask(render(shifted,reward),{72,270,91,88}),
              L"V5 C07 rising toast keeps its icon after the corridor keys vanish");
-        auto base=load(L"c05_100");
+        auto baseOwner=load(L"c05_100");
+        const auto& base=*baseOwner;
         auto first=scan(base);
         ScanState state;
         prime(state,base,first);
-        for(Str id:{L"c05_055",L"c05_100",L"c05_106",L"c05_111",L"c05_117"}){
-            auto f=load(id);
-            auto rows=scan(f);
-            bool ok=hasLabel(rows,L"A-Qチップ×300") && hasLabel(rows,L"メニュー");
-            if(id!=L"c05_055")ok&=hasLabel(rows,L"エンハンスグロウ×100") &&
-                !state.anchors.ui.stale(f,f.hash(f.rect(),false),UiPhase::displayed);
-            auto layer=render(f,rows);
-            for(int i=0;i<(id==L"c05_055"?1:2);++i){
-                int y=300+155*i;
-                ok&=clearMask(layer,{80,y-34,76,73});
-                int ink=0;
-                for(int j=y-28;j<=y+28;++j)for(int x=i?654:508;x<(i?790:643);++x){
-                    auto k=size_t(j)*f.w+x;
-                    if(luminance(f.pixels()[k])<200)continue;
-                    ++ink;
-                    ok&=(layer.pixels()[k]>>24)==255;
+        {
+            const std::initializer_list<Str> ids{L"c05_055",L"c05_100",L"c05_106",L"c05_111",L"c05_117"};
+            auto batch=prefetch(ids);
+            for(const auto& id:ids){
+                auto owner=batch.next();
+                const auto& f=*owner;
+                auto rows=scan(f);
+                bool ok=hasLabel(rows,L"A-Qチップ×300") && hasLabel(rows,L"メニュー");
+                if(id!=L"c05_055")ok&=hasLabel(rows,L"エンハンスグロウ×100") &&
+                    !state.anchors.ui.stale(f,f.hash(f.rect(),false),UiPhase::displayed);
+                auto layer=render(f,rows);
+                for(int i=0;i<(id==L"c05_055"?1:2);++i){
+                    int y=300+155*i;
+                    ok&=clearMask(layer,{80,y-34,76,73});
+                    int ink=0;
+                    for(int j=y-28;j<=y+28;++j)for(int x=i?654:508;x<(i?790:643);++x){
+                        auto k=size_t(j)*f.w+x;
+                        if(luminance(f.pixels()[k])<200)continue;
+                        ++ink;
+                        ok&=(layer.pixels()[k]>>24)==255;
+                    }
+                    ok&=ink>100;
                 }
-                ok&=ink>100;
+                test(ok,L"V5 C05 digit erasure and stable portal / "+id);
             }
-            test(ok,L"V5 C05 digit erasure and stable portal / "+id);
         }
-        test(urgent(state,load(L"c05_144")),L"V5 C05 pickup fade clears immediately");
-        auto partial=load(L"c06_261");
+        test(urgent(state,*load(L"c05_144")),L"V5 C05 pickup fade clears immediately");
+        auto partialOwner=load(L"c06_261");
+        const auto& partial=*partialOwner;
         auto rows=scan(partial);
         auto layer=render(partial,rows);
         prime(state,partial,rows);
-        auto closed=load(L"c06_265");
+        auto closedOwner=load(L"c06_265");
+        const auto& closed=*closedOwner;
         auto hash=closed.hash(closed.rect(),false);
         ScanState manual;
         manual.route=ScanRoute::Full;
@@ -273,13 +326,15 @@ void TestSuite::replay5(Ocr& engine){
              L"R3 manual request rejects departed map text");
         test(hasLabel(rows,L"現在のパーティ") && !hasLabel(rows,L"ゴールへ向かう") &&
              clearMask(layer,{1428,1675,67,62}) && clearMask(layer,{1428,1778,67,62}) &&
-             urgent(state,load(L"c06_265")),L"V5 C06 post-choice bubble closes independently of Q/E");
+             urgent(state,*load(L"c06_265")),L"V5 C06 post-choice bubble closes independently of Q/E");
     }
     for(auto [first,opening,panel,after]:std::initializer_list<std::tuple<Str,Str,Str,Str>>{
         {L"c07_077",L"c07_104",L"c07_155",L"c07_177"},
         {L"c08_073",L"c08_100",L"c08_138",L"c08_168"}}){
         ScanState state;
-        auto f=load(first),intro=load(opening),full=load(panel),g=load(after);
+        auto fBatch=prefetch({first,opening,panel,after});
+        auto fOwner=fBatch.next(),introOwner=fBatch.next(),fullOwner=fBatch.next(),gOwner=fBatch.next();
+        const auto& f=*fOwner,&intro=*introOwner,&full=*fullOwner,&g=*gOwner;
         auto result=scan(f),title=scan(intro),stats=scan(full),back=scan(g);
         prime(state,f,result);
         test(hasLabel(result,L"戦う使命を課された者たち") && urgent(state,intro) && hasLabel(title,L"限界突破"),
@@ -295,40 +350,57 @@ void TestSuite::replay5(Ocr& engine){
              std::ranges::count(back,L"画面をタップして次へ",&Block::ja)==1,L"V5 clean return to Result / "+after);
     }
     {
-        for(Str id:{L"c08_000",L"c08_010",L"c08_028"}){
-            auto f=load(id);
-            auto found=scan(f);
-            auto layer=render(f,found);
-            test(routeFor(SceneRouter::anchors(f,f.rect()))==ScanRoute::Map && (mapHud(f,f.rect()).pickups&1) &&
-                 hasLabel(found,L"もう何も恐くないEpisod...") && clearMask(layer,{74,280,88,88}) &&
-                 coveredGlyphs(f,layer,{190,292,764,61}),L"R3 opening Episode book toast / "+id);
+        {
+            const std::initializer_list<Str> ids{L"c08_000",L"c08_010",L"c08_028"};
+            auto batch=prefetch(ids);
+            for(const auto& id:ids){
+                auto owner=batch.next();
+                const auto& f=*owner;
+                auto found=scan(f);
+                auto layer=render(f,found);
+                test(routeFor(SceneRouter::anchors(f,f.rect()))==ScanRoute::Map && (mapHud(f,f.rect()).pickups&1) &&
+                     hasLabel(found,L"もう何も恐くないEpisod...") && clearMask(layer,{74,280,88,88}) &&
+                     coveredGlyphs(f,layer,{190,292,764,61}),L"R3 opening Episode book toast / "+id);
+            }
         }
-        for(Str id:{L"c08_170",L"c08_180",L"c08_194"}){
-            auto f=load(id);
-            auto found=scan(f);
-            auto layer=render(f,found);
-            test(hasLabel(found,L"記憶の光（物語）") && clearMask(layer,{916,600,80,88}) &&
-                 coveredGlyphs(f,layer,{1020,620,388,45}),L"R3 memory heading without stray bracket / "+id);
+        {
+            const std::initializer_list<Str> ids{L"c08_170",L"c08_180",L"c08_194"};
+            auto batch=prefetch(ids);
+            for(const auto& id:ids){
+                auto owner=batch.next();
+                const auto& f=*owner;
+                auto found=scan(f);
+                auto layer=render(f,found);
+                test(hasLabel(found,L"記憶の光（物語）") && clearMask(layer,{916,600,80,88}) &&
+                     coveredGlyphs(f,layer,{1020,620,388,45}),L"R3 memory heading without stray bracket / "+id);
+            }
         }
-        auto exit=load(L"c08_167");
+        auto exitOwner=load(L"c08_167");
+        const auto& exit=*exitOwner;
         auto rows=scan(exit);
         auto alpha=render(exit,rows);
         test(hasLabel(rows,L"もう何も恐くないEpisode9") && hasLabel(rows,L"戦う使命を課された者たち") &&
              clearMask(alpha,{970,760,90,85}) && clearMask(alpha,{970,1060,90,85}),
              L"V5 C08 both icons protected on the first Result transition");
     }
-    for(Str id:{L"c12_233",L"c12_242",L"c12_400",L"c12_440"}){
-        auto f=load(id);
-        auto rows=scan(f);
-        auto layer=render(f,rows);
-        test(hasLabel(rows,L"A-Q") && clearMask(layer,{1700,1486,120,72}) && clearMask(layer,{2020,1486,120,72}) &&
-             !std::ranges::any_of(rows,[](const Block& b){return b.ja.contains(L"生する世界");}),
-             L"V5 C12 real A-Q and clear ornaments / "+id);
+    {
+        const std::initializer_list<Str> ids{L"c12_233",L"c12_242",L"c12_400",L"c12_440"};
+        auto batch=prefetch(ids);
+        for(const auto& id:ids){
+            auto owner=batch.next();
+            const auto& f=*owner;
+            auto rows=scan(f);
+            auto layer=render(f,rows);
+            test(hasLabel(rows,L"A-Q") && clearMask(layer,{1700,1486,120,72}) && clearMask(layer,{2020,1486,120,72}) &&
+                 !std::ranges::any_of(rows,[](const Block& b){return b.ja.contains(L"生する世界");}),
+                 L"V5 C12 real A-Q and clear ornaments / "+id);
+        }
     }
-    auto f=load(L"c11_102");
+    auto fOwner=load(L"c11_102");
+    const auto& f=*fOwner;
     StoryDisplay display;
     display.layer=scan(f);
     display.rememberInk(f,f.rect());
-    test(display.heads[0].region.w && display.replaced(load(L"c11_104")),L"V5 C11 retire on narrow incoming plate");
+    test(display.heads[0].region.w && display.replaced(*load(L"c11_104")),L"V5 C11 retire on narrow incoming plate");
 }
 }

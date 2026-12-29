@@ -33,6 +33,7 @@ void TestSuite::video8Frames(){
         L"22_scratch_back_arrow.jpg",
         L"22_scratch_back_arrow_crop.png",
     };
+    Sweeps8 sweeps;
     const bool full=selected(L"video8");
     if(!full){
         // The classifier and splitGuides are independent of OCR.
@@ -43,16 +44,17 @@ void TestSuite::video8Frames(){
             if(!selected(L"video8.player") && !mouse)continue;
             if(!fs::is_regular_file(file)){recordSkip(L"V8 missing "+file.filename().wstring());continue;}
             auto source=fixtureFrame(file);
-            if(selected(L"video8.player"))playerSweep(*this,*source,id.starts_with(L"14_"),id);
-            if(mouse)check(mouseSweep(*source),L"5s "+id+L" P2-2 full mouse sweep 181 heights x 13 endpoints");
+            if(selected(L"video8.player"))sweeps.add(id,source).player=reserveChecks(1);
+            if(mouse)sweeps.add(id,source).mouse=reserveChecks(1);
         }
-        if(!selected(L"video8.bench") && !selected(L"video8.acquire"))return;
+        if(!selected(L"video8.bench") && !selected(L"video8.acquire"))return sweeps.run(*this);
     }
     if(!fs::exists(root/L"ocr_gpu/madodra_ocr_gpu.dll") || ocrChoices().size()<=2){
+        sweeps.run(*this);
         recordSkip(L"V8 GPU and OCR runtime unavailable");
         return;
     }
-    Ocr engine;
+    TimedOcr engine;
     for(Str model:{L"5s",L"v6m"}){
         if(!fs::is_directory(root/L"ocr_gpu"/(model==L"5s"?L"models_5s":L"models_v6_medium"))){
             recordSkip(L"V8 missing model "+model);
@@ -88,7 +90,8 @@ void TestSuite::video8Frames(){
         };
         auto rightHome=dir/L"v5-replay/c02_008.png",rightShift=dir/L"v5-replay/c02_012.png";
         if(full && hasFixture(rightHome) && hasFixture(rightShift)){
-            auto right=*fixtureFrame(rightHome),shifted=*fixtureFrame(rightShift);
+            auto homeOwner=fixtureFrame(rightHome),shiftOwner=fixtureFrame(rightShift);
+            const auto& right=*homeOwner,&shifted=*shiftOwner;
             Rect box{3629,1129,108,51};
             check(collectionCycle(right,right,box,false) &&
                   collectionCycle(shifted,shifted,{3644,1134,108,51},false),model+L" P1-D right Home anchors");
@@ -115,7 +118,7 @@ void TestSuite::video8Frames(){
             auto verify=[&](bool ok,Str label){check(ok,model+L" "+id+L" "+label);};
             verify((front.reward==RewardPanel::Player)==id.starts_with(L"14_"),L"14 player rails");
             // Pixel classification is independent of the OCR tier.
-            if(full && model==L"5s")playerSweep(*this,f,id.starts_with(L"14_"),id);
+            if(full && model==L"5s")sweeps.add(id,source).player=reserveChecks(1);
             if(id.ends_with(L"_crop"))continue;
             if(!id.starts_with(L"14_")){
                 constexpr int widths[]{320,336,352,368,384,432,656,720,864};
@@ -145,7 +148,10 @@ void TestSuite::video8Frames(){
                 verify(draw(layer,f,captions,cfg,v),L"fit");
                 return layer;
             };
-            if(id.starts_with(L"05_") || id.starts_with(L"20_"))video8Popup(engine,model,id,f,rows);
+            if(id.starts_with(L"05_") || id.starts_with(L"20_")){
+                if(id.starts_with(L"05_"))sweeps.add(id,source);
+                video8Popup(sweeps,engine,model,id,f,rows);
+            }
             if(id.starts_with(L"06_")){
                 auto smallFrame=scaled6(f,400);
                 Blocks previous{{3,{138,213,54,10},L"前のポイント",{}}};
@@ -204,7 +210,7 @@ void TestSuite::video8Frames(){
                         for(int x=0;x<f.w;++x)width+=layer.data[size_t(y)*f.w+x]!=0;
                         verify(width>155 && width<360,L"Polish B measured subtitle padding");
                     }
-                    if(model==L"5s")verify(mouseSweep(f),L"P2-2 full mouse sweep 181 heights x 13 endpoints");
+                    if(model==L"5s")sweeps.add(id,source).mouse=reserveChecks(1);
                     auto tiny=scaled6(f,320);
                     Blocks merged{{3,{173,171,59,7},L"クエスト選択",{}}};
                     splitGuides(tiny,tiny.rect(),merged);
@@ -323,8 +329,9 @@ void TestSuite::video8Frames(){
                         if(luminance(p)<125 && x%3==0)p+=0x444444;
                     }
                     for(int x=640;x<1020;x+=8+i*2)fill8(moving,{x,445,5,140},0xffeeeeee);
-                    stable&=!snap.stale(moving,screen8(moving),UiPhase::autoRequest) && !snap.popupAppeared;
-                    stable&=!snap.stale(moving,screen8(moving),UiPhase::displayed) && !snap.popupAppeared && !snap.collectionMoved;
+                    const auto movingHash=screen8(moving);
+                    stable&=!snap.stale(moving,movingHash,UiPhase::autoRequest) && !snap.popupAppeared;
+                    stable&=!snap.stale(moving,movingHash,UiPhase::displayed) && !snap.popupAppeared && !snap.collectionMoved;
                 }
                 verify(stable,L"11/21 stable ink through animated background");
                 if(!home){
@@ -332,11 +339,12 @@ void TestSuite::video8Frames(){
                     fill8(falsePanel,{266,167,288,127},0xfff6eedd);
                     auto scanned=engine.scan(falsePanel,v,storyLayout(cfg,falsePanel,v),true).value();
                     UiSnapshot modal;
-                    modal.begin(falsePanel,screen8(falsePanel),rows);
+                    const auto panelHash=screen8(falsePanel);
+                    modal.begin(falsePanel,panelHash,rows);
                     auto observer=std::make_unique<ScanState>();
                     verify(!observer->anchors.observePanel(falsePanel,{224,141,326,159}) && foreground(falsePanel,v).close && !falsePanel.dualBubble(v).w && !falsePanel.speechPanel(v).w &&
                            !snap.grew(falsePanel) && !modal.grew(f) &&
-                           !snap.stale(falsePanel,screen8(falsePanel),UiPhase::autoRequest) &&
+                           !snap.stale(falsePanel,panelHash,UiPhase::autoRequest) &&
                            std::ranges::find(scanned,L"敵情報",&Block::ja)!=scanned.end() &&
                            std::ranges::find(scanned,L"弱点属性",&Block::ja)!=scanned.end(),
                            L"P1-C modal owns pale speech-like patch and full OCR");
@@ -376,8 +384,9 @@ void TestSuite::video8Frames(){
                     auto shown=rows;
                     for(auto& b:shown)if(b.ko.empty())b.ko=L"번역";
                     homeState.anchors.ui.published(shown);
-                    verify(!homeState.observeUi(bright,v,screen8(bright),t+25ms,false,skip) &&
-                           !homeState.discontinuity(bright,screen8(bright),false),L"P1-6 Home background +70 preserves cores");
+                    const auto brightHash=screen8(bright);
+                    verify(!homeState.observeUi(bright,v,brightHash,t+25ms,false,skip) &&
+                           !homeState.discontinuity(bright,brightHash,false),L"P1-6 Home background +70 preserves cores");
                     fill8(bright,area,0xff191919);
                     auto hash=screen8(bright);
                     bool change=homeState.observeUi(bright,v,hash,t+50ms,false,skip);
@@ -390,7 +399,8 @@ void TestSuite::video8Frames(){
                         homeState.anchors.screen=hash;
                         fill8(bright,area,0xff5f5f5f);
                         bool quiet=true;
-                        for(int n=0;n<4;++n)quiet&=!homeState.observeUi(bright,v,screen8(bright),t+100ms,false,skip);
+                        const auto quietHash=screen8(bright);
+                        for(int n=0;n<4;++n)quiet&=!homeState.observeUi(bright,v,quietHash,t+100ms,false,skip);
                         auto restored=screen8(f);
                         verify(quiet && !homeState.observeUi(f,v,restored,t+125ms,false,skip) &&
                                homeState.observeUi(f,v,restored,t+150ms,false,skip) && homeState.anchors.ui.popupAppeared &&
@@ -483,17 +493,18 @@ void TestSuite::video8Frames(){
                     if(width==320 || width==338 || width==352){
                         auto smallMove=scaled6(nudged,width);
                         auto shifted=BannerPage::read(smallMove,a.rect());
+                        const auto baseHash=screen8(a),shiftHash=screen8(smallMove),warmHash=screen8(warm);
                         UiSnapshot compact;
-                        compact.begin(a,screen8(a),{});
+                        compact.begin(a,baseHash,{});
                         verify(before.scrollShift(shifted)==2 && compact.isBanner() &&
-                               !compact.stale(smallMove,screen8(smallMove),UiPhase::displayed) &&
-                               compact.stale(smallMove,screen8(smallMove),UiPhase::displayed) && !compact.replaced,
+                               !compact.stale(smallMove,shiftHash,UiPhase::displayed) &&
+                               compact.stale(smallMove,shiftHash,UiPhase::displayed) && !compact.replaced,
                                L"P2-B confirm subpixel thumb after two observations "+std::to_wstring(width));
-                        compact.begin(a,screen8(a),{});
-                        verify(!compact.stale(smallMove,screen8(smallMove),UiPhase::displayed) &&
-                               !compact.stale(a,screen8(a),UiPhase::displayed) &&
-                               !compact.stale(warm,screen8(warm),UiPhase::displayed) &&
-                               !compact.stale(warm,screen8(warm),UiPhase::displayed),
+                        compact.begin(a,baseHash,{});
+                        verify(!compact.stale(smallMove,shiftHash,UiPhase::displayed) &&
+                               !compact.stale(a,baseHash,UiPhase::displayed) &&
+                               !compact.stale(warm,warmHash,UiPhase::displayed) &&
+                               !compact.stale(warm,warmHash,UiPhase::displayed),
                                L"P2-B transient shift and warm glint stay quiet "+std::to_wstring(width));
                     }
                     verify(before.bins>0 && before.bins<=28 && before.scrollChanged(after),
@@ -501,13 +512,16 @@ void TestSuite::video8Frames(){
                 }
                 UiSnapshot snap;
                 snap.begin(f,screen8(f),rows);
+                const auto movedHash=screen8(moved);
                 verify(!snap.stale(flash,screen8(flash),UiPhase::autoRequest) &&
-                       snap.stale(moved,screen8(moved),UiPhase::autoRequest) && !snap.replaced,
+                       snap.stale(moved,movedHash,UiPhase::autoRequest) && !snap.replaced,
                        L"19 discard in-flight scroll only");
                 verify(page.scrollChanged(BannerPage::read(moved,v)) && snap.isBanner() &&
-                       snap.stale(moved,screen8(moved),UiPhase::displayed) && !snap.replaced,L"19 scroll refresh without blank");
+                       snap.stale(moved,movedHash,UiPhase::displayed) && !snap.replaced,L"19 scroll refresh without blank");
             }
         }
     }
+    if(afterBench)afterBench([&]{sweeps.run(*this);});
+    else sweeps.run(*this);
 }
 }

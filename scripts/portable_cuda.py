@@ -45,7 +45,27 @@ def _x64_dll(path):
         return False
 
 
+def _invalid_cuda_dll(folder):
+    """Return the first malformed or unreadable candidate, allowing absent DLLs."""
+    for name in _CUDA_DLLS:
+        path = folder / name
+        try:
+            path.lstat()
+        except FileNotFoundError:
+            continue
+        except OSError:
+            return path
+        if not _x64_dll(path):
+            return path
+    return None
+
+
 def dll_folders(engine, toolkit_root):
+    # CDLL searches the loaded DLL's own directory even when it is absent
+    # from AddDllDirectory. Check it before accepting a managed toolkit.
+    invalid = _invalid_cuda_dll(engine)
+    if invalid is not None:
+        raise RuntimeError(f"Invalid or unreadable CUDA DLL beside the engine: {invalid}")
     cuda = os.environ.get("CUDA_PATH")
     if cuda and Path(cuda).is_absolute():
         managed = Path(cuda) / "bin" / "x64"
@@ -60,7 +80,7 @@ def dll_folders(engine, toolkit_root):
     folders = [engine]
     for root in roots:
         for folder in (root / "bin/x64", root / "bin"):
-            if all(not (folder / name).exists() or _x64_dll(folder / name) for name in _CUDA_DLLS):
+            if _invalid_cuda_dll(folder) is None:
                 folders.append(folder)
     return folders
 

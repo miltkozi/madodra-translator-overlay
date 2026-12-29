@@ -84,6 +84,12 @@ AreaScaler::AreaScaler(const Frame& f):source(f){
     }
 }
 
+// Produce one immutable frame per height, then discard it as soon as all
+// consumers have inspected it. Explicit heights avoid double rounding.
+void AreaScaler::heights(int first,int last,const std::function<void(const Frame&)>& inspect) const {
+    parallelFor(first,last+1,[&](int h){inspect(scale(MulDiv(h,16,9),h));});
+}
+
 Frame AreaScaler::scale(int width,int height) const {
     if(sums.empty())return referenceScale(source,width,height);
     Frame dst(width,height?height:width*9/16);

@@ -71,7 +71,7 @@ void SetupWindow::show(HINSTANCE instance,HWND owner,Apply callback){
     SetFocus(GetDlgItem(window,eightId+int(model)));
 }
 bool SetupWindow::dispatch(MSG& msg){
-    if(!window || (msg.hwnd!=window && !IsChild(window,msg.hwnd)))return false;
+    if(!window || !IsWindowEnabled(window) || (msg.hwnd!=window && !IsChild(window,msg.hwnd)))return false;
     if(msg.message==WM_KEYDOWN){
         if(msg.wParam==VK_ESCAPE){SendMessageW(window,WM_CLOSE,0,0);return true;}
         if(msg.wParam==VK_RETURN && msg.hwnd!=window){SendMessageW(msg.hwnd,BM_CLICK,0,0);return true;}
@@ -105,7 +105,10 @@ void SetupWindow::layout(unsigned requested,const RECT* suggested,const RECT* pr
     LONG w=px(width)+borderW,h=px(height)+borderH;
     auto x=std::clamp((anchor.left+anchor.right-w)/2,work.left,std::max(work.left,work.right-w));
     auto y=std::clamp((anchor.top+anchor.bottom-h)/2,work.top,std::max(work.top,work.bottom-h));
-    winrt::check_bool(SetWindowPos(window,nullptr,x,y,w,h,SWP_NOACTIVATE|SWP_NOZORDER));
+    // As in SettingsWindow, only explicit preview sizes may exceed the
+    // current display's track limits. Real windows keep normal messages.
+    const UINT flags=SWP_NOACTIVATE|SWP_NOZORDER|(previewArea?SWP_NOSENDCHANGING:0);
+    winrt::check_bool(SetWindowPos(window,nullptr,x,y,w,h,flags));
     for(auto& c:controls){
         auto box=Painter{nullptr,dpi}.area(c.rect);
         SetWindowPos(GetDlgItem(window,c.id),nullptr,box.left,box.top,box.right-box.left,box.bottom-box.top,SWP_NOZORDER);

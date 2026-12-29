@@ -5,15 +5,18 @@ enum Command:int{
     story=1,scan,edit,visible,original,terms,autoScan,
     serverToggle,options,quit,choices,keep,launchAuto,episode,cinema,
     fontPrev,fontNext,sizeDown,sizeUp,opacityDown,opacityUp,defaults,openTerms,clearCache,
-    ocrPrev,ocrNext,modelPrev,modelNext,bgRefreshPrev,bgRefreshNext,openSetup,openLogs,captureShot,escape=40,enter,addTerm,cycleRegion
+    ocrPrev,ocrNext,modelPrev,modelNext,bgRefreshPrev,bgRefreshNext,openSetup,openLogs,captureShot,openExternal,openUpdate,escape=40,enter,addTerm,cycleRegion
 };
 struct Status{
     bool busy=false,linked=false,online=false,hidden=false,scanning=false;
     std::optional<SetupBackend> activeServer;
     Str serverName(const Config&)const;
+    const wchar_t* glossaryNotice(const Config&)const;
     Str pendingNotice(const Config&)const;
     size_t count=0;int speed=0;
     Str note,ocrTier,ocrStatus;
+    bool updateAvailable=false;
+    Str latestVersion;
 };
 inline bool ownsEscape(HWND foreground,HWND game,HWND pill,HWND overlay){
     return game && foreground && (foreground==game || foreground==pill || foreground==overlay);

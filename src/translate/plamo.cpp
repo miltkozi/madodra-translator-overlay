@@ -5,15 +5,6 @@
 #include "setup_downloader.h"
 
 namespace md {
-static constexpr std::wstring_view allowedEndpoint=L"http://127.0.0.1:18082";
-static INTERNET_PORT portOf(const Str& endpoint){
-    require(endpoint==allowedEndpoint,"Only http://127.0.0.1:18082 is allowed");
-    return 18082;
-}
-void validateEndpoint(const Str& s){(void)portOf(s);}
-bool managedEndpoint(const Config& cfg){
-    return cfg.host==allowedEndpoint && cfg.managedPort==portOf(cfg.host);
-}
 Path glossaryPath(const Path& base,const Path& launcher,SetupBackend backend){
     auto local=base/glossaryRelative,fast=launcher/glossaryRelative;
     std::error_code ec;
@@ -125,26 +116,178 @@ JsonObject payload(const Str& text,const History& history,bool ui,const Glossary
     for(auto token:{L"<|plamo:tag|>",L"<|plamo:bos|>"})stops.Append(JsonValue::CreateStringValue(token));
     body.SetNamedValue(L"stop",stops);return body;
 }
-Server::Server(const Str& endpoint):host(endpoint){
-    auto port=portOf(host);
-    session=WinHttpOpen(L"MadodraOverlay/1.0",WINHTTP_ACCESS_TYPE_NO_PROXY,nullptr,nullptr,WINHTTP_FLAG_ASYNC);
-    if(!session){
-        diag::error(L"http",L"WinHttpOpen failed win32={}",GetLastError());
-        throw std::runtime_error("WinHTTP failed");
+void TranslationGate::failed(const TranslationFailure& error,Clock::time_point now,
+                             std::wstring_view batch,std::wstring_view item){
+    std::lock_guard guard(lock);
+    if(state.suspended())return;
+    FailureState next{error.kind,wide(error.what())};
+    if(!next.suspended()){
+        if(state.blocked(now))return;
+        delay=delay==0s || error.kind==FailureKind::Protocol?2s:std::min(delay*2,30s);
+        next.retryAt=now+delay;
+        if(next.inputSpecific()){
+            // Allow one delayed retry. Repeated malformed completions for the
+            // same text should not keep incurring charges on a static screen.
+            // A health probe has no input batch and must always retry on a timer.
+            if(error.kind==FailureKind::Input ||
+               (!batch.empty() && state.kind==FailureKind::Protocol && batch==failedBatch))
+                next.retryAt=Clock::time_point::max();
+            failedBatch=batch;
+            failedItem=item;
+        }
     }
-    connection=WinHttpConnect(session,L"127.0.0.1",port,0);
-    if(!connection){
-        diag::error(L"http",L"WinHttpConnect failed win32={}",GetLastError());
-        WinHttpCloseHandle(session);throw std::runtime_error("WinHTTP connect failed");
+    state=std::move(next);
+}
+void TranslationGate::succeeded(Clock::time_point now,std::wstring_view item){
+    std::lock_guard guard(lock);
+    if(state.inputSpecific() && failedItem!=item)return;
+    if(!state.blocked(now)){state={};delay=0s;failedBatch.clear();failedItem.clear();}
+}
+void TranslationGate::observe(std::wstring_view batch){
+    std::lock_guard guard(lock);
+    if(state.inputSpecific() && failedBatch!=batch){
+        state={};delay=0s;failedBatch.clear();failedItem.clear();
     }
 }
-Server::~Server(){
-    shutdown();
-    WinHttpCloseHandle(connection);WinHttpCloseHandle(session);
+void TranslationGate::reset(){
+    std::lock_guard guard(lock);
+    state={};delay=0s;failedBatch.clear();failedItem.clear();
 }
+void TranslationGate::check()const{
+    std::lock_guard guard(lock);
+    if(state.blocked(current()))throw TranslationFailure(state.kind,utf(state.notice).c_str());
+}
+Server::Server(const Str& address){
+    Config local;local.host=address;
+    configure(local);
+}
+void Server::disconnect(){
+    if(connection)WinHttpCloseHandle(std::exchange(connection,nullptr));
+    if(session)WinHttpCloseHandle(std::exchange(session,nullptr));
+}
+Server::~Server(){shutdown();disconnect();}
 
+SecretString Server::headers()const{
+    if(encryptedKey.empty())return SecretString{};
+    auto key=unprotectApiKey(encryptedKey,provider,endpoint.origin);
+    if(!key)throw std::runtime_error(utf(key.error().message));
+    return authorization(provider,key->view(),azureRegion);
+}
+void Server::configure(const Config& cfg){
+    shutdown();disconnect();speed=0;
+    gate.reset();
+    provider=cfg.provider;
+    keys=provider==TranslateProvider::Local?TranslationKeys{}:TranslationKeys(L"ext|invalid|");
+    encryptedKey.clear();configurationError.clear();endpoint={};
+    model=trim(cfg.externalModel);
+    using enum TranslateProvider;
+    azureRegion=provider==AzureTranslator?cfg.azureRegion:Str{};
+    if(!cfg.translationIssue.empty()){
+        configurationError=cfg.translationIssue;
+        gate.failed(TranslationFailure(FailureKind::Endpoint,utf(configurationError).c_str()));
+        return;
+    }
+    try{
+        endpoint=translationEndpoint(cfg);
+        if(provider==OpenAiCompat)require(!model.empty(),"모델 이름을 입력하세요.");
+        if(provider!=Local){
+            if(provider==RemotePlamo && model.empty())model=L"plamo-3-translate";
+            if(provider!=OpenAiCompat && provider!=RemotePlamo)model.clear();
+            Str escaped;
+            for(auto ch:model){
+                if(ch==L'|')escaped+=L"%7C";
+                else if(ch==L'%')escaped+=L"%25";
+                else escaped+=ch;
+            }
+            keys=TranslationKeys(L"ext|"+Str(providerKey(provider))+L"|"+endpoint.origin+endpoint.chatRoute+L"|"+
+                                 (provider==AzureTranslator?azureRegion:escaped)+L"|");
+            if(!cfg.apiKeyDpapi.empty()){
+                require(cfg.apiKeyOrigin==endpoint.origin,"서버 주소가 변경되었습니다. API 키를 다시 입력하세요.");
+                encryptedKey=cfg.apiKeyDpapi;
+                (void)headers();
+            }else require(!requiresKey(provider,endpoint),"API 키를 입력하세요.");
+        }
+        session=WinHttpOpen(L"MadodraOverlay/1.0",WINHTTP_ACCESS_TYPE_NO_PROXY,nullptr,nullptr,WINHTTP_FLAG_ASYNC);
+        require(session!=nullptr,"WinHTTP 초기화 실패");
+        if(endpoint.secure)setSecureProtocols();
+        connection=WinHttpConnect(session,endpoint.host.c_str(),endpoint.port,0);
+        require(connection!=nullptr,"서버 연결 초기화 실패");
+    }catch(...){
+        disconnect();
+        if(provider==Local)throw;
+        configurationError=errorText();
+    }
+}
+static Str responseText(std::string_view data){
+    require(!data.contains('\0'),"Invalid JSON");
+    return decodeUtf8(data);
+}
+Str Server::testConnection(Cancel stop,Clock::time_point limit)try{
+    if(endpoint.openRouter || provider==TranslateProvider::AzureTranslator || provider==TranslateProvider::GoogleTranslate)
+        gate.check();
+    bool missing=false;
+    limit=std::min(limit,Clock::now()+6s);
+    std::string probe;
+    if(provider==TranslateProvider::AzureTranslator)probe=utf(azurePayload(L"あ").Stringify());
+    auto data=request(endpoint.testRoute,probe,stop,provider==TranslateProvider::RemotePlamo?&missing:nullptr,limit);
+    if(missing)data=request(endpoint.modelsRoute,{},stop,nullptr,limit);
+    if(provider==TranslateProvider::Local)return L"연결 성공";
+    try{
+        if(provider==TranslateProvider::AzureTranslator){
+            auto ko=parseAzure(responseText(data));
+            require(std::ranges::any_of(ko,[](wchar_t ch){return ch>=L'가' && ch<=L'힣';}),"Expected Korean");
+            return L"연결 성공 · Azure 번역 확인됨";
+        }
+        auto json=JsonObject::Parse(responseText(data));
+        if(provider==TranslateProvider::DeepL)return deepLUsage(json);
+        require(!json.HasKey(L"error"),"Server reported error");
+        if(endpoint.openRouter){
+            auto key=json.GetNamedObject(L"data");
+            require(!trim(str(key,L"label")).empty() || key.GetNamedNumber(L"usage",-1)>=0,
+                    "Invalid OpenRouter key metadata");
+            auto route=openRouterModelRoute(model);
+            constexpr auto unverified=L"연결 성공 · API 키 확인됨 · 모델 미확인";
+            if(route.empty())return unverified;
+            auto entry=request(route,{},stop,&missing,limit);
+            if(missing)return unverified;
+            auto record=JsonObject::Parse(responseText(entry)).GetNamedObject(L"data");
+            return str(record,L"id")==model?L"연결 성공 · API 키와 모델 확인됨":unverified;
+        }
+        if(provider==TranslateProvider::GoogleTranslate){
+            auto languages=json.GetNamedObject(L"data").GetNamedArray(L"languages");
+            require(languages.Size()>0,"Empty language list");
+            for(auto entry:languages)
+                require(!trim(Str(entry.GetObject().GetNamedString(L"language"))).empty(),"Missing language code");
+            return L"연결 성공 · Google 번역 확인됨";
+        }
+        if(provider==TranslateProvider::RemotePlamo && !missing){
+            const bool status=json.HasKey(L"status"),ok=json.HasKey(L"ok");
+            require(!json.HasKey(L"data") && (status || ok) &&
+                    (!status || json.GetNamedString(L"status")==L"ok") &&
+                    (!ok || json.GetNamedBoolean(L"ok")),"Unhealthy remote server");
+            return L"연결 성공";
+        }
+        bool matched=false;
+        for(auto entry:json.GetNamedArray(L"data")){
+            auto id=Str(entry.GetObject().GetNamedString(L"id"));
+            require(!trim(id).empty(),"Invalid model ID");
+            matched|=id==model;
+        }
+        if(provider==TranslateProvider::RemotePlamo)return L"연결 성공";
+        return matched?L"연결 성공 · 모델 확인됨":L"연결 성공 · 모델 목록에서 미확인";
+    }catch(const TranslationFailure&){throw;}
+    catch(...){
+        throw TranslationFailure(FailureKind::Protocol,"서버 응답 형식을 확인하세요.");
+    }
+}catch(const TranslationFailure& error){
+    if((endpoint.openRouter || provider==TranslateProvider::AzureTranslator || provider==TranslateProvider::GoogleTranslate) &&
+       error.kind!=FailureKind::Protocol && error.kind!=FailureKind::Input)gate.failed(error);
+    throw;
+}
 bool Server::healthy(Cancel stop){
-    try{request(L"/health",{},std::move(stop));return true;}catch(...){return false;}
+    if(provider!=TranslateProvider::Local && gate.snapshot().blocked(gate.current()))return false;
+    if(provider!=TranslateProvider::Local && provider!=TranslateProvider::RemotePlamo)return isConfiguredReady();
+    try{testConnection(std::move(stop));return true;}catch(...){return false;}
 }
 bool Server::ownsJob()const{
     JOBOBJECT_BASIC_ACCOUNTING_INFORMATION info{};
@@ -235,7 +378,7 @@ PROCESS_INFORMATION spawnServer(const Path& exe,Str& command,const Path& directo
 }
 
 void Server::launch(const Config& cfg,Cancel stop){
-    require(managedEndpoint(cfg) && host==cfg.host,"외부 주소는 연결만 가능합니다");
+    require(managedEndpoint(cfg) && provider==TranslateProvider::Local && isConfiguredReady(),"외부 주소는 연결만 가능합니다");
     if(ownsJob() || healthy(stop) || stop())return;
     shutdown();
     Path exe;
@@ -279,16 +422,76 @@ void Server::launch(const Config& cfg,Cancel stop){
     launched=cfg.configuredBackend();
 }
 
-Str Server::translate(const Str& ja,const History& h,Cancel cancel,bool ui){
-    auto terms=activeBackend()==SetupBackend::LlamaCppVulkan?&currentGlossary():nullptr;
-    auto reply=request(L"/v1/chat/completions",utf(payload(ja,h,ui,terms).Stringify()),cancel);
-    try{
-        auto json=JsonObject::Parse(wide(reply));
-        if(json.HasKey(L"timings"))speed=json.GetNamedObject(L"timings").GetNamedNumber(L"predicted_per_second",0);
-        return parseResponse(json);
-    }catch(...){
-        diag::warn(L"translation",L"Invalid or incomplete chat response");
-        throw;
+Str Server::beginBatch(const Blocks& blocks){
+    if(provider==TranslateProvider::Local)return {};
+    // Give all parallel slots one identity. Ignore translations, geometry
+    // and arrival order of replies when matching a later OCR pass.
+    Str batch;
+    for(const auto& b:blocks){
+        batch+=std::to_wstring(b.kind)+L":"+std::to_wstring(b.ja.size())+L":"+b.ja;
     }
+    gate.observe(batch);
+    return batch;
+}
+void Server::acknowledge(std::wstring_view item){
+    if(provider!=TranslateProvider::Local)gate.succeeded(gate.current(),item);
+}
+void Server::reportProtocolFailure(std::wstring_view batch,std::wstring_view item){
+    if(provider==TranslateProvider::Local)return;
+    gate.failed(TranslationFailure(FailureKind::Protocol,"번역 응답이 비어 있거나 올바르지 않습니다."),
+                gate.current(),batch.empty()?item:batch,item);
+}
+Str Server::translate(const Str& ja,const History& h,Cancel cancel,bool ui,std::wstring_view batch,bool deferAck)try{
+    using enum TranslateProvider;
+    if(ui && (provider==AzureTranslator || provider==GoogleTranslate || provider==DeepL)){
+        auto label=glossaryLabel(ja);
+        if(!label.empty())return label;
+    }
+    if(provider!=TranslateProvider::Local){
+        if(batch.empty())gate.observe(ja);
+        gate.check();
+    }
+    std::string body;
+    if(provider==AzureTranslator){
+        if(ja.size()>50000)throw TranslationFailure(FailureKind::Input,"Azure 번역은 한 번에 50,000자까지 가능합니다.");
+        body=utf(azurePayload(ja).Stringify());
+    }else if(provider==GoogleTranslate){
+        constexpr auto tooLarge="Google 번역 요청이 100,000바이트를 초과했습니다.";
+        if(ja.size()>100000)throw TranslationFailure(FailureKind::Input,tooLarge);
+        body=utf(googlePayload(ja).Stringify());
+        if(body.size()>100000)throw TranslationFailure(FailureKind::Input,tooLarge);
+    }
+    else if(provider==OpenAiCompat)body=utf(openAiPayload(ja,h,ui,model).Stringify());
+    else if(provider==DeepL)body=utf(deepLPayload(ja,h,ui).Stringify());
+    else{
+        auto terms=provider==RemotePlamo || activeBackend()==SetupBackend::LlamaCppVulkan?currentGlossary():nullptr;
+        auto json=payload(ja,h,ui,terms.get());
+        if(provider==RemotePlamo && !model.empty())put(json,L"model",model);
+        body=utf(json.Stringify());
+    }
+    auto reply=request(endpoint.chatRoute,body,cancel);
+    try{
+        Str text;
+        if(provider==AzureTranslator)text=parseAzure(responseText(reply));
+        else{
+            auto json=JsonObject::Parse(provider==Local?wide(reply):responseText(reply));
+            if(provider==OpenAiCompat)text=parseOpenAi(json);
+            else if(provider==DeepL)text=parseDeepL(json);
+            else if(provider==GoogleTranslate)text=parseGoogle(json);
+            else{
+                if(json.HasKey(L"timings"))speed=json.GetNamedObject(L"timings").GetNamedNumber(L"predicted_per_second",0);
+                text=parseResponse(json);
+            }
+        }
+        if(provider!=Local && !deferAck)gate.succeeded(gate.current(),ja);
+        return text;
+    }catch(...){
+        constexpr auto invalid="번역 응답이 비어 있거나 올바르지 않습니다.";
+        if(provider!=Local)throw TranslationFailure(FailureKind::Protocol,invalid);
+        throw std::runtime_error(invalid);
+    }
+}catch(const TranslationFailure& error){
+    gate.failed(error,gate.current(),batch.empty()?std::wstring_view(ja):batch,ja);
+    throw;
 }
 }

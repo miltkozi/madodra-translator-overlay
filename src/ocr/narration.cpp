@@ -84,7 +84,9 @@ void removeCenteredRuby(Blocks& rows){
         auto a=ruby.box,b=rows[i].box;
         if(a.h*4>=b.h*3 || b.y-a.bottom()>b.h/3 || b.y<=a.y)continue;
         if(std::abs(2*(a.x-b.x)+a.w-b.w)>b.h)continue;
-        if(!ruby.ja.empty() && std::ranges::all_of(ruby.ja,[](wchar_t ch){return ch>=0x30a0 && ch<=0x30ff;})){
+        if(hasRubyBase(rows[i].ja,b,a) && !ruby.ja.empty() && std::ranges::all_of(ruby.ja,[](wchar_t ch){
+            return (ch>=0x3041 && ch<=0x3096) || ch==0x309d || ch==0x309e || (ch>=0x30a0 && ch<=0x30ff);
+        })){
             rows[i].ruby.push_back(a);
             ruby.ja.clear();
         }

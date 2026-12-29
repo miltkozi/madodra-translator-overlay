@@ -16,6 +16,9 @@ inline bool clear8(const auto& f,Rect r){
         if(pixels[size_t(y)*f.w+x])return false;
     return true;
 }
+inline Fixture scaled8(const Fixture& native,int width){
+    return width==native->w?native:std::make_shared<const Frame>(scaled6(*native,width));
+}
 inline Frame::Hash screen8(const Frame& f){return f.hash(f.rect(),false);}
 inline Blocks scaledRows8(Blocks rows,Rect from,Rect to){
     for(auto& b:rows){
@@ -27,8 +30,16 @@ inline Blocks scaledRows8(Blocks rows,Rect from,Rect to){
 
 inline constexpr Roi acquire8{.177,.287,.219,.538},coin8{.33,.394,.216,.534};
 
-void hoverSweep(TestSuite&,const Frame&,const Blocks&,const Blocks&,const Str&,bool);
-void playerSweep(TestSuite&,const Frame&,bool,const Str&);
-bool mouseSweep(const Frame&);
-void benchmarkRefresh(TestSuite&,Ocr&,const Str&);
+struct Sweeps8 {
+    struct Hover { Str model; Blocks initial,rows; size_t slot; };
+    struct Source {
+        Fixture owner;
+        std::optional<size_t> player,mouse;
+        std::vector<Hover> hovers;
+    };
+    std::map<Str,Source> sources;
+    Source& add(const Str& id,Fixture owner);
+    void run(TestSuite&)const;
+};
+void benchmarkRefresh(TestSuite&,TimedOcr&,const Str&);
 }

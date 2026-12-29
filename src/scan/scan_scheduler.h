@@ -1,4 +1,5 @@
 #pragma once
+#include "config.h"
 #include "ui_snapshot.h"
 
 namespace md {

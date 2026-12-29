@@ -1,4 +1,6 @@
 #include "hud_geometry.h"
+#include "config.h"
+#include "endpoint_policy.h"
 #include "ocr.h"
 #include "cache.h"
 namespace md {
@@ -21,7 +23,7 @@ static std::string readBytes(const Path& f){
     winrt::handle file(raw);
     return readHandle(file.get());
 }
-static Str decodeUtf8(std::string_view bytes){
+Str decodeUtf8(std::string_view bytes){
     if(bytes.starts_with("\xef\xbb\xbf"))bytes.remove_prefix(3);
     if(bytes.empty())return {};
     int length=MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,bytes.data(),int(bytes.size()),nullptr,0);
@@ -123,6 +125,31 @@ void Config::load(const Path& f){
 
     titles=str(o,L"titles",titles);windowClass=str(o,L"class",windowClass);
     font=str(o,L"font",font);host=str(o,L"endpoint",host);cache=str(o,L"cache",cache);keys=str(o,L"alt_keys",keys);
+    localOverride=false;
+    auto key=o.HasKey(L"translation_provider")?str(o,L"translation_provider"):L"local";
+    using enum TranslateProvider;
+    translationIssue.clear();
+    provider=Unconfigured;
+    for(auto candidate:{Local,OpenAiCompat,DeepL,AzureTranslator,GoogleTranslate,RemotePlamo})
+        if(key==providerKey(candidate))provider=candidate;
+    if(provider==Unconfigured)translationIssue=L"알 수 없는 번역 서비스입니다. 외부 API / 서버에서 다시 선택하세요.";
+    externalEndpoint=str(o,L"external_endpoint");
+    externalModel=str(o,L"external_model");
+    if(provider==OpenAiCompat){
+        if(externalEndpoint.empty())externalEndpoint=defaultChatUrl;
+        if(externalModel.empty())externalModel=defaultChatModel;
+    }
+    azureRegion.clear();
+    if(o.HasKey(L"azure_region") && !attempt([&]{
+        auto region=Str(o.GetNamedString(L"azure_region"));
+        validateAzureRegion(region);
+        azureRegion=std::move(region);
+    })){
+        if(provider!=AzureTranslator)provider=Unconfigured;
+        translationIssue=L"저장된 리전이 잘못되었습니다. 외부 API / 서버에서 설정을 수정하세요.";
+    }
+    apiKeyDpapi=str(o,L"api_key_dpapi");apiKeyOrigin=str(o,L"api_key_origin");
+    deepLPro=o.GetNamedBoolean(L"deepl_pro",false);
     if(keys.size()==6)keys+=L'A';
     require(keys.size()==7 && keys.find_first_not_of(L"ABCDEFGHIJKLMNOPQRSTUVWXYZ")==Str::npos,"Invalid alt_keys");
     episode=o.GetNamedBoolean(L"scan_episode_title",true);
@@ -164,11 +191,34 @@ void Config::load(const Path& f){
     bgRefresh=int(std::clamp(std::round(o.GetNamedNumber(L"bg_refresh",1.)),0.,2.));
 }
 void Config::save(const Path& f)const{
+    if(!translationIssue.empty())throw std::runtime_error(utf(translationIssue));
     JsonObject o;
     for(int i=0;i<4;++i)o.SetNamedValue(names[i],regions[i].json());
     flag(o,L"scan_episode_title",episode);flag(o,L"auto_ui",autoUi);
     put(o,L"titles",titles);put(o,L"class",windowClass);put(o,L"font",font);
     put(o,L"endpoint",savedEndpoint.value_or(host));put(o,L"cache",cache);put(o,L"alt_keys",keys);
+    // A CLI-only local selection must survive unrelated desktop saves without
+    // replacing the saved provider or retaining its encrypted key in memory.
+    if(localOverride){
+        if(fs::exists(f)){
+            // The local session has cleared the saved service and its warning.
+            // Do not rewrite a file still awaiting an explicit repair.
+            Config savedConfig;
+            savedConfig.load(f);
+            if(!savedConfig.translationIssue.empty())throw std::runtime_error(utf(savedConfig.translationIssue));
+            auto previous=JsonObject::Parse(readFile(f));
+            for(auto field:{L"translation_provider",L"external_endpoint",L"external_model",
+                            L"api_key_dpapi",L"api_key_origin",L"deepl_pro",L"azure_region"})
+                if(previous.HasKey(field))o.SetNamedValue(field,previous.GetNamedValue(field));
+        }
+    }else{
+        put(o,L"translation_provider",providerKey(provider));
+        put(o,L"external_endpoint",externalEndpoint);put(o,L"external_model",externalModel);
+        validateAzureRegion(azureRegion);
+        if(!azureRegion.empty())put(o,L"azure_region",azureRegion);
+        put(o,L"api_key_dpapi",apiKeyDpapi);put(o,L"api_key_origin",apiKeyOrigin);
+        flag(o,L"deepl_pro",deepLPro);
+    }
     num(o,L"managed_port",savedPort.value_or(managedPort));
     num(o,L"server_slots",serverSlots);num(o,L"server_ctx",serverCtx);
     if(installed){
@@ -187,6 +237,16 @@ void Config::save(const Path& f)const{
     flag(o,L"auto_cinema",cinematic);
     num(o,L"bg_refresh",bgRefresh);
     saveFile(f,o.Stringify());
+}
+bool validTranslationText(std::wstring_view text)noexcept{
+    if(text.empty())return false;
+    for(size_t i=0;i<text.size();++i){
+        if(IS_HIGH_SURROGATE(text[i])){
+            ++i;
+            if(i==text.size() || !IS_LOW_SURROGATE(text[i]))return false;
+        }else if(!text[i] || IS_LOW_SURROGATE(text[i]))return false;
+    }
+    return true;
 }
 Cache::Cache(Path f,size_t limit,bool readOnly):file(std::move(f)),cap(limit),writable(!readOnly){
     std::error_code ec;
@@ -218,7 +278,8 @@ Str Cache::get(const Str& k){
     return it->second->second;
 }
 void Cache::set(const Str& k,const Str& v){
-    if(k.empty() || trim(v).empty())return;
+    // Both persisted rows and fresh translations enter the cache through set().
+    if(!validTranslationText(k) || !validTranslationText(v) || trim(v).empty())return;
     std::lock_guard lock(mutex);
     if(auto it=index.find(k);it!=index.end()){
         it->second->second=v;
@@ -234,16 +295,31 @@ void Cache::set(const Str& k,const Str& v){
 }
 void Cache::clear(){
     require(writable,"캐시를 안전하게 읽지 못해 삭제할 수 없습니다.");
-    {std::lock_guard guard(mutex);index.clear();rows.clear();dirty=true;}
+    {std::lock_guard guard(mutex);index.clear();rows.clear();dirty=true;resetRetry();}
     flush(true);
 }
-void Cache::flush(bool force){
+bool Cache::takeFailureWarning(){
     std::lock_guard lock(mutex);
-    if(!writable || !dirty || (!force && ms(since)<1200))return;
-    JsonArray data;
-    for(auto& [k,v]:rows){
-        JsonArray a;a.Append(JsonValue::CreateStringValue(k));a.Append(JsonValue::CreateStringValue(v));data.Append(a);
+    if(warnedFailure || nextRetry==Clock::time_point{})return false;
+    warnedFailure=true;
+    return true;
+}
+void Cache::flush(bool force,Clock::time_point now){
+    std::lock_guard lock(mutex);
+    if(!writable || !dirty || (!force && (now<nextRetry || now-since<1200ms)))return;
+    try{
+        JsonArray data;
+        for(auto& [k,v]:rows){
+            JsonArray a;a.Append(JsonValue::CreateStringValue(k));a.Append(JsonValue::CreateStringValue(v));data.Append(a);
+        }
+        saveFile(file,data.Stringify());
+    }catch(...){
+        // Even a slow failed write must leave a full interval before the next attempt.
+        nextRetry=std::max(now,Clock::now())+retryDelay;
+        retryDelay=std::min(60s,retryDelay*2);
+        throw;
     }
-    saveFile(file,data.Stringify());dirty=false;
+    dirty=false;
+    resetRetry();
 }
 }

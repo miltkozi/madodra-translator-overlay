@@ -4,6 +4,36 @@
 #include "test_frames.h"
 
 namespace md {
+namespace {
+struct GpuTiming {
+    double prepareMs{},scanMs{};
+    int prepares{},scans{};
+};
+thread_local GpuTiming gpuTiming;
+}
+void TimedOcr::prepare(const Str& backend,const Path& directory,const Str& model){
+    auto start=Clock::now();
+    Ocr::prepare(backend,directory,model);
+    if(accelerated() && adapter!=L"ONNX (CPU)"){
+        gpuTiming.prepareMs+=ms(start);
+        ++gpuTiming.prepares;
+    }
+}
+Result<Blocks> TimedOcr::scan(const Frame& frame,Rect view,const Config& config,bool ui,bool skills,NarrationScan mode){
+    const bool measure=accelerated() && adapter!=L"ONNX (CPU)";
+    auto start=Clock::now();
+    auto result=Ocr::scan(frame,view,config,ui,skills,mode);
+    if(measure){
+        gpuTiming.scanMs+=ms(start);
+        ++gpuTiming.scans;
+    }
+    return result;
+}
+void TimedOcr::report(){
+    if(gpuTiming.prepares)output(std::format(L"GPU OCR  prepare_ms={:.3f} ({}) scan_ms={:.3f} ({})",
+        gpuTiming.prepareMs,gpuTiming.prepares,gpuTiming.scanMs,gpuTiming.scans));
+    gpuTiming={};
+}
 void fixture(const Path& path, bool ui) {
     Frame f(1600, 900);
     for (int y = 0; y < f.h; ++y)
@@ -55,7 +85,7 @@ void fixture(const Path& path, bool ui) {
     f.save(path);
 }
 
-void TestSuite::video(Ocr& session) {
+void TestSuite::video(TimedOcr& session) {
     bubbleReplay(session);
     wchar_t video[MAX_PATH]{};
     auto videoLength = GetEnvironmentVariableW(L"MADODRA_VIDEO_V2", video, MAX_PATH);
@@ -136,8 +166,46 @@ void TestSuite::ocrFixtures(){
     fixture(dir / L"menu.png", true);
 }
 
+void TestSuite::rubyGuards(){
+    for(int h:{28,32}){
+        Blocks distant={{1,{880,436-4-h,160,h},L"ありがとう",{}},
+                        {1,{672,436,576,52},L"これからもよろしくね先生",{}}};
+        auto combined=narration(distant,{0,0,1920,1080});
+        test(combined.size()==1 && combined[0].ruby.empty() &&
+             combined[0].ja==L"ありがとう\nこれからもよろしくね先生",
+             L"Centered kana is unrelated to distant kanji / h="+std::to_wstring(h));
+        removeRuby(distant);
+        test(distant.size()==2 && distant[1].ruby.empty(),
+             L"Hiragana ruby requires kanji under the reading / h="+std::to_wstring(h));
+        Blocks kanaOnly={{1,{880,436-4-h,160,h},L"ありがとう",{}},
+                         {1,{726,436,468,52},L"これからもよろしくね",{}}};
+        auto kept=narration(kanaOnly,{0,0,1920,1080});
+        test(kept.size()==1 && kept[0].ruby.empty() &&
+             kept[0].ja==L"ありがとう\nこれからもよろしくね",
+             L"Keep mixed-height centered hiragana dialogue / h="+std::to_wstring(h));
+        removeRuby(kanaOnly);
+        test(kanaOnly.size()==2 && kanaOnly[1].ruby.empty(),
+             L"Keep mixed-height hiragana dialogue / h="+std::to_wstring(h));
+    }
+    // Centered positive fixture: kanji lies strictly beneath the centered reading with no unrelated kanji.
+    Blocks centeredKanji={{1,{850,400,220,32},L"じょうちょうせい",{}},
+                          {1,{726,436,468,52},L"これは冗長性のことだよ",{}}};
+    auto centered=narration(centeredKanji,{0,0,1920,1080});
+    test(centered.size()==1 && centered[0].ruby.size()==1 && centered[0].ja==L"これは冗長性のことだよ",
+         L"Centered hiragana reading over directly aligned kanji");
+    removeRuby(centeredKanji);
+    test(centeredKanji.size()==1 && centeredKanji[0].ruby.size()==1 && centeredKanji[0].ja==L"これは冗長性のことだよ",
+         L"Relaxed ruby height over directly aligned kanji");
+    // Left-aligned dialogue fixture matching real game layout.
+    Blocks leftKanji={{1,{100,100,220,32},L"じょうちょうせい",{}},
+                      {1,{100,136,620,52},L"冗長性が備わっているだろうけど",{}}};
+    removeRuby(leftKanji);
+    test(leftKanji.size()==1 && leftKanji[0].ruby.size()==1 && leftKanji[0].ja==L"冗長性が備わっているだろうけど",
+         L"Left-aligned padded hiragana ruby stripped over kanji");
+}
 void TestSuite::ocr() {
-    auto runVideo6=[&](Ocr& session){
+    rubyGuards();
+    auto runVideo6=[&](TimedOcr& session){
         const bool ranSoak=(selected(L"ocr") || selected(L"ocr.video6")) && video6(session);
         // Explicit soak selection remains independent of the external V6
         // keyframes. Do not duplicate the checks or skips from auditModels.
@@ -149,7 +217,7 @@ void TestSuite::ocr() {
             test(session.accelerated() && session.tier==(tier==L"5s"?L"5S":L"v6M"),L"Active soak tier "+tier);
             soak(session,tier,replay);
         }
-        replay.report();
+        logLine(replay.report());
         session.prepare(backend,root/L"ocr_gpu",model);
     };
     if(!selected(L"ocr")){
@@ -160,7 +228,7 @@ void TestSuite::ocr() {
         wchar_t requestedBackend[128]{};
         auto length=GetEnvironmentVariableW(L"MADODRA_TEST_OCR",requestedBackend,128);
         Str backend=length && length<128?requestedBackend:L"auto";
-        Ocr session;
+        TimedOcr session;
         session.prepare(backend);
         test(session.accelerated() && !session.tier.empty(),L"Dynamic PP-OCR "+session.tier+L" / "+session.adapter);
         runVideo6(session);
@@ -175,11 +243,25 @@ void TestSuite::ocr() {
         {3, {20, 10, 51, 12}, L"まほう", {}}, {3, {145, 10, 51, 12}, L"別", {}}, {3, {18, 25, 85, 31}, L"魔法", {}}};
     removeRuby(ruby);
     test(ruby.size() == 2 && ruby[0].ja == L"別", L"Ruby height ratio and x-overlap");
+    Blocks hiraRuby = {
+        {1, {100, 100, 220, 32}, L"じょうちょうせい", {}},
+        {1, {100, 136, 620, 52}, L"冗長性が備わっているだろうけど", {}},
+        {1, {100, 20, 420, 52}, L"もちろん、工学的に何重もの", {}}};
+    removeRuby(hiraRuby);
+    test(hiraRuby.size() == 2 && hiraRuby[0].ja == L"冗長性が備わっているだろうけど" && hiraRuby[0].ruby.size() == 1 &&
+             hiraRuby[1].ja == L"もちろん、工学的に何重もの",
+         L"Padded hiragana ruby is stripped while normal dialogue lines remain");
+    Blocks hiraLines = {
+        {1, {100, 80, 300, 48}, L"ありがとう", {}},
+        {1, {100, 134, 420, 52}, L"これからもよろしくね", {}}};
+    removeRuby(hiraLines);
+    test(hiraLines.size() == 2 && hiraLines[1].ruby.empty(),
+         L"Equal-height hiragana dialogue line is never stripped as ruby");
     ocrFixtures();
     auto f = Frame::load(dir / L"story.png");
     auto view = f.rect();
     {
-        Ocr session;
+        TimedOcr session;
         session.prepare(L"auto", scratch / L"absent");
         auto fallback = session.scan(f, view, cfg, false);
         test(!session.accelerated() && session.notice.contains(L"Windows") && fallback && !fallback->empty(),
@@ -193,7 +275,8 @@ void TestSuite::ocr() {
             auto verify = [&](Str filename, bool ui, std::initializer_list<Str> expected) {
                 Path path = root / L"refs/jp" / filename;
                 if (!fs::exists(path)) {recordSkip(L"missing OCR fixture / "+filename);return;}
-                auto image = *fixtureFrame(path);
+                auto owner = fixtureFrame(path);
+                const auto& image = *owner;
                 auto area = viewport(image.w, image.h);
                 auto layout = cfg.layout(!ui && image.cinema(area), !ui && image.film(area));
                 auto first = session.scan(image, area, layout, ui);
@@ -323,7 +406,8 @@ void TestSuite::winrtOcr() {
             test(all, L"Result titles and names / ソウル・サルベーション");
         }
         if (hasFixture(refs / L"live-bubble-aq.jpg")) {
-            auto image = *fixtureFrame(refs / L"live-bubble-aq.jpg");
+            auto owner = fixtureFrame(refs / L"live-bubble-aq.jpg");
+            const auto& image = *owner;
             test(inspect(image, false).empty(), L"Map floor does not hijack story");
             test(inspect(image, true).contains(L"ある程度\n記憶の光が集まったみたいだね"),
                  L"A-Q light bubble / two full lines");
@@ -337,7 +421,8 @@ void TestSuite::winrtOcr() {
             test(snap.grew(image), L"Real thin bubble strokes beyond partial OCR bounds");
         }
         if (hasFixture(refs / L"live-cutscene-aq.jpg")) {
-            auto image = *fixtureFrame(refs / L"live-cutscene-aq.jpg");
+            auto owner = fixtureFrame(refs / L"live-cutscene-aq.jpg");
+            const auto& image = *owner;
             test(image.cinema(image.rect()) && !image.film(image.rect()) &&
                      inspect(image, false) == L"A-Q\n記憶の光が\nだいぶ集まってきたみたいだね\n",
                  L"Thin letterbox / A-Q / wide-spaced dialogue");

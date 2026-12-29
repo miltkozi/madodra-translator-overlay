@@ -24,7 +24,7 @@ static bool captureDeadlines(int mode){
 // Drive the worker's capture deadline, classification, snapshot and shared
 // presentation path with recorded 4K frames. Frame loading is outside the
 // timed loop. The source copy stands in for capture, not publication.
-void benchmarkRefresh(TestSuite& suite,Ocr& engine,const Str& tier){
+void benchmarkRefresh(TestSuite& suite,TimedOcr& engine,const Str& tier){
     auto folder=suite.dir/L"v6-C07";
     std::vector<Fixture> sequence;
     for(int id:{46,51,57,62,67,72}){
@@ -104,7 +104,7 @@ void benchmarkRefresh(TestSuite& suite,Ocr& engine,const Str& tier){
         return std::to_wstring(total/double(vals.size()))+L"/"+
                std::to_wstring(vals[vals.size()*95/100])+L"/"+std::to_wstring(vals.back());
     };
-    output(L"BENCH  4K "+tier+L" 120 polls, avg/p95/max ms cadence "+stats(gaps)+
+    suite.logLine(L"BENCH  4K "+tier+L" 120 polls, avg/p95/max ms cadence "+stats(gaps)+
            L" refresh "+stats(updates)+L" publications "+std::to_wstring(updates.size())+
            L" Hz "+std::to_wstring(hz)+L" analyses "+std::to_wstring(analyses)+L" deadline misses "+std::to_wstring(deadlineMisses)+L" frame copies "+std::to_wstring(copies));
     suite.test(hz>=15. && hz<=1000./33.,L"V8 measured 4K publication frequency "+tier);

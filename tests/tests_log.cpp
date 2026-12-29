@@ -1,3 +1,4 @@
+#include "translation.h"
 #include "tests.h"
 #include "core/log.h"
 #include "server_process.h"

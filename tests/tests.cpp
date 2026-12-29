@@ -8,28 +8,31 @@ namespace {
 struct SuiteEntry {
     std::wstring_view name;
     void (TestSuite::*run)();
+    bool independent=false;
 };
 constexpr SuiteEntry suites[]{
+    {L"external",&TestSuite::external},
     {L"diagnostics",&TestSuite::diagnostics},
     {L"sceneModel",&TestSuite::sceneModel},
-    {L"routing",&TestSuite::routing},
-    {L"workerRegressions",&TestSuite::workerRegressions},
-    {L"battleRefresh",&TestSuite::battleRefresh},
-    {L"clipRegressions",&TestSuite::clipRegressions},
-    {L"timing",&TestSuite::timing},
-    {L"video4",&TestSuite::video4},
-    {L"video5",&TestSuite::video5},
-    {L"auditV4",&TestSuite::auditV4},
+    {L"routing",&TestSuite::routing,true},
+    {L"workerRegressions",&TestSuite::workerRegressions,true},
+    {L"battleRefresh",&TestSuite::battleRefresh,true},
+    {L"clipRegressions",&TestSuite::clipRegressions,true},
+    {L"timing",&TestSuite::timing,true},
+    {L"video4",&TestSuite::video4,true},
+    {L"video5",&TestSuite::video5,true},
+    {L"auditV4",&TestSuite::auditV4,true},
     {L"controller",&TestSuite::controller},
     {L"downloader",&TestSuite::downloader},
+    {L"updater",&TestSuite::updater},
     {L"storage",&TestSuite::storage},
     {L"requests",&TestSuite::requests},
-    {L"v7Units",&TestSuite::v7Units},
+    {L"v7Units",&TestSuite::v7Units,true},
     {L"video8",&TestSuite::video8},
     {L"soak8",&TestSuite::soak8},
     {L"snapshots",&TestSuite::snapshots},
     {L"overlay",&TestSuite::overlay},
-    {L"refactor",&TestSuite::refactor},
+    {L"refactor",&TestSuite::refactor,true},
     {L"ocr",&TestSuite::ocr},
     {L"winrtOcr",&TestSuite::winrtOcr},
 };
@@ -90,28 +93,96 @@ int tests(std::span<const Str> args) {
     suite.copy.load(suite.cfgPath);
     std::wostringstream timing;
     timing<<L"SUITE                 seconds  passed  failed  skipped"<<std::fixed<<std::setprecision(3);
-    auto run=[&](std::wstring_view name,auto fn){
-        int pass=suite.pass,fail=suite.fail,skip=suite.skipped;
-        auto start=Clock::now();
-        fn();
-        timing<<L"\n"<<std::left<<std::setw(21)<<name<<std::right<<std::setw(8)<<ms(start)/1000
-              <<std::setw(8)<<suite.pass-pass<<std::setw(8)<<suite.fail-fail<<std::setw(9)<<suite.skipped-skip;
+    struct ResultRow {
+        std::vector<Str> testLines;
+        double seconds{};
+        int pass{},fail{},skipped{};
     };
-    if(controls){
-        // Run the original negative-control entry points directly, so the
-        // top-level OCR runtime guard cannot hide missing legacy fixtures.
-        run(L"coverage-control",[&]{
-            Ocr engine;
-            suite.bubbleReplay(engine);
-            suite.clipRegressions();
-            suite.finalFrames(engine);
-            suite.video8Frames();
-        });
-    }else for(const auto& entry:suites)if(suite.requested(entry.name)){
-        run(entry.name,[&]{(suite.*entry.run)();});
+    std::array<ResultRow,std::size(suites)> rows;
+    auto run=[&](size_t index,TestSuite& local,auto fn){
+        int pass=local.pass,fail=local.fail,skip=local.skipped;
+        auto start=Clock::now();
+        try{fn();}
+        catch(...){
+            rows[index].testLines=std::move(local.testLines);
+            throw std::runtime_error(utf(Str(controls?L"coverage-control":suites[index].name)+L" / "+errorText()));
+        }
+        rows[index]={std::move(local.testLines),ms(start)/1000,local.pass-pass,local.fail-fail,local.skipped-skip};
+        local.testLines.clear();
+    };
+    auto runSelected=[&]{
+        if(controls){
+            // Run the original negative-control entry points directly, so the
+            // top-level OCR runtime guard cannot hide missing legacy fixtures.
+            run(0,suite,[&]{
+                TimedOcr engine;
+                suite.bubbleReplay(engine);
+                suite.clipRegressions();
+                suite.finalFrames(engine);
+                suite.video8Frames();
+            });
+            return;
+        }
+        // Prefer the long serial soak. With a narrower filter, use OCR
+        // or the part of video8 following the final exclusive benchmark.
+        auto partner=suite.requested(L"soak8")?L"soak8":suite.requested(L"ocr")?L"ocr":
+                     (suite.selected(L"video8") || suite.selected(L"video8.acquire"))?L"video8":L"";
+        std::vector<size_t> jobs;
+        for(size_t i=0;i<rows.size();++i)
+            if(*partner && suites[i].independent && suite.requested(suites[i].name))jobs.push_back(i);
+        auto cpu=[&](size_t j){
+            auto i=jobs[j];
+            TestSuite child;
+            child.filters=suite.filters;
+            child.scratch/=suites[i].name;
+            child.cfgPath=child.scratch/L"config.json";
+            fs::create_directories(child.scratch);
+            child.cfg.save(child.cfgPath);
+            child.copy.load(child.cfgPath);
+            run(i,child,[&]{(child.*suites[i].run)();});
+        };
+        for(size_t i=0;i<rows.size();++i){
+            const auto& entry=suites[i];
+            if(!suite.requested(entry.name) || (*partner && entry.independent))continue;
+            auto main=[&]{run(i,suite,[&]{(suite.*entry.run)();});};
+            if(entry.name!=partner || jobs.empty())main();
+            else if(entry.name==L"video8"){
+                // No work may run before both measured cadence loops finish.
+                bool launched=false;
+                suite.afterBench=[&](const auto& sweep){launched=true;overlapSuites(jobs.size(),cpu,sweep);};
+                main();
+                suite.afterBench={};
+                if(!launched)overlapSuites(jobs.size(),cpu,[]{});
+            }else overlapSuites(jobs.size(),cpu,main);
+        }
+        for(auto i:jobs){
+            suite.pass+=rows[i].pass;
+            suite.fail+=rows[i].fail;
+            suite.skipped+=rows[i].skipped;
+        }
+    };
+    try{runSelected();}
+    catch(...){
+        // Workers have joined. Keep suite order and omit only reserved
+        // slots whose deferred checks never completed.
+        for(const auto& row:rows)
+            for(const auto& line:row.testLines)if(!line.empty())output(line);
+        throw;
+    }
+    for(size_t i=0;i<rows.size();++i){
+        if(controls?i!=0:!suite.requested(suites[i].name))continue;
+        const auto& result=rows[i];
+        for(auto& line:result.testLines){
+            require(!line.empty(),"Unfilled assertion slot");
+            output(line);
+        }
+        auto name=controls?std::wstring_view(L"coverage-control"):suites[i].name;
+        timing<<L"\n"<<std::left<<std::setw(21)<<name<<std::right<<std::setw(8)<<result.seconds
+              <<std::setw(8)<<result.pass<<std::setw(8)<<result.fail<<std::setw(9)<<result.skipped;
     }
     clearFixtures();
     reportScaleParity();
+    TimedOcr::report();
     output(timing.str());
     output(std::to_wstring(suite.pass)+L" passed, "+std::to_wstring(suite.fail)+L" failed, "+
            std::to_wstring(suite.skipped)+L" skipped");

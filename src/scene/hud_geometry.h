@@ -1,9 +1,9 @@
 #pragma once
 #include "frame.h"
-#include "config.h"
 #include "block.h"
 
 namespace md {
+struct Config;
 inline constexpr bool supportedView(int width,int height){return width>=320 && height>=180;}
 inline constexpr double cinemaShift = .061, cinemaSampleY = .911;
 inline constexpr Roi narrationBand{.14,.26,.72,.48};

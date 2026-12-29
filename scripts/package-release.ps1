@@ -9,6 +9,14 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 . "$PSScriptRoot/release-common.ps1"
 
+$header = [IO.File]::ReadAllText("$repo/src/app/updater.h")
+$versions = [regex]::Matches($header, '(?m)^\s*inline\s+constexpr\s+std::wstring_view\s+appVersion\s*=\s*L"(\d+\.\d+\.\d+)"\s*;')
+if ($versions.Count -ne 1) { throw 'Expected one appVersion declaration in src/app/updater.h.' }
+$expectedVersion = 'v' + $versions[0].Groups[1].Value
+if ($Version -cne $expectedVersion) {
+    throw "Release version '$Version' does not match appVersion. Use -Version $expectedVersion."
+}
+
 $cache = "$repo/build/release-cache"
 $dist = "$repo/dist"
 $name = "MadodraOverlay-$Version-win64.zip"
@@ -29,6 +37,52 @@ function Get-Artifact([string]$Url, [string]$Digest) {
     }
     Assert-Digest $file $Digest
     return $file
+}
+
+function Set-PythonFragment([string]$Body, [string]$Pattern, [string]$Replacement, [switch]$Regex) {
+    if (!$Regex) { $Pattern = [regex]::Escape($Pattern) }
+    $rule = [regex]::new($Pattern)
+    $count = $rule.Matches($Body).Count
+    if ($count -ne 1) { throw "Expected one Python match for '$Pattern', found $count" }
+    $result = $rule.Replace($Body, $Replacement)
+    if ($result -ceq $Body) { throw "Python rewrite did not change '$Pattern'" }
+    return $result
+}
+
+function ConvertTo-PortablePython([string]$ScriptName, [string]$Body) {
+    $Body = $Body.Replace("`r`n","`n")
+    if ($ScriptName -in 'plamo3_engine_py.py','plamo3_tokenizer.py') {
+        $key = if ($ScriptName -eq 'plamo3_engine_py.py') { 'DEFAULT_DRAFT' } else { 'DEFAULT_MODEL' }
+        $Body = Set-PythonFragment $Body ('(?m)^(' + $key + ') = Path\(r".*\\([^"\\\n]+\.gguf)"\)$') `
+            '$1 = Path(__file__).resolve().parents[2] / "models" / "$2"' -Regex
+    }
+    if ($ScriptName -eq 'plamo3_engine_py.py') {
+        $Body = Set-PythonFragment $Body '(?ms)^            roots = sorted\(CUDA_ROOT\.glob.*?(?=^            for folder in dict\.fromkeys)' `
+            "            from portable_cuda import dll_folders`n            folders = dll_folders(path.parent, CUDA_ROOT)`n" -Regex
+    } elseif ($ScriptName -eq 'plamo3_server.py') {
+        # Match GlossaryMatcher: keep the first translation and insertion order.
+        $Body = Set-PythonFragment $Body "    entries = []`n    seen = {}" '    entries = {}'
+        $duplicates = @'
+        if src in seen:
+            entries[seen[src]] = {"source": src, "target": dst}
+        else:
+            seen[src] = len(entries)
+            entries.append({"source": src, "target": dst})
+    return entries
+'@
+        $Body = Set-PythonFragment $Body ($duplicates.Replace("`r`n","`n")) `
+            ('        entries.setdefault(src, {"source": src, "target": dst})' + "`n    return list(entries.values())")
+        # Standalone launches choose the same visible CUDA device as the overlay.
+        $Body = Set-PythonFragment $Body 'import argparse' "import argparse`nfrom portable_cuda import default_device, bound_device_uuid"
+        $Body = Set-PythonFragment $Body 'add_argument("--device", type=int, default=0)' 'add_argument("--device", type=int)'
+        $Body = Set-PythonFragment $Body 'device=args.device,' 'device=default_device() if args.device is None else args.device,'
+        $Body = Set-PythonFragment $Body 'self.engine = engine' "self.engine = engine`n        self.gpu_uuid = bound_device_uuid() if isinstance(engine, Plamo3Engine) else None"
+        $Body = Set-PythonFragment $Body 'build_info=s.build_info,' 'build_info=s.build_info, gpu_uuid=s.gpu_uuid,'
+    }
+    if ($Body.Contains("`r") -or $Body -cmatch '(?m)^DEFAULT_(MODEL|DRAFT) = Path\(r"') {
+        throw "Incomplete portable Python rewrite in $ScriptName"
+    }
+    return $Body
 }
 
 function New-PortableZip {
@@ -74,26 +128,17 @@ try {
     foreach ($doc in 'README.md','LICENSE','THIRD_PARTY_LICENSES.md') {
         [IO.File]::WriteAllText("$stage/$doc", [IO.File]::ReadAllText("$repo/$doc").Replace("`r`n","`n"))
     }
+    [void][IO.Directory]::CreateDirectory("$stage/docs/screenshots")
+    foreach ($image in $releaseScreenshots) {
+        [IO.File]::Copy("$repo/$image","$stage/$image")
+    }
     [void][IO.Directory]::CreateDirectory("$stage/glossaries")
     [IO.File]::Copy("$fast/$glossary","$stage/$glossary")
     $helper = [IO.File]::ReadAllText("$PSScriptRoot/portable_cuda.py")
-    [IO.File]::WriteAllText("$fast/portable_cuda.py",$helper.Replace("`r`n","`n"))
+    [IO.File]::WriteAllText("$fast/portable_cuda.py",(ConvertTo-PortablePython 'portable_cuda.py' $helper))
     foreach ($script in 'plamo3_engine_py.py','plamo3_tokenizer.py','plamo3_server.py') {
         $body = [IO.File]::ReadAllText("$fast/$script")
-        $body = $body -replace '(?m)^(DEFAULT_(?:MODEL|DRAFT)) = Path\(r".*\\([^"\\]+\.gguf)"\)', '$1 = Path(__file__).resolve().parents[2] / "models" / "$2"'
-        if ($script -eq 'plamo3_engine_py.py') {
-            $body = $body -replace '(?s)            roots = sorted\(CUDA_ROOT\.glob.*?(?=            for folder in dict\.fromkeys)', (
-                "            from portable_cuda import dll_folders`n            folders = dll_folders(path.parent, CUDA_ROOT)`n")
-        } elseif ($script -eq 'plamo3_server.py') {
-            # The overlay supplies a visible CUDA ordinal. Standalone launches
-            # use the same capability policy and rank by total device memory.
-            $body = $body.Replace('import argparse',"import argparse`nfrom portable_cuda import default_device, bound_device_uuid")
-            $body = $body.Replace('add_argument("--device", type=int, default=0)','add_argument("--device", type=int)')
-            $body = $body.Replace('device=args.device,','device=default_device() if args.device is None else args.device,')
-            $body = $body.Replace('self.engine = engine',"self.engine = engine`n        self.gpu_uuid = bound_device_uuid() if isinstance(engine, Plamo3Engine) else None")
-            $body = $body.Replace('build_info=s.build_info,','build_info=s.build_info, gpu_uuid=s.gpu_uuid,')
-        }
-        [IO.File]::WriteAllText("$fast/$script",$body.Replace("`r`n","`n"))
+        [IO.File]::WriteAllText("$fast/$script",(ConvertTo-PortablePython $script $body))
     }
     $command = '"%~dp0python\python.exe" -s "%~dp0plamo3_server.py" --glossary "%~dp0glossaries\madoka_exedra.txt" --default-source-lang ja --default-target-lang ko %*'
     [IO.File]::WriteAllText("$fast/plamo3-madoka.cmd","@echo off`r`n$command`r`n")

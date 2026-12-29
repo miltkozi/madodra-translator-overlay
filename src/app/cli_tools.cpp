@@ -9,6 +9,18 @@
 
 namespace md {
 int tests(std::span<const Str>);
+void applyLocalOverride(Config& cfg,const std::optional<Str>& endpoint,std::optional<unsigned> port){
+    if(endpoint || port){
+        if(port){
+            validateEndpoint(L"http://127.0.0.1:"+std::to_wstring(*port));
+            cfg.managedPort=*port;
+        }
+        cfg.host=endpoint.value_or(localUrl);
+        cfg.copyTranslation(Config{});
+        cfg.localOverride=true;
+    }
+    validateEndpoint(cfg.host);
+}
 int previewKind(double value) {
     require(std::isfinite(value) && value>=0 && value<=4 && std::trunc(value)==value, "Invalid label type");
     return static_cast<int>(value);
@@ -149,7 +161,7 @@ int cli(const std::vector<Str>& args, const Config& cfg) {
         return 0;
     }
     Path input, preview, labelsPath;
-    bool ui = false, live = false, benchmark = false;
+    bool ui = false, live = false, benchmark = false, hasLabels = false;
     auto backend = cfg.ocrBackend;
     for (size_t i = 0; i < args.size(); ++i) {
         auto key = args[i];
@@ -167,9 +179,10 @@ int cli(const std::vector<Str>& args, const Config& cfg) {
         else if (key == L"--ocr-backend") {
             require(validBackend(args[i]), "Invalid OCR backend");
             backend = args[i];
-        } else if (key == L"--labels")
+        } else if (key == L"--labels") {
+            hasLabels = true;
             labelsPath = args[i];
-        else if (key == L"--out")
+        } else if (key == L"--out")
             preview = args[i];
         else if (key == L"--mode") {
             require(args[i] == L"story" || args[i] == L"ui", "Use story or ui");
@@ -177,6 +190,8 @@ int cli(const std::vector<Str>& args, const Config& cfg) {
         } else
             throw std::runtime_error("Unknown option");
     }
+    require(!hasLabels || !live,"Manual preview cannot use --translate");
+    require(!hasLabels || !labelsPath.empty(),"Empty --labels path");
     require(!input.empty() && !preview.empty() && (!fs::exists(preview) || !fs::equivalent(input, preview)),
             "Use --test-image input.png --out preview.png");
     auto began = Clock::now();
@@ -225,16 +240,20 @@ int cli(const std::vector<Str>& args, const Config& cfg) {
     summary.SetNamedValue(L"vram_delta_mib", allocation);
     t = Clock::now();
     bool translated = false;
+    const bool showGuides=!ui && (!layout.subtitles || f.movie(view)) && SceneRouter::anchors(f,view)==SceneKind::Story;
+    Blocks guides,obstacles;
     if(ui)splitResultLabels(f,view,blocks);
     if (live) {
-        Server server(cfg.host);
+        Server server(cfg);
         if (server.healthy()) {
             Cache cache(root / cfg.cache, 20000, true);
+            if(showGuides)guides=storyGuides(f,view,&cache,server.cacheKeys());
             History h;
+            const auto batch=ui?server.beginBatch(blocks):Str{};
             auto r =
                 ui ? translateUi(
-                         blocks, cache, [&](auto& s, auto& cancel) { return server.translate(s, {}, cancel, true); },
-                         [] { return false; }, {}, cfg.serverSlots)
+                         blocks, cache, [&](auto& s, auto& cancel) { return server.translate(s, {}, cancel, true,batch); },
+                         [] { return false; }, {}, cfg.serverSlots,false,server.cacheKeys())
                    : translate(blocks, server, cache, h, cfg.turns, [] { return false; });
             if (r)
                 translated = true;
@@ -243,6 +262,7 @@ int cli(const std::vector<Str>& args, const Config& cfg) {
                 if (ui && std::ranges::any_of(blocks, [](auto& b) { return !b.ko.empty(); })) {
                     translated = true;
                     flag(summary, L"partial", true);
+                    obstacles=blocks;
                     std::erase_if(blocks, [](auto& b) { return b.ko.empty(); });
                 }
             }
@@ -250,10 +270,11 @@ int cli(const std::vector<Str>& args, const Config& cfg) {
             put(summary, L"warning", L"Server offline, mock preview");
     }
     if (!translated) mock(blocks);
-    if (!ui && (!layout.subtitles || f.movie(view)) && SceneRouter::anchors(f,view)==SceneKind::Story)
-        blocks.append_range(storyGuides(f,view));
+    if(showGuides){
+        if(guides.empty())guides=storyGuides(f,view);
+        blocks.append_range(guides);
+    }
     if (!labelsPath.empty()) {
-        require(!live, "Manual preview cannot use --translate");
         JsonArray detected;
         for (auto& b : blocks) {
             auto o = Roi::ratio(b.box, f.rect()).json();
@@ -287,7 +308,7 @@ int cli(const std::vector<Str>& args, const Config& cfg) {
         boxes.Append(o);
     }
     Frame layer(f.w, f.h);
-    bool fit = draw(layer, f, blocks, layout);
+    bool fit = draw(layer, f, blocks, layout,{},obstacles);
     for (size_t i = 0; i < f.data.size(); ++i) {
         auto s = layer.data[i];
         int inv = 255 - (s >> 24);

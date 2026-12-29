@@ -1,20 +1,21 @@
+#include "translation.h"
 #include "ui_layout.h"
 #include "video6.h"
 
 namespace md {
-Frame load6(const Path& base,const Str& key){
+Fixture load6(const Path& base,const Str& key){
     if(key.starts_with(L"@")){
         auto path=root/L"qa"/(key.substr(1)+L".png");
-        auto f=*(key.starts_with(L"@v6-C03a/")?replayFixture(path):fixtureFrame(path));
-        require(f.w==3840 && f.h==2160,"Expected native V6 boundary frame");
+        auto f=(key.starts_with(L"@v6-C03a/")?replayFixture(path):fixtureFrame(path));
+        require(f->w==3840 && f->h==2160,"Expected native V6 boundary frame");
         return f;
     }
     auto folder=base/(L"v6_"+key.substr(0,1))/L"keyframes";
     for(auto& entry:fs::directory_iterator(folder)){
         auto path=entry.path();
         if(path.extension()!=L".png" || !path.stem().wstring().starts_with(key.substr(1)))continue;
-        auto image=*fixtureFrame(path);
-        require(image.w==3840 && image.h==2160,"Expected native 4K V6 frame");
+        auto image=fixtureFrame(path);
+        require(image->w==3840 && image->h==2160,"Expected native 4K V6 frame");
         return image;
     }
     throw std::runtime_error(utf(L"Missing V6 frame "+key));
@@ -93,7 +94,8 @@ void auditMenuTransitions(TestSuite& suite,const auto& load,const auto& scan){
     if(suite.hasFixture(dir/L"3631.8.png")){
         for(auto sequence:{std::vector<Str>{L"@3232.7",L"@3232.8",L"@3232.9",L"@3233"},
                            std::vector<Str>{L"@3631.4",L"@3631.5",L"@3631.6",L"@3631.7",L"@3631.8"}}){
-            auto f=load(sequence.front());
+            auto fOwner=load(sequence.front());
+            const auto& f=*fOwner;
             auto rows=scan(f,sequence.front(),Dialogue);
             ScanState state;
             state.dialogue.display.layer=rows;
@@ -103,7 +105,8 @@ void auditMenuTransitions(TestSuite& suite,const auto& load,const auto& scan){
             bool retired=false;
             auto t=Clock::now();
             for(auto& key:sequence){
-                auto next=load(key);
+                auto nextOwner=load(key);
+                const auto& next=*nextOwner;
                 auto v=next.rect();
                 state.dialogue.observeStory(storyHashes(next,v,storyLayout(suite.cfg,next,v)),t,false);
                 state.dialogue.display.rememberInk(next,v);
@@ -111,21 +114,24 @@ void auditMenuTransitions(TestSuite& suite,const auto& load,const auto& scan){
                 if(key==sequence.front())present&=!retired;
                 t+=100ms;
             }
-            auto g=load(sequence.back());
+            auto gOwner=load(sequence.back());
+            const auto& g=*gOwner;
             auto after=scan(g,sequence.back(),Dialogue);
             suite.test(present && retired && std::ranges::find(after,4,&Block::kind)==after.end() &&
                  std::ranges::find(state.dialogue.display.layer,1,&Block::kind)!=state.dialogue.display.layer.end(),
                  L"V6 bright title retires independently "+sequence.front());
         }
         for(Str key:{L"@4368",L"@4368.3"}){
-            auto f=load(key);
+            auto fOwner=load(key);
+            const auto& f=*fOwner;
             auto rows=scan(f,key,Full);
             Blocks empty;
             finishUi(f,f.rect(),empty,false);
             suite.test(!hasLimit(rows) && !hasLimit(empty) && !contains6(rows,L"防御力"),
                  L"V6 Rank UP before close icon "+key);
         }
-        auto grid=load(L"e128190"),scroll=load(L"@4283.4"),settled=load(L"@4285"),exit=load(L"@4298");
+        auto gridOwner=load(L"e128190"),scrollOwner=load(L"@4283.4"),settledOwner=load(L"@4285"),exitOwner=load(L"@4298");
+        const auto& grid=*gridOwner,&scroll=*scrollOwner,&settled=*settledOwner,&exit=*exitOwner;
         auto rows=scan(grid,L"e128190",Full);
         for(auto& row:rows){
             row.ko=glossaryLabel(row.ja);
@@ -181,7 +187,8 @@ void auditMenuTransitions(TestSuite& suite,const auto& load,const auto& scan){
         suite.test(state.scheduler.automatic.pending && !state.anchors.holdingMenu,L"V6 exchange exit refreshes grid");
     }
     if(suite.hasFixture(dir/L"shop-1072.4.png")){
-        auto grid=load(L"@shop-1071"),modal=load(L"@shop-1072.4"),exit=load(L"@shop-1077");
+        auto gridOwner=load(L"@shop-1071"),modalOwner=load(L"@shop-1072.4"),exitOwner=load(L"@shop-1077");
+        const auto& grid=*gridOwner,&modal=*modalOwner,&exit=*exitOwner;
         ScanState state;
         primeMenu(state,grid,scan(grid,L"@shop-1071",Full));
         bool entered=menuTick(state,modal);
@@ -190,7 +197,7 @@ void auditMenuTransitions(TestSuite& suite,const auto& load,const auto& scan){
              L"V6 exchange confirmation immediately clears old layer on entry and exit");
     }
 }
-void auditModels(TestSuite& suite,Ocr& engine,const auto& load,const auto& scan){
+void auditModels(TestSuite& suite,TimedOcr& engine,const auto& load,const auto& scan){
     using enum ScanRoute;
     const auto& dir=suite.dir;
     auto backend=engine.requested,model=engine.requestedModel;
@@ -198,32 +205,36 @@ void auditModels(TestSuite& suite,Ocr& engine,const auto& load,const auto& scan)
     for(Str tier:{L"5s",L"v6m"}){
         engine.prepare(backend,root/L"ocr_gpu",tier);
         suite.soak(engine,tier,replay);
-        auto f=load(L"f5663");
+        auto fOwner=load(L"f5663");
+        const auto& f=*fOwner;
         auto rows=scan(f,L"f5663-"+tier,Dialogue);
         suite.test(engine.tier==(tier==L"5s"?L"5S":L"v6M") && !rows.empty() && rows.front().kind==0 &&
              rows.front().ja==L"凪星そらな",L"V6 real Sorana model comparison "+tier);
         for(Str key:{L"c2379",L"e130350"}){
-            auto event=load(key);
+            auto eventOwner=load(key);
+            const auto& event=*eventOwner;
             auto cards=scan(event,key+L"-"+tier,Full);
             suite.test(eventCounters(event,cards,suite.cfg),L"V6 exact counters and untouched icons "+key+L" "+tier);
             suite.test(std::ranges::find(cards,L"イベントの切替",&Block::ja)!=cards.end(),L"V6 complete event footer "+key+L" "+tier);
         }
-        auto rank=scan(load(L"e131160"),L"e131160-"+tier,Full);
+        auto rank=scan(*load(L"e131160"),L"e131160-"+tier,Full);
         suite.test(contains6(rank,L"クエストRankは") && !contains6(rank,L"クェ"),L"V6 rank description "+tier);
-        auto ruby=load(L"d32660");
+        auto rubyOwner=load(L"d32660");
+        const auto& ruby=*rubyOwner;
         auto body=scan(ruby,L"d32660-"+tier,Dialogue);
         suite.test(body.size()==2 && body.back().lines.size()==2 &&
              body.back().ja==L"名づけて…\n擬像遷移！どど～ん！",L"V6 exact dialogue without reading "+tier);
         auditRuby(suite,ruby,body,L"d32660-"+tier);
         if(!fs::exists(dir/L"5396.png")){suite.recordSkip(L"V6 demo boundary frames");continue;}
-        auto movie=scan(load(L"@5396"),L"@5396-"+tier,Dialogue);
+        auto movie=scan(*load(L"@5396"),L"@5396-"+tier,Dialogue);
         suite.test(movie.size()==1 && movie.front().ja==L"これまで人類が経験したことがないほどの絶望が生まれるだろうね",
              L"V6 complete long movie subtitle "+tier);
         for(auto [start,gap,next,end,number]:std::initializer_list<std::tuple<Str,Str,Str,Str,Str>>{
             {L"a05195",L"@520.6",L"@521.5",L"a05222",L"11"},
             {L"d32300",L"@3230.7",L"@3232",L"@3233",L"2"},
             {L"c2701",L"@2702",L"@2702",L"c2704",L"1"}}){
-            auto first=load(start),middle=load(gap),last=load(next);
+            auto firstOwner=load(start),middleOwner=load(gap),lastOwner=load(next);
+            const auto& first=*firstOwner,&middle=*middleOwner,&last=*lastOwner;
             auto shown=scan(first,start+L"-"+tier,Dialogue);
             auto title=std::ranges::find(shown,4,&Block::kind);
             auto expected=(number==L"11"?L"이제 아무것도 두렵지 않아 Episode":L"나와 그 아이의 화성 산책 여행 Episode")+number;
@@ -240,7 +251,7 @@ void auditModels(TestSuite& suite,Ocr& engine,const auto& load,const auto& scan)
             Blocks replacement;
             display.preserveTitle(last,replacement);
             suite.test(valid && changed && display.layer.size()==1 && display.layer.front().ko==expected &&
-                 replacement.size()==1 && replacement.front().ko==expected && display.retireTitle(load(end)) &&
+                 replacement.size()==1 && replacement.front().ko==expected && display.retireTitle(*load(end)) &&
                  display.layer.empty(),L"V6 independent title through handoff and fade "+start+L" "+tier);
         }
         suite.replayStory6(engine,tier,replay);
@@ -249,11 +260,11 @@ void auditModels(TestSuite& suite,Ocr& engine,const auto& load,const auto& scan)
             replayMenu(suite,engine,tier,true,replay);
         }else suite.recordSkip(L"V6 sequential frames / tools/extract_v6_fixtures.ps1");
     }
-    replay.report();
+    suite.logLine(replay.report());
     engine.prepare(backend,root/L"ocr_gpu",model);
 }
 }
-bool TestSuite::video6(Ocr& engine){
+bool TestSuite::video6(TimedOcr& engine){
     auto base=root.parent_path().parent_path()/L"madodra-scene-cls/scratch";
     if(!fs::exists(base/L"v6_a/keyframes"))base=root.parent_path()/L"madodra-scene-cls/scratch";
     if(!fs::exists(base/L"v6_a/keyframes")){recordSkip(L"V6 native keyframes unavailable");return false;}
@@ -285,7 +296,8 @@ bool TestSuite::video6(Ocr& engine){
         {L"a04650",L"빨리 기억의 빛을 얻고 싶어\n갑자기 할 수 있을 것 같아!"},
         {L"b12986",L"응, 알았어"},{L"c2080",L"응, 알았어"},
         {L"e142320",L"마법소녀의 소원은\n자신을 위한 게 아니어도 돼?"}}){
-        auto f=load(key);
+        auto fOwner=load(key);
+        const auto& f=*fOwner;
         auto rows=scan(f,key,Map);
         auto panel=f.speechPanel(f.rect());
         auto it=std::ranges::find_if(rows,[&](auto& b){return inside(b.box,panel);});
@@ -293,7 +305,8 @@ bool TestSuite::video6(Ocr& engine){
         test(panel.x<1300 && it!=rows.end() && creamFill(f,*it,cfg),L"V6 cream bubble pixels "+key);
     }
     for(Str key:{L"a01570",L"a00180"}){
-        auto f=load(key);
+        auto fOwner=load(key);
+        const auto& f=*fOwner;
         auto rows=scan(f,key,Dialogue);
         auto body=std::ranges::find(rows,1,&Block::kind);
         auto layout=storyLayout(cfg,f,f.rect());
@@ -310,7 +323,8 @@ bool TestSuite::video6(Ocr& engine){
     }
     for(auto [before,after]:std::initializer_list<std::pair<Str,Str>>{
         {L"a01230",extra?L"@125.4":L"a01570"},{L"a05195",L"a05222"},{L"b13980",L"b14018"}}){
-        auto f=load(before),g=load(after);
+        auto fOwner=load(before),gOwner=load(after);
+        const auto& f=*fOwner,&g=*gOwner;
         auto first=scan(f,before,Dialogue),last=scan(g,after,Dialogue);
         auto a=storyHashes(f,f.rect(),cfg),b=storyHashes(g,g.rect(),cfg);
         auto same=a;
@@ -324,7 +338,8 @@ bool TestSuite::video6(Ocr& engine){
              L"V6 title retirement "+before);
     }
     for(Str key:{L"c2379",L"c2395",L"d30340",L"e130350",L"e119172"}){
-        auto f=load(key);
+        auto fOwner=load(key);
+        const auto& f=*fOwner;
         auto rows=scan(f,key,Full);
         auto logo=Roi{.02,.35,.21,.15}.pixels(f.rect());
         bool storyEvent=key!=L"c2379" && key!=L"e130350";
@@ -337,9 +352,11 @@ bool TestSuite::video6(Ocr& engine){
     }
     for(auto [key,clear]:std::initializer_list<std::pair<Str,Str>>{
         {L"d31971",L"d31994"},{L"e119100",L"e119172"}}){
-        auto f=load(key),g=load(clear);
+        auto fOwner=load(key),gOwner=load(clear);
+        const auto& f=*fOwner,&g=*gOwner;
         auto rows=scan(f,key,Full);
-        auto fading=load(key==L"d31971"?L"d31987":L"e119153");
+        auto fadingOwner=load(key==L"d31971"?L"d31987":L"e119153");
+        const auto& fading=*fadingOwner;
         UiSnapshot snapshot;
         snapshot.begin(f,f.hash(f.rect(),false),rows);
         bool fadingStale=snapshot.stale(fading,fading.hash(fading.rect(),false),UiPhase::displayed);
@@ -353,7 +370,8 @@ bool TestSuite::video6(Ocr& engine){
         {L"e119520",L"アキナ・アビオラ・アジューニカ",626},{L"c2729",L"エリュー・アリアドネ・ミクニ",586},
         {L"d37370",L"エリュー・アリアドネ・ミクニ",586},{L"e119640",L"エリュー・アリアドネ・ミクニ",586},
         {L"f5663",L"凪星そらな",230}}){
-        auto f=load(key);
+        auto fOwner=load(key);
+        const auto& f=*fOwner;
         auto rows=scan(f,key,Dialogue);
         auto it=std::ranges::find(rows,0,&Block::kind);
         Frame layer(f.w,f.h);
@@ -373,7 +391,8 @@ bool TestSuite::video6(Ocr& engine){
          L"V6 context speaker echoes and literal colons");
     for(auto [key,count]:std::initializer_list<std::pair<Str,size_t>>{
         {L"c2704",1},{L"c2713",4},{L"c2717",5},{L"f5450",4},{L"f5479",5}}){
-        auto f=load(key);
+        auto fOwner=load(key);
+        const auto& f=*fOwner;
         auto rows=scan(f,key,Dialogue);
         auto it=std::ranges::find(rows,1,&Block::kind);
         if(key==L"f5450")test(it!=rows.end() && it->ja==L"わたしは漂う\n新しくできた、遠浅の海のなかで\n水没した廃墟が魚礁となり\n色とりどりの魚たちが飛ぶように泳ぐ",L"V6 exact four-line poem");
@@ -417,7 +436,8 @@ bool TestSuite::video6(Ocr& engine){
              (count!=1 || contains6(rows,L"アキナ・アビオラ・アジューニカ")),L"V6 complete narration "+key);
     }
     {
-        auto f=load(L"e128160"),g=load(L"e128190");
+        auto fOwner=load(L"e128160"),gOwner=load(L"e128190");
+        const auto& f=*fOwner,&g=*gOwner;
         auto rows=scan(f,L"e128160",Full);
         ScanState state;
         for(auto& b:rows)b.ko=glossaryLabel(b.ja);
@@ -433,7 +453,8 @@ bool TestSuite::video6(Ocr& engine){
     }
     for(auto [key,title]:std::initializer_list<std::pair<Str,Str>>{
         {L"b10480",L"限界突破"},{L"b13370",L"ピュエラ"},{L"d31820",L"プレイヤー"},{L"e131160",L"最大クエスト"}}){
-        auto f=load(key);
+        auto fOwner=load(key);
+        const auto& f=*fOwner;
         auto rows=scan(f,key,Full);
         auto front=foreground(f,f.rect());
         bool limit=key==L"b10480";
@@ -451,7 +472,8 @@ bool TestSuite::video6(Ocr& engine){
     }
     for(auto [key,cue]:std::initializer_list<std::pair<Str,Str>>{
         {L"b14950",L""},{L"f5365",L""},{L"f5391",L"太陽系大戦"},{L"f5393",L"もし本当にそれが起きるのなら"}}){
-        auto f=load(key);
+        auto fOwner=load(key);
+        const auto& f=*fOwner;
         auto rows=scan(f,key,Dialogue);
         auto guides=storyGuides(f,f.rect(),nullptr);
         if(key==L"f5391"){
@@ -482,11 +504,13 @@ bool TestSuite::video6(Ocr& engine){
              (cue.empty()?rows.empty():contains6(rows,cue)),L"V6 movie controls and subtitle "+key);
     }
     if(extra){
-        auto rank=load(L"@4392");
+        auto rankOwner=load(L"@4392");
+        const auto& rank=*rankOwner;
         auto banner=scan(rank,L"@4392",Full);
         test(std::ranges::find(banner,L"최대 퀘스트 Rank UP",&Block::ko)!=banner.end(),L"V6 rank glossary mapping");
         for(Str key:{L"@1498",L"@1507"}){
-            auto f=load(key);
+            auto fOwner=load(key);
+            const auto& f=*fOwner;
             auto rows=scan(f,key,Dialogue);
             test(f.movie(f.rect()) && rows.empty(),L"V6 dark movie hold "+key);
             if(key==L"@1507"){
@@ -495,13 +519,15 @@ bool TestSuite::video6(Ocr& engine){
                 test(!subtitleCandidate(f,f.rect(),noise),L"V6 centered kana rejected on black movie hold");
             }
         }
-        auto f=load(L"@1229.5");
+        auto fOwner=load(L"@1229.5");
+        const auto& f=*fOwner;
         test(hasLimit(scan(f,L"@1229.5",Full)),L"V6 second genuine limit break");
     }
     for(auto [before,wipe]:std::initializer_list<std::pair<Str,Str>>{
         {L"@419",L"a04460"},{L"@4816",L"f4819"}}){
         if(!hasFixture(dir/(before.substr(1)+L".png")))continue;
-        auto f=load(before),g=load(wipe);
+        auto fOwner=load(before),gOwner=load(wipe);
+        const auto& f=*fOwner,&g=*gOwner;
         auto rows=scan(f,before,Dialogue);
         auto now=Clock::now();
         ScanState state;
@@ -517,9 +543,11 @@ bool TestSuite::video6(Ocr& engine){
         test(hadBody && retired && state.dialogue.display.layer.empty() && !state.dialogue.display.inStory(),
              L"V6 blank frame retires a displayed line "+wipe);
     }
-    auto skip=load(L"f5401");
+    auto skipOwner=load(L"f5401");
+    const auto& skip=*skipOwner;
     test(!skip.movie(skip.rect()) && routeFor(router.classify(skip,skip.rect()))==Full,L"V6 real movie skip dialog");
-    auto ai=load(L"f5473");
+    auto aiOwner=load(L"f5473");
+    const auto& ai=*aiOwner;
     auto speech=scan(ai,L"f5473",Dialogue);
     test(contains6(speech,L"凪星さん") && contains6(speech,L"凪星そらな"),L"V6 Sorana in dialogue");
     for(Str v:{L"屈星之了な",L"屈星之ちな",L"屈星之5な",L"屈星そちな",L"鳳星そちな",L"風星そちな",L"凪星そちな"}){
@@ -538,8 +566,8 @@ bool TestSuite::video6(Ocr& engine){
     repairLabel(story);repairLabel(bonus);
     test(story==L"ストーリーイベント" && bonus==L"ボーナス一覧",L"V6 event controls");
     if(hasFixture(dir/L"v6-C03a/153.png")){
-        auto bright=scaled6(load(L"@v6-C03a/66"),320);
-        auto faded=scaled6(load(L"@v6-C03a/153"),320);
+        auto bright=scaled6(*load(L"@v6-C03a/66"),320);
+        auto faded=scaled6(*load(L"@v6-C03a/153"),320);
         Block row{4,hudBox(bright.rect(),81,89,1102,153),L"ボクとあの子の火星ぶらり旅 Episode2",{}};
         TitleInk active,tail;
         active.remember(bright,row);
@@ -555,7 +583,8 @@ bool TestSuite::video6(Ocr& engine){
         {L"f5263",L"ごめんね"},{L"d32660",L"擬像遷移"},{L"f5436",L"旧首都"},
         {L"a01890",L""},{L"f5528",L""},{L"f5596",L""},{L"@5538",L"わたしの未来"},{L"@1316",L"milt"}}){
         if(key.front()==L'@' && !hasFixture(dir/(key.substr(1)+L".png")))continue;
-        auto f=load(key);
+        auto fOwner=load(key);
+        const auto& f=*fOwner;
         auto rows=scan(f,key,Dialogue);
         bool valid=expected.empty()?rows.empty():contains6(rows,expected);
         if(key==L"f5263")valid&=!f.cinema(f.rect()) && rows.size()==2 && rows.front().kind==0 &&
@@ -568,7 +597,8 @@ bool TestSuite::video6(Ocr& engine){
     }
     auditMenuTransitions(*this,load,scan);
     {
-        auto f=load(L"a08659");
+        auto fOwner=load(L"a08659");
+        const auto& f=*fOwner;
         auto rows=scan(f,L"a08659",Map);
         auto it=std::ranges::find_if(rows,[](const auto& row){return row.ja.contains(L"エンハンス");});
         bool dark=false;

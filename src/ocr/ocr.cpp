@@ -1,4 +1,5 @@
 #include "ui_ocr.h"
+#include "config.h"
 #include "core/log.h"
 #include "scene_router.h"
 #include <emmintrin.h>
@@ -200,7 +201,7 @@ Blocks Ocr::read(const Frame& f,Rect region,bool full,bool contrast,double force
     if(region==f.rect()){
         auto area=viewport(f.w,f.h);
         refineLabels(f,area,lines);
-        recoverUiRegions(f,area,lines,[&](const Frame& frame,Rect crop){return read(frame,crop,false,false);});
+        recoverUiRegions(f,area,lines,[&](const Frame& frame,Rect crop){return read(frame,crop,false,false);},false);
         for(auto& b:lines)repair(b.ja,true);
         arrangeUi(f,area,lines);return lines;
     }

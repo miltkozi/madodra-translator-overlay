@@ -208,7 +208,7 @@ function Test-FastServer([object[]]$AllowedGpus,[string]$Size,[int]$K,[switch]$F
         $Gpu = $AllowedGpus | Where-Object uuid -eq $props.gpu_uuid
         if (!$Gpu) { throw "Unexpected GPU for $Size K=$K : $($props.gpu_uuid)" }
         $sm = $Gpu.cap.Replace('.','')
-        if ($props.glossary_entries -ne 868 -or $props.total_slots -ne 4 -or $props.speculative_k -ne $K -or
+        if ($props.glossary_entries -ne $expectedTerms -or $props.total_slots -ne 4 -or $props.speculative_k -ne $K -or
             $props.build_info -ne "plamo3-fast-cuda-sm_$sm") {
             throw "Unexpected device or server properties for $($Gpu.name), $Size K=$K : $props"
         }
@@ -226,7 +226,7 @@ function Test-FastServer([object[]]$AllowedGpus,[string]$Size,[int]$K,[switch]$F
             if ($lib -notin $loaded) { throw "Not loaded from test directory: $lib. Loaded: $($loaded -match 'cublas|plamo3_engine')" }
         }
         $mode = if ($Plan) { 'overlay' } elseif ($ForceGpu) { 'visible device' } else { 'automatic' }
-        Write-Host "$Size K=$K $mode $($Gpu.name) sm_$sm OK: health, 868 terms, staged engine and cuBLAS, JP -> KO: $ko"
+        Write-Host "$Size K=$K $mode $($Gpu.name) sm_$sm OK: health, $expectedTerms terms, staged engine and cuBLAS, JP -> KO: $ko"
         return $Gpu
     } finally {
         Stop-TestProcess $server
@@ -260,9 +260,18 @@ assert not {'CUDA_PATH','PYTHONHOME','PYTHONPATH','VIRTUAL_ENV','CONDA_PREFIX'} 
 assert os.environ['PATH'].lower().split(';') == [os.environ['SYSTEMROOT'].lower() + r'\system32', os.environ['SYSTEMROOT'].lower()]
 assert sys.flags.isolated and sys.flags.no_user_site and sys.flags.ignore_environment
 assert all(pathlib.Path(p).resolve().is_relative_to(base) for p in sys.path)
-print('OK')
+# Check duplicates with the packaged parser, leaving the real glossary untouched.
+import tempfile
+with tempfile.TemporaryDirectory() as tmp:
+    terms = pathlib.Path(tmp) / 'duplicates.txt'
+    terms.write_text('cat => first\ndog => second\ncat => later\n', encoding='utf-8')
+    assert plamo3_server.load_glossary(terms) == [
+        {'source': 'cat', 'target': 'first'}, {'source': 'dog', 'target': 'second'}]
+# Test-ReleaseTree has verified this glossary against release-inputs.sha256.
+print(len(plamo3_server.load_glossary(base / 'glossaries' / 'madoka_exedra.txt')))
 '@
-    if ((Invoke-Smoke $python @('-s','-c',$code)) -ne 'OK') { throw 'Import check failed' }
+    $expectedTerms = [int](Invoke-Smoke $python @('-s','-c',$code))
+    if ($expectedTerms -lt 1) { throw 'Empty release glossary' }
     Write-Host 'Embedded Python isolated imports OK'
     [void][IO.Directory]::CreateDirectory("$root\models")
     [void][IO.Directory]::CreateDirectory("$cuda\bin\x64")
@@ -295,6 +304,17 @@ for name, broken in zip(names, (b'corrupt', wrong_machine, image[:pe + 24])):
     fallback = portable_cuda.dll_folders(cuda / 'bin/x64', cuda)
     assert folder not in fallback and cuda / 'bin/x64' in fallback, fallback
     (folder / name).write_bytes(image)
+    # Even a valid managed Toolkit cannot bypass a corrupt engine sibling.
+    sibling = bad / name
+    sibling.write_bytes(broken)
+    try:
+        portable_cuda.dll_folders(bad, cuda)
+    except RuntimeError as error:
+        assert str(sibling) in str(error), error
+    else:
+        raise AssertionError(f'Accepted invalid engine sibling: {sibling}')
+    finally:
+        sibling.unlink()
 os.environ['CUDA_PATH'] = str(cuda)
 registered = []
 register = os.add_dll_directory
@@ -307,7 +327,7 @@ assert registered == [(cuda / 'bin' / 'x64').resolve()], registered
 print('OK')
 '@
     if ((Invoke-Smoke $python @('-s','-c',$loaderCheck)) -ne 'OK') { throw 'CUDA directory registration failed' }
-    Write-Host 'CUDA fallback passed for corrupt, wrong-machine and truncated DLLs. Valid managed runtime registered only bin/x64.'
+    Write-Host 'Invalid engine siblings rejected. CUDA fallback passed for corrupt, wrong-machine and truncated DLLs. Valid managed runtime registered only bin/x64.'
     $gpus = @(& "$system\nvidia-smi.exe" --query-gpu=name,uuid,compute_cap,memory.total --format=csv,noheader,nounits |
         ConvertFrom-Csv -Header name,uuid,cap,memory |
         Where-Object { $_.cap -in '7.5','8.6','8.9' -or [double]$_.cap -ge 12 } |

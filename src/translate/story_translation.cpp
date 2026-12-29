@@ -6,7 +6,7 @@ Str parseResponse(const JsonObject& json){
     auto choice=json.GetNamedArray(L"choices").GetObjectAt(0);
     require(str(choice,L"finish_reason")==L"stop","Translation incomplete");
     auto result=trim(str(choice.GetNamedObject(L"message"),L"content"));
-    require(!result.empty(),"Empty translation");return result;
+    validateTranslationText(result);return result;
 }
 namespace {
 bool speakerEcho(std::wstring_view label,std::wstring_view prefix,std::wstring_view translated){
@@ -23,13 +23,21 @@ bool speakerEcho(std::wstring_view label,std::wstring_view prefix,std::wstring_v
 }
 Str stripSpeaker(Str s,std::wstring_view prefix,std::wstring_view body,std::wstring_view translatedName){
     auto colon=s.find_first_of(L"：:");
-    if(!prefix.empty() && body.find_first_of(L"：:")==body.npos && colon<s.find_first_of(L"\r\n")){
+    auto numeric=[](std::wstring_view text,size_t pos){
         auto digit=[](wchar_t c){return (c>=L'0' && c<=L'9') || (c>=L'０' && c<=L'９');};
-        bool numeric=colon>0 && colon+1<s.size() && digit(s[colon-1]) && digit(s[colon+1]);
-        if(!numeric && speakerEcho(trim(s.substr(0,colon)),prefix,translatedName))
-            s=trim(s.substr(colon+1));
+        return pos>0 && pos+1<text.size() && digit(text[pos-1]) && digit(text[pos+1]);
+    };
+    if(!prefix.empty() && colon<s.find_first_of(L"\r\n") && !numeric(s,colon) &&
+       speakerEcho(trim(s.substr(0,colon)),prefix,translatedName)){
+        auto remainder=trim(s.substr(colon+1));
+        if(remainder.empty())throw TranslationFailure(FailureKind::Protocol,"Empty dialogue");
+        // Keep the original ambiguity guard for dialogue containing labels.
+        auto pos=body.find_first_of(L"：:");
+        while(pos!=body.npos && numeric(body,pos))pos=body.find_first_of(L"：:",pos+1);
+        if(pos==body.npos)s=std::move(remainder);
     }
-    require(!s.empty(),"Empty dialogue");return s;
+    if(s.empty())throw TranslationFailure(FailureKind::Protocol,"Empty dialogue");
+    return s;
 }
 namespace {
 // Desktop inspection in stop() belongs to the scan thread. Workers only
@@ -76,7 +84,8 @@ bool dispatchStory(size_t count,const Cancel& stop,const auto& request){
 }
 
 Result<void> translateStory(Blocks& blocks,const StoryRequest& ask,Cache& cache,History& history,int turns,
-                            Cancel stop,PendingWrites* staged){
+                            Cancel stop,PendingWrites* staged,const TranslationKeys& keys,
+                            const ValidationCallback& onValidated){
     return attempt([&]{
         struct Item{Str prefix,input,key,result;bool fresh=false;};
         std::vector<Item> plan(blocks.size());
@@ -93,7 +102,7 @@ Result<void> translateStory(Blocks& blocks,const StoryRequest& ask,Cache& cache,
             }else item.result=b.ko;
             if(b.kind==1 && !speaker.empty())item.prefix=speaker+L"：";
             item.input=item.prefix+b.ja;
-            item.key=(b.kind==1?L"story|":L"ui|")+item.input;
+            item.key=(b.kind==1?keys.story:keys.ui)+item.input;
             if(item.result.empty())item.result=cache.get(item.key);
             item.fresh=item.result.empty();
             if(!item.fresh)continue;
@@ -106,7 +115,10 @@ Result<void> translateStory(Blocks& blocks,const StoryRequest& ask,Cache& cache,
             auto& item=plan[i];
             bool dialogue=blocks[i].kind==1;
             item.result=ask(item.input,dialogue?history:empty,cancel,!dialogue);
-            require(!item.result.empty(),"Empty story translation");
+            if(item.result.empty()){
+                if(onValidated)onValidated(false,item.input);
+                throw TranslationFailure(FailureKind::Protocol,"Empty story translation");
+            }
         }))return;
 
         History next=history;
@@ -116,13 +128,22 @@ Result<void> translateStory(Blocks& blocks,const StoryRequest& ask,Cache& cache,
             auto& item=plan[i];
             if(b.kind==0)name=item.result;
             if(b.kind!=1)continue;
-            if(item.fresh)item.result=stripSpeaker(std::move(item.result),item.prefix,b.ja,name);
+            if(item.fresh){
+                try{item.result=stripSpeaker(std::move(item.result),item.prefix,b.ja,name);}
+                catch(...){
+                    if(onValidated)onValidated(false,item.input);
+                    throw;
+                }
+            }
             if(next.empty() || next.back().first!=item.input){
                 next.emplace_back(item.input,(name.empty()?L"":name+L"：")+item.result);
                 while(next.size()>size_t(turns))next.pop_front();
             }
         }
         if(stop())return;
+        if(onValidated){
+            for(size_t idx:pending)onValidated(true,plan[idx].input);
+        }
         for(size_t i=0;i<blocks.size();++i){
             auto& item=plan[i];
             blocks[i].ko=std::move(item.result);
@@ -135,8 +156,12 @@ Result<void> translateStory(Blocks& blocks,const StoryRequest& ask,Cache& cache,
 }
 
 Result<void> translate(Blocks& blocks,Server& server,Cache& cache,History& history,int turns,Cancel stop,PendingWrites* staged){
+    const auto batch=server.beginBatch(blocks);
     return translateStory(blocks,[&](const Str& input,const History& context,const Cancel& cancel,bool ui){
-        return server.translate(input,context,cancel,ui);
-    },cache,history,turns,std::move(stop),staged);
+        return server.translate(input,context,cancel,ui,batch,true);
+    },cache,history,turns,std::move(stop),staged,server.cacheKeys(),[&](bool ok,std::wstring_view item){
+        if(ok)server.acknowledge(item);
+        else server.reportProtocolFailure(batch,item);
+    });
 }
 }

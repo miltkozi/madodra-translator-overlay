@@ -1,4 +1,5 @@
 #include "frame_observations.h"
+#include "config.h"
 #include "hud_sampler.h"
 
 namespace md {

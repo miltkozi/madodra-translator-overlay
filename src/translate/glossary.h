@@ -18,7 +18,7 @@ public:
     Str speakerMatch(const Str&,bool* ambiguous=nullptr)const;
     Str normalize(Str text,bool shortLabel,bool speaker=false)const;
 };
-const GlossaryMatcher& currentGlossary();
+std::shared_ptr<const GlossaryMatcher> currentGlossary();
 void normalizeGlossary(Blocks&);
 Str glossaryLabel(const Str&);
 Str fuzzySpeakerMatch(const Str&);

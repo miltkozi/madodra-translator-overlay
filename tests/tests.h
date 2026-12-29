@@ -1,20 +1,38 @@
 #pragma once
 #include "ocr.h"
-#include "translation.h"
+#include "config.h"
 #include "glossary.h"
 #include "render.h"
 #include "hud_geometry.h"
 
 namespace md {
 class ReplayFrames;
+struct Sweeps8;
+// Test-only instrumentation. Every call still goes directly to the real
+// engine, including repeated scans that exercise its reuse counters.
+struct TimedOcr final : Ocr {
+    void prepare(const Str&,const Path& directory=root/L"ocr_gpu",const Str& model=L"auto");
+    Result<Blocks> scan(const Frame&,Rect,const Config&,bool,bool skills=false,NarrationScan mode=NarrationScan::Auto);
+    static void report();
+};
 struct TestSuite {
     std::vector<Str> filters;
     bool selected(std::wstring_view name) const;
     bool requested(std::wstring_view name) const;
+    // One writer per suite. Slots reserved for deferred scale checks are
+    // filled on the owning thread after both OCR tiers have supplied rows.
+    std::vector<Str> testLines;
+    std::function<void(const std::function<void()>&)> afterBench;
+    void logLine(Str line){testLines.push_back(std::move(line));}
+    size_t reserveChecks(size_t count){
+        size_t index=testLines.size();
+        testLines.resize(index+count);
+        return index;
+    }
     int pass=0,fail=0,skipped=0;
     void recordSkip(const Str& reason){
         ++skipped;
-        output(L"SKIP  "+reason);
+        logLine(L"SKIP  "+reason);
     }
     bool hasFixture(const Path& path){
         if(fs::exists(path))return true;
@@ -26,12 +44,16 @@ struct TestSuite {
     Config cfg, copy;
     Path cfgPath = scratch / L"config.json";
 
-    void test(bool good, const Str& label) {
+    void testAt(size_t index,bool good,const Str& label){
+        require(testLines.at(index).empty(),"Duplicate assertion slot");
         if (good)
             ++pass;
         else
             ++fail;
-        output((good ? L"PASS  " : L"FAIL  ") + label);
+        testLines[index]=(good ? L"PASS  " : L"FAIL  ") + label;
+    }
+    void test(bool good,const Str& label){
+        testAt(reserveChecks(1),good,label);
     }
 
     void routing();
@@ -40,36 +62,39 @@ struct TestSuite {
     void clipRegressions();
     void sceneModel();
     void storage();
+    void external();
     void diagnostics();
     void workerModelSwitch();
     void requests();
     void controller();
     void downloader();
+    void updater();
     void timing();
     void snapshots();
     void overlay();
+    void rubyGuards();
     void ocr();
-    void video(Ocr&);
+    void video(TimedOcr&);
     void video4();
     void video5();
-    bool video6(Ocr&); // true if the per-tier soak checks were invoked
-    void video7(Ocr&);
-    void video7(Ocr&,const Str&,ReplayFrames&);
+    bool video6(TimedOcr&); // true if the per-tier soak checks were invoked
+    void video7(TimedOcr&);
+    void video7(TimedOcr&,const Str&,ReplayFrames&);
     void v7Units();
     void video8();
     void video8Units();
     void soak8();
     void refactor();
     void video8Frames();
-    void video8Popup(Ocr&,const Str&,const Str&,const Frame&,const Blocks&);
-    void soak(Ocr&,const Str&,ReplayFrames&);
-    void video5Frames(Ocr&);
-    void replay5(Ocr&);
-    void replayStory6(Ocr&,const Str&,ReplayFrames&);
+    void video8Popup(Sweeps8&,TimedOcr&,const Str&,const Str&,const Frame&,const Blocks&);
+    void soak(TimedOcr&,const Str&,ReplayFrames&);
+    void video5Frames(TimedOcr&);
+    void replay5(TimedOcr&);
+    void replayStory6(TimedOcr&,const Str&,ReplayFrames&);
     void auditV4();
-    void finalFrames(Ocr&);
-    void video4Frames(Ocr&);
-    void bubbleReplay(Ocr&);
+    void finalFrames(TimedOcr&);
+    void video4Frames(TimedOcr&);
+    void bubbleReplay(TimedOcr&);
     void winrtOcr();
     void ocrFixtures();
 };

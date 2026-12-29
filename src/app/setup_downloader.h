@@ -45,7 +45,8 @@ struct Asset {
     Str url,sha256;
     uint64_t size;
 };
-enum class Package { CudaRuntime, Cublas, Vulkan };
+enum class Package { CudaRuntime, Cublas, Vulkan, Overlay };
+bool x64Image(const Path& file);
 // Exact Windows x64 payload from llama-b13504-bin-win-vulkan-x64.zip.
 // Keep the executable last so its new dependencies are published first.
 inline constexpr std::string_view vulkanFiles[]{
@@ -67,7 +68,9 @@ bool allowedUrl(std::wstring_view url,unsigned redirects=0,bool modelFile=false)
 Asset modelAsset(const JsonObject&,SetupModel);
 Asset runtimeAsset(const JsonObject&,Package);
 // An already-received response is the test seam. No loopback exception in the HTTPS client.
-void receiveFile(HINTERNET response,const Path&,const Asset&,const std::atomic_bool&,const SetupCallback&);
+using AsyncRead=std::function<std::span<uint8_t>()>;
+void receiveFile(HINTERNET response,const Path&,const Asset&,const std::atomic_bool&,const SetupCallback&,
+                 const AsyncRead& read={});
 void extractArchive(const Path& archive,const Path& emptyDirectory,Package,const std::atomic_bool&);
 }
 }

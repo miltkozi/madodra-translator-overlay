@@ -1,5 +1,7 @@
 #include "test_frames.h"
 #include <future>
+#include <semaphore>
+#include "text_raster.h"
 
 namespace md {
 namespace {
@@ -21,7 +23,10 @@ struct Entry {
     }
     explicit Entry(const Path& path){
         pin=open(path,info);
-        frame=std::make_shared<const Frame>(Frame::load(path));
+        // A junction may change even while the original file is pinned.
+        // Decode that exact file and recheck the path before publication.
+        frame=std::make_shared<const Frame>(Frame::loadPinned(pin));
+        validate(path);
     }
     void validate(const Path& path) const {
         BY_HANDLE_FILE_INFORMATION id{};
@@ -58,11 +63,21 @@ struct Cache {
     std::list<std::pair<Path,std::shared_ptr<Entry>>> entries;
     size_t bytes=0;
 };
-Cache fixtures;
+std::mutex cacheLock;
+Cache fixtures,soakNative;
+std::map<Path,std::shared_ptr<Entry>> soakPinned;
 // Six C07 benchmark sources and two C03a title probes precede the V6
 // replay. Hand those entries to the replay instead of decoding them again.
 std::map<Path,std::shared_ptr<Entry>> earlyFrames;
 
+// Reserve two hardware threads for the foreground on smaller machines.
+const unsigned hardware=std::max(1u,std::thread::hardware_concurrency());
+const unsigned concurrency=std::min(hardware>2?hardware-2:1u,12u);
+std::counting_semaphore<12> permits(concurrency);
+struct Permit {
+    Permit(){permits.acquire();}
+    ~Permit(){permits.release();}
+};
 // Construction waits for every apartment. Only a fully initialized pool
 // can accept work. On failure, jthreads join before the queue is destroyed.
 class Pool {
@@ -89,6 +104,7 @@ public:
                         job=std::move(queue.front());
                         queue.pop_front();
                     }
+                    Permit permit;
                     job();
                 }
             });
@@ -108,10 +124,36 @@ public:
         return future;
     }
 };
+
+// All sequences share the same eight COM apartments, including concurrent
+// CPU suites. Futures are consumed strictly in file order.
+Pool& decoders(){
+    static Pool pool(std::min(8u,concurrency),true);
+    return pool;
+}
+}
+
+// Leave slots for nested decodes and reductions even when every suite
+// worker is blocked waiting for a future. The foreground owns the GPU.
+void overlapSuites(size_t count,const std::function<void(size_t)>& run,const std::function<void()>& foreground){
+    if(!count || concurrency<4){
+        for(size_t i=0;i<count;++i)run(i);
+        foreground();
+        return;
+    }
+    Pool pool(std::min<unsigned>(2,unsigned(count)),true);
+    std::vector<std::future<void>> work;
+    for(size_t i=0;i<count;++i)work.push_back(pool.submit([&,i]{
+        ScopedWicReadback readback(GetEnvironmentVariableW(L"MADODRA_TEST_WIC_READBACK",nullptr,0)>0);
+        run(i);
+    }));
+    foreground();
+    for(auto& item:work)item.wait();
+    for(auto& item:work)item.get();
 }
 
 void parallelFor(int first,int end,const std::function<void(int)>& job){
-    static const unsigned count=std::clamp(std::thread::hardware_concurrency(),1u,12u);
+    static const unsigned count=concurrency;
     static Pool pool(count,false);
     if(first>=end)return;
     std::atomic_int next=first;
@@ -137,11 +179,15 @@ void parallelFor(int first,int end,const std::function<void(int)>& job){
 }
 
 void clearFixtures(){
+    std::lock_guard guard(cacheLock);
     fixtures={};
+    soakNative={};
+    soakPinned.clear();
     earlyFrames.clear();
 }
 
 Fixture replayFixture(const Path& path){
+    std::lock_guard guard(cacheLock);
     if(forcedStream() || !roomFor(frameBytes)){
         earlyFrames.clear();
         return Entry(path).frame;
@@ -157,26 +203,54 @@ Fixture replayFixture(const Path& path){
     return entry->frame;
 }
 
-Fixture fixtureFrame(const Path& path){
+static Fixture cachedFrame(const Path& path,Cache& store,size_t limit,size_t maxEntries=SIZE_MAX){
     const auto key=fs::absolute(path).lexically_normal();
-    auto& cache=fixtures.entries;
-    for(auto it=cache.begin();it!=cache.end();++it)if(it->first==key){
-        it->second->validate(path);
-        cache.splice(cache.begin(),cache,it);
-        return cache.front().second->frame;
-    }
+    auto& cache=store.entries;
+    auto hit=[&]()->Fixture{
+        for(auto it=cache.begin();it!=cache.end();++it)if(it->first==key){
+            it->second->validate(path);
+            cache.splice(cache.begin(),cache,it);
+            return cache.front().second->frame;
+        }
+        return {};
+    };
+    std::unique_lock guard(cacheLock);
+    if(auto found=hit())return found;
+    guard.unlock();
     auto entry=std::make_shared<Entry>(path);
-    constexpr size_t limit=512*MiB;
-    if(!roomFor(limit)){clearFixtures();return entry->frame;}
-    while(!cache.empty() && fixtures.bytes+entry->bytes()>limit){
-        fixtures.bytes-=cache.back().second->bytes();
+    guard.lock();
+    if(auto found=hit())return found;
+    if(!roomFor(limit)){store={};return entry->frame;}
+    while(!cache.empty() && (store.bytes+entry->bytes()>limit || cache.size()>=maxEntries)){
+        store.bytes-=cache.back().second->bytes();
         cache.pop_back();
     }
     if(entry->bytes()<=limit){
         cache.emplace_front(key,entry);
-        fixtures.bytes+=entry->bytes();
+        store.bytes+=entry->bytes();
     }
     return entry->frame;
+}
+
+Fixture fixtureFrame(const Path& path){return cachedFrame(path,fixtures,512*MiB);}
+
+Fixture load8(int id,std::wstring_view prefix){
+    auto path=root/L"build/qa/v8-soak"/(Str(prefix)+std::to_wstring(id)+L".png");
+    // Keep the cropped headers and sources shared across distant cases
+    // separate from the rolling thirteen-frame native flash sequence.
+    constexpr int shared[]{52474,52479,52445,52457,52460,52468,52480,11160,20138,20220,
+                           22691,22706,9629,9640,9647,3054,3075,6570,6563,27033,33759,30518};
+    if(prefix==L"header-" || (prefix.empty() && std::ranges::find(shared,id)!=std::end(shared))){
+        std::lock_guard guard(cacheLock);
+        if(auto it=soakPinned.find(path);it!=soakPinned.end()){
+            it->second->validate(path);
+            return it->second->frame;
+        }
+        auto entry=std::make_shared<Entry>(path);
+        if(roomFor(entry->bytes()))soakPinned.emplace(path,entry);
+        return entry->frame;
+    }
+    return cachedFrame(path,soakNative,13*frameBytes,13);
 }
 
 struct ReplayFrames::Impl {
@@ -191,10 +265,18 @@ struct ReplayFrames::Impl {
     std::map<Path,Item> retained;
     std::vector<Path> files;
     std::deque<Slot> ready;
-    std::unique_ptr<Pool> pool;
+    bool native=true;
+    std::map<Fixture,Fixture,std::owner_less<Fixture>> reducedMaps;
+    explicit Impl(std::vector<Path> paths):limit(0),files(std::move(paths)),native(false){}
+    ~Impl(){
+        // A sequence may stop early (e.g. at the first fade). Drain any
+        // submitted work without surfacing errors for unconsumed files.
+        for(auto& item:ready)if(item.decoded.valid())item.decoded.wait();
+    }
     Impl(Str name,size_t expected):phase(std::move(name)),limit(expected*frameBytes){
         if(forcedStream() || !roomFor(limit+maxWindow*frameBytes))
             limit=0;
+        std::lock_guard guard(cacheLock);
         if(limit && phase==L"V6"){
             retained.swap(earlyFrames);
             seeded=retained.size();
@@ -205,6 +287,7 @@ struct ReplayFrames::Impl {
     size_t capacity(){
         const auto available=headroom();
         if(limit && available<=maxWindow*frameBytes+2048*MiB){
+            reducedMaps.clear();
             retained.clear();
             bytes=limit=0;
         }
@@ -215,8 +298,7 @@ struct ReplayFrames::Impl {
         auto path=fs::absolute(file).lexically_normal();
         if(auto it=retained.find(path);it!=retained.end())return {path,it->second,{}};
         if(!async)return {path,{},{}};
-        if(!pool)pool=std::make_unique<Pool>(8,true);
-        return {path,{},pool->submit([path,position=ready.size()]{
+        return {path,{},decoders().submit([path,position=ready.size()]{
             // Pressure can change between admission and execution. Defer
             // unstarted work to the consumer instead of allocating ahead.
             const auto window=windowFor(headroom());
@@ -229,7 +311,7 @@ struct ReplayFrames::Impl {
         if(item.decoded.valid())entry=item.decoded.get();
         if(!entry)entry=std::make_shared<Entry>(item.path);
         entry->validate(item.path);
-        require(entry->frame->w==3840 && entry->frame->h==2160,"Expected a native replay frame");
+        if(native)require(entry->frame->w==3840 && entry->frame->h==2160,"Expected a native replay frame");
         if(item.hit)++hits;
         else ++decoded;
         if(!item.hit && bytes+entry->bytes()<=limit && retained.emplace(item.path,entry).second){
@@ -249,7 +331,15 @@ struct ReplayFrames::Impl {
 };
 
 ReplayFrames::ReplayFrames(Str phase,size_t expected):impl(std::make_unique<Impl>(std::move(phase),expected)){}
+ReplayFrames::ReplayFrames(std::vector<Path> files):impl(std::make_unique<Impl>(std::move(files))){}
 ReplayFrames::~ReplayFrames()=default;
+Fixture ReplayFrames::map320(const Fixture& native){
+    // Only reuse reductions of the exact same retained, validated source.
+    if(auto it=impl->reducedMaps.find(native);it!=impl->reducedMaps.end())return it->second;
+    auto reduced=std::make_shared<const Frame>(scaled6(*native,320));
+    if(impl->limit)impl->reducedMaps.emplace(native,reduced);
+    return reduced;
+}
 void ReplayFrames::sequence(std::vector<Path> files){
     require(impl->ready.empty() && impl->index==impl->files.size(),"Unconsumed replay frames");
     impl->files=std::move(files);
@@ -269,11 +359,11 @@ Fixture ReplayFrames::get(const Path& path){
     impl->capacity();
     return impl->consume(impl->request(path,false));
 }
-void ReplayFrames::report() const {
+Str ReplayFrames::report() const {
     require(impl->ready.empty() && impl->index==impl->files.size(),"Unconsumed replay frames");
-    output(L"REPLAY  "+impl->phase+(impl->limit?L" retained":L" streaming")+
+    return L"REPLAY  "+impl->phase+(impl->limit?L" retained":L" streaming")+
            L" decoded="+std::to_wstring(impl->decoded)+L" preloaded="+std::to_wstring(impl->seeded)+
            L" hits="+std::to_wstring(impl->hits)+
-           L" peak retained MiB="+std::to_wstring(impl->peak/MiB));
+           L" peak retained MiB="+std::to_wstring(impl->peak/MiB);
 }
 }

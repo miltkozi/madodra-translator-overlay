@@ -5,9 +5,6 @@
 namespace md {
 namespace {
 constexpr auto origin=Clock::time_point{}+20s;
-Frame load(int n){
-    return Frame::load(root/L"build/qa/v8-soak"/(std::to_wstring(n)+L".png"));
-}
 Block row(Rect r,Str ja){
     return {3,r,std::move(ja),L"",{r}};
 }
@@ -32,7 +29,8 @@ void skills(TestSuite& suite){
         int paints=0;
         auto first=events.begin()->frame;
         for(auto& e:events){
-            auto f=load(e.frame);
+            auto fOwner=load8(e.frame);
+            const auto& f=*fOwner;
             auto v=f.rect();
             auto t=origin+(e.frame-first)*1000ms/30;
             watch.changed(f,v,t);
@@ -80,7 +78,8 @@ void skills(TestSuite& suite){
         {52474,{2836,1805,578,100},L"フニトチア"},
         {52480,{2716,1813,801,80},L"インフィニットチアーズ"}}){
         auto t=origin+(e.frame-52439)*1000ms/30;
-        auto f=load(e.frame);
+        auto fOwner=load8(e.frame);
+        const auto& f=*fOwner;
         sequence.changed(f,view,t);
         sequence.started(t);
         Blocks rows{row(e.box,e.text)};
@@ -156,7 +155,8 @@ void evidence(TestSuite& suite){
     bool vanished=!snap.canRepaint(gone) && snap.stale(gone,screen8(gone),UiPhase::displayed);
     auto removed=snap.retireChanged();
     suite.test(vanished && removed && removed->empty(),L"R2 P1-2 dark glyphs lost on a static pale panel retire immediately");
-    auto f=load(11160);
+    auto fOwner=load8(11160);
+    const auto& f=*fOwner;
     Rect desc{1494,1169,1260,72};
     auto cropped=f;
     fill8(cropped,{desc.x+desc.w*39/48,desc.y,desc.w-desc.w*39/48,desc.h},0xff171717);
@@ -194,7 +194,8 @@ void evidence(TestSuite& suite){
     }
 }
 void lateBody(TestSuite& suite){
-    auto before=load(20138),after=load(20220);
+    auto beforeOwner=load8(20138),afterOwner=load8(20220);
+    const auto& before=*beforeOwner,&after=*afterOwner;
     auto state=std::make_unique<ScanState>();
     auto& s=*state;
     auto v=before.rect();
@@ -242,7 +243,8 @@ void repaint(TestSuite& suite){
         Config cfg;
         cfg.bgRefresh=mode;
         auto interval=refreshInterval(mode);
-        auto f=load(11160);
+        auto fOwner=load8(11160);
+        const auto& f=*fOwner;
         auto title=hudBox(f.rect(),247,50,661,148);
         Blocks rows{{3,title,L"ミッション",L"미션",{title}}};
         install(s,f,rows);
@@ -313,7 +315,7 @@ void repaint(TestSuite& suite){
                L"P2-5 pending replacement and UI completion release the shared surface in order");
 }
 
-void textAndGeometry(TestSuite& suite,Ocr& engine){
+void textAndGeometry(TestSuite& suite,TimedOcr& engine){
     Str interjection=L"あー生き返った！";
     repair(interjection,true);
     bool lifetime=interjection==L"あー生き返った！";
@@ -347,7 +349,8 @@ void textAndGeometry(TestSuite& suite,Ocr& engine){
     };
     suite.test(find(fields,L"総攻撃力") && find(fields,L"推奨Lv.20") && find(fields,L"推奨 1,680～"),
                L"P2-12 no icon substitution outside a numeric quest column");
-    auto home=load(25716);
+    auto homeOwner=load8(25716);
+    const auto& home=*homeOwner;
     auto title=row({440,342,384,146},L"ボクとあの子の\n火星ぶらり旅");
     title.lines={{440,342,384,79},{440,409,340,79}};
     Blocks event{title,row({244,1914,196,83},L"光の間"),row({1278,1940,228,59},L"ユニオン")};
@@ -355,7 +358,8 @@ void textAndGeometry(TestSuite& suite,Ocr& engine){
     auto recognized=engine.scan(home,home.rect(),suite.cfg,true).value();
     suite.test(find(event,title.ja) && std::ranges::any_of(recognized,[](const Block& b){return b.ja.contains(L"火星ぶらり旅");}),
                L"P2-10 F25716 Home preserves the two-line event heading");
-    auto mission=load(11160);
+    auto missionOwner=load8(11160);
+    const auto& mission=*missionOwner;
     Blocks objectives{row({247,50,414,98},L"ミッション"),row({197,597,438,89},L"ウィークリー"),
                       row({1490,793,1392,82},L"チャレンジを3回クリア")};
     int attempts=0;
@@ -368,7 +372,7 @@ void textAndGeometry(TestSuite& suite,Ocr& engine){
     recoverUiRegions(mission,mission.rect(),objectives,native);
     suite.test(attempts==1 && find(objectives,L"チャレンジ") && find(objectives,L"チャレンジを3回クリア"),
                L"P2-13 objective text never suppresses the native Mission tab recovery");
-    auto history=scaled6(load(27033),338,190);
+    auto history=scaled6(*load8(27033),338,190);
     auto v=history.rect();
     // Retain both close diagonals even at a subpixel HUD scale.
     for(int sign:{-1,1})for(int i=-21;i<=21;i+=3)if(abs(i)>=6){
@@ -392,7 +396,8 @@ void headers(TestSuite& suite){
     std::vector<Frame> clients;
     for(auto w:widths)clients.emplace_back(w,w*9/16);
     for(int i=35150;i<=35284;++i){
-        auto header=Frame::load(root/L"build/qa/v8-soak"/(L"header-"+std::to_wstring(i)+L".png"));
+        auto headerOwner=load8(i,L"header-");
+        const auto& header=*headerOwner;
         for(int y=0;y<crop.h;++y)std::copy_n(header.data.data()+size_t(y)*header.w,crop.w,crop.data.data()+size_t(y)*crop.w);
         for(size_t j=0;j<widths.size();++j){
             auto& f=clients[j];
@@ -434,8 +439,8 @@ void typing(TestSuite& suite){
     suite.test(tracker.holdIncomplete(rows,true,origin+25ms) &&
                !tracker.holdIncomplete(rows,true,origin+225ms),L"P2-7 verify a full stop on a moving tail");
 }
-void corridor(TestSuite& suite,Ocr& engine){
-    auto base=load(8040);
+void corridor(TestSuite& suite,TimedOcr& engine){
+    auto base=*load8(8040);
     auto strip=Frame::load(suite.dir/L"v5-replay/c05_055.png");
     auto v=base.rect();
     for(int y=2040;y<2160;++y)
@@ -476,7 +481,7 @@ void corridor(TestSuite& suite,Ocr& engine){
                L"R2 P2-3 new Corridor line outside candidate boxes waits for typing settlement");
 }
 }
-void auditSoak8(TestSuite& suite,Ocr& engine){
+void auditSoak8(TestSuite& suite,TimedOcr& engine){
     skills(suite);
     evidence(suite);
     lateBody(suite);

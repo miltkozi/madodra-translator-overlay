@@ -18,6 +18,8 @@ Str environment(const wchar_t* key){
     if(n>=value.size())return {};
     value.resize(n);return value;
 }
+}
+namespace setup {
 // Probe headers without loading any downloaded or third-party code into the UI.
 bool x64Image(const Path& file){
     if(!regular(file))return false;
@@ -42,6 +44,9 @@ bool x64Image(const Path& file){
     }
     return true;
 }
+}
+namespace {
+using setup::x64Image;
 void detectCuda(HardwareProbe& result,LUID adapter,unsigned nvidiaCount){
     // Only the OS driver is loaded into the overlay. Runtime discovery never loads DLLs.
     std::unique_ptr<std::remove_pointer_t<HMODULE>,decltype(&FreeLibrary)> lib(
@@ -89,13 +94,33 @@ bool hasCompleteCuda13Runtime(const Path& directory){
     return std::ranges::all_of(cudaFiles,[&](auto name){return x64Image(directory/name);});
 }
 bool cudaAvailable(const Path& localRoot,const Path& fast,const Path& cudaPath,const Path& toolkitRoot){
-    // Mirror plamo3_engine_py._load_dll. The managed runtime becomes CUDA_PATH
-    // only for the child process, and only if its own package is complete.
-    if(hasCompleteCuda13Runtime(localRoot/L"bin/x64"))return true;
+    std::array<bool,std::size(cudaFiles)> found{};
+    auto complete=[&]{return std::ranges::all_of(found,[](bool present){return present;});};
+    // A partial directory may contribute DLLs only if every present sibling
+    // is valid. AddDllDirectory does not guarantee a search order.
+    auto collect=[&](const Path& dir){
+        auto candidate=found;
+        for(size_t i=0;i<candidate.size();++i){
+            auto file=dir/cudaFiles[i];
+            if(GetFileAttributesW(file.c_str())==INVALID_FILE_ATTRIBUTES){
+                auto error=GetLastError();
+                if(error==ERROR_FILE_NOT_FOUND || error==ERROR_PATH_NOT_FOUND)continue;
+                return false;
+            }
+            if(!x64Image(file))return false;
+            candidate[i]=true;
+        }
+        found=candidate;
+        return true;
+    };
+    // CDLL searches beside the engine even with a complete managed CUDA_PATH.
+    // Match portable_cuda.dll_folders before considering any fallback.
     auto engine=fast;
     if(!regular(fast/L"plamo3_engine.dll") && regular(fast.parent_path()/L"plamo3_engine.dll"))
         engine=fast.parent_path();
-    std::vector<Path> dirs{engine};
+    if(!collect(engine))return false;
+    if(complete() || hasCompleteCuda13Runtime(localRoot/L"bin/x64"))return true;
+    std::vector<Path> dirs;
     auto toolkit=[&](const Path& path){
         if(path.is_absolute())dirs.insert(dirs.end(),{path/L"bin/x64",path/L"bin"});
     };
@@ -104,9 +129,8 @@ bool cudaAvailable(const Path& localRoot,const Path& fast,const Path& cudaPath,c
     for(fs::directory_iterator it(toolkitRoot,ec),end;!ec && it!=end;it.increment(ec)){
         if(it->path().filename().native().starts_with(L"v") && it->is_directory(ec))toolkit(it->path());
     }
-    return std::ranges::all_of(cudaFiles,[&](auto name){
-        return std::ranges::any_of(dirs,[&](const Path& dir){return x64Image(dir/name);});
-    });
+    for(const auto& dir:dirs)if(collect(dir) && complete())return true;
+    return false;
 }
 }
 Path fastDirectory(const Path& base,bool blackwell,const Path& legacy){
@@ -333,7 +357,13 @@ void cleanPartials(const Path& dest){
 struct Partial {
     Path path;
     winrt::handle file;
-    explicit Partial(const Path& dest){
+    explicit Partial(const Path& dest,bool fixed){
+        if(fixed){
+            path=dest.wstring()+L".part";
+            auto raw=CreateFileW(path.c_str(),GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
+            if(raw==INVALID_HANDLE_VALUE)winrt::throw_last_error();
+            file.attach(raw);return;
+        }
         static std::atomic_uint64_t sequence=0;
         for(unsigned i=0;i<64;++i){
             path=dest.wstring()+std::format(L".{}.{}.part",GetCurrentProcessId(),++sequence);
@@ -391,24 +421,33 @@ Asset runtimeAsset(const JsonObject& json,Package package){
     throw std::runtime_error("공식 Windows x64 런타임을 찾지 못했습니다.");
 }
 void receiveFile(HINTERNET response,const Path& dest,const Asset& asset,const std::atomic_bool& stop,
-                 const SetupCallback& notify){
-    cleanPartials(dest);
+                 const SetupCallback& notify,const AsyncRead& read){
+    if(!read)cleanPartials(dest);
     checkHash(asset.sha256);
     auto length=header(response,WINHTTP_QUERY_CONTENT_LENGTH);
     require(asset.size && asset.size<=8*GiB && (length.empty() || length==std::to_wstring(asset.size)),
             "공식 파일 크기가 일치하지 않습니다.");
     checkCancel(stop);
-    Partial part(dest);Sha256 hash;
+    Partial part(dest,bool(read));Sha256 hash;
     auto start=Clock::now();
     SetupProgress info{dest.filename().wstring(),0,asset.size};
-    stream(response,asset.size,stop,[&](uint8_t* p,DWORD n){
+    auto consume=[&](uint8_t* p,DWORD n){
+        require(n<=asset.size-info.bytesDone,"다운로드 크기 제한을 초과했습니다.");
         DWORD written{};
         winrt::check_bool(WriteFile(part.file.get(),p,n,&written,nullptr));
         require(written==n,"파일 쓰기 실패");
         hash.update(p,n);info.bytesDone+=n;
         info.speedBps=double(info.bytesDone)*1000/std::max(ms(start),1.);
         if(notify)notify(info);
-    });
+    };
+    if(read){
+        for(;;){
+            checkCancel(stop);
+            auto block=read();
+            if(block.empty())break;
+            consume(block.data(),DWORD(block.size()));
+        }
+    }else stream(response,asset.size,stop,consume);
     if(info.bytesDone!=asset.size || hash.finish()!=asset.sha256){
         diag::error(L"download",L"SHA-256 or size mismatch received={} expected={}",info.bytesDone,asset.size);
         throw std::runtime_error("SHA-256 검증에 실패했습니다.");

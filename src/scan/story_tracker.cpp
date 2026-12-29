@@ -1,4 +1,5 @@
 #include "story_tracker.h"
+#include "config.h"
 #include "scan_samples.h"
 #include "ui_ocr.h"
 
@@ -318,6 +319,16 @@ std::optional<NarrationScan> StoryTracker::storyPass(const Frame& frame,Rect vie
     return storyPass(now,layout.debounce,diamond,layout.subtitles);
 }
 
+void StoryTracker::retryTranslation(bool centered,Clock::time_point now){
+    dirtyStory(now);
+    // acceptStoryRead consumed both observations. Re-arm the center even
+    // when the intertitle did not change while the server was unavailable.
+    if(centered){
+        centerPending=true;
+        centerStable=now;
+    }
+}
+
 bool StoryTracker::acceptStoryRead(const Blocks& rows,bool centered,NarrationScan pass,Clock::time_point now){
     retryAfter={};
     storyPending=false;
@@ -338,7 +349,7 @@ bool StoryTracker::acceptStoryRead(const Blocks& rows,bool centered,NarrationSca
     return false;
 }
 
-bool StoryTracker::refreshGuides(const Frame& frame, Rect view, bool enabled, Cache& cache, Clock::time_point now) {
+bool StoryTracker::refreshGuides(const Frame& frame, Rect view, bool enabled, Cache& cache, Clock::time_point now,const TranslationKeys& keys) {
     auto strip=enabled?guideLayout(frame,view):GuideLayout::None;
     if(strip!=GuideLayout::Movie && frame.film(view))strip=GuideLayout::None;
     bool changed=false;
@@ -353,7 +364,7 @@ bool StoryTracker::refreshGuides(const Frame& frame, Rect view, bool enabled, Ca
     if(guides.size()==count || (guideCheck!=Clock::time_point{} && now-guideCheck<120ms))return changed;
     guideCheck=now;
     // Confirm each slot once. A transient flare can hide arbitrary subsets.
-    for(auto& next:storyGuides(frame,view,&cache)){
+    for(auto& next:storyGuides(frame,view,&cache,keys)){
         if(std::ranges::find(guides,next.box.x,[](const Block& b){return b.box.x;})!=guides.end())continue;
         guides.push_back(std::move(next));
         changed=true;

@@ -1,4 +1,5 @@
 #pragma once
+#include "config.h"
 #include "render.h"
 #include "presentation.h"
 #include "text_raster.h"
@@ -9,10 +10,10 @@ struct CaptionInk {
     int span=0,margin=INT_MAX;
 };
 class RefreshLayer {
-    friend bool drawCached(RefreshLayer&,const Frame&,const Blocks&,const Config&,Rect);
+    friend bool drawCached(RefreshLayer&,const Frame&,const Blocks&,const Config&,Rect,std::span<const Block>);
     friend bool refreshBackground(RefreshLayer&,const Frame&,Clock::time_point,Clock::time_point);
     struct Work {
-        std::vector<Rect> current,bounds;
+        std::vector<Rect> current,bounds,layouts;
         std::vector<bool> dirty,included;
     } work;
     Damage damage{};
@@ -26,14 +27,23 @@ public:
         bool protectedInk=false;
         std::vector<uint32_t> glyphs; // linear offsets of visible glyph cores
     };
+    // Geometry derived from OCR is stable until the next scan. Only the
+    // backdrop inside this limit needs to be checked on a paint wake.
+    struct LeadingLayout {
+        Rect base;
+        int rightLimit,pad;
+        float em;
+    };
     struct Patch {
         Rect bounds,layout;
         std::vector<InkLine> lines;
         std::vector<UINT32> samples;
         CaptionInk ink;
+        std::optional<LeadingLayout> leading;
     };
 private:
-    friend bool composeCaptions(Frame&,const Frame&,const Blocks&,const Config&,Rect,RefreshLayer&,bool);
+    friend bool composeCaptions(Frame&,const Frame&,const Blocks&,const Config&,Rect,RefreshLayer&,bool,
+                                std::span<const Block>);
     TextRaster textLayer;
     // The scan thread is the sole writer and the sole issuer of read
     // leases. Dropped replies, replaced messages and completed displays
@@ -94,7 +104,7 @@ public:
     }
     void clear(){*this={};}
 };
-bool drawCached(RefreshLayer&,const Frame&,const Blocks&,const Config&,Rect={});
+bool drawCached(RefreshLayer&,const Frame&,const Blocks&,const Config&,Rect={},std::span<const Block> obstacles={});
 bool refreshBackground(RefreshLayer&,const Frame&,Clock::time_point,
                        Clock::time_point deadline=Clock::time_point::max());
 }

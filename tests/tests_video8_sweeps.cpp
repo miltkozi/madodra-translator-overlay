@@ -1,70 +1,80 @@
 #include "video8.h"
 
 namespace md {
-// Keep the real header and footer. Only remove the card and compare two
-// observations at each height, with exact area resampling before masking.
-void hoverSweep(TestSuite& suite,const Frame& source,const Blocks& initial,const Blocks& rows,const Str& model,bool coin){
-    constexpr int first=180,last=2160;
-    std::array<bool,last-first+1> errors{};
-    const AreaScaler scaler(source);
-    parallelFor(first,last+1,[&](int h){
-        int w=MulDiv(h,16,9);
-        auto f=scaler.scale(w,h);
-        auto blank=f;
-        fill8(blank,(coin?coin8:acquire8).pixels(f.rect()),coin?0xffaaa9aa:0xff433b37);
-        UiSnapshot snapshot;
-        snapshot.begin(blank,screen8(blank),scaledRows8(initial,source.rect(),f.rect()));
-        auto hash=screen8(f);
-        bool early=snapshot.stale(f,hash,UiPhase::displayed);
-        errors[h-first]=early || !snapshot.stale(f,hash,UiPhase::displayed) || !snapshot.popupAppeared ||
-                          !snapshot.coversArrival(scaledRows8(rows,source.rect(),f.rect()));
-    });
-    auto count=std::ranges::count(errors,true);
-    Str detail;
-    for(int h=first;h<=last;++h)if(errors[h-first])detail+=L" "+std::to_wstring(h);
-    auto label=L"V8 "+model+L" R6 P2-3 "+(coin?L"coin ":L"acquire ");
-    suite.test(!count,label+L"misses "+std::to_wstring(count)+L"/1981"+detail);
-    for(int h:{180,360,668,720,1080,2160})
-        suite.test(!errors[h-first],label+std::to_wstring(MulDiv(h,16,9))+L"x"+std::to_wstring(h));
-}
-// Exercise the actual classifier on area-averaged frames. Generate width
-// from each integral height: deriving height from width loses some rows.
-void playerSweep(TestSuite& suite,const Frame& source,bool player,const Str& id){
-    constexpr int first=180,last=1080;
-    std::array<bool,last-first+1> errors{};
-    const AreaScaler scaler(source);
-    parallelFor(first,last+1,[&](int h){
-        auto f=scaler.scale(MulDiv(h,16,9),h);
-        errors[h-first]=(foreground(f,f.rect()).reward==RewardPanel::Player)!=player;
-    });
-    auto count=std::ranges::count(errors,true);
-    Str detail;
-    for(int h=first;h<=last;++h)if(errors[h-first])detail+=L" "+std::to_wstring(h);
-    suite.test(!count,L"V8 P2-1 "+id+(player?L" missed ":L" false positive ")+
-               std::to_wstring(count)+L"/901"+detail);
+Sweeps8::Source& Sweeps8::add(const Str& id,Fixture owner){
+    auto& source=sources[id];
+    if(!source.owner)source.owner=std::move(owner);
+    else if(source.owner!=owner)
+        require(source.owner->rect()==owner->rect() && source.owner->data==owner->data,"V8 source changed");
+    return source;
 }
 
-// Hold the detected word constant while jittering the merged OCR endpoint.
-// Test every small integral height, including widths which round off 16:9.
-bool mouseSweep(const Frame& source){
-    const AreaScaler scaler(source);
-    std::array<bool,181> errors{};
-    parallelFor(180,361,[&](int h){
-        int w=MulDiv(h,16,9);
-        auto f=scaler.scale(w,h);
-        int top=h*guideInkTop/1000,bottom=h*guideInkEnd/1000;
-        int last=-1;
-        for(int x=w*605/1000;x<w*636/1000;++x)for(int y=top;y<bottom;++y)
-            if(luminance(f.data[size_t(y)*w+x])>=199)last=x;
-        if(last<0){errors[h-180]=true;return;}
-        int left=MulDiv(w,542,1000);
-        for(int delta=-10;delta<=2;++delta){
-            int end=MulDiv(w,724,1000)+delta;
-            Blocks merged{{3,{left,top,end-left,bottom-top},L"クエスト選択",{}}};
-            splitGuides(f,f.rect(),merged);
-            if(merged.size()!=1 || merged.front().box.x<=last)errors[h-180]=true;
+static bool mouseAt(const Frame& f){
+    int w=f.w,h=f.h;
+    int top=h*guideInkTop/1000,bottom=h*guideInkEnd/1000;
+    int last=-1;
+    for(int x=w*605/1000;x<w*636/1000;++x)for(int y=top;y<bottom;++y)
+        if(luminance(f.data[size_t(y)*w+x])>=199)last=x;
+    if(last<0)return false;
+    int left=MulDiv(w,542,1000);
+    bool good=true;
+    for(int delta=-10;delta<=2;++delta){
+        int end=MulDiv(w,724,1000)+delta;
+        Blocks merged{{3,{left,top,end-left,bottom-top},L"クエスト選択",{}}};
+        splitGuides(f,f.rect(),merged);
+        if(merged.size()!=1 || merged.front().box.x<=last)good=false;
+    }
+    return good;
+}
+
+void Sweeps8::run(TestSuite& suite)const{
+    constexpr int first=180;
+    for(const auto& [id,source]:sources){
+        const auto& original=*source.owner;
+        const AreaScaler scaler(original);
+        const bool coin=id.contains(L"coin"),player=id.starts_with(L"14_");
+        std::array<bool,901> playerErrors{};
+        std::array<bool,181> mouseErrors{};
+        std::vector<std::array<bool,1981>> hoverErrors(source.hovers.size());
+        const int last=!source.hovers.empty()?2160:source.player?1080:360;
+        // Keep one immutable output per integral height alive only until
+        // all of its consumers finish. Width rounding is intentionally 16:9.
+        scaler.heights(first,last,[&](const Frame& f){
+            int h=f.h;
+            if(source.player && h<=1080)
+                playerErrors[h-first]=(foreground(f,f.rect()).reward==RewardPanel::Player)!=player;
+            if(source.mouse && h<=360)mouseErrors[h-first]=!mouseAt(f);
+            if(source.hovers.empty())return;
+            auto blank=f;
+            fill8(blank,(coin?coin8:acquire8).pixels(f.rect()),coin?0xffaaa9aa:0xff433b37);
+            const auto baseline=screen8(blank),hash=screen8(f);
+            for(size_t i=0;i<source.hovers.size();++i){
+                const auto& tier=source.hovers[i];
+                UiSnapshot snapshot;
+                snapshot.begin(blank,baseline,scaledRows8(tier.initial,original.rect(),f.rect()));
+                bool early=snapshot.stale(f,hash,UiPhase::displayed);
+                hoverErrors[i][h-first]=early || !snapshot.stale(f,hash,UiPhase::displayed) ||
+                    !snapshot.popupAppeared || !snapshot.coversArrival(scaledRows8(tier.rows,original.rect(),f.rect()));
+            }
+        });
+        auto detail=[](const auto& errors){
+            Str list;
+            for(size_t i=0;i<errors.size();++i)if(errors[i])list+=L" "+std::to_wstring(i+first);
+            return std::to_wstring(std::ranges::count(errors,true))+L"/"+std::to_wstring(errors.size())+list;
+        };
+        if(source.player)suite.testAt(*source.player,!std::ranges::contains(playerErrors,true),
+            L"V8 P2-1 "+id+(player?L" missed ":L" false positive ")+detail(playerErrors));
+        if(source.mouse)suite.testAt(*source.mouse,!std::ranges::contains(mouseErrors,true),
+            L"V8 5s "+id+L" P2-2 full mouse sweep 181 heights x 13 endpoints");
+        for(size_t i=0;i<source.hovers.size();++i){
+            const auto& tier=source.hovers[i];
+            const auto& errors=hoverErrors[i];
+            auto label=L"V8 "+tier.model+L" R6 P2-3 "+(coin?L"coin ":L"acquire ");
+            size_t slot=tier.slot;
+            suite.testAt(slot++,!std::ranges::contains(errors,true),label+L"misses "+detail(errors));
+            for(int h:{180,360,668,720,1080,2160})
+                suite.testAt(slot++,!errors[h-first],label+std::to_wstring(MulDiv(h,16,9))+L"x"+std::to_wstring(h));
         }
-    });
-    return std::ranges::none_of(errors,[](bool error){return error;});
+    }
 }
 }

@@ -6,10 +6,7 @@ constexpr auto start=Clock::time_point{}+10s;
 bool has(const Blocks& rows,std::wstring_view text){
     return std::ranges::any_of(rows,[&](const Block& b){return b.ja.contains(text);});
 }
-Frame source(int id,Str prefix={}){
-    return Frame::load(root/L"build/qa/v8-soak"/(prefix+std::to_wstring(id)+L".png"));
-}
-Blocks readUi(Ocr& engine,const Frame& f){
+Blocks readUi(TimedOcr& engine,const Frame& f){
     auto rows=engine.scan(f,f.rect(),Config{},true).value();
     splitResultLabels(f,f.rect(),rows);
     for(auto& b:rows)if(b.ko.empty())b.ko=L"번역";
@@ -284,7 +281,8 @@ void refreshCases(TestSuite& suite){
         suite.test(ok && !s.refreshFrame(layer,base,false,at+4*interval,limit),
                    L"Footer during storyPending, pauseFrame and automatic UI at "+std::to_wstring(interval.count())+L" ms");
     }
-    auto bright=source(52474),dark=source(52479);
+    auto brightOwner=load8(52474),darkOwner=load8(52479);
+    const auto& bright=*brightOwner,&dark=*darkOwner;
     Rect box{2716,1813,808,85};
     RefreshLayer layer;
     Blocks rows{{3,box,L"インフィニット・チアーズ",L"인피니트 치어스",{box}}};
@@ -308,8 +306,8 @@ void refreshCases(TestSuite& suite){
                !state->refreshFrame(layer,clipped,false,layer.refreshedAt()+66ms,Clock::time_point::max()),
                L"R5 P2-5 vertical highlight (3412,1836,5,10) cannot replace the missing suffix");
     for(int w:{3840,1920,1280,960,640,320}){
-        auto before=w==3840?bright:scaled6(bright,w);
-        auto after=w==3840?dark:scaled6(dark,w);
+        auto brightScaled=scaled8(brightOwner,w),darkScaled=scaled8(darkOwner,w);
+        const auto& before=*brightScaled,&after=*darkScaled;
         auto scaled=scaledRows8(rows,bright.rect(),before.rect());
         auto r=scaled.front().box;
         auto erased=after;
@@ -334,32 +332,35 @@ void refreshCases(TestSuite& suite){
                    L"R5 P2-6 intact F52474 to F52479 survives analysis and repaints "+name);
     }
 }
-void storyCases(TestSuite& suite,Ocr& engine){
+void storyCases(TestSuite& suite,TimedOcr& engine){
     auto s=std::make_unique<ScanState>();
     auto& d=s->dialogue;
-    auto f=source(38285);
-    auto v=f.rect();
-    auto body=engine.scan(f,v,storyLayout(suite.cfg,f,v),false).value();
+    auto initialOwner=load8(38285);
+    const auto& initial=*initialOwner;
+    auto v=initial.rect();
+    auto body=engine.scan(initial,v,storyLayout(suite.cfg,initial,v),false).value();
     d.display.commit(StoryDisplay::identity(body),start);
     d.display.setLayer(body,false,false);
-    d.display.rememberInk(f,v);
-    d.retireLine(source(38286),start+33ms);
+    d.display.rememberInk(initial,v);
+    d.retireLine(*load8(38286),start+33ms);
     for(int i=38287;i<=38293;++i){
-        d.retireLine(source(i,L"seq-"),start+(i-38285)*1000ms/30);
-        if(!d.display.inStory()){output(L"Lost moving dialogue F"+std::to_wstring(i));break;}
+        d.retireLine(*load8(i,L"seq-"),start+(i-38285)*1000ms/30);
+        if(!d.display.inStory()){suite.logLine(L"Lost moving dialogue F"+std::to_wstring(i));break;}
     }
     suite.test(has(body,L"ドッキリ") && d.display.displayed==StoryDisplay::identity(body),
                L"M05 H05 diamond split dialogue stays through plate motion");
-    f=source(41833,L"seq-");
+    auto narrationOwner=load8(41833,L"seq-");
+    const auto& narration=*narrationOwner;
     s->route=ScanRoute::Dialogue;
     Block center{1,{1111,711,1613,733},L"必死に腕を動かす",L"나레이션",
         {{1594,708,652,100},{1509,871,822,101},{1229,1022,1374,112},{1466,1165,908,140},{1116,1350,1600,103}}};
     center.narration=true;
     d.display.commit(StoryDisplay::identity({center}),start);
     d.display.setLayer({center},false,false);
-    d.display.rememberInk(f,v);
-    f=source(41834);
-    suite.test(!s->selectRoute(SceneKind::MenuPopup,false,false,&f) && s->route==ScanRoute::Dialogue &&
+    d.display.rememberInk(narration,v);
+    auto menuOwner=load8(41834);
+    const auto& menu=*menuOwner;
+    suite.test(!s->selectRoute(SceneKind::MenuPopup,false,false,&menu) && s->route==ScanRoute::Dialogue &&
                d.display.inStory(),L"M05 H09 one Full prediction with intact narration");
     d={};
     Blocks prefix{{1,{1403,1739,762,275},L"いいか、くり返せ\n復唱",{}}};
@@ -368,7 +369,8 @@ void storyCases(TestSuite& suite,Ocr& engine){
     d={};
     bool complete=false;
     for(int i=15841;i<=15877 && !complete;++i){
-        f=source(i,L"seq-");
+        auto fOwner=load8(i,L"seq-");
+        const auto& f=*fOwner;
         auto layout=storyLayout(suite.cfg,f,v);
         auto at=start+(i-15841)*1000ms/30;
         d.observeStory(storyHashes(f,v,layout),at,i==15841);
@@ -376,16 +378,17 @@ void storyCases(TestSuite& suite,Ocr& engine){
             auto rows=engine.scan(f,v,layout,false,false,*pass).value();
             if(!d.holdIncomplete(rows,!f.hasAdvanceDiamond(v,false),at) && d.acceptStoryRead(rows,false,*pass,at))
                 complete=has(rows,L"どんなところ") && has(rows,L"わっくわく") && has(rows,L"だね");
-            if(complete)output(L"Completed automatic turn F"+std::to_wstring(i));
+            if(complete)suite.logLine(L"Completed automatic turn F"+std::to_wstring(i));
         }
     }
     suite.test(complete,L"M02 P1-6 live auto-advance dialogue scanned before F15878");
 }
-void scanCases(TestSuite& suite,Ocr& engine){
+void scanCases(TestSuite& suite,TimedOcr& engine){
     auto s=std::make_unique<ScanState>();
     for(auto [first,last,word]:std::initializer_list<std::tuple<int,int,Str>>{
         {9629,9640,L"敵情報"},{22691,22706,L"封入"},{3054,3075,L"次へ"}}){
-        auto f=source(first),settled=source(last);
+        auto fOwner=load8(first),settledOwner=load8(last);
+        const auto& f=*fOwner,&settled=*settledOwner;
         auto v=f.rect();
         auto rows=readUi(engine,f);
         s->reset(false);
@@ -397,7 +400,8 @@ void scanCases(TestSuite& suite,Ocr& engine){
                    L"Late body rescan F"+std::to_wstring(first)+L" "+word+L" due="+std::to_wstring(due));
     }
     {
-        auto base=source(9629);
+        auto baseOwner=load8(9629);
+        const auto& base=*baseOwner;
         auto guides=readUi(engine,base);
         auto reset=[&]{
             s->reset(false);
@@ -407,77 +411,86 @@ void scanCases(TestSuite& suite,Ocr& engine){
         bool premature=false;
         for(auto [id,elapsed]:{std::pair{9632,100},std::pair{9632,125},std::pair{9635,200},std::pair{9635,225},
                                std::pair{9638,300},std::pair{9640,375}}){
-            auto f=source(id);
+            auto fOwner=load8(id);
+            const auto& f=*fOwner;
             auto t=start+elapsed*1ms;
             observe(*s,f,t);
             premature|=s->anchors.ui.bodyArrived() || s->uiDue(t);
         }
-        auto real=source(9640);
+        auto realOwner=load8(9640);
+        const auto& real=*realOwner;
         observe(*s,real,start+475ms);
         suite.test(!premature && s->anchors.ui.bodyArrived() && s->uiDue(start+475ms),
                    L"R4 P1-1 native F9629, duplicate F9632 and F9635, F9638, F9640 stable for 100 ms");
         reset();
         int last=9629,eligible=0;
-        Frame live;
+        Fixture live=baseOwner;
         for(int msSince=25;msSince<800 && !eligible;msSince+=25){
             int id=9629+msSince*30/1000;
-            const auto& capture=id==9629?base:live;
-            if(id!=last){live=source(id);last=id;}
+            if(id!=last){live=load8(id);last=id;}
+            const auto& capture=*live;
             auto t=start+msSince*1ms;
             observe(*s,capture,t);
             if(s->uiDue(t) && s->canScanUi(capture,capture.rect(),t))eligible=id;
         }
         suite.test(eligible>=9638 && eligible<=9652 && s->anchors.ui.bodyArrived() &&
-                   has(readUi(engine,live),L"敵情報"),L"R4 P1-1 continuous 25 ms poll on unmodified video eligible F"+std::to_wstring(eligible));
+                   has(readUi(engine,*live),L"敵情報"),L"R4 P1-1 continuous 25 ms poll on unmodified video eligible F"+std::to_wstring(eligible));
     }
     s->reset(false);
     s->route=ScanRoute::Dialogue;
     s->initialized=true;
     s->dialogue.display.storyEndedAt=start;
     s->selectRoute(SceneKind::MapExplore,false,false);
-    auto first=source(8005);
+    auto firstOwner=load8(8005);
+    const auto& first=*firstOwner;
     auto v=first.rect();
     observe(*s,first,start);
     s->scheduleRefresh(start,true);
     bool translated=false;
     for(int i=8006;i<=8086 && !translated;++i){
-        auto f=source(i,L"seq-");
+        auto fOwner=load8(i,L"seq-");
+        const auto& f=*fOwner;
         auto at=start+(i-8005)*1000ms/30;
         observe(*s,f,at);
         if(!s->uiDue(at) || !s->canScanUi(f,v,at))continue;
         s->scheduler.automatic.pending=false;
         auto rows=readUi(engine,f);
         translated=has(rows,L"気持ち") && has(rows,L"いっぱい");
-        if(translated)output(L"Completed Map turn F"+std::to_wstring(i));
-        if(!translated)for(auto& b:rows)output(L"Map "+std::to_wstring(i)+L" "+b.ja);
+        if(translated)suite.logLine(L"Completed Map turn F"+std::to_wstring(i));
+        if(!translated)for(auto& b:rows)suite.logLine(L"Map "+std::to_wstring(i)+L" "+b.ja);
     }
     suite.test(translated,L"M01 B2 Map first left bubble complete before F08087");
     {
-        auto f=source(30517,L"seq-");
+        auto fOwner=load8(30517,L"seq-");
+        const auto& f=*fOwner;
         auto plate=readUi(engine,f);
         s->reset(false);
         prime(*s,f,plate);
-        auto next=source(30518);
+        auto nextOwner=load8(30518);
+        const auto& next=*nextOwner;
         bool cut=observe(*s,next,start+33ms);
         auto kept=s->anchors.ui.retireChanged();
         suite.test(has(plate,L"鹿目まどか") && !cut && (!kept || has(*kept,L"鹿目まどか")),
                    L"M04 P1-1 reveal survives next publication F30518");
     }
     {
-        auto f=source(43530);
+        auto fOwner=load8(43530);
+        const auto& f=*fOwner;
         auto roster=readUi(engine,f);
         s->reset(false);
         prime(*s,f,roster);
         bool intact=roster.size()>=11;
         for(int i=43531;i<=43542;++i){
-            auto next=source(i,L"seq-");
+            auto nextOwner=load8(i,L"seq-");
+            const auto& next=*nextOwner;
             intact&=!observe(*s,next,start+(i-43530)*1000ms/30);
             intact&=!s->anchors.ui.retireChanged().has_value();
         }
         suite.test(intact,L"M05 H12 all ten roster fields through F43542");
     }
     for(auto [a,b]:std::initializer_list<std::pair<int,int>>{{43530,43597},{33759,33767},{52010,52011},{43384,43385},{46333,46340},{18126,18127},{36327,36328}}){
-        auto f=source(a,a==18126 || a==36327?L"seq-":L""),next=source(b,b==36328?L"seq-":L"");
+        auto fOwner=load8(a,a==18126 || a==36327?L"seq-":L""),nextOwner=load8(b,b==36328?L"seq-":L"");
+        const auto& f=*fOwner,&next=*nextOwner;
         auto rows=readUi(engine,f);
         s->reset(false);
         prime(*s,f,rows);
@@ -491,10 +504,11 @@ void scanCases(TestSuite& suite,Ocr& engine){
         suite.test(!rows.empty() && !cut && (!kept || kept->size()==rows.size()),label);
     }
 }
-void geometryCases(TestSuite& suite,Ocr& engine){
+void geometryCases(TestSuite& suite,TimedOcr& engine){
     for(auto [frame,key,edge]:std::initializer_list<std::tuple<int,Str,int>>{
         {53541,L"ショップ",95},{36097,L"キオク強化",206},{37711,L"現在のキオク",83},{35250,L"スクラッチ",290}}){
-        auto f=source(frame);
+        auto fOwner=load8(frame);
+        const auto& f=*fOwner;
         auto rows=readUi(engine,f);
         auto header=std::ranges::find_if(rows,[&](const Block& b){return b.box.y<180 && b.ja.starts_with(key);});
         Frame layer(f.w,f.h);
@@ -502,18 +516,20 @@ void geometryCases(TestSuite& suite,Ocr& engine){
             (frame==35250?clear8(layer,{50,45,182,106}):coveredGlyphs(f,layer,{edge,42,60,88})),
             L"M05 H03 M06 P1-8 header "+key);
     }
-    auto f=source(35250);
+    auto composite=*load8(35250);
     bool protectedAll=true;
     for(int i=35150;i<=35284;++i){
-        auto header=source(i,L"header-");
-        for(int y=0;y<header.h;++y)std::copy_n(header.data.data()+size_t(y)*header.w,header.w,f.data.data()+size_t(y)*f.w);
+        auto headerOwner=load8(i,L"header-");
+        const auto& header=*headerOwner;
+        for(int y=0;y<header.h;++y)std::copy_n(header.data.data()+size_t(y)*header.w,header.w,composite.data.data()+size_t(y)*composite.w);
         Blocks rows{{3,{60,43,601,109},L"スクラッチ",{}}};
-        arrangeUi(f,f.rect(),rows);
+        arrangeUi(composite,composite.rect(),rows);
         protectedAll&=rows.size()==1 && rows[0].box.x>231 && rows[0].box.x<292 && rows[0].clipped;
     }
     suite.test(protectedAll,L"M04 P1-3 Scratch back arrow 135/135 source headers");
     for(int id:{37711,36526,4500,6570,6563}){
-        f=source(id);
+        auto fOwner=load8(id);
+        const auto& f=*fOwner;
         auto rows=readUi(engine,f);
         Frame layer(f.w,f.h);
         bool ok=draw(layer,f,rows,suite.cfg);
@@ -528,7 +544,8 @@ void geometryCases(TestSuite& suite,Ocr& engine){
         suite.test(ok,L"Icon and native power column F"+std::to_wstring(id));
     }
     for(int id:{11160,16065,27033,19140,50209,33759,35071,30518,21257}){
-        f=source(id);
+        auto fOwner=load8(id);
+        const auto& f=*fOwner;
         auto rows=readUi(engine,f);
         bool ok=false;
         switch(id){
@@ -560,12 +577,12 @@ void geometryCases(TestSuite& suite,Ocr& engine){
                 break;
             }
         }
-        if(!ok)for(auto& row:rows)output(row.ja+L" "+std::to_wstring(row.box.x)+L" "+std::to_wstring(row.box.y));
+        if(!ok)for(auto& row:rows)suite.logLine(row.ja+L" "+std::to_wstring(row.box.x)+L" "+std::to_wstring(row.box.y));
         suite.test(ok,L"Native UI recovery F"+std::to_wstring(id));
     }
 }
 }
-void auditSoak8(TestSuite&,Ocr&);
+void auditSoak8(TestSuite&,TimedOcr&);
 void roundTwoSoak8(TestSuite&);
 void TestSuite::soak8(){
     for(auto [input,expected]:std::initializer_list<std::pair<Str,Str>>{
@@ -581,7 +598,7 @@ void TestSuite::soak8(){
     reconcileCases(*this);
     if(!hasFixture(root/L"build/qa/v8-soak/header-35284.png"))return;
     refreshCases(*this);
-    Ocr engine;
+    TimedOcr engine;
     engine.prepare(L"auto",root/L"ocr_gpu",L"v6m");
     if(!engine.accelerated()){recordSkip(L"V8 source replay needs accelerated OCR");return;}
     auditSoak8(*this,engine);

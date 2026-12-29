@@ -1,3 +1,4 @@
+#include "translation.h"
 #include "video8.h"
 
 namespace md {
@@ -34,9 +35,16 @@ enum class CoinRetry {
     StaleLineBoxes, MovedLineOnly, BoxOnlySplit
 };
 
-bool coinCompleteness(const Frame& source,const Blocks& initial,const Blocks& rows,int width,CoinRetry mode,
+bool coinCompleteness(const Frame& source,const Frame& baseline,const Blocks& initial,const Blocks& rows,int width,CoinRetry mode,
                       const Path& scratch){
-    auto f=width==source.w?source:scaled6(source,width);
+    Frame reduced,mask,moved;
+    if(width!=source.w){
+        reduced=scaled6(source,width);
+        mask=reduced;
+        fill8(mask,coin8.pixels(mask.rect()),0xffaaa9aa);
+    }
+    const auto& f=reduced.w?reduced:source;
+    const auto& blank=mask.w?mask:baseline;
     auto controls=scaledRows8(initial,source.rect(),f.rect());
     auto found=scaledRows8(rows,source.rect(),f.rect());
     auto missing=[&](const Block& b){return width==640?b.ja==L"A-Qチップ":b.ja.contains(L"キオク");};
@@ -51,8 +59,6 @@ bool coinCompleteness(const Frame& source,const Blocks& initial,const Blocks& ro
         }
         if(!missing(b))cache.set(L"ui|"+b.ja,L"번역");
     }
-    auto blank=f;
-    fill8(blank,coin8.pixels(f.rect()),0xffaaa9aa);
     auto waiting=std::make_unique<ScanState>();
     auto& s=*waiting;
     s.route=ScanRoute::Full;
@@ -86,15 +92,15 @@ bool coinCompleteness(const Frame& source,const Blocks& initial,const Blocks& ro
             auto area=coin8.pixels(f.rect());
             if(!stationary){
                 // Move the real card, leaving the underlying menu fixed.
-                f=blank;
+                moved=blank;
                 for(int y=area.y;y<area.bottom();++y){
                     auto i=size_t(y)*f.w+area.x;
-                    auto dest=f.data.data()+i-80;
+                    auto dest=moved.data.data()+i-80;
                     std::copy_n(source.data.data()+i,area.w,dest);
                     if(mode==CoinRetry::NewCard || (mode==CoinRetry::MixedReplacement && y<area.y+area.h*4/5))
                         std::reverse(dest,dest+area.w);
                 }
-                hash=screen8(f);
+                hash=screen8(moved);
             }
             for(auto& b:found)if(inside(b.box,area)){
                 bool quantity=b.ja==L"所持数" || b.ja==L"所持個数";
@@ -144,11 +150,12 @@ bool coinCompleteness(const Frame& source,const Blocks& initial,const Blocks& ro
                 }
             }
             if(mode!=CoinRetry::MovedBeforePoll)
-                for(int poll=0;poll<3;++poll)s.anchors.ui.stale(f,hash,UiPhase::displayed);
+                for(int poll=0;poll<3;++poll)s.anchors.ui.stale(moved.w?moved:f,hash,UiPhase::displayed);
         }
-        if(s.deferPopup(found,now,Trigger::Popup,&f))return false;
+        const auto& current=moved.w?moved:f;
+        if(s.deferPopup(found,now,Trigger::Popup,&current))return false;
         UiAttempt request(s.ticket(Trigger::Popup,false));
-        request.candidate.begin(f,hash,found,&s.anchors.ui);
+        request.candidate.begin(current,hash,found,&s.anchors.ui);
         int callbacks=0;
         auto result=translateUi(found,cache,[&](const Str& text,const Cancel&){
             if(!pass || (mode==CoinRetry::SplitFailure && text==L"どに使用します。"))
@@ -303,7 +310,7 @@ bool coalescedManual(const ScanState& confirmed,const Frame& blank,const Frame& 
            !s.popupRetried() && !s.manualDue(next+1s);
 }
 
-bool replaceRejectedWithModal(ScanState& s,const Frame& modal,Ocr& engine,const Config& cfg,Clock::time_point now){
+bool replaceRejectedWithModal(ScanState& s,const Frame& modal,TimedOcr& engine,const Config& cfg,Clock::time_point now){
     if(!s.anchors.showingUi || !s.anchors.ui.hasRejectedCard() || s.manualDue(now))return false;
     auto view=viewport(modal.w,modal.h);
     auto hash=screen8(modal);
@@ -351,7 +358,7 @@ bool shiftedHover(const ScanState& confirmed,const Frame& source,const Frame& ba
 }
 }
 
-void TestSuite::video8Popup(Ocr& engine,const Str& model,const Str& id,const Frame& f,const Blocks& rows){
+void TestSuite::video8Popup(Sweeps8& sweeps,TimedOcr& engine,const Str& model,const Str& id,const Frame& f,const Blocks& rows){
     const auto folder=dir/L"v8_refs";
     const auto v=viewport(f.w,f.h);
     auto t=Clock::time_point{}+10s;
@@ -406,7 +413,7 @@ void TestSuite::video8Popup(Ocr& engine,const Str& model,const Str& id,const Fra
                L"P1-1 rejected card stays quiet until withdrawal then rearms on identical hover");
     }
     if(!reveal){
-        hoverSweep(*this,f,initial,rows,model,coin);
+        sweeps.sources.at(id).hovers.push_back({model,initial,rows,reserveChecks(7)});
         verify(staleOrdinaryResult(s,f,initial,t,false,false),L"R8 P2-4 stale guides-only result preserves retry");
         verify(staleOrdinaryResult(s,f,initial,t,true,false),L"R8 P2-4 stale empty result preserves held layer");
         verify(staleOrdinaryResult(s,f,initial,t,false,true),L"R8 P2-4 stale late result cannot consume popup deadline");
@@ -424,23 +431,23 @@ void TestSuite::video8Popup(Ocr& engine,const Str& model,const Str& id,const Fra
                L"R7 P2-4 published manual replacement consumes the outstanding request");
     }
     if(coin){
-        verify(coinCompleteness(f,initial,rows,f.w,CoinRetry::FirstLine,scratch),
+        verify(coinCompleteness(f,before,initial,rows,f.w,CoinRetry::FirstLine,scratch),
                L"R10 P1-A first line alone cannot replace a two-line paragraph");
-        verify(coinCompleteness(f,initial,rows,f.w,CoinRetry::MovedFirstLine,scratch),
+        verify(coinCompleteness(f,before,initial,rows,f.w,CoinRetry::MovedFirstLine,scratch),
                L"R10 P1-A first line alone after an 80 px move is incomplete");
-        verify(coinCompleteness(f,initial,rows,f.w,CoinRetry::LastLine,scratch),
+        verify(coinCompleteness(f,before,initial,rows,f.w,CoinRetry::LastLine,scratch),
                L"R10 P1-A second line alone cannot satisfy the missing first band");
-        verify(coinCompleteness(f,initial,rows,f.w,CoinRetry::SplitParagraph,scratch),
+        verify(coinCompleteness(f,before,initial,rows,f.w,CoinRetry::SplitParagraph,scratch),
                L"R10 P1-A two translated single-line blocks cover the original paragraph");
-        verify(coinCompleteness(f,initial,rows,f.w,CoinRetry::SplitFailure,scratch),
+        verify(coinCompleteness(f,before,initial,rows,f.w,CoinRetry::SplitFailure,scratch),
                L"R10 P1-A split paragraph still needs both translations");
-        verify(coinCompleteness(f,initial,rows,f.w,CoinRetry::StaleLineBoxes,scratch),
+        verify(coinCompleteness(f,before,initial,rows,f.w,CoinRetry::StaleLineBoxes,scratch),
                L"R10 P1-A stale line coordinates outside a shortened box do not count");
-        verify(coinCompleteness(f,initial,rows,f.w,CoinRetry::MovedLineOnly,scratch),
+        verify(coinCompleteness(f,before,initial,rows,f.w,CoinRetry::MovedLineOnly,scratch),
                L"R10 P1-A lone moved 26 px line registers without title or quantity");
-        verify(coinCompleteness(f,initial,rows,f.w,CoinRetry::BoxOnlySplit,scratch),
+        verify(coinCompleteness(f,before,initial,rows,f.w,CoinRetry::BoxOnlySplit,scratch),
                L"R10 P1-A explicit line breaks recover split rows without source rectangles");
-        verify(coinCompleteness(f,initial,rows,f.w,CoinRetry::CorrectParagraph,scratch),
+        verify(coinCompleteness(f,before,initial,rows,f.w,CoinRetry::CorrectParagraph,scratch),
                L"R10 P1-A corrected full paragraph in registered slot publishes");
         auto rejected=std::make_unique<ScanState>();
         verify(coalescedManual(s,before,f,initial,rows,t,ManualSchedule::Exhaust,rejected.get()),
@@ -465,40 +472,40 @@ void TestSuite::video8Popup(Ocr& engine,const Str& model,const Str& id,const Fra
         auto enemy=folder/L"11_enemy_info_boxwitch.jpg";
         if(hasFixture(enemy))verify(replaceRejectedWithModal(*rejected,*fixtureFrame(enemy),engine,cfg,t+370ms),
                L"R11 rejected coin at 345 ms switches directly to enemy modal OCR and publication at 370 ms");
-        verify(coinCompleteness(f,initial,rows,320,CoinRetry::Complete,scratch),L"R5 P1-2 boundary paragraph at 320x180");
-        verify(coinCompleteness(f,initial,rows,640,CoinRetry::Complete,scratch),L"R5 P1-2 neighboring title at 640x360");
-        verify(coinCompleteness(f,initial,rows,f.w,CoinRetry::OmitBody,scratch),L"R5 P1-2 retry cannot omit outstanding paragraph");
-        verify(coinCompleteness(f,initial,rows,f.w,CoinRetry::Moved,scratch),L"R6 P1-2 complete coin card moved 80 px left publishes on retry");
-        verify(coinCompleteness(f,initial,rows,f.w,CoinRetry::MovedOmitBody,scratch),
+        verify(coinCompleteness(f,before,initial,rows,320,CoinRetry::Complete,scratch),L"R5 P1-2 boundary paragraph at 320x180");
+        verify(coinCompleteness(f,before,initial,rows,640,CoinRetry::Complete,scratch),L"R5 P1-2 neighboring title at 640x360");
+        verify(coinCompleteness(f,before,initial,rows,f.w,CoinRetry::OmitBody,scratch),L"R5 P1-2 retry cannot omit outstanding paragraph");
+        verify(coinCompleteness(f,before,initial,rows,f.w,CoinRetry::Moved,scratch),L"R6 P1-2 complete coin card moved 80 px left publishes on retry");
+        verify(coinCompleteness(f,before,initial,rows,f.w,CoinRetry::MovedOmitBody,scratch),
                L"R7 P1-2 missing paragraph still blocks a coin retry moved 80 px left");
-        verify(coinCompleteness(f,initial,rows,f.w,CoinRetry::MovedBeforePoll,scratch),
+        verify(coinCompleteness(f,before,initial,rows,f.w,CoinRetry::MovedBeforePoll,scratch),
                L"R6 P1-2 coherent geometry recovers movement between polls");
-        verify(coinCompleteness(f,initial,rows,f.w,CoinRetry::TitleOnly,scratch),
+        verify(coinCompleteness(f,before,initial,rows,f.w,CoinRetry::TitleOnly,scratch),
                L"R8 P1-2 shifted cached title cannot replace missing body and quantity");
-        verify(coinCompleteness(f,initial,rows,f.w,CoinRetry::JitterOmitBody,scratch),
+        verify(coinCompleteness(f,before,initial,rows,f.w,CoinRetry::JitterOmitBody,scratch),
                L"R8 P1-2 shifted quantity jitter +11 cannot discard missing body");
-        verify(coinCompleteness(f,initial,rows,f.w,CoinRetry::JitterComplete,scratch),
+        verify(coinCompleteness(f,before,initial,rows,f.w,CoinRetry::JitterComplete,scratch),
                L"R8 P1-2 complete shifted card with quantity jitter +11 publishes");
-        verify(coinCompleteness(f,initial,rows,f.w,CoinRetry::MixedOmission,scratch),
+        verify(coinCompleteness(f,before,initial,rows,f.w,CoinRetry::MixedOmission,scratch),
                L"R8 P1-2 single shared anchor and aligned pixels preserve omitted paragraph");
-        verify(coinCompleteness(f,initial,rows,f.w,CoinRetry::MixedJitter,scratch),
+        verify(coinCompleteness(f,before,initial,rows,f.w,CoinRetry::MixedJitter,scratch),
                L"R8 P1-2 visual registration tolerates +11 jitter on the only shared anchor");
-        verify(coinCompleteness(f,initial,rows,f.w,CoinRetry::MixedReplacement,scratch),
+        verify(coinCompleteness(f,before,initial,rows,f.w,CoinRetry::MixedReplacement,scratch),
                L"R8 P1-2 genuinely changed card with common quantity label publishes");
-        verify(coinCompleteness(f,initial,rows,f.w,CoinRetry::Replaced,scratch),L"R6 P1-2 complete retranscription of a moved card");
-        verify(coinCompleteness(f,initial,rows,f.w,CoinRetry::QuantityTypoOnly,scratch),
+        verify(coinCompleteness(f,before,initial,rows,f.w,CoinRetry::Replaced,scratch),L"R6 P1-2 complete retranscription of a moved card");
+        verify(coinCompleteness(f,before,initial,rows,f.w,CoinRetry::QuantityTypoOnly,scratch),
                L"R9 P1-1 stationary quantity typo without exact anchors keeps omitted rows");
-        verify(coinCompleteness(f,initial,rows,f.w,CoinRetry::TitleTypoOnly,scratch),
+        verify(coinCompleteness(f,before,initial,rows,f.w,CoinRetry::TitleTypoOnly,scratch),
                L"R9 P1-1 stationary title typo without exact anchors keeps omitted rows");
-        verify(coinCompleteness(f,initial,rows,f.w,CoinRetry::MovedQuantityOnly,scratch),
+        verify(coinCompleteness(f,before,initial,rows,f.w,CoinRetry::MovedQuantityOnly,scratch),
                L"R9 P1-1 shifted quantity typo alone cannot replace the card");
-        verify(coinCompleteness(f,initial,rows,f.w,CoinRetry::MovedTypo,scratch),
+        verify(coinCompleteness(f,before,initial,rows,f.w,CoinRetry::MovedTypo,scratch),
                L"R9 P1-2 shifted complete card updates quantity slot from 所持数 to 所持個数");
-        verify(coinCompleteness(f,initial,rows,f.w,CoinRetry::MovedCorrected,scratch),
+        verify(coinCompleteness(f,before,initial,rows,f.w,CoinRetry::MovedCorrected,scratch),
                L"R9 P1-2 shifted complete card updates quantity slot from 所持個数 to 所持数");
-        verify(coinCompleteness(f,initial,rows,f.w,CoinRetry::DifferentSlot,scratch),
+        verify(coinCompleteness(f,before,initial,rows,f.w,CoinRetry::DifferentSlot,scratch),
                L"R9 P1-2 a new third slot cannot fill the omitted paragraph");
-        verify(coinCompleteness(f,initial,rows,f.w,CoinRetry::NewCard,scratch),
+        verify(coinCompleteness(f,before,initial,rows,f.w,CoinRetry::NewCard,scratch),
                L"R9 P1-2 different artwork and two new slots retire the previous three");
     }
     if(!coin && !reveal){
@@ -553,10 +560,17 @@ void TestSuite::video8Popup(Ocr& engine,const Str& model,const Str& id,const Fra
         for(int y=342;y<802;++y)for(int x=360;x<680;++x)
             if((x/72+y/72)%2)textured.data[size_t(y)*f.w+x]+=0x505050;
         *retry=s;
-        verify(retry->deferPopup(initial,t+175ms,Trigger::Popup) && retry->deferPopup(initial,t+345ms,Trigger::Popup) &&
-               steady(textured) && steady(textured) && steady(f) &&
-               retry->anchors.ui.stale(f,hash,UiPhase::displayed) && retry->anchors.ui.popupAppeared,
-               L"R6 P1-1 re-hover survives a denser vacant texture");
+        bool rehover=retry->deferPopup(initial,t+175ms,Trigger::Popup) && retry->deferPopup(initial,t+345ms,Trigger::Popup) &&
+                     steady(textured) && steady(textured) && steady(f) &&
+                     retry->anchors.ui.stale(f,hash,UiPhase::displayed) && retry->anchors.ui.popupAppeared;
+        if(!rehover){
+            const auto& ui=retry->anchors.ui;
+            logLine(std::format(L"Acquire {} growth={} popup={} rejected={} changed={}",
+                                model,ui.growth,ui.popupAppeared,ui.hasRejectedCard(),ui.canPrune()));
+            for(const auto& b:initial)logLine(std::format(L"Control [{},{},{},{}] {}",
+                                                          b.box.x,b.box.y,b.box.w,b.box.h,b.ja));
+        }
+        verify(rehover,L"R6 P1-1 re-hover survives a denser vacant texture");
         verify(shiftedHover(s,f,before,initial,t,-80,0,false),
                L"R7 P1-1 rejected acquire moves 80 px left without a blank frame");
         verify(shiftedHover(s,f,textured,initial,t,-2,0,true),
@@ -701,7 +715,8 @@ void TestSuite::video8Popup(Ocr& engine,const Str& model,const Str& id,const Fra
         verify(contains(L"鹿目まどか") && std::ranges::all_of(initial,[&](const Block& b){return guideRow(b.box,v);}),
                L"guide-only to nameplate");
         if(hasFixture(folder/L"18_gacha_result_afterimage.jpg")){
-            auto result=*fixtureFrame(folder/L"18_gacha_result_afterimage.jpg");
+            auto resultOwner=fixtureFrame(folder/L"18_gacha_result_afterimage.jpg");
+            const auto& result=*resultOwner;
             UiSnapshot snap;
             snap.begin(f,hash,rows);
             verify(snap.stale(result,screen8(result),UiPhase::displayed) &&

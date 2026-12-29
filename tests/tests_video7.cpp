@@ -1,3 +1,4 @@
+#include "translation.h"
 #include "tests.h"
 #include "scan_state.h"
 #include "ui_ocr.h"
@@ -121,16 +122,18 @@ void TestSuite::v7Units(){
     PendingWrites writes;
     Blocks pair{{0,{},L"未登録の人物",{}},{1,{},L"こんばんは",{}},{2,{},L"選択肢",{}},{4,{},L"見出し",{}}};
     auto owner=std::this_thread::get_id();
-    std::atomic_int active{},peak{};
+    int active=0,peak=0;
+    std::mutex requestLock;
+    std::condition_variable allStarted;
     std::atomic_bool wrongThread{};
     auto cancelled=[&]{if(std::this_thread::get_id()!=owner)wrongThread=true;return false;};
     auto status=translateStory(pair,[&](const Str& input,const History&,const Cancel& stop,bool ui){
-        int n=++active;
-        int prior=peak.load();
-        while(prior<n && !peak.compare_exchange_weak(prior,n)){}
-        auto until=Clock::now()+500ms;
-        while(peak<4 && Clock::now()<until && !stop())std::this_thread::sleep_for(2ms);
+        std::unique_lock guard(requestLock);
+        peak=std::max(peak,++active);
+        if(peak==4)allStarted.notify_all();
+        else allStarted.wait_for(guard,500ms,[&]{return peak==4 || stop();});
         --active;
+        guard.unlock();
         if(!ui)return Str(L"나그네：안녕하세요");
         return input==L"未登録の人物"?Str(L"나그네"):input;
     },cache,history,4,cancelled,&writes);
@@ -298,7 +301,7 @@ void TestSuite::v7Units(){
     }
 }
 
-void TestSuite::video7(Ocr& engine){
+void TestSuite::video7(TimedOcr& engine){
     if(!fs::exists(root/L"build/qa/v7/bonus/180.png")){
         recordSkip(L"V7 / tools/extract_v7_fixtures.ps1");
         return;
@@ -309,11 +312,11 @@ void TestSuite::video7(Ocr& engine){
         engine.prepare(backend,root/L"ocr_gpu",tier);
         video7(engine,tier,replay);
     }
-    replay.report();
+    logLine(replay.report());
     engine.prepare(backend,root/L"ocr_gpu",model);
 }
 
-void TestSuite::video7(Ocr& engine,const Str& tier,ReplayFrames& replay){
+void TestSuite::video7(TimedOcr& engine,const Str& tier,ReplayFrames& replay){
     auto folder=root/L"build/qa/v7";
     auto check=[&](bool ok,Str label){test(ok,L"V7 "+label+L" "+tier);};
     check(engine.tier==(tier==L"5s"?L"5S":L"v6M"),L"active OCR tier");
@@ -325,16 +328,23 @@ void TestSuite::video7(Ocr& engine,const Str& tier,ReplayFrames& replay){
         log+=L"\n";
         return rows;
     };
-    auto shot=[&](Str suffix){return Frame::load(folder/(L"media_"+suffix+L".jpg"));};
+    auto media=[&](const Str& suffix){return folder/(L"media_"+suffix+L".jpg");};
+    const Str shots[]={L"1798442462838_abbd0cac",L"1798442532951_3bf34211",L"1798443749701_026dcca8"};
+    ReplayFrames photos({media(L"1798429711876_a99d7827"),media(L"1798429905821_0b6bbcaf"),
+        media(L"1798441948157_688e1d7a"),media(L"1798442402586_7e2a65f3"),
+        media(shots[0]),media(shots[1]),media(shots[2]),folder/L"bonus_4040.jpg",folder/L"bonus_4041.jpg",
+        media(L"1798444392823_7934f9f6")});
     {
-        auto f=shot(L"1798429711876_a99d7827");
+        auto photo=photos.next();
+        const auto& f=*photo;
         auto front=foreground(f,f.rect());
         auto rows=scan(f,true);
         check(front.toast && front.reward!=RewardPanel::None && contains7(rows,L"キオク育成報酬") &&
               contains7(rows,L"マギカストーン×5") && contains7(rows,L"タップで次へ"),L"dark gem toast plus panel");
     }
     {
-        auto f=shot(L"1798429905821_0b6bbcaf");
+        auto photo=photos.next();
+        const auto& f=*photo;
         auto rows=scan(f,true);
         check(foreground(f,f.rect()).reward==RewardPanel::Stats && contains7(rows,L"魔力解放") &&
               contains7(rows,L"防御力") && contains7(rows,L"攻撃力") && contains7(rows,L"0段階") &&
@@ -355,7 +365,8 @@ void TestSuite::video7(Ocr& engine,const Str& tier,ReplayFrames& replay){
         check(safe,L"liberation arrow, sword and shield stay uncovered");
     }
     {
-        auto f=shot(L"1798441948157_688e1d7a");
+        auto photo=photos.next();
+        const auto& f=*photo;
         auto rows=scan(f,false);
         check(storyKeys(f,f.rect()) && rows.size()==2 && rows.front().kind==0 && unknownSpeaker(rows.front().ja) &&
               rows.front().ko==rows.front().ja && rows.back().ja==L"おまえは",L"unpunctuated line and unknown speaker");
@@ -367,7 +378,8 @@ void TestSuite::video7(Ocr& engine,const Str& tier,ReplayFrames& replay){
         }
     }
     {
-        auto f=shot(L"1798442402586_7e2a65f3");
+        auto photo=photos.next();
+        const auto& f=*photo;
         auto rows=scan(f,true);
         auto it=std::ranges::find_if(rows,[](const Block& b){return b.ja.starts_with(L"限界突破Lv");});
         Frame layer(f.w,f.h);
@@ -384,11 +396,11 @@ void TestSuite::video7(Ocr& engine,const Str& tier,ReplayFrames& replay){
         if(cut==1)return contains7(rows,L"奇跡と祈りの結晶、ソウルジェムを！");
         return contains7(rows,L"魔法少女の真実/The Truth of Magical Girls");
     };
-    const Str shots[]={L"1798442462838_abbd0cac",L"1798442532951_3bf34211",L"1798443749701_026dcca8"};
     const Str cuts[]={L"glitch",L"movie",L"chapter"};
     const int lengths[]={45,42,60};
     for(int cut=0;cut<3;++cut){
-        auto ref=shot(shots[cut]);
+        auto photo=photos.next();
+        const auto& ref=*photo;
         check(SceneRouter::anchors(ref,ref.rect())==SceneKind::Story && complete(scan(ref,false),cut),cuts[cut]+L" JPEG");
         ScanState s;
         engine.clearTitle();
@@ -429,7 +441,8 @@ void TestSuite::video7(Ocr& engine,const Str& tier,ReplayFrames& replay){
               L" lost "+std::to_wstring(lost));
     }
     {
-        auto f=Frame::load(folder/L"bonus_4040.jpg"),g=Frame::load(folder/L"bonus_4041.jpg");
+        auto first=photos.next(),second=photos.next();
+        const auto& f=*first,&g=*second;
         auto notice=L"Bonusポイントが解放されました";
         check(contains7(scan(f,true),notice) && !contains7(scan(g,true),L"解放"),L"corridor notice JPEG pair");
         ScanState s;
@@ -465,7 +478,8 @@ void TestSuite::video7(Ocr& engine,const Str& tier,ReplayFrames& replay){
         check(visible && retired && !stale,L"4037–4043 corridor retirement and 500 ms suppression");
     }
     {
-        auto f=shot(L"1798444392823_7934f9f6");
+        auto photo=photos.next();
+        const auto& f=*photo;
         auto rows=scan(f,true);
         splitResultLabels(f,f.rect(),rows);
         auto title=std::ranges::find_if(rows,[](const Block& b){return b.ja.contains(L"デジャ");});

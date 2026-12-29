@@ -1,3 +1,5 @@
+#include "translation.h"
+#include <set>
 #include "settings_window.h"
 #include "overlay_window.h"
 #include "tray_pill.h"
@@ -43,7 +45,7 @@ std::string exportName(const char* module,DWORD ordinal){
     throw std::runtime_error("Unresolved ordinal import");
 }
 
-void checkImports(const Path& file){
+void checkImports(TestSuite& suite,const Path& file){
     Image image(file);
     constexpr std::string_view blocked[]{"OpenProcess","ReadProcessMemory","WriteProcessMemory","VirtualAllocEx",
         "CreateRemoteThread","SetWindowsHookEx","SendInput","keybd_event","mouse_event","InjectTouchInput",
@@ -58,7 +60,7 @@ void checkImports(const Path& file){
             if(IMAGE_SNAP_BY_ORDINAL(t->u1.Ordinal)){
                 auto ordinal=DWORD(IMAGE_ORDINAL(t->u1.Ordinal));
                 fn=exportName(module,ordinal);
-                output(wide(module)+L" #"+std::to_wstring(ordinal)+L" -> "+wide(fn));
+                suite.logLine(wide(module)+L" #"+std::to_wstring(ordinal)+L" -> "+wide(fn));
                 ++ordinals;
             }else fn=image.at<IMAGE_IMPORT_BY_NAME>(t->u1.AddressOfData)->Name;
             for(auto name:blocked)require(!fn.starts_with(name),"Forbidden PE import");
@@ -72,7 +74,7 @@ void checkImports(const Path& file){
             require((d->Attributes.AllAttributes&1)!=0,"Unsupported delay import");
             inspect(d->DllNameRVA,d->ImportNameTableRVA,delay);
         }
-    output(file.filename().wstring()+L" normal="+std::to_wstring(normal)+L" delay="+std::to_wstring(delay)+
+    suite.logLine(file.filename().wstring()+L" normal="+std::to_wstring(normal)+L" delay="+std::to_wstring(delay)+
            L" ordinals="+std::to_wstring(ordinals));
 }
 }
@@ -83,18 +85,27 @@ void TestSuite::workerModelSwitch(){
         recordSkip(L"worker switch / Hybrid 5S unavailable");
         return;
     }
+    // Receive the real worker notification on a message-only window.
+    struct Receiver {
+        HWND hwnd=CreateWindowExW(0,L"STATIC",L"",0,0,0,0,0,HWND_MESSAGE,nullptr,nullptr,nullptr);
+        ~Receiver(){if(hwnd)DestroyWindow(hwnd);}
+    } receiver;
+    require(receiver.hwnd!=nullptr,"Worker notification window");
     AppController controller;
     controller.cfg.cache=(scratch/L"worker-model.json").wstring();
     controller.cfg.ocrBackend=L"auto";
     controller.cfg.ocrModel=L"v5";
-    controller.startThread(nullptr,false);
+    controller.startThread(receiver.hwnd,false);
     auto readyTier=[&](const Str& wanted){
         auto until=Clock::now()+40s;
         Str note,tier,status;
         while(Clock::now()<until){
             controller.take(note,tier,status);
             if(tier==wanted && status.contains(wanted))return true;
-            std::this_thread::sleep_for(30ms);
+            MSG event{};
+            if(PeekMessageW(&event,receiver.hwnd,ready,ready,PM_REMOVE))continue;
+            auto remaining=std::chrono::ceil<std::chrono::milliseconds>(until-Clock::now());
+            if(remaining>0ms)MsgWaitForMultipleObjectsEx(0,nullptr,DWORD(remaining.count()),QS_POSTMESSAGE,0);
         }
         return false;
     };
@@ -224,6 +235,27 @@ void TestSuite::storage() {
     }
     auto cachePath = scratch / L"cache.json";
     {
+        auto file=scratch/L"unicode-cache.json";
+        saveFile(file,LR"([["ui|正常","정상"],["story|欠損","앞\uD800뒤"],["ui|零","앞\u0000뒤"],
+                           ["bad\uDC00","가"],["key\u0000tail","나"],["story|星","별\uD83C\uDF1F"]])");
+        Cache loaded(file);
+        test(!loaded.recovered && loaded.size()==2 && loaded.get(L"ui|正常")==L"정상" &&
+             loaded.get(L"story|星")==L"별🌟" && loaded.get(L"story|欠損").empty() && loaded.get(L"ui|零").empty(),
+             L"Cache reload skips only invalid Unicode rows and preserves surrogate pairs");
+        for(auto ch:{wchar_t(0xd800),wchar_t(0xdc00),wchar_t(0)}){
+            auto bad=Str(L"앞")+ch+L"뒤";
+            loaded.set(bad,L"정상");
+            loaded.set(L"ui|正常",bad);
+            loaded.set(L"story|欠損",bad);
+        }
+        loaded.set(L"ui|追加",L"추가");
+        loaded.flush(true);
+        Cache reloaded(file);
+        test(reloaded.size()==3 && reloaded.get(L"ui|正常")==L"정상" && reloaded.get(L"story|欠損").empty() &&
+             reloaded.get(L"ui|追加")==L"추가" && reloaded.get(L"story|星")==L"별🌟",
+             L"Invalid cache keys and values cannot replace valid data or survive a flush");
+    }
+    {
         Cache c(cachePath, 2);
         c.set(L"a", L"가");
         c.set(L"b", L"나");
@@ -244,6 +276,41 @@ void TestSuite::storage() {
                  readFile(cachePath) == saved,
              L"Sharing violation never overwrites a valid cache");
     }
+    {
+        auto retryDir=scratch/L"retry",file=retryDir/L"pending.json";
+        Cache pending(file);
+        pending.set(L"a",L"first");
+        auto t=Clock::now()+1h;
+        auto flush=[&](auto time,bool force=false){return attempt([&]{pending.flush(force,time);}).has_value();};
+        test(!flush(t) && pending.takeFailureWarning() && flush(t+1ms) && pending.get(L"a")==L"first",
+             L"Cache write failure backs off and retains dirty data");
+        pending.set(L"b",L"second");
+        t+=1s;
+        test(!flush(t,true) && !pending.takeFailureWarning(),
+             L"Forced cache flush bypasses backoff and warns only once");
+        for(auto delay:{10s,20s,40s,60s,60s}){
+            t+=delay;
+            test(flush(t-1ms) && !flush(t) && !pending.takeFailureWarning(),
+                 L"Cache retry waits for bounded exponential deadline");
+        }
+        fs::create_directory(retryDir);
+        test(flush(t+1s,true) && Cache(file).get(L"a")==L"first" && Cache(file).get(L"b")==L"second",
+             L"Shutdown flush persists entries accumulated during backoff");
+        pending.set(L"c",L"third");
+        fs::create_directory(retryDir/L"pending.json.tmp");
+        bool failedAgain=!flush(t+3s) && pending.takeFailureWarning();
+        fs::remove(retryDir/L"pending.json.tmp");
+        test(failedAgain && flush(t+8s) && Cache(file).get(L"c")==L"third",
+             L"Recovery resets warning and five second cache retry interval");
+        fs::create_directory(retryDir/L"pending.json.tmp");
+        pending.set(L"d",L"fourth");
+        auto beforeClear=!flush(t+10s) && pending.takeFailureWarning();
+        fs::remove(retryDir/L"pending.json.tmp");
+        pending.clear();
+        pending.set(L"e",L"new");
+        test(beforeClear && flush(t+11s) && Cache(file).get(L"e")==L"new" && Cache(file).size()==1,
+             L"Clear persists an empty cache and cancels previous backoff");
+    }
     auto corrupt = scratch / L"corrupt.json";
     saveFile(corrupt, L"[[\"a\",\"b\"],42]");
     Cache repaired(corrupt);
@@ -262,6 +329,33 @@ void TestSuite::storage() {
     test(!attempt([&] { appendTerm(invalid, L"日本語", L"한국어"); }) && fs::file_size(invalid) == 2,
          L"Invalid UTF-8 rejected before append");
     auto gl = scratch / L"terms.txt";
+    {
+        struct RestoreGlossary{~RestoreGlossary(){setActiveGlossary(std::nullopt);}} restore;
+        setActiveGlossary(gl);
+        auto missing=currentGlossary();
+        test(missing->translationTerms(L"猫").Size()==0,L"Missing glossary clears the previous snapshot");
+        saveFile(gl,L"猫 => first\n猫 => second\n");
+        require(appendTerm(gl,L"犬",L"dog"),"Glossary fixture append");
+        std::shared_ptr<const GlossaryMatcher> a,b;
+        {
+            std::jthread first([&]{a=currentGlossary();}),second([&]{b=currentGlossary();});
+        }
+        auto terms=a->translationTerms(L"猫");
+        test(a==b && a!=missing && glossaryLabel(L"猫")==L"first" && terms.Size()==1 &&
+             str(terms.GetObjectAt(0),L"target")==L"first",
+             L"Version bump retries missing glossary and shares first-wins terms across workers");
+        test(appendTerm(gl,L"鳥",L"bird") && currentGlossary()!=a && glossaryLabel(L"鳥")==L"bird" &&
+             a->translationTerms(L"鳥").Size()==0,L"Glossary replacement keeps in-flight snapshots immutable");
+        auto transient=scratch/L"late-glossary.txt";
+        setActiveGlossary(transient);
+        auto unavailable=currentGlossary();
+        saveFile(transient,L"猫 => recovered");
+        bool isolated=unavailable->translationTerms(L"猫").Size()==0;
+        auto deadline=Clock::now()+2s;
+        while(currentGlossary()==unavailable && Clock::now()<deadline)Sleep(10);
+        test(isolated && glossaryLabel(L"猫")==L"recovered",
+             L"Transient glossary read failure recovers without a version bump or stale terms");
+    }
     saveFile(gl, L"# test");
     test(appendTerm(gl, L"まどか", L"마도카") && !appendTerm(gl, L"まどか", L"중복") &&
              readFile(gl).find(L"まどか => 마도카") != Str::npos,
@@ -333,7 +427,7 @@ void TestSuite::requests() {
         }
     }else recordSkip(L"OCR runtime PE audit / ocr_gpu absent");
     for(auto& file:shipped){
-        auto checked=attempt([&]{checkImports(file);});
+        auto checked=attempt([&]{checkImports(*this,file);});
         test(checked.has_value(),L"PE normal and delay imports / "+file.filename().wstring()+
              (checked?Str{}:L" / "+checked.error().message));
     }
@@ -369,23 +463,32 @@ void TestSuite::requests() {
     {
         Blocks colorNames = {{3, {}, L"赤色", {}}, {3, {}, L"黄色", {}}, {3, {}, L"青色", {}}};
         std::atomic_int active{}, high{};
+        std::mutex slotLock;
+        std::set<std::thread::id> slotThreads;
         auto limited = translateUi(
             colorNames, parallel,
             [&](const Str&, const Cancel&) {
                 int n = ++active;
                 high = std::max(n, high.load());
-                Sleep(8);
+                {
+                    std::lock_guard guard(slotLock);
+                    slotThreads.insert(std::this_thread::get_id());
+                }
                 --active;
                 return Str(L"색");
             },
             [] { return false; }, {}, 1);
-        test(limited && high == 1, L"UI pool respects a single server slot");
+        test(limited && high == 1 && slotThreads.size()==1, L"UI pool respects a single server slot");
     }
     Blocks work;
     for (auto s : {L"設定", L"魔法少女", L"確認", L"戻る", L"魔法少女", L"記憶"}) work.push_back({3, {}, s, {}});
     std::atomic_int requests{}, busy{}, peak{};
     std::vector<size_t> progress;
     bool cachedFirst = false;
+    std::mutex progressLock;
+    std::condition_variable changed;
+    bool rendered=false;
+    std::atomic_bool synchronized=true;
     auto pooled = translateUi(
         work, parallel,
         [&](const Str& s, const Cancel&) {
@@ -394,7 +497,12 @@ void TestSuite::requests() {
             int prev = peak;
             while (n > prev && !peak.compare_exchange_weak(prev, n)) {
             }
-            std::this_thread::sleep_for(s == L"確認" ? 85ms : 10ms);
+            // Hold one reply until an intermediate render, and ensure
+            // requests overlap even if one pool thread starts very late.
+            std::unique_lock guard(progressLock);
+            changed.notify_all();
+            if(!changed.wait_for(guard,1s,[&]{return peak>1 && (s!=L"確認" || rendered);}))
+                synchronized=false;
             --busy;
             return L"번역 " + s;
         },
@@ -402,8 +510,13 @@ void TestSuite::requests() {
         [&](const Blocks& readyBoxes) {
             if (progress.empty()) cachedFirst = requests == 0 && readyBoxes.size() == 1;
             progress.push_back(readyBoxes.size());
+            if(readyBoxes.size()>1 && readyBoxes.size()<work.size()){
+                std::lock_guard guard(progressLock);
+                rendered=true;
+                changed.notify_all();
+            }
         });
-    test(pooled && cachedFirst && peak > 1 && requests == 4 && work[1].ko == work[4].ko && progress.size() >= 3 &&
+    test(pooled && synchronized && cachedFirst && peak > 1 && requests == 4 && work[1].ko == work[4].ko && progress.size() >= 3 &&
              progress.back() == work.size(),
          L"Parallel UI / dedup / cache-first / progressive updates");
     Blocks partial = {{3, {}, L"設定", {}}, {3, {}, L"成功", {}}, {3, {}, L"失敗", {}}};

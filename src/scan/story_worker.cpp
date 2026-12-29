@@ -125,13 +125,22 @@ void AppController::Worker::processStory(const Frame& frame) {
                 return layoutChanged;
             };
             auto result = translate(*found, server, cache, proposed, cfgNow.turns, cancelled, &staged);
+            if(!result){
+                auto failure=server.failure();
+                if(failure.blocked(Clock::now())){
+                    if(!failure.waitingForInput() && !failure.suspended())
+                        s.dialogue.retryTranslation(centered,Clock::now());
+                    return;
+                }
+            }
             if (stop() || layoutChanged || !s.acceptStory(result)) return;
             if(!publishVerified(titles,*found,centered) || stop())return;
             // Only a rendered, generation-accepted layer can populate the
             // cache. A title may have expired while its body was in flight.
+            const auto& uiPrefix=server.cacheKeys().ui;
             for(const auto& [key,value]:staged){
-                if(key.starts_with(L"ui|") && std::ranges::none_of(*found,[&](const Block& b){
-                    return b.kind!=1 && std::wstring_view(key).substr(3)==b.ja;
+                if(key.starts_with(uiPrefix) && std::ranges::none_of(*found,[&](const Block& b){
+                    return b.kind!=1 && std::wstring_view(key).substr(uiPrefix.size())==b.ja;
                 }))continue;
                 cache.set(key,value);
             }

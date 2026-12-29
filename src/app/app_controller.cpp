@@ -38,16 +38,30 @@ Result<Target> discover(const Config& cfg,HWND previous){
 }
 
 
-void AppController::startThread(HWND handle,bool probe){
-    receiver=handle;state.config=cfg;
-    if(!probe && cfg.autostart && managedEndpoint(cfg))pending=Intent::start;
+void AppController::startThread(HWND handle,bool probe,bool restoreManaged){
+    closing=false;
+    startup=Startup::pending;
+    {
+        std::lock_guard guard(lock);
+        receiver=handle;state.config=cfg;
+        activeServer=std::nullopt;online=false;
+        pending.finish(generation);
+        if(!probe && (restoreManaged || cfg.autostart) && managedEndpoint(cfg))pending.queue(Intent::start,generation);
+    }
     thread=std::jthread([this,initial=cfg,probe]{
         std::optional<Apartment> apartment;
         try{
             apartment.emplace();
             loop(initial,probe);
-        }catch(...){diag::exception(L"app",L"Scan worker");warn(errorText());}
+        }catch(...){
+            startup=Startup::failed;startup.notify_all();
+            diag::exception(L"app",L"Scan worker");warn(errorText());
+        }
     });
+}
+void AppController::waitForStartup(){
+    startup.wait(Startup::pending);
+    require(startup==Startup::ready,"작업 스레드를 시작하지 못했습니다.");
 }
 AppController::~AppController(){shutdown();}
 void AppController::shutdown(){
@@ -65,11 +79,13 @@ void AppController::update(Target game,bool active,bool manual,bool skipUi){
     if(active && (!state.active || game.window!=state.target.window))
         diag::info(L"capture",L"Start {}x{} DPI={}",game.client.w,game.client.h,game.dpi);
     auto prepareAfter=!cfg.sameOcr(state.config)?Clock::now()+300ms:state.prepareAfter;
+    if(!cfg.sameTranslation(state.config))pending.finish(generation);
     state={cfg,game,active,manual,skipUi,prepareAfter};++generation;reply.reset();wake.notify_all();
 }
 void AppController::toggleServer(){
-    Intent expected=Intent::idle;
-    if(!closing && pending.compare_exchange_strong(expected,activeServer.load()?Intent::stop:Intent::start)){
+    std::lock_guard guard(lock);
+    if(!closing && !pending.busy() && managedEndpoint(state.config)){
+        pending.queue(activeServer.load()?Intent::stop:Intent::start,generation);
         wake.notify_one();
     }
 }

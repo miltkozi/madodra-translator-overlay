@@ -1,4 +1,5 @@
 #include "frame_observations.h"
+#include "config.h"
 #include "core/log.h"
 #include "scene_router.h"
 #include "ui_ocr.h"
@@ -588,7 +589,7 @@ Blocks Ocr::scanGpu(const Frame& f,Rect view,const Config& cfg,bool ui,bool skil
         }
         if(!skills)recoverUiRegions(f,view,lines,[&](const Frame& frame,Rect r){
             return gpu->read(frame,r,false,*this);
-        });
+        },true);
         for(auto& b:lines)if(!guideRow(b.box,view))normalizeLabel(b,view.h);
         arrangeUi(f,view,lines);return lines;
     }

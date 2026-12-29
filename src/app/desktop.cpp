@@ -4,13 +4,17 @@
 #include "overlay_window.h"
 #include "settings_window.h"
 #include "setup_window.h"
+#include "external_window.h"
+#include "update_window.h"
 #include "core/log.h"
 #include "tray_pill.h"
 
 namespace md {
-INT_PTR CALLBACK glossaryDialog(HWND h, UINT msg, WPARAM wp, LPARAM) {
+INT_PTR CALLBACK glossaryDialog(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     if (suppressMenu(msg, wp)) return TRUE;
     if (msg == WM_INITDIALOG) {
+        SetWindowLongPtrW(h,DWLP_USER,lp);
+        if(lp)SetDlgItemTextW(h,203,reinterpret_cast<const wchar_t*>(lp));
         if (!diag::excludeFromCapture(h,L"glossary") || !protectEdit(GetDlgItem(h, 201)) ||
             !protectEdit(GetDlgItem(h, 202))) {
             EndDialog(h, -2);
@@ -32,7 +36,8 @@ INT_PTR CALLBACK glossaryDialog(HWND h, UINT msg, WPARAM wp, LPARAM) {
     if (!done || !*done)
         SetDlgItemTextW(h, 203, done ? L"이미 등록된 원문입니다." : done.error().message.c_str());
     else {
-        SetDlgItemTextW(h, 203, L"추가했습니다. Fast 서버는 재시작 후 적용됩니다.");
+        auto tip=reinterpret_cast<const wchar_t*>(GetWindowLongPtrW(h,DWLP_USER));
+        SetDlgItemTextW(h,203,(Str(L"용어 추가 완료. ")+(tip?tip:L"")).c_str());
         SetDlgItemTextW(h, 201, L"");
         SetDlgItemTextW(h, 202, L"");
     }
@@ -48,6 +53,8 @@ struct Desktop {
     TrayPill tray{cfg, info};
     SettingsWindow settings{cfg, info};
     SetupWindow setupWindow;
+    ExternalWindow externalWindow;
+    UpdateWindow updateWindow;
     OverlayWindow overlay;
     IdleRelease hiddenDisplay, idleEditor;
     Target game;
@@ -158,7 +165,27 @@ struct Desktop {
             return;
         }
         switch (id) {
+        case openUpdate:
+            disarm();
+            if(setupWindow.handle()){notice(L"설치 창을 닫은 후 업데이트를 확인하세요.");return;}
+            updateWindow.show(instance);
+            return;
+        case openExternal:
+            disarm();
+            if(auto shown=attempt([&]{
+                externalWindow.show(instance,settings.window,cfg,[this](const Config& update){
+                    Config next=cfg;
+                    next.copyTranslation(update);
+                    next.save(root/L"config.json");
+                    cfg=std::move(next);
+                    manual=false;
+                    sync(true);
+                    notice(L"번역 서버 설정을 저장하고 적용했습니다.");
+                });
+            });!shown)notice(shown.error().message);
+            return;
         case openSetup:
+            if(updateWindow.handle()){notice(L"업데이트 창을 닫은 후 설치하세요.");return;}
             disarm();
             if (auto shown = attempt([&] {
                 setupWindow.show(instance, settings.window, [this](InstalledServer selected) {
@@ -185,7 +212,16 @@ struct Desktop {
         case terms: {
             modal = true;
             track();
-            auto result = DialogBoxParamW(instance, MAKEINTRESOURCEW(101), pill, glossaryDialog, 0);
+            // DialogBox disables only its owner. The modeless windows have
+            // separate owners and their timers can still run in the modal loop.
+            std::array windows{settings.window,setupWindow.handle(),externalWindow.handle(),updateWindow.handle()};
+            for(auto& h:windows){
+                if(h && IsWindowEnabled(h))EnableWindow(h,FALSE);
+                else h=nullptr;
+            }
+            auto result=DialogBoxParamW(instance,MAKEINTRESOURCEW(101),pill,glossaryDialog,
+                                        reinterpret_cast<LPARAM>(info.glossaryNotice(cfg)));
+            for(auto h:windows)if(h && IsWindow(h))EnableWindow(h,TRUE);
             modal = false;
             track();
             if (std::exchange(deferredSettings, false)) command(options);
@@ -204,7 +240,7 @@ struct Desktop {
             else {
                 SetWindowTextW(settings.src, L"");
                 SetWindowTextW(settings.dst, L"");
-                notice(L"추가했습니다. Vulkan은 새 번역부터, Fast는 서버 재시작 후 적용됩니다.");
+                notice(Str(L"용어 추가 완료. ")+info.glossaryNotice(cfg));
             }
             return;
         }
@@ -411,6 +447,8 @@ struct Desktop {
             restored.serverSlots = cfg.serverSlots;
             restored.serverCtx = cfg.serverCtx;
             restored.installed = cfg.installed;
+            restored.copyTranslation(cfg);
+            restored.localOverride=cfg.localOverride;
             restored.keys = cfg.keys;
             restored.host = cfg.host;
             restored.managedPort = cfg.managedPort;
@@ -499,6 +537,11 @@ struct Desktop {
             return;
         }
         if (!probe) {
+            if(!modal){
+                if(ms(boot)>=2500)updateWindow.startup();
+                updateWindow.poll();
+                if(!IsWindow(pill))return;
+            }
             track();
             const auto now=Clock::now();
             if(hiddenDisplay.due(!IsWindowVisible(overlay.handle()),now))releaseDisplaySurface();
@@ -509,8 +552,21 @@ struct Desktop {
         }
     }
 
-    int run() {
+    int run(const Str& updateToken) {
         settings.onFocus = [this] { disarm(); };
+        updateWindow.checked=[this](const UpdateInfo& result){
+            info.updateAvailable=result.available;
+            info.latestVersion=result.latestVersion;
+            refresh();
+        };
+        updateWindow.apply=[this]{
+            disarm();overlay.hide();
+            const bool restoreManaged=app.activeServer.load().has_value();
+            app.shutdown();
+            try{launchUpdater(root);}
+            catch(...){app.startThread(pill,probe,restoreManaged);sync();throw;}
+            DestroyWindow(pill);
+        };
         tray.command = settings.command = [this](int id) { command(id); };
         tray.notice = [this](Str s) { notice(std::move(s)); };
         tray.event = [this](UINT msg) { event(msg); };
@@ -518,16 +574,23 @@ struct Desktop {
         tray.create(instance, probe);
         pill = tray.handle();
         overlay.create(instance, pill);
+        if(!updateToken.empty())settings.createHidden(instance);
         app.startThread(pill, probe);
-        SetTimer(pill, 1, 100, nullptr);
+        winrt::check_bool(SetTimer(pill, 1, 100, nullptr)!=0);
         if (!probe) {
-            if (!cfg.autostart) PostMessageW(pill, showSettingsMessage(), 0, 0);
+            const bool startInTray=cfg.autostart && managedEndpoint(cfg);
+            if(!startInTray)winrt::check_bool(PostMessageW(pill,showSettingsMessage(),0,0));
             track();
         }
+        if(!updateToken.empty()){
+            app.waitForStartup();
+            if(acknowledgeUpdate(updateToken))cleanupUpdate(root,true);
+            if(probe)DestroyWindow(pill);
+        }else if(!probe)cleanupUpdate(root);
         startup = ms(boot);
         MSG msg{};
         while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
-            if (setupWindow.dispatch(msg)) continue;
+            if (updateWindow.dispatch(msg) || externalWindow.dispatch(msg) || setupWindow.dispatch(msg)) continue;
             if (settings.window && msg.message == WM_KEYDOWN && !composing(msg.hwnd) &&
                 (msg.hwnd == settings.src || msg.hwnd == settings.dst)) {
                 if (msg.wParam == VK_RETURN) {
@@ -547,11 +610,11 @@ struct Desktop {
 };
 }
 
-int desktop(HINSTANCE instance, Config cfg, bool probe) {
+int desktop(HINSTANCE instance, Config cfg, bool probe,const Str& updateToken) {
     Desktop app;
     app.instance = instance;
     app.cfg = std::move(cfg);
     app.probe = probe;
-    return app.run();
+    return app.run(updateToken);
 }
 }

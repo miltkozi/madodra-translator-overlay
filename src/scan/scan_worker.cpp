@@ -29,7 +29,7 @@ bool AppController::Worker::pauseFrame(bool paused, const Frame& frame) {
     })) return false;
     // Suppress OCR throughout a transition, but keep visible keyboard
     // prompts translated until the source strip itself disappears.
-    bool changed=s.dialogue.refreshGuides(frame,view,cfgNow.story && !task.manual && !frame.film(view),cache,time);
+    bool changed=s.dialogue.refreshGuides(frame,view,cfgNow.story && !task.manual && !frame.film(view),cache,time,server.cacheKeys());
     if (entered || changed) {
         if (s.dialogue.guides.empty()) clear(task.manual);
         else publishStory(frame,{});
@@ -96,7 +96,7 @@ bool AppController::Worker::classifyFrame(const Frame& frame) {
     }
     s.anchors.screen = screen;
     if (storyMode) {
-        bool updateGuides=s.dialogue.refreshGuides(frame,view,cfgNow.story,cache,now);
+        bool updateGuides=s.dialogue.refreshGuides(frame,view,cfgNow.story,cache,now,server.cacheKeys());
         bool retired = retireLine(frame, now);
         if (!retired && (retireHeading(frame,now) || updateGuides)) publishStory(frame, s.dialogue.display.layer);
         s.dialogue.observeStory(storyHashes(frame,view,layout),now,!s.initialized || switched || retired);
@@ -124,13 +124,14 @@ Result<Blocks> AppController::Worker::recognize(const Frame& source, const Confi
     return result;
 }
 
-std::shared_ptr<const Frame> AppController::Worker::render(const Frame& frame, const Blocks& boxes, RefreshLayer* cached) {
+std::shared_ptr<const Frame> AppController::Worker::render(const Frame& frame, const Blocks& boxes, RefreshLayer* cached,
+                                                          std::span<const Block> obstacles) {
     if (cached) {
-        require(drawCached(*cached, frame, boxes, layout, view), "일부 글자를 표시할 공간이 부족합니다");
+        require(drawCached(*cached, frame, boxes, layout, view, obstacles), "일부 글자를 표시할 공간이 부족합니다");
         return cached->snapshot();
     }
     auto layer=std::make_shared<Frame>(frame.w,frame.h);
-    require(draw(*layer, frame, boxes, layout, view), "일부 글자를 표시할 공간이 부족합니다");
+    require(draw(*layer, frame, boxes, layout, view, obstacles), "일부 글자를 표시할 공간이 부족합니다");
     return layer;
 }
 
@@ -146,7 +147,7 @@ void AppController::Worker::refreshVisible(const Frame* captured,Clock::time_poi
         captured=&extra.emplace(std::move(*fresh));
     }
     // We already hold the captured frame; do not discard a 2-6 ms paint because
-    // 4K BitBlt or frame classification consumed most of the 33/40 ms poll window.
+    // 4K BitBlt or classification consumed most of the foreground poll interval (25 ms by default).
     auto deadline=std::max(std::min(limit,started+interval),Clock::now()+refreshBudget+4ms);
     if(auto layer=s.refreshFrame(refreshLayer,*captured,storyMode,started,deadline))
         publishLayer(std::move(layer),refreshLayer,s.anchors.showingUi);
@@ -164,21 +165,35 @@ void AppController::Worker::tick(Clock::time_point started,CaptureCadence::Pass 
     // synchronous OCR or revalidation can reuse the captured DIB.
     refreshVisible(&*grab,started,pass.deadline);
     if(!scan)return;
+    if(cfgNow.provider!=TranslateProvider::Local){
+        const auto failure=server.failure();
+        // Once protocol retries are exhausted, keep recognizing changes.
+        // The server gate rejects a repeat of the same input before sending.
+        if(!server.isConfiguredReady() || (failure.blocked(started) && !failure.waitingForInput())){
+            if(task.manual && !s.anchors.showingUi)clear(true);
+            return;
+        }
+    }
     if(storyMode)processStory(*grab);
     else processUi(*grab);
 }
 
 void AppController::Worker::runLoop() {
     CaptureCadence cadence;
+    auto flushCache=[&](bool force){
+        auto saved=attempt([&]{cache.flush(force);});
+        if(!saved && cache.takeFailureWarning())app.warn(saved.error().message);
+    };
     while (!app.closing) {
         if (app.clearRequested.exchange(false)) {
             auto cleared = attempt([&] { cache.clear(); });
-            app.warn(cleared ? L"번역 캐시를 비웠습니다." : cleared.error().message);
+            if(cleared)app.warn(L"번역 캐시를 비웠습니다.");
+            else if(!cache.writable || cache.takeFailureWarning())app.warn(cleared.error().message);
             history.clear();
             resetScan();
             app.publish({seen, {}, {}, task.manual});
         }
-        if (auto saved = attempt([&] { cache.flush(); }); !saved) app.warn(saved.error().message);
+        flushCache(false);
         app.count = cache.size();
         if (seen != app.generation) {
             router.reset();
@@ -235,11 +250,13 @@ void AppController::Worker::runLoop() {
         auto nextPoll=cadence.wake(started,cfgNow.bgRefresh,task.active && refreshLayer.ready(),refreshLayer.attemptedAt());
         app.wake.wait_until(guard, nextPoll, [&] { return stop(); });
     }
+    remoteProbe.cancel();
     server.shutdown();
-    cache.flush(true);
+    flushCache(true);
 }
 void AppController::loop(Config initial, bool probe) {
     Worker worker(*this, initial, probe);
+    startup=Startup::ready;startup.notify_all();
     worker.runLoop();
 }
 }

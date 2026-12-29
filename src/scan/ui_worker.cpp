@@ -7,7 +7,7 @@ bool AppController::Worker::retireUiLabels(const Frame& frame){
     if(kept->empty())clear();
     else{
         RefreshLayer stagedCache;
-        auto layer = render(frame, *kept, cfgNow.bgRefresh > 0 ? &stagedCache : nullptr);
+        auto layer = render(frame,*kept,cfgNow.bgRefresh>0?&stagedCache:nullptr,s.anchors.ui.detectedRows());
         if(publishLayer(std::move(layer),stagedCache,true)){
             if(stagedCache.ready())refreshLayer=std::move(stagedCache);
             else refreshLayer.clear();
@@ -16,10 +16,10 @@ bool AppController::Worker::retireUiLabels(const Frame& frame){
     return true;
 }
 
-bool AppController::Worker::uiCurrent(UiSnapshot& snapshot, bool& interrupted) {
-    if (stop()) return false;
+std::optional<Frame> AppController::Worker::uiCurrent(UiSnapshot& snapshot, bool& interrupted) {
+    if (stop()) return {};
     auto fresh = analysis.capture(region);
-    if (!fresh || flash(*fresh)) return false;
+    if (!fresh || flash(*fresh)) return {};
     auto hash = fresh->hash(fresh->rect(), false);
     auto hud = SceneRouter::anchors(*fresh, view);
     bool switched = hud != SceneKind::Unknown && routeFor(hud, task.manual) != s.route;
@@ -31,12 +31,13 @@ bool AppController::Worker::uiCurrent(UiSnapshot& snapshot, bool& interrupted) {
             s.anchors.ui.stale(*fresh,hash,UiPhase::displayed);
             // The candidate was just revalidated. Changes to the old layer
             // are expected when a new reading replaces it.
-            if(s.anchors.ui.newModal(*fresh)){interrupted=true;return false;}
+            if(s.anchors.ui.newModal(*fresh)){interrupted=true;return {};}
         }
         retireUiLabels(*fresh);
     }
     if(!interrupted)refreshVisible(&*fresh,Clock::now());
-    return !interrupted && !stale && !stop();
+    if(interrupted || stale || stop())return {};
+    return std::move(*fresh);
 }
 
 void AppController::Worker::retryUi(bool interrupted,const ScanTicket& ticket) {
@@ -109,14 +110,18 @@ void AppController::Worker::processUi(const Frame& frame) {
         }else refreshVisible(nullptr,Clock::now());
         return stale;
     };
+    const auto batch=server.beginBatch(*found);
     auto result = translateUi(
         *found, cache,
-        [&](const Str& src, const Cancel& cancel) { return server.translate(src, {}, cancel, true); }, cancelled,
+        [&](const Str& src, const Cancel& cancel) { return server.translate(src, {}, cancel, true,batch); }, cancelled,
         [&](const Blocks& readyBoxes) {
             if(!scan.canPublish(s,*found,readyBoxes))return;
             RefreshLayer stagedCache;
-            auto layer = render(frame, readyBoxes, cfgNow.bgRefresh > 0 ? &stagedCache : nullptr);
-            if (!current()) {
+            std::shared_ptr<const Frame> layer;
+            if (!renderValidatedUi(current,[&](const Frame& live){
+                // Reserve every detected label, including pending and failed slots.
+                layer=render(live,readyBoxes,cfgNow.bgRefresh>0?&stagedCache:nullptr,*found);
+            })) {
                 stale = true;
                 return;
             }
@@ -129,11 +134,21 @@ void AppController::Worker::processUi(const Frame& frame) {
             else refreshLayer.clear();
             scan.commit(s,*found,readyBoxes,view,now);
         },
-        cfgNow.serverSlots, s.anchors.showingUi);
+        cfgNow.serverSlots, s.anchors.showingUi,server.cacheKeys());
     if (stop() || s.flash.paused) return;
     if (stale) return retryUi(interrupted,ticket);
-    if (!scan.finish(s, *found, Clock::now()) && !s.anchors.holdingMenu) clear(task.manual);
-    if (!result) app.warn(result.error().message);
+    const bool retained=scan.finish(s,*found,Clock::now());
+    if(!result){
+        const auto failure=server.failure();
+        if(failure.blocked(Clock::now())){
+            if(!task.manual && !failure.waitingForInput() && !failure.suspended())
+                s.scheduler.automatic.changed(Clock::now());
+            if(!retained && !s.anchors.showingUi && !s.anchors.holdingMenu)clear(task.manual);
+            return;
+        }
+        app.warn(result.error().message);
+    }
+    if(!retained && !s.anchors.holdingMenu)clear(task.manual);
     app.speed = int(server.speed.load());
 }
 }

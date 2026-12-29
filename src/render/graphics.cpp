@@ -1,4 +1,5 @@
 #include "render.h"
+#include "config.h"
 #include "text_raster.h"
 
 namespace md {
@@ -108,15 +109,25 @@ Frame::Frame(int width,int height):w(width),h(height){
     validateSize(w,h);
     data.resize(size_t(w)*h);
 }
-Frame Frame::load(const Path& file){
-    com_ptr<IWICBitmapDecoder> dec;com_ptr<IWICBitmapFrameDecode> page;com_ptr<IWICFormatConverter> conv;
-    check_hresult(types().imaging->CreateDecoderFromFilename(file.c_str(),nullptr,GENERIC_READ,WICDecodeMetadataCacheOnLoad,dec.put()));
+static Frame decodeFrame(IWICBitmapDecoder* dec){
+    com_ptr<IWICBitmapFrameDecode> page;com_ptr<IWICFormatConverter> conv;
     check_hresult(dec->GetFrame(0,page.put()));UINT w0{},h0{};check_hresult(page->GetSize(&w0,&h0));
     Frame f(w0,h0);
     check_hresult(types().imaging->CreateFormatConverter(conv.put()));
     check_hresult(conv->Initialize(page.get(),GUID_WICPixelFormat32bppPBGRA,WICBitmapDitherTypeNone,nullptr,0,WICBitmapPaletteTypeCustom));
     check_hresult(conv->CopyPixels(nullptr,w0*4,w0*h0*4,reinterpret_cast<BYTE*>(f.data.data())));
     return f;
+}
+Frame Frame::load(const Path& file){
+    com_ptr<IWICBitmapDecoder> dec;
+    check_hresult(types().imaging->CreateDecoderFromFilename(file.c_str(),nullptr,GENERIC_READ,WICDecodeMetadataCacheOnLoad,dec.put()));
+    return decodeFrame(dec.get());
+}
+Frame Frame::loadPinned(const winrt::file_handle& pin){
+    com_ptr<IWICBitmapDecoder> dec;
+    check_hresult(types().imaging->CreateDecoderFromFileHandle(reinterpret_cast<ULONG_PTR>(pin.get()),
+                                                               nullptr,WICDecodeMetadataCacheOnLoad,dec.put()));
+    return decodeFrame(dec.get());
 }
 void Frame::save(const Path& file)const{
     com_ptr<IWICStream> stream;com_ptr<IWICBitmapEncoder> enc;com_ptr<IWICBitmapFrameEncode> page;

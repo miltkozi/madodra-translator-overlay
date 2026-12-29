@@ -151,13 +151,14 @@ public:
         storyPending=true;
         stable=now;
     }
+    void retryTranslation(bool centered,Clock::time_point now);
     void acceptVerified(const Signature&,NarrationScan);
     void observeStory(const Signature&, Clock::time_point, bool force);
     std::optional<NarrationScan> storyPass(Clock::time_point, int debounce, bool diamond, bool subtitles = false) const;
     std::optional<NarrationScan> storyPass(const Frame&,Rect,const Config&,bool cinema,Clock::time_point) const;
     bool acceptStoryRead(const Blocks&,bool centered,NarrationScan,Clock::time_point);
     Clock::time_point nextStoryWake(Clock::time_point captured, const Config& layout) const;
-    bool refreshGuides(const Frame&, Rect, bool enabled, Cache&, Clock::time_point);
+    bool refreshGuides(const Frame&, Rect, bool enabled, Cache&, Clock::time_point,const TranslationKeys& keys={});
     bool retireLine(const Frame&,Clock::time_point);
     bool expireStoryLayout(bool film, bool cinema, Clock::time_point);
 };
