@@ -1,0 +1,395 @@
+package dev.miltkozi.madodra
+
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okio.Buffer
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.After
+import org.junit.Assert.*
+import org.junit.Before
+import org.junit.Test
+import java.net.InetAddress
+import java.util.concurrent.CancellationException
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import okhttp3.mockwebserver.SocketPolicy
+
+class TranslatorTest {
+    private val server = MockWebServer()
+    private val chat = """{"choices":[{"message":{"content":"번역"},"finish_reason":"stop"}]}"""
+    private val azure = """[{"translations":[{"text":"번역"}]}]"""
+    private val task = JSONObject().put("input", "魔法少女").put("dialogue", true)
+        .put("terms", JSONArray().put(JSONObject().put("source", "魔法").put("target", "마법")))
+        .put("context", JSONArray().apply {
+            repeat(5) { put(JSONObject().put("source", "ja" + it).put("target", "ko" + it)) }
+        })
+
+    @Before fun start() { server.start(InetAddress.getByName("127.0.0.1"), 0) }
+    @After fun stop() { server.shutdown() }
+
+    // Only the transport is injected here. The device suite exercises the actual native URL policy.
+    private fun client(p: Provider, region: String = "", pro: Boolean = false, probeMs: Long = 6000): Translator {
+        val (path, probe) = when (p) {
+            Provider.PLAMO -> "/v1/chat/completions" to "/health"
+            Provider.OPENAI -> "/api/v1/chat/completions" to "/api/v1/key"
+            Provider.GOOGLE -> "/language/translate/v2" to "/language/translate/v2/languages?target=ko"
+            Provider.AZURE -> "/translate?api-version=3.0&from=ja&to=ko".let { it to it }
+            Provider.DEEPL -> "/v2/translate" to "/v2/usage"
+        }
+        val config = Configuration(p, if (pro) DEEPL_PRO else p.defaultUrl, region = region)
+        return Translator(config, Endpoint("http://127.0.0.1:" + server.port, path, probe, true, "/v1/models"), "fake", probeMs = probeMs)
+    }
+
+    private fun reply(body: String, code: Int = 200) {
+        server.enqueue(MockResponse().setResponseCode(code).setBody(body))
+    }
+
+    private fun failure(kind: Failure, fn: () -> Unit) {
+        assertEquals(kind, assertThrows(TranslationError::class.java, fn).kind)
+    }
+
+    private fun interruptedError(code: Int) {
+        server.enqueue(MockResponse().setResponseCode(code)
+            .setBody("x".repeat(8192)).setSocketPolicy(SocketPolicy.DISCONNECT_DURING_RESPONSE_BODY))
+    }
+
+    @Test fun interruptedStatusOnlyErrorsStillSuspend() {
+        for ((code, kind) in listOf(401 to Failure.Auth, 402 to Failure.Quota,
+            404 to Failure.Endpoint, 456 to Failure.Quota)) {
+            val c = client(if (code == 456) Provider.DEEPL else Provider.OPENAI)
+            interruptedError(code)
+            val before = server.requestCount
+            failure(kind) { c.translate(task) }
+            failure(kind) { c.translate(task) }
+            assertEquals(before + 1, server.requestCount)
+        }
+    }
+
+    @Test fun interruptedCloudErrorsFallBackToStatus() {
+        for (provider in listOf(Provider.GOOGLE, Provider.AZURE)) {
+            for (code in listOf(400, 403, 429)) {
+                val expected = when {
+                    code == 429 -> Failure.RateLimit
+                    code == 400 && provider == Provider.AZURE -> Failure.Input
+                    else -> Failure.Auth
+                }
+                interruptedError(code)
+                val c = client(provider)
+                failure(expected) { c.translate(task) }
+            }
+        }
+    }
+
+    @Test fun interruptedSuccessIsStillANetworkFailure() {
+        interruptedError(200)
+        failure(Failure.Network) { client(Provider.OPENAI).translate(task) }
+    }
+
+    @Test fun remoteTemplateAndContext() {
+        val c = client(Provider.PLAMO)
+        reply("""{"status":"ok"}""")
+        c.probe()
+        assertEquals("/health", server.takeRequest().path)
+        reply(chat)
+        assertEquals("번역", c.translate(task))
+        val r = server.takeRequest()
+        assertEquals("/v1/chat/completions", r.path)
+        val obj = JSONObject(r.body.readUtf8())
+        val messages = obj.getJSONArray("messages")
+        assertEquals(9, messages.length())
+        assertEquals("ja1", messages.getJSONObject(0).getString("content"))
+        assertEquals("ko4", messages.getJSONObject(7).getString("content"))
+        val args = obj.getJSONObject("chat_template_kwargs")
+        assertEquals("ja", args.getString("source_lang"))
+        assertEquals("ko", args.getString("target_lang"))
+        assertEquals("마법", args.getJSONArray("glossary").getJSONObject(0).getString("target"))
+    }
+
+    @Test fun openRouterKeyAndChat() {
+        val c = client(Provider.OPENAI)
+        reply("""{"data":{"usage":0}}""")
+        c.probe()
+        val key = server.takeRequest()
+        assertEquals("/api/v1/key", key.path)
+        assertEquals("GET", key.method)
+        assertEquals("Bearer fake", key.getHeader("Authorization"))
+        reply(chat)
+        assertEquals("번역", c.translate(task))
+        val r = server.takeRequest()
+        assertEquals("/api/v1/chat/completions", r.path)
+        val obj = JSONObject(r.body.readUtf8())
+        assertEquals("qwen/qwen3-30b-a3b-instruct-2507", obj.getString("model"))
+        val messages = obj.getJSONArray("messages")
+        assertEquals(10, messages.length())
+        assertTrue(messages.getJSONObject(0).getString("content").contains("魔法 => 마법"))
+    }
+
+    @Test fun openRouterQuotaSuspends() {
+        val c = client(Provider.OPENAI)
+        reply("{}", 402)
+        failure(Failure.Quota) { c.translate(task) }
+        failure(Failure.Quota) { c.probe() }
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test fun openRouterProbeRejectsMissingMetadata() {
+        reply("""{"data":{}}""")
+        failure(Failure.Protocol) { client(Provider.OPENAI).probe() }
+    }
+
+    @Test fun azureOptionalRegion() {
+        for (region in listOf("", "koreacentral")) {
+            reply(azure)
+            assertEquals("번역", client(Provider.AZURE, region).translate(task))
+            val r = server.takeRequest()
+            assertEquals("/translate?api-version=3.0&from=ja&to=ko", r.path)
+            assertEquals(region.ifEmpty { null }, r.getHeader("Ocp-Apim-Subscription-Region"))
+            assertEquals("fake", r.getHeader("Ocp-Apim-Subscription-Key"))
+            assertEquals("魔法少女", JSONArray(r.body.readUtf8()).getJSONObject(0).getString("Text"))
+        }
+    }
+
+    @Test fun azureCharacterLimit() {
+        val c = client(Provider.AZURE)
+        reply(azure)
+        c.translate(task.put("input", "あ".repeat(50000)))
+        failure(Failure.Input) { c.translate(task.put("input", "あ".repeat(50001))) }
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test fun azureErrors() {
+        for ((code, kind) in listOf(403000 to Failure.Auth, 403001 to Failure.Quota, 400000 to Failure.Input, 429000 to Failure.RateLimit)) {
+            reply("""{"error":{"code":$code}}""", code / 1000)
+            failure(kind) { client(Provider.AZURE).translate(task) }
+        }
+    }
+
+    @Test fun googleHeaderOnly() {
+        reply("""{"data":{"translations":[{"translatedText":"번역"}]}}""")
+        assertEquals("번역", client(Provider.GOOGLE).translate(task))
+        val r = server.takeRequest()
+        assertEquals("/language/translate/v2", r.path)
+        assertEquals("fake", r.getHeader("X-Goog-Api-Key"))
+        assertNull(r.getHeader("Authorization"))
+        val raw = r.body.readUtf8()
+        assertFalse(raw.contains("fake"))
+        val obj = JSONObject(raw)
+        assertEquals("text", obj.getString("format"))
+        assertEquals("魔法少女", obj.getJSONArray("q").getString(0))
+    }
+
+    @Test fun googleByteLimitIncludesEnvelope() {
+        failure(Failure.Input) { client(Provider.GOOGLE).translate(task.put("input", "あ".repeat(33333))) }
+        assertEquals(0, server.requestCount)
+    }
+
+    @Test fun googleErrors() {
+        for ((reason, kind) in listOf("rateLimitExceeded" to Failure.RateLimit, "dailyLimitExceeded" to Failure.Quota,
+            "forbidden" to Failure.Auth)) {
+            reply("""{"error":{"errors":[{"reason":"$reason"}]}}""", 403)
+            failure(kind) { client(Provider.GOOGLE).translate(task) }
+        }
+        reply("""{"error":{"details":[{"reason":"API_KEY_INVALID"}]}}""", 400)
+        failure(Failure.Auth) { client(Provider.GOOGLE).translate(task) }
+    }
+
+    @Test fun deepLFreeAndPro() {
+        assertEquals("https://api-free.deepl.com", Provider.DEEPL.defaultUrl)
+        assertEquals("https://api.deepl.com", DEEPL_PRO)
+        for (pro in listOf(false, true)) {
+            val c = client(Provider.DEEPL, pro = pro)
+            reply("""{"character_count":0,"character_limit":1000}""")
+            c.probe()
+            assertEquals("/v2/usage", server.takeRequest().path)
+            reply("""{"translations":[{"text":"번역"}]}""")
+            assertEquals("번역", c.translate(task))
+            val r = server.takeRequest()
+            assertEquals("/v2/translate", r.path)
+            assertEquals("DeepL-Auth-Key fake", r.getHeader("Authorization"))
+            val obj = JSONObject(r.body.readUtf8())
+            assertEquals("KO", obj.getString("target_lang"))
+            assertEquals("JA", obj.getString("source_lang"))
+        }
+    }
+
+    @Test fun redirectsNeverFollowed() {
+        server.enqueue(MockResponse().setResponseCode(307).addHeader("Location", server.url("/unexpected")))
+        reply(chat)
+        failure(Failure.Protocol) { client(Provider.PLAMO).translate(task) }
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test fun rejectsFixedAndChunkedOverflow() {
+        val huge = " ".repeat(512 * 1024) + chat
+        reply(huge)
+        server.enqueue(MockResponse().setChunkedBody(huge, 8192))
+        repeat(2) { failure(Failure.Protocol) { client(Provider.OPENAI).translate(task) } }
+    }
+
+    @Test fun rejectsMalformedUnicode() {
+        server.enqueue(MockResponse().setBody(Buffer().write(byteArrayOf(0xc3.toByte(), 0x28))))
+        failure(Failure.Protocol) { client(Provider.OPENAI).translate(task) }
+        for (invalid in listOf("\\ud800", "\\udc00", "\\u0000")) {
+            reply(chat.replace("번역", invalid))
+            failure(Failure.Protocol) { client(Provider.OPENAI).translate(task) }
+        }
+        failure(Failure.Protocol) { client(Provider.OPENAI).translate(task.put("input", "\ud800")) }
+        assertEquals(4, server.requestCount)
+    }
+
+    @Test fun rejectsTruncatedReply() {
+        reply(chat.replace("stop", "length"))
+        failure(Failure.Protocol) { client(Provider.OPENAI).translate(task) }
+    }
+
+    @Test fun cancellationRejectsLateCallsAndInterruptsRegisteredCalls() {
+        val generation = CaptureGeneration()
+        generation.select(7)
+        val c = client(Provider.OPENAI)
+        val batch = JSONArray().put(task)
+        val pool = Executors.newSingleThreadExecutor()
+        server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE))
+        try {
+            val pending = pool.submit<Boolean> {
+                try { c.translateBatch(batch, generation, 7); false }
+                catch (_: CancellationException) { true }
+            }
+            assertNotNull(server.takeRequest(3, TimeUnit.SECONDS))
+            generation.invalidate()
+            assertTrue(pending.get(3, TimeUnit.SECONDS))
+            assertFalse(generation.select(9))
+            val late = okhttp3.OkHttpClient().newCall(okhttp3.Request.Builder().url(server.url("/late")).build())
+            assertThrows(CancellationException::class.java) { generation.execute(7, late) { fail() } }
+            assertTrue(late.isCanceled())
+            assertEquals(1, server.requestCount)
+            reply(chat)
+            assertEquals("번역", c.translate(task))
+        } finally {
+            generation.invalidate()
+            pool.shutdownNow()
+        }
+    }
+
+    @Test fun oldTicketCannotStartCallOnSameGeneration() {
+        val generation = CaptureGeneration()
+        generation.select(5)
+        val call = okhttp3.OkHttpClient().newCall(okhttp3.Request.Builder().url(server.url("/old")).build())
+        generation.select(6)
+        assertThrows(CancellationException::class.java) { generation.execute(5, call) { fail() } }
+        assertEquals(0, server.requestCount)
+    }
+
+    @Test fun googleErrorPriorityMatchesDesktop() {
+        for ((body, kind) in listOf(
+            """{"message":"User Rate Limit Exceeded","status":"RESOURCE_EXHAUSTED"}""" to Failure.RateLimit,
+            """{"message":"Rate Limit Exceeded"}""" to Failure.RateLimit,
+            """{"message":"Daily Limit Exceeded"}""" to Failure.Quota,
+            """{"message":"Billing Not Enabled"}""" to Failure.Quota,
+            """{"status":"RESOURCE_EXHAUSTED"}""" to Failure.Quota,
+            """{"message":"prefix User Rate Limit Exceeded"}""" to Failure.Auth,
+            """{"errors":[{},{"reason":"forbidden"}],"message":"Rate Limit Exceeded"}""" to Failure.Auth,
+            """{"details":[{"reason":"quotaExceeded"}],"message":"Rate Limit Exceeded"}""" to Failure.Quota,
+            """{"errors":[{"reason":"RATE_LIMIT_EXCEEDED"}],"details":[{"reason":"QUOTA_EXCEEDED"}]}""" to Failure.RateLimit
+        )) {
+            reply("""{"error":$body}""", 403)
+            failure(kind) { client(Provider.GOOGLE).translate(task) }
+        }
+        reply(" ".repeat(17000) + """{"error":{"message":"Rate Limit Exceeded"}}""", 403)
+        failure(Failure.Auth) { client(Provider.GOOGLE).translate(task) }
+    }
+
+    @Test fun azureRejectsCoercions() {
+        for (code in listOf("\"403001\"", "true", "null", "403001.5", "[]", "{}")) {
+            reply("""{"error":{"code":$code}}""", 400)
+            failure(Failure.Input) { client(Provider.AZURE).translate(task) }
+        }
+        reply("""{"error":{"code":403001}}""", 400)
+        failure(Failure.Quota) { client(Provider.AZURE).translate(task) }
+    }
+
+    @Test fun oversizeReplyStopsBeforeNextPaidCall() {
+        val c = client(Provider.PLAMO)
+        val requests = JSONArray().put(task).put(task)
+        reply(chat.replace("번역", "가".repeat(5462)))
+        reply(chat)
+        repeat(2) { failure(Failure.Input) { c.translateBatch(requests, CaptureGeneration(), 0) } }
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test fun batchBudgetStopsBeforeNextRequest() {
+        val batch = JSONArray()
+        repeat(34) {
+            batch.put(task)
+            reply(chat.replace("번역", "a".repeat(16384)))
+        }
+        failure(Failure.Input) { client(Provider.PLAMO).translateBatch(batch, CaptureGeneration(), 0) }
+        assertEquals(32, server.requestCount)
+    }
+
+    @Test fun nativeRejectionCannotResetProtocolRetryCount() {
+        var now = 0L
+        val ep = Endpoint("http://127.0.0.1:" + server.port, "/chat", "/health", false)
+        val c = Translator(Configuration(Provider.PLAMO), ep, "", FailureGate { now })
+        repeat(3) {
+            reply(chat)
+            failure(Failure.Protocol) {
+                c.translateBatch(JSONArray().put(task), CaptureGeneration(), 0) { throw IllegalArgumentException() }
+            }
+            now += 2000L
+        }
+        assertEquals(2, server.requestCount)
+    }
+
+    @Test fun invalidEndpointSuspendsAcrossBatches() {
+        val c = client(Provider.OPENAI)
+        reply("{}", 404)
+        reply(chat)
+        failure(Failure.Endpoint) { c.translate(task) }
+        failure(Failure.Endpoint) { c.translate(task.put("input", "明日")) }
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test fun strictHealthAndFallback() {
+        for (bad in listOf("""{"status":"ok","ok":false}""", """{"ok":"true"}""",
+            """{"status":"bad","ok":true}""", """{"status":"ok","data":[]}""")) {
+            reply(bad)
+            failure(Failure.Protocol) { client(Provider.PLAMO).probe() }
+            server.takeRequest()
+        }
+        reply("", 404)
+        reply("""{"data":[{"id":"plamo-3-translate"}]}""")
+        client(Provider.PLAMO).probe()
+        assertEquals("/health", server.takeRequest().path)
+        assertEquals("/v1/models", server.takeRequest().path)
+        for (bad in listOf("""{"data":[]}""", """{"data":[{"id":"ok"},{"id":2}]}""",
+            """{"data":[{"id":" "}]}""", """{"data":["model"]}""")) {
+            reply("", 404)
+            reply(bad)
+            failure(Failure.Protocol) { client(Provider.PLAMO).probe() }
+            reply(bad)
+            val ep = Endpoint("http://127.0.0.1:" + server.port, "/chat", "/v1/models", false)
+            failure(Failure.Protocol) { Translator(Configuration(Provider.OPENAI), ep, "").probe() }
+        }
+    }
+
+    @Test fun probeFallbackSharesTheDeadline() {
+        server.enqueue(MockResponse().setResponseCode(404).setHeadersDelay(300, TimeUnit.MILLISECONDS))
+        server.enqueue(MockResponse().setBody("""{"data":[{"id":"ok"}]}""").setHeadersDelay(350, TimeUnit.MILLISECONDS))
+        failure(Failure.Network) { client(Provider.PLAMO, probeMs = 500).probe() }
+        assertEquals(2, server.requestCount)
+    }
+
+    @Test fun rejectsMalformedGoogleLanguagesAndDeepLUsage() {
+        for (bad in listOf("[]", """[{"language":"ja"},{"language":2}]""", """[{"language":""}]""", """["ja"]""")) {
+            reply("""{"data":{"languages":$bad}}""")
+            failure(Failure.Protocol) { client(Provider.GOOGLE).probe() }
+        }
+        for (bad in listOf("true", "null", "1.1", "-1", "\"10\"")) {
+            reply("""{"character_count":$bad,"character_limit":40}""")
+            failure(Failure.Protocol) { client(Provider.DEEPL).probe() }
+        }
+        reply("""{"data":{"usage":"1","label":2}}""")
+        failure(Failure.Protocol) { client(Provider.OPENAI).probe() }
+    }
+}

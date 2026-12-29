@@ -1,0 +1,9 @@
+<resources>
+    <style name="Theme.Madodra" parent="Theme.Material3.Dark.NoActionBar">
+        <item name="android:windowBackground">#12131D</item>
+        <item name="colorSurface">#1E2030</item>
+        <item name="colorPrimary">#F2B4D3</item>
+        <item name="colorOnPrimary">#40112C</item>
+        <item name="colorSecondary">#B8BEFF</item>
+    </style>
+</resources>
