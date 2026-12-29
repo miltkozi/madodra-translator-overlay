@@ -40,6 +40,7 @@ struct TestSuite {
     void clipRegressions();
     void sceneModel();
     void storage();
+    void diagnostics();
     void workerModelSwitch();
     void requests();
     void controller();

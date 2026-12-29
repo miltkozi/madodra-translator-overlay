@@ -1,6 +1,7 @@
 #include "ocr.h"
 #include "translation.h"
 #include "settings_window.h"
+#include "core/log.h"
 #include "window_painter.h"
 #include <commctrl.h>
 #include <imm.h>
@@ -26,11 +27,17 @@ static LRESULT CALLBACK editProc(HWND h,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR id
 bool protectEdit(HWND h){return h && SetWindowSubclass(h,editProc,1,0);}
 
 namespace {
-constexpr int baseW=824,baseH=638;
+constexpr int baseW=824,baseH=622;
 using namespace ui;
 constexpr const wchar_t* fontNames[]={L"Pretendard",L"Noto Sans KR",L"맑은 고딕"};
 constexpr const wchar_t* bgRefreshNames[]={L"끔",L"보통",L"부드럽게"};
-constexpr Rect fields[]={{45,487,250,34},{319,487,250,34}};
+constexpr Rect fields[]={{45,487,190,34},{259,487,190,34}};
+struct Action {int id;Rect box;const wchar_t* label;};
+constexpr Action actions[]={
+    {addTerm,{459,487,62,34},L"추가"},
+    {openTerms,{531,487,125,34},L"용어집 파일 열기"},
+    {openLogs,{666,487,114,34},L"로그 폴더 열기"}
+};
 }
 Str fieldText(HWND control){
     int n=GetWindowTextLengthW(control);
@@ -118,29 +125,40 @@ void SettingsWindow::paint(HDC dc){
     toggle(visible,{434,370,349,29},key(visible,L"오버레이 숨기기"),info.hidden);
     p.panel({24,424,776,142},card,15);
     p.text({44,434,165,32},L"용어집과 캐시",17,ink,false,true);
-    label(45,460,190,L"일본어 원문");label(319,460,194,L"한국어 번역");
+    label(45,460,190,L"일본어 원문");label(259,460,190,L"한국어 번역");
     for(auto r:fields)p.panel(r,bg,7);
-    p.text({295,487,24,34},L"→",16,muted,true);
-    button(addTerm,{579,487,62,34},L"추가",true);
-    button(openTerms,{650,487,130,34},L"용어집 파일 열기");
+    p.text({235,487,24,34},L"→",16,muted,true);
+    for(auto& action:actions)button(action.id,action.box,action.label,action.id==addTerm);
     button(clearCache,{579,433,201,34},armed?L"다시 눌러 삭제 확인":L"번역 캐시 비우기  ·  "+std::to_wstring(info.count)+L"건");
     p.text({45,527,730,30},info.note.empty()?(info.ocrStatus.empty()?L"새 용어는 Vulkan에서 새 번역부터, Fast에서는 서버 재시작 후 적용됩니다.":info.ocrStatus):info.note,13,
         info.note.empty()?muted:mint);
-    label(26,581,510,cfg.host+L"    ·    8080 / 8081 사용 차단");
+    label(26,570,620,cfg.host+L"    ·    8080 / 8081 사용 차단");
     auto pending=info.pendingNotice(cfg);
-    p.text({26,605,537,20},pending.empty()?L"창을 닫아도 트레이에서 번역을 계속합니다.":pending,12,pending.empty()?muted:accent);
-    button(quit,{680,583,118,35},L"완전 종료");
+    p.text({26,596,620,20},pending.empty()?L"창을 닫아도 트레이에서 번역을 계속합니다.":pending,12,pending.empty()?muted:accent);
+    button(quit,{680,577,118,35},L"완전 종료");
 }
 int SettingsWindow::hit(int x,int y)const{
     x=MulDiv(x,96,dpi);y=MulDiv(y,96,dpi);
     for(auto& [id,r]:buttons)if(x>=r.x && y>=r.y && x<r.right() && y<r.bottom())return id;
     return 0;
 }
-void SettingsWindow::layout(){
+void SettingsWindow::layout(unsigned requested,const RECT* previewWork){
+    MONITORINFO monitor{sizeof(MONITORINFO)};
+    RECT anchor{},border{};
+    winrt::check_bool(GetWindowRect(window,&anchor));
+    winrt::check_bool(GetMonitorInfoW(MonitorFromWindow(window,MONITOR_DEFAULTTONEAREST),&monitor));
+    auto work=previewWork?*previewWork:monitor.rcWork;
+    // The title bar uses the monitor's DPI even if the content must fit a short display.
+    winrt::check_bool(AdjustWindowRectExForDpi(&border,DWORD(GetWindowLongPtrW(window,GWL_STYLE)),
+                                             FALSE,0,GetDpiForWindow(window)));
+    LONG borderW=border.right-border.left,borderH=border.bottom-border.top;
+    auto fitW=(work.right-work.left-borderW)*96/baseW;
+    auto fitH=(work.bottom-work.top-borderH)*96/baseH;
+    dpi=unsigned(std::max(1L,std::min({LONG(requested),fitW,fitH})));
     auto px=[&](int d){return MulDiv(d,dpi,96);};
     // Keep the class icon shared. Each DPI-specific small icon belongs to this window.
     auto icon=static_cast<HICON>(LoadImageW(GetModuleHandleW(nullptr),MAKEINTRESOURCEW(1),
-                                           IMAGE_ICON,px(16),px(16),0));
+                                           IMAGE_ICON,MulDiv(16,requested,96),MulDiv(16,requested,96),0));
     if(icon){
         SendMessageW(window,WM_SETICON,ICON_SMALL,reinterpret_cast<LPARAM>(icon));
         if(smallIcon)DestroyIcon(smallIcon);
@@ -155,9 +173,11 @@ void SettingsWindow::layout(){
         SetWindowPos(child,nullptr,px(r.x+7),px(r.y+7),px(r.w-14),px(22),SWP_NOZORDER);
     }
     if(old)DeleteObject(old);
-    RECT r{0,0,px(baseW),px(baseH)};
-    AdjustWindowRectExForDpi(&r,DWORD(GetWindowLongPtrW(window,GWL_STYLE)),FALSE,0,dpi);
-    SetWindowPos(window,nullptr,0,0,r.right-r.left,r.bottom-r.top,SWP_NOMOVE|SWP_NOACTIVATE|SWP_NOZORDER);
+    LONG w=px(baseW)+borderW,h=px(baseH)+borderH;
+    auto x=std::clamp(anchor.left,work.left,std::max(work.left,work.right-w));
+    auto y=std::clamp(anchor.top,work.top,std::max(work.top,work.bottom-h));
+    winrt::check_bool(SetWindowPos(window,nullptr,x,y,w,h,SWP_NOACTIVATE|SWP_NOZORDER));
+    InvalidateRect(window,nullptr,TRUE);
 }
 void SettingsWindow::createHidden(HINSTANCE instance){
     if(!window){
@@ -169,7 +189,7 @@ void SettingsWindow::createHidden(HINSTANCE instance){
         window=CreateWindowExW(0,cls.lpszClassName,L"마도라 번역  ·  설정",WS_CAPTION|WS_SYSMENU|WS_MINIMIZEBOX|WS_CLIPCHILDREN,
             CW_USEDEFAULT,CW_USEDEFAULT,baseW,baseH,nullptr,nullptr,instance,nullptr);
         winrt::check_pointer(window);
-        if(!SetWindowDisplayAffinity(window,WDA_EXCLUDEFROMCAPTURE)){
+        if(!diag::excludeFromCapture(window,L"settings")){
             DestroyWindow(window);window=nullptr;throw std::runtime_error("캡처 제외 실패로 설정 창을 열지 않았습니다.");
         }
         BOOL dark=TRUE;DwmSetWindowAttribute(window,DWMWA_USE_IMMERSIVE_DARK_MODE,&dark,sizeof(dark));
@@ -183,21 +203,14 @@ void SettingsWindow::createHidden(HINSTANCE instance){
                 throw std::runtime_error("입력란을 보호하지 못했습니다.");
             }
         }
-        dpi=GetDpiForWindow(window);layout();
+        layout(GetDpiForWindow(window));
     }
-}
-static void clampToWorkArea(HWND h){
-    RECT rect{};MONITORINFO monitor{};monitor.cbSize=sizeof(monitor);
-    if(!GetWindowRect(h,&rect) || !GetMonitorInfoW(MonitorFromRect(&rect,MONITOR_DEFAULTTONEAREST),&monitor))return;
-    auto work=monitor.rcWork;
-    int x=std::clamp(rect.left,work.left,std::max(work.left,work.right-(rect.right-rect.left)));
-    int y=std::clamp(rect.top,work.top,std::max(work.top,work.bottom-(rect.bottom-rect.top)));
-    if(x!=rect.left || y!=rect.top)SetWindowPos(h,nullptr,x,y,0,0,SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE);
 }
 void SettingsWindow::show(HINSTANCE instance,bool glossaryFocus){
     createHidden(instance);
-    clampToWorkArea(window);
-    ShowWindow(window,SW_RESTORE);SetForegroundWindow(window);refresh();
+    ShowWindow(window,SW_RESTORE);
+    layout(GetDpiForWindow(window));
+    SetForegroundWindow(window);refresh();
     if(glossaryFocus)SetFocus(src);
 }
 void SettingsWindow::hide(){if(window){disarm();ShowWindow(window,SW_HIDE);}}
@@ -217,6 +230,18 @@ void SettingsWindow::click(int id){
         if(!confirmDelay(now-*armed))return;
     }
     disarm();if(id)command(id);refresh();
+}
+void SettingsWindow::displayEvent(UINT message,WPARAM reason,bool minimized,unsigned requested,const RECT* work){
+    if(message==WM_SETTINGCHANGE && reason!=SPI_SETWORKAREA)return;
+    if(message==WM_SIZE){
+        if(!pendingRelayout || (reason!=SIZE_RESTORED && reason!=SIZE_MAXIMIZED))return;
+    }else if(minimized){
+        pendingRelayout=true;
+        return;
+    }
+    // SetWindowPos in layout can synchronously send another WM_SIZE.
+    pendingRelayout=false;
+    layout(requested,work);
 }
 LRESULT CALLBACK SettingsWindow::proc(HWND h,UINT msg,WPARAM wp,LPARAM lp){
     auto s=reinterpret_cast<SettingsWindow*>(GetWindowLongPtrW(h,GWLP_USERDATA));
@@ -241,8 +266,15 @@ LRESULT CALLBACK SettingsWindow::proc(HWND h,UINT msg,WPARAM wp,LPARAM lp){
             s->paint(mem);BitBlt(dc,0,0,r.right,r.bottom,mem,0,0,SRCCOPY);
             SelectObject(mem,old);DeleteObject(bmp);DeleteDC(mem);EndPaint(h,&ps);return 0;}
         case WM_DPICHANGED:{
-            s->dpi=HIWORD(wp);auto pos=reinterpret_cast<RECT*>(lp);
-            SetWindowPos(h,nullptr,pos->left,pos->top,0,0,SWP_NOSIZE|SWP_NOZORDER);s->layout();clampToWorkArea(h);return 0;}
+            auto pos=reinterpret_cast<RECT*>(lp);
+            SetWindowPos(h,nullptr,pos->left,pos->top,0,0,SWP_NOSIZE|SWP_NOZORDER);
+            s->layout(HIWORD(wp));return 0;}
+        case WM_SETTINGCHANGE:
+        case WM_EXITSIZEMOVE:
+        case WM_DISPLAYCHANGE:
+        case WM_SIZE:
+            s->displayEvent(msg,wp,IsIconic(h)!=FALSE,GetDpiForWindow(h));
+            break;
         case WM_LBUTTONUP:s->click(s->hit(GET_X_LPARAM(lp),GET_Y_LPARAM(lp)));return 0;
         case WM_MOUSEMOVE:{
             int id=s->hit(GET_X_LPARAM(lp),GET_Y_LPARAM(lp));
@@ -253,8 +285,9 @@ LRESULT CALLBACK SettingsWindow::proc(HWND h,UINT msg,WPARAM wp,LPARAM lp){
     }catch(...){OutputDebugStringW(errorText().c_str());}
     return DefWindowProcW(h,msg,wp,lp);
 }
-void SettingsWindow::preview(const Path& path,unsigned scale){
-    dpi=scale;
+void SettingsWindow::preview(const Path& path,unsigned scale,const RECT* work){
+    if(work)layout(scale,work);
+    else dpi=scale;
     Frame f(MulDiv(baseW,dpi,96),MulDiv(baseH,dpi,96));
     auto dc=CreateCompatibleDC(nullptr);
     BITMAPINFO bi{};bi.bmiHeader={sizeof(BITMAPINFOHEADER),f.w,-f.h,1,32,BI_RGB};
@@ -263,11 +296,30 @@ void SettingsWindow::preview(const Path& path,unsigned scale){
     auto old=SelectObject(dc,bmp);paint(dc);GdiFlush();memcpy(f.data.data(),data,4*f.data.size());
     SelectObject(dc,old);DeleteObject(bmp);DeleteDC(dc);
     for(auto& c:f.data)c|=0xff000000;
-    for(auto [id,r]:buttons)require(id && r.x>=0 && r.y>=0 && r.right()<=baseW && r.bottom()<=baseH,"Settings layout overflow");
+    Painter p{nullptr,dpi};
+    RECT client{0,0,f.w,f.h};
+    if(work)winrt::check_bool(GetClientRect(window,&client));
+    for(auto [id,r]:buttons){
+        auto rect=p.area(r);
+        require(id && rect.left>=0 && rect.top>=0 && rect.right<=client.right && rect.bottom<=client.bottom,
+                "Settings layout overflow");
+    }
     for(size_t i=0;i<buttons.size();++i)for(size_t j=0;j<i;++j){
         auto a=buttons[i].second.native(),b=buttons[j].second.native();RECT hitBox{};
         require(!IntersectRect(&hitBox,&a,&b),"Settings controls overlap");
     }
+    auto font=CreateFontW(-p.px(13),0,0,0,FW_NORMAL,0,0,0,DEFAULT_CHARSET,0,0,CLEARTYPE_QUALITY,0,L"Malgun Gothic");
+    auto measure=CreateCompatibleDC(nullptr);
+    auto prior=SelectObject(measure,font);
+    bool fits=font && measure && prior;
+    for(auto& action:actions){
+        auto r=p.area(action.box);
+        SIZE text{};
+        fits&=GetTextExtentPoint32W(measure,action.label,lstrlenW(action.label),&text) &&
+              text.cx+4<=r.right-r.left && text.cy<=r.bottom-r.top && action.box.x>=fields[1].right();
+    }
+    SelectObject(measure,prior);DeleteDC(measure);DeleteObject(font);
+    require(fits,"Settings action text overflow");
     f.save(path);
 }
 }

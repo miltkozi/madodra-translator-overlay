@@ -1,5 +1,6 @@
 #include "frame_observations.h"
 #include "scan_state.h"
+#include "core/log.h"
 #include "refresh_layer.h"
 
 namespace md {
@@ -277,7 +278,10 @@ bool ScanState::clearAfterScan(bool empty, Clock::time_point now) {
 bool ScanState::acceptStory(const Result<void>& result) const {
     // A cancelled WinHTTP wait can finish as either an error or a late success.
     if (flash.paused || route != ScanRoute::Dialogue) return false;
-    if (!result) throw std::runtime_error(utf(result.error().message));
+    if (!result) {
+        diag::warn(L"translation",L"Story translation failed, returning to scan retry");
+        throw std::runtime_error(utf(result.error().message));
+    }
     return true;
 }
 }

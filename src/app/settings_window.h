@@ -5,7 +5,7 @@ enum Command:int{
     story=1,scan,edit,visible,original,terms,autoScan,
     serverToggle,options,quit,choices,keep,launchAuto,episode,cinema,
     fontPrev,fontNext,sizeDown,sizeUp,opacityDown,opacityUp,defaults,openTerms,clearCache,
-    ocrPrev,ocrNext,modelPrev,modelNext,bgRefreshPrev,bgRefreshNext,openSetup,escape=40,enter,addTerm,cycleRegion
+    ocrPrev,ocrNext,modelPrev,modelNext,bgRefreshPrev,bgRefreshNext,openSetup,openLogs,escape=40,enter,addTerm,cycleRegion
 };
 struct Status{
     bool busy=false,linked=false,online=false,hidden=false,scanning=false;
@@ -43,11 +43,13 @@ struct SettingsWindow{
     void show(HINSTANCE,bool glossaryFocus=false);
     void hide();
     void refresh();
-    void preview(const Path&,unsigned);
+    void preview(const Path&,unsigned,const RECT* work=nullptr);
+    void displayEvent(UINT message,WPARAM reason,bool minimized,unsigned requested,const RECT* work=nullptr);
 private:
+    bool pendingRelayout=false;
     std::vector<std::pair<int,Rect>> buttons;
     void paint(HDC);
-    void layout();
+    void layout(unsigned requested,const RECT* work=nullptr);
     void click(int);
     int hit(int,int)const;
     static LRESULT CALLBACK proc(HWND,UINT,WPARAM,LPARAM);

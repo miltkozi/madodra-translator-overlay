@@ -1,4 +1,5 @@
 #include "worker.h"
+#include "core/log.h"
 
 namespace md {
 void AppController::Worker::serviceServer() {
@@ -8,6 +9,7 @@ void AppController::Worker::serviceServer() {
         auto exiting = [&] { return app.closing.load(); };
         auto reportServer = [&] {
             auto backend = server.activeBackend();
+            if(!backend)server.reportExit();
             setActiveGlossary(backend ? std::optional<Path>(server.activeGlossary()) : std::nullopt);
             app.activeServer = backend;
         };
@@ -34,13 +36,20 @@ void AppController::Worker::serviceServer() {
                     std::this_thread::sleep_for(100ms);
                 }
                 if (!alive && !exiting()) alive = server.healthy(exiting);
-                require(alive || exiting(), "관리 서버 시작 실패 · 실행 환경을 확인하세요.");
+                if(!alive && !exiting()){
+                    if(Clock::now()>=deadline)diag::error(L"server",L"/health timeout after 60s");
+                    else diag::error(L"server",L"/health failed during startup");
+                    throw std::runtime_error("관리 서버 시작 실패 · 실행 환경을 확인하세요.");
+                }
             });
             if (!started) {
+                diag::error(L"server",L"Managed startup failed: {}",diag::detail(started.error().message));
                 server.shutdown();
                 app.warn(started.error().message);
             }
         }
+        if(alive && (!app.online || action==Intent::start))diag::info(L"server",L"/health ready");
+        if(!alive && app.online && action!=Intent::stop)diag::warn(L"server",L"/health lost");
         if (explicitAction || alive != app.online) {
             resetScan();
             app.publish({seen, {}, {}, task.manual});

@@ -1,4 +1,6 @@
 #include "config.h"
+#include "core/log.h"
+#include <bit>
 #include "translation.h"
 #include "tray_pill.h"
 namespace md {
@@ -12,12 +14,38 @@ void output(Str s){
     if(GetConsoleMode(out,&mode))WriteConsoleW(out,s.data(),DWORD(s.size()),&done,nullptr);
     else{auto bytes=utf(s);WriteFile(out,bytes.data(),DWORD(bytes.size()),&done,nullptr);}
 }
+static bool acquireDesktop(winrt::handle& singleton){
+    auto handle=CreateMutexW(nullptr,FALSE,L"Local\\MadodraOverlay.Native");
+    DWORD status=GetLastError();
+    singleton.attach(handle);
+    winrt::check_bool(bool(singleton));
+    if(status==ERROR_ALREADY_EXISTS){
+        auto msg=showSettingsMessage();
+        winrt::check_bool(msg!=0);
+        // The first launch may still be creating the tray window.
+        for(int retry=0;retry<60;++retry){
+            if(auto pill=FindWindowW(pillClass,L"Madodra")){
+                DWORD pid{};
+                if(GetWindowThreadProcessId(pill,&pid) && pid)AllowSetForegroundWindow(pid);
+                if(PostMessageW(pill,msg,0,0))return false;
+            }
+            Sleep(25);
+        }
+        throw std::runtime_error("기존 설정 창을 열 수 없습니다.");
+    }
+    return true;
+}
 }
 int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR cmdLine,int){
     using namespace md;
     if(cmdLine && *cmdLine)SetErrorMode(SEM_FAILCRITICALERRORS|SEM_NOGPFAULTERRORBOX);
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    winrt::handle singleton;
+    struct Session {
+        ~Session(){ diag::info(L"app",L"Shutdown");diag::stop(); }
+    } session;
     std::optional<Apartment> apartment;
+    const wchar_t* stage=L"startup";
     try{
         apartment.emplace();
         int n=0;auto args=CommandLineToArgvW(GetCommandLineW(),&n);
@@ -28,43 +56,46 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR cmdLine,int){
         Config cfg;
         if(!a.empty() && a[0]==L"--self-test")return cli(a,cfg);
         if(a.size()==1 && a.front()==L"--idle-probe")return desktop(instance,cfg,true);
+        std::optional<Str> endpoint;
+        std::optional<unsigned> port;
+        for(auto i=a.begin();i!=a.end();){
+            if(*i!=L"--endpoint" && *i!=L"--port"){++i;continue;}
+            require(i+1!=a.end(),"Missing endpoint or port");
+            if(*i==L"--endpoint")endpoint=i[1];
+            else{
+                validateEndpoint(L"http://127.0.0.1:"+i[1]);
+                port=std::stoul(i[1]);
+            }
+            i=a.erase(i,i+2);
+        }
+        // Only the first desktop launch owns the release logs. CLI tools and
+        // the settings activation path must leave the live log files alone.
+        if(a.empty()){
+            if(!acquireDesktop(singleton))return 0;
+            diag::start(root,instance);
+            OSVERSIONINFOW version{};
+            version.dwOSVersionInfoSize=sizeof(version);
+            using Version=LONG(WINAPI*)(OSVERSIONINFOW*);
+            if(auto getVersion=std::bit_cast<Version>(GetProcAddress(GetModuleHandleW(L"ntdll.dll"),"RtlGetVersion")))
+                getVersion(&version);
+            diag::info(L"app",L"MadodraOverlay x64 build " __DATE__ " " __TIME__ L" Windows={} monitors={} systemDpi={}",
+                       version.dwBuildNumber,GetSystemMetrics(SM_CMONITORS),GetDpiForSystem());
+        }
+        stage=L"configuration";
         auto loaded=attempt([&]{cfg.load(root/L"config.json");});
         if(!loaded)throw std::runtime_error(utf(loaded.error().message));
         setConfiguredGlossary(configuredGlossaryPath(root,cfg));
         cfg.savedEndpoint=cfg.host;cfg.savedPort=cfg.managedPort;
-        bool external=false,portGiven=false;
-        for(auto i=a.begin();i!=a.end();){
-            if(*i!=L"--endpoint" && *i!=L"--port"){++i;continue;}
-            require(i+1!=a.end(),"Missing endpoint or port");
-            if(*i==L"--endpoint"){cfg.host=i[1];external=true;}
-            else{
-                validateEndpoint(L"http://127.0.0.1:"+i[1]);
-                cfg.managedPort=std::stoul(i[1]);portGiven=true;
-            }
-            i=a.erase(i,i+2);
-        }
-        if(portGiven && !external)cfg.host=L"http://127.0.0.1:"+std::to_wstring(cfg.managedPort);
+        if(port)cfg.managedPort=*port;
+        if(endpoint)cfg.host=*endpoint;
+        else if(port)cfg.host=L"http://127.0.0.1:"+std::to_wstring(*port);
         validateEndpoint(cfg.host);
+        stage=L"command";
         if(!a.empty())return cli(a,cfg);
-        winrt::handle singleton(CreateMutexW(nullptr,FALSE,L"Local\\MadodraOverlay.Native"));
-        DWORD status=GetLastError();
-        winrt::check_bool(bool(singleton));
-        if(status==ERROR_ALREADY_EXISTS){
-            auto msg=showSettingsMessage();
-            winrt::check_bool(msg!=0);
-            // The first launch may still be creating the tray window.
-            for(int retry=0;retry<60;++retry){
-                if(auto pill=FindWindowW(pillClass,L"Madodra")){
-                    DWORD pid{};
-                    if(GetWindowThreadProcessId(pill,&pid) && pid)AllowSetForegroundWindow(pid);
-                    if(PostMessageW(pill,msg,0,0))return 0;
-                }
-                Sleep(25);
-            }
-            throw std::runtime_error("기존 설정 창을 열 수 없습니다.");
-        }
+        stage=L"desktop";
         return desktop(instance,cfg);
     }catch(...){
+        diag::exception(L"app",stage);
         auto e=errorText();
         OutputDebugStringW(e.c_str());
         if(apartment)try{JsonObject result;put(result,L"error",e);output(Str(result.Stringify()));}catch(...){}

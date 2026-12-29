@@ -4,13 +4,14 @@
 #include "overlay_window.h"
 #include "settings_window.h"
 #include "setup_window.h"
+#include "core/log.h"
 #include "tray_pill.h"
 
 namespace md {
 INT_PTR CALLBACK glossaryDialog(HWND h, UINT msg, WPARAM wp, LPARAM) {
     if (suppressMenu(msg, wp)) return TRUE;
     if (msg == WM_INITDIALOG) {
-        if (!SetWindowDisplayAffinity(h, WDA_EXCLUDEFROMCAPTURE) || !protectEdit(GetDlgItem(h, 201)) ||
+        if (!diag::excludeFromCapture(h,L"glossary") || !protectEdit(GetDlgItem(h, 201)) ||
             !protectEdit(GetDlgItem(h, 202))) {
             EndDialog(h, -2);
             return TRUE;
@@ -132,9 +133,23 @@ struct Desktop {
             refresh();
     }
 
+    void logConfig() const noexcept {
+        try {
+            diag::info(L"config",L"backend={} model={} draft={} port={} autostart={} OCR={} OCRmodel={} story={} autoUI={}",
+                cfg.configuredBackend()==SetupBackend::Plamo3Fast?L"plamo3-fast":L"llama.cpp-vulkan",
+                cfg.installed?modelFilename(cfg.installed->model):L"launcher-default",
+                cfg.installed?(cfg.installed->draft?L"0.8b":L"none"):L"launcher-default",cfg.managedPort,cfg.autostart,
+                cfg.ocrBackend.starts_with(L"gpu:")?L"gpu":cfg.ocrBackend.c_str(),cfg.ocrModel,cfg.story,cfg.autoUi);
+        } catch(...) {}
+    }
+
     void persist() {
+        logConfig();
         auto saved = attempt([&] { cfg.save(root / L"config.json"); });
-        if (!saved) notice(saved.error().message);
+        if (!saved) {
+            diag::error(L"config",L"Save failed");
+            notice(saved.error().message);
+        }
     }
 
     void command(int id) {
@@ -148,12 +163,16 @@ struct Desktop {
             if (auto shown = attempt([&] {
                 setupWindow.show(instance, settings.window, [this](InstalledServer selected) {
                     applySetup(root,cfg,selected);
+                    logConfig();
                     setConfiguredGlossary(configuredGlossaryPath(root,cfg));
                     manual = false;
                     sync(true);
                     notice(L"설치 완료 · 다음 서버 시작부터 적용됩니다.");
                 });
-            }); !shown) notice(shown.error().message);
+            }); !shown) {
+                diag::error(L"setup",L"Setup window or probe failed: {}",diag::detail(shown.error().message));
+                notice(shown.error().message);
+            }
             return;
         case quit:
             DestroyWindow(pill);
@@ -189,6 +208,9 @@ struct Desktop {
             }
             return;
         }
+        case openLogs:
+            if (!diag::openFolder(pill)) notice(L"로그 폴더를 열 수 없습니다.");
+            return;
         case openTerms: {
             auto file = glossaryFile();
             fs::create_directories(file.parent_path());
@@ -458,6 +480,7 @@ struct Desktop {
         tray.command = settings.command = [this](int id) { command(id); };
         tray.notice = [this](Str s) { notice(std::move(s)); };
         tray.event = [this](UINT msg) { event(msg); };
+        logConfig();
         tray.create(instance, probe);
         pill = tray.handle();
         overlay.create(instance, pill);

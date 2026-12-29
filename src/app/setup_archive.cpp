@@ -1,4 +1,5 @@
 #include "setup_downloader.h"
+#include "core/log.h"
 #include <set>
 
 namespace md::setup {
@@ -219,7 +220,7 @@ std::vector<File> directory(Bytes zip,Package package){
     return files;
 }
 }
-void extractArchive(const Path& archive,const Path& target,Package package,const std::atomic_bool& stop){
+void extractArchive(const Path& archive,const Path& target,Package package,const std::atomic_bool& stop) try {
     cancelled(stop);
     auto attr=GetFileAttributesW(target.c_str());
     valid(attr!=INVALID_FILE_ATTRIBUTES && (attr&FILE_ATTRIBUTE_DIRECTORY) && !(attr&FILE_ATTRIBUTE_REPARSE_POINT));
@@ -252,5 +253,8 @@ void extractArchive(const Path& archive,const Path& target,Package package,const
         for(auto& path:created)DeleteFileW(path.c_str());
         throw;
     }
+}catch(...){
+    if(!stop)diag::exception(L"setup",L"Archive extraction");
+    throw;
 }
 }

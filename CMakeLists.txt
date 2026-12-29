@@ -9,6 +9,7 @@ if(EXISTS "${MSVC_BIN}/1042" AND NOT EXISTS "${MSVC_BIN}/1033")
 endif()
 
 add_library(MadodraCore STATIC
+    src/core/log.cpp
     src/app/app_controller.cpp
     src/app/cli_tools.cpp
     src/app/desktop.cpp
@@ -94,6 +95,7 @@ add_executable(MadodraTests WIN32
     tests/tests_video5.cpp
     tests/tests_video8_popups.cpp
     tests/tests.cpp
+    tests/tests_log.cpp
     tests/tests_refactor.cpp
     tests/test_frames.cpp
     tests/test_scaling.cpp

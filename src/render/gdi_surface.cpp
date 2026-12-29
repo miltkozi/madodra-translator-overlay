@@ -1,5 +1,6 @@
 #include "render.h"
 #include "presentation.h"
+#include "core/log.h"
 
 namespace md {
 size_t PresentationHistory::stage(std::span<uint32_t> bits,const Frame& frame,HWND wnd,
@@ -76,7 +77,7 @@ void releaseCaptureSurface() noexcept {captureDib.reset();}
 void releaseDisplaySurface() noexcept {history.invalidate();displayDib.reset();}
 
 Result<Frame> Frame::capture(Rect r){
-    return attempt([&]{
+    try{
         require(r.w>0 && r.h>0,"Invalid capture size");
         if(!captureDib || !captureDib->fits(r.w,r.h))
             captureDib=std::make_unique<Surface>(r.w,r.h);
@@ -85,7 +86,11 @@ Result<Frame> Frame::capture(Rect r){
         Frame f;f.w=r.w;f.h=r.h;
         f.dib=captureDib->pixels();
         return f;
-    });
+    }catch(...){
+        auto message=errorText();
+        diag::error(L"capture",L"Capture failed ({}x{}): {}",r.w,r.h,diag::detail(message));
+        return std::unexpected(Error{std::move(message)});
+    }
 }
 void present(HWND wnd,Rect r,const Frame& f,unsigned generation,const Damage& change){
     if(!displayDib || !displayDib->fits(f.w,f.h)){

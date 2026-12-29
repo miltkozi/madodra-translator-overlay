@@ -1,4 +1,5 @@
 #include "frame_observations.h"
+#include "core/log.h"
 #include "scene_router.h"
 #include "ui_ocr.h"
 #include "../ocr_gpu/madodra_ocr_gpu.h"
@@ -190,6 +191,7 @@ public:
         if(models.filename()!=L"models"){
             auto preferred=attempt([&]{return open(models);});
             if(preferred)return std::move(*preferred);
+            if(!cancelled())diag::warn(L"ocr",L"Preferred model failed, retry v5: {}",diag::detail(preferred.error().message));
         }
         return open(base/L"models");
     }
@@ -383,8 +385,12 @@ void Ocr::prepare(const Str& backend,const Path& directory,const Str& model,Canc
             adapter=gpu->start(backend,directory,model,tier,cancelled);
         });
         if(cancelled()){gpu.reset();requested.clear();requestedModel.clear();tier.clear();return;}
-        if(!initialized){fallback();return;}
+        if(!initialized){
+            diag::warn(L"ocr",L"Initialization failed, falling back to WinRT: {}",diag::detail(initialized.error().message));
+            fallback();return;
+        }
     }
+    diag::info(L"ocr",L"Selected adapter={} model={}",adapter,tier.empty()?L"WinRT ja":tier.c_str());
     notice=L"OCR 준비됨 · "+shortName(adapter);
     if(!tier.empty())notice+=L" ("+tier+L")";
 }

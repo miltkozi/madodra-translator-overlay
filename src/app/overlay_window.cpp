@@ -1,5 +1,6 @@
 #include "ui_layout.h"
 #include "overlay_window.h"
+#include "core/log.h"
 
 namespace md {
 int hitRegion(const Config& draft, Rect view, int x, int y, int active, bool cycle) {
@@ -53,7 +54,7 @@ void OverlayWindow::create(HINSTANCE instance, HWND parent) {
                              cls.lpszClassName, L"Madodra Overlay", WS_POPUP, 0, 0, 1, 1, nullptr, nullptr, instance,
                              nullptr);
     winrt::check_pointer(window);
-    winrt::check_bool(SetWindowDisplayAffinity(window, WDA_EXCLUDEFROMCAPTURE));
+    winrt::check_bool(diag::excludeFromCapture(window,L"overlay"));
     SetWindowLongPtrW(window, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
 }
 

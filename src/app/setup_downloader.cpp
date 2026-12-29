@@ -1,4 +1,5 @@
 #include "setup_downloader.h"
+#include "core/log.h"
 #include <bcrypt.h>
 #include <dxgi.h>
 #include <bit>
@@ -173,6 +174,9 @@ HardwareProbe probeHardware(const Path& base){
     result.legacyFast=result.hasFastServer && legacyLauncher(fast,runtime);
     result.hasAllThreeCuda13Dlls=hasCudaDependencies(base,fast);
     result.hasLocalLlamaServer=setup::hasCompleteVulkanRuntime(base/vulkanDirectory);
+    diag::info(L"setup",L"GPU={} VRAM={}MiB CUDA driver={} compute={}.{} runtime={} fast={} Vulkan runtime={}",
+               result.gpu,result.vramBytes>>20,result.cuDriverVersion,result.major,result.minor,
+               result.hasAllThreeCuda13Dlls,result.hasFastServer,result.hasLocalLlamaServer);
     return result;
 }
 SetupRecommendation recommendSetup(const HardwareProbe& hw){
@@ -250,6 +254,7 @@ Response get(HINTERNET session,Str url,const std::atomic_bool& stop,bool model=f
         DWORD code{},bytes=sizeof(code);
         winrt::check_bool(WinHttpQueryHeaders(req,WINHTTP_QUERY_STATUS_CODE|WINHTTP_QUERY_FLAG_NUMBER,
                                              nullptr,&code,&bytes,nullptr));
+        diag::info(L"download",L"host={} HTTP {} hop={}",u->host,code,hop);
         if(code==200)return r;
         if(code!=301 && code!=302 && code!=303 && code!=307 && code!=308)
             throw std::runtime_error("배포처 응답 HTTP "+std::to_string(code));
@@ -389,7 +394,10 @@ void receiveFile(HINTERNET response,const Path& dest,const Asset& asset,const st
         info.speedBps=double(info.bytesDone)*1000/std::max(ms(start),1.);
         if(notify)notify(info);
     });
-    require(info.bytesDone==asset.size && hash.finish()==asset.sha256,"SHA-256 검증에 실패했습니다.");
+    if(info.bytesDone!=asset.size || hash.finish()!=asset.sha256){
+        diag::error(L"download",L"SHA-256 or size mismatch received={} expected={}",info.bytesDone,asset.size);
+        throw std::runtime_error("SHA-256 검증에 실패했습니다.");
+    }
     winrt::check_bool(FlushFileBuffers(part.file.get()));
     part.file.close();checkCancel(stop);
     winrt::check_bool(MoveFileExW(part.path.c_str(),dest.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH));
@@ -488,7 +496,7 @@ void publishRuntime(const Path& from,const Path& to,SetupBackend backend,
 }
 }
 
-void installSetup(const Path& base,const SetupRequest& request,const std::atomic_bool& cancel,const SetupCallback& progress){
+void installSetup(const Path& base,const SetupRequest& request,const std::atomic_bool& cancel,const SetupCallback& progress) try {
     using namespace setup;
     require(request.consent,"다운로드 및 라이선스 확인 동의가 필요합니다.");
     auto server=request.server;
@@ -501,9 +509,20 @@ void installSetup(const Path& base,const SetupRequest& request,const std::atomic
     winrt::check_pointer(session.get());
     winrt::check_bool(WinHttpSetTimeouts(session.get(),5000,8000,10000,15000));
     auto download=[&](const Asset& asset,const Path& dest,bool model){
-        notify({dest.filename().wstring(),0,asset.size});
-        auto r=get(session.get(),asset.url,cancel,model);
-        receiveFile(r.request.get(),dest,asset,cancel,notify);
+        auto file=dest.filename().wstring();
+        // Asset builders have already validated these origins. Never include the redirect URL.
+        std::wstring_view origin(asset.url);
+        origin.remove_prefix(8);
+        diag::info(L"download",L"Start host={} file={} bytes={}",origin.substr(0,origin.find(L'/')),file,asset.size);
+        notify({file,0,asset.size});
+        try{
+            auto r=get(session.get(),asset.url,cancel,model);
+            receiveFile(r.request.get(),dest,asset,cancel,notify);
+            diag::info(L"download",L"Verified file={} bytes={}",file,asset.size);
+        }catch(...){
+            if(!cancel)diag::error(L"download",L"Failed file={}",file);
+            throw;
+        }
     };
     auto model=[&](SetupModel id){
         notify({L"Hugging Face · 모델 정보 확인 중"});
@@ -543,5 +562,8 @@ void installSetup(const Path& base,const SetupRequest& request,const std::atomic
         extract(Package::Vulkan,vulkanMetadata,L"llama-vulkan.zip");
         publishRuntime(files,base/vulkanDirectory,server.backend,cancel,notify);
     }
+}catch(...){
+    if(!cancel)diag::exception(L"setup",L"Download or installation");
+    throw;
 }
 }

@@ -1,4 +1,5 @@
 #include "setup_window.h"
+#include "core/log.h"
 #include "settings_window.h"
 #include "window_painter.h"
 #include "frame.h"
@@ -44,7 +45,7 @@ void SetupWindow::createHidden(HINSTANCE instance,HWND owner,const HardwareProbe
         WS_CAPTION|WS_SYSMENU|WS_CLIPCHILDREN,CW_USEDEFAULT,CW_USEDEFAULT,width,height,owner,nullptr,instance,nullptr);
     winrt::check_pointer(window);
     try{
-        require(SetWindowDisplayAffinity(window,WDA_EXCLUDEFROMCAPTURE)!=FALSE,"캡처 제외 설정 실패");
+        require(diag::excludeFromCapture(window,L"setup"),"캡처 제외 설정 실패");
         BOOL dark=TRUE;DwmSetWindowAttribute(window,DWMWA_USE_IMMERSIVE_DARK_MODE,&dark,sizeof(dark));
         SetWindowLongPtrW(window,GWLP_USERDATA,reinterpret_cast<LONG_PTR>(this));
         for(auto& c:controls){
@@ -236,6 +237,9 @@ void SetupWindow::poll(){
         apply({vulkan?SetupBackend::LlamaCppVulkan:SetupBackend::Plamo3Fast,model,!vulkan && rec.blackwell,draft});
     });
     completed=result.has_value();
+    if(completed)diag::info(L"setup",L"Installation complete");
+    else if(stop)diag::warn(L"setup",L"Installation cancelled");
+    else diag::error(L"setup",L"Installation or apply failed: {}",diag::detail(result.error().message));
     progress={completed?L"설치 완료 · 다음 서버 시작부터 적용됩니다.":result.error().message};
     if(!completed){
         SetWindowTextW(errorField,progress.status.c_str());

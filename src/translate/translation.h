@@ -21,7 +21,7 @@ Str stripSpeaker(Str,std::wstring_view prefix,std::wstring_view body,std::wstrin
 class Server{
     HINTERNET session{},connection{};
     Str host;
-    winrt::handle job;
+    winrt::handle job,launcher;
     std::optional<SetupBackend> launched;
     Path launchedGlossary;
     std::string request(const wchar_t*,std::string_view,Cancel);
@@ -32,7 +32,8 @@ public:
     std::atomic<double> speed=0;
     bool healthy(Cancel stop=[]{return false;});
     void launch(const Config&,Cancel);
-    void shutdown(){job.close();launched.reset();}
+    void reportExit();
+    void shutdown();
     bool ownsJob()const;
     std::optional<SetupBackend> activeBackend()const{return ownsJob()?launched:std::nullopt;}
     const Path& activeGlossary()const{return launchedGlossary;}

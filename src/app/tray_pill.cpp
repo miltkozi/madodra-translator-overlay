@@ -1,4 +1,5 @@
 #include "tray_pill.h"
+#include "core/log.h"
 
 namespace md {
 constexpr UINT notify = WM_APP + 1;
@@ -67,6 +68,7 @@ void TrayPill::menu() {
     add(choices, L"선택지 인식", cfg.choices);
     add(keep, L"다른 창에서도 표시 유지", cfg.always);
     add(launchAuto, L"실행 시 서버 시작", cfg.autostart);
+    add(openLogs, L"로그 폴더 열기");
     add(quit, L"완전 종료");
     POINT pt{};
     GetCursorPos(&pt);
@@ -81,7 +83,7 @@ void TrayPill::menu() {
         popup = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST, cls.lpszClassName, L"마도라", WS_POPUP, pt.x, pt.y,
                                 1, 1, window, nullptr, instance, nullptr);
         winrt::check_pointer(popup);
-        if (!SetWindowDisplayAffinity(popup, WDA_EXCLUDEFROMCAPTURE)) {
+        if (!diag::excludeFromCapture(popup,L"menu")) {
             DestroyWindow(popup);
             popup = nullptr;
             notice(L"캡처 제외 실패로 메뉴를 열지 않았습니다.");
@@ -267,7 +269,7 @@ void TrayPill::create(HINSTANCE instance, bool hidden) {
     window = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW, cls.lpszClassName, L"Madodra",
                              WS_POPUP, 18, 18, 24, 24, nullptr, nullptr, instance, nullptr);
     winrt::check_pointer(window);
-    winrt::check_bool(SetWindowDisplayAffinity(window, WDA_EXCLUDEFROMCAPTURE));
+    winrt::check_bool(diag::excludeFromCapture(window,L"pill"));
     SetWindowLongPtrW(window, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
     tray.cbSize = sizeof(tray);
     tray.hWnd = window;

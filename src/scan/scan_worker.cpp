@@ -1,4 +1,5 @@
 #include "worker.h"
+#include "core/log.h"
 
 namespace md {
 void AppController::Worker::resetScan(bool sameWindow) {
@@ -215,6 +216,7 @@ void AppController::Worker::runLoop() {
                         app.publish({seen, {}, {}, task.manual});
                         resetScan();
                     }
+                    diag::warn(L"scan",L"Worker recovery scheduled in 1500 ms");
                     s.scheduler.retry = Clock::now() + 1500ms;
                 }
             }

@@ -449,7 +449,50 @@ void windowTests(TestSuite& suite,const HardwareProbe& hw){
         auto png=suite.scratch/(L"setup_"+suffix+L".png");
         RECT roomy{0,0,1920,1080};
         dialog.preview(png,dpi,&roomy);
-        settings.preview(suite.scratch/(L"settings_"+suffix+L".png"),dpi);
+        settings.preview(suite.scratch/(L"settings_"+suffix+L".png"),dpi,&roomy);
+        RECT tall{};
+        winrt::check_bool(GetWindowRect(settings.window,&tall));
+        RECT shortWork{0,0,1366,728},outer{};
+        settings.preview(suite.scratch/(L"settings_compact_"+suffix+L".png"),dpi,&shortWork);
+        bool inside=GetWindowRect(settings.window,&outer) && outer.left>=0 && outer.top>=0 &&
+                    outer.right<=shortWork.right && outer.bottom<=shortWork.bottom;
+        for(auto field:{settings.src,settings.dst}){
+            RECT box{};
+            inside&=GetWindowRect(field,&box) && box.top>=outer.top && box.bottom<=outer.bottom &&
+                    box.left>=outer.left && box.right<=outer.right && box.right>box.left;
+        }
+        suite.test(inside,L"Settings actions and edits fit 1366x728 work area / "+suffix+L"%");
+        if(dpi==144){
+            int clicked=0;
+            settings.command=[&](int id){clicked=id;};
+            auto px=[&](int value){return MulDiv(value,settings.dpi,96);};
+            SendMessageW(settings.window,WM_LBUTTONUP,0,MAKELPARAM(px(723),px(504)));
+            settings.command={};
+            suite.test(inside && tall.bottom-tall.top>728 && settings.dpi<dpi && clicked==openLogs,
+                       L"Same 150% DPI tall to short transition keeps log folder action visible and clickable");
+            for(auto event:{WM_DISPLAYCHANGE,WM_SETTINGCHANGE}){
+                settings.displayEvent(WM_EXITSIZEMOVE,0,false,dpi,&roomy);
+                settings.displayEvent(WM_SIZE,SIZE_MINIMIZED,true,dpi,&roomy);
+                settings.displayEvent(event,event==WM_SETTINGCHANGE?SPI_SETWORKAREA:0,true,dpi,&shortWork);
+                RECT before{},after{};
+                bool deferred=GetWindowRect(settings.window,&before) && before.bottom-before.top>728 && settings.dpi==dpi;
+                settings.displayEvent(WM_SIZE,SIZE_RESTORED,false,dpi,&shortWork);
+                bool restored=GetWindowRect(settings.window,&after) && after.top>=shortWork.top &&
+                              after.bottom<=shortWork.bottom && after.left>=shortWork.left && after.right<=shortWork.right &&
+                              after.bottom-after.top==outer.bottom-outer.top && settings.dpi<dpi;
+                suite.test(deferred && restored,event==WM_DISPLAYCHANGE?
+                           L"Minimized settings defer display change until same-DPI restore":
+                           L"Minimized settings defer work-area change until same-DPI restore");
+            }
+            for(auto message:{WM_EXITSIZEMOVE,WM_DISPLAYCHANGE}){
+                SetWindowPos(settings.window,nullptr,0,0,320,200,SWP_NOMOVE|SWP_NOZORDER|SWP_NOACTIVATE);
+                SendMessageW(settings.window,message,0,0);
+                RECT resized{};
+                suite.test(GetWindowRect(settings.window,&resized) && resized.right-resized.left>320 &&
+                           resized.bottom-resized.top>200,message==WM_EXITSIZEMOVE?
+                           L"Moving settings rechecks monitor work area":L"Display change rechecks settings work area");
+            }
+        }
         auto image=Frame::load(png);
         auto icon=reinterpret_cast<HICON>(SendMessageW(h,WM_GETICON,ICON_SMALL,0));
         suite.test(image.w==MulDiv(640,dpi,96) && image.h==MulDiv(566,dpi,96) && icon && instanceIcon &&

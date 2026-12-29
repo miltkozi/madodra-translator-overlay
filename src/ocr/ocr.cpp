@@ -1,4 +1,5 @@
 #include "ui_ocr.h"
+#include "core/log.h"
 #include "scene_router.h"
 #include <emmintrin.h>
 namespace md {
@@ -153,7 +154,10 @@ void Ocr::refineLabels(const Frame& f,Rect view,Blocks& lines){
 Blocks Ocr::read(const Frame& f,Rect region,bool full,bool contrast,double forcedScale){
     if(!engine){
         engine=OcrEngine::TryCreateFromLanguage(winrt::Windows::Globalization::Language(L"ja"));
-        require(bool(engine),"Windows Japanese OCR (ja) is unavailable");
+        if(!engine){
+            diag::error(L"ocr",L"Windows Japanese OCR (ja) is unavailable");
+            throw std::runtime_error("Windows Japanese OCR (ja) is unavailable");
+        }
     }
     double desired=f.w>=2304 || (full && region.w>=1920)?1.:2.;
     if(full && region.w>=3200 && region.h>=1700)desired=.5;
@@ -337,12 +341,17 @@ Result<Blocks> Ocr::scanRaw(const Frame& f,Rect view,const Config& cfg,bool ui,b
         if(result){failure={};return result;}
         auto& error=result.error().message;
         if(failure.failed(Clock::now(),error.contains(L"DEVICE_REMOVED") || error.contains(L"DEVICE_HUNG") ||
-            error.contains(L"DEVICE_RESET") || error.contains(L"887A0005")))fallback();
-        else return result;
+            error.contains(L"DEVICE_RESET") || error.contains(L"887A0005"))){
+            diag::error(L"ocr",L"Recognition failed, falling back to WinRT: {}",diag::detail(error));
+            fallback();
+        }else{
+            diag::warn(L"ocr",L"Recognition retry {}: {}",failure.count,diag::detail(error));
+            return result;
+        }
     }else if(gpu){
         return std::unexpected(Error{L"OCR 재시도 대기 중"});
     }
-    return attempt([&]{
+    try {
 
     // Native-size, high contrast masks for the gold title and video subtitles.
     auto masked=[&](Rect r,bool gold,int threshold=200,double scale=1.,bool compact=false,bool darkText=false){
@@ -631,6 +640,9 @@ Result<Blocks> Ocr::scanRaw(const Frame& f,Rect view,const Config& cfg,bool ui,b
         });
     }
     return blocks;
-    });
+    }catch(...){
+        diag::exception(L"ocr",L"WinRT recognition");
+        return std::unexpected(Error{errorText()});
+    }
 }
 }

@@ -1,6 +1,7 @@
 #include "ocr.h"
 #include "translation.h"
 #include "app_controller.h"
+#include "core/log.h"
 #include "hud_geometry.h"
 namespace md {
 Result<Target> discover(const Config& cfg,HWND previous){
@@ -44,9 +45,8 @@ void AppController::startThread(HWND handle,bool probe){
         std::optional<Apartment> apartment;
         try{
             apartment.emplace();
-            auto status=attempt([&]{loop(initial,probe);});
-            if(!status)warn(status.error().message);
-        }catch(...){warn(errorText());}
+            loop(initial,probe);
+        }catch(...){diag::exception(L"app",L"Scan worker");warn(errorText());}
     });
 }
 AppController::~AppController(){shutdown();}
@@ -62,6 +62,8 @@ void AppController::warn(Str s,unsigned id){
 }
 void AppController::update(Target game,bool active,bool manual,bool skipUi){
     std::lock_guard guard(lock);
+    if(active && (!state.active || game.window!=state.target.window))
+        diag::info(L"capture",L"Start {}x{} DPI={}",game.client.w,game.client.h,game.dpi);
     auto prepareAfter=!cfg.sameOcr(state.config)?Clock::now()+300ms:state.prepareAfter;
     state={cfg,game,active,manual,skipUi,prepareAfter};++generation;reply.reset();wake.notify_all();
 }

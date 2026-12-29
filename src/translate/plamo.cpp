@@ -1,5 +1,7 @@
 #include "translation.h"
+#include "core/log.h"
 #include "glossary.h"
+#include "server_process.h"
 #include "setup_downloader.h"
 
 namespace md {
@@ -109,11 +111,18 @@ JsonObject payload(const Str& text,const History& history,bool ui,const Glossary
 Server::Server(const Str& endpoint):host(endpoint){
     auto port=portOf(host);
     session=WinHttpOpen(L"MadodraOverlay/1.0",WINHTTP_ACCESS_TYPE_NO_PROXY,nullptr,nullptr,WINHTTP_FLAG_ASYNC);
-    require(session!=nullptr,"WinHTTP failed");
+    if(!session){
+        diag::error(L"http",L"WinHttpOpen failed win32={}",GetLastError());
+        throw std::runtime_error("WinHTTP failed");
+    }
     connection=WinHttpConnect(session,L"127.0.0.1",port,0);
-    if(!connection){WinHttpCloseHandle(session);throw std::runtime_error("WinHTTP connect failed");}
+    if(!connection){
+        diag::error(L"http",L"WinHttpConnect failed win32={}",GetLastError());
+        WinHttpCloseHandle(session);throw std::runtime_error("WinHTTP connect failed");
+    }
 }
 Server::~Server(){
+    shutdown();
     WinHttpCloseHandle(connection);WinHttpCloseHandle(session);
 }
 
@@ -139,6 +148,75 @@ static Str cudaEnvironment(const Path& cuda){
     if(!added)add(L"CUDA_PATH="+cuda.wstring());
     block.push_back(0);return block;
 }
+void Server::reportExit(){
+    if(!launcher || ownsJob())return;
+    DWORD code{};
+    if(GetExitCodeProcess(launcher.get(),&code))
+        diag::error(L"server",L"Premature exit code={} (0x{:08X})",code,code);
+    launcher.close();
+}
+void Server::shutdown(){
+    if(job){
+        reportExit();
+        job.close();
+        if(launcher){
+            // The job kills the whole group. Allow file handles to drain before a restart.
+            if(WaitForSingleObject(launcher.get(),1000)==WAIT_OBJECT_0)diag::info(L"server",L"Managed server stopped");
+            else diag::warn(L"server",L"Shutdown not confirmed within 1s");
+            launcher.close();
+        }
+    }
+    launched.reset();
+}
+
+PROCESS_INFORMATION spawnServer(const Path& exe,Str& command,const Path& directory,
+                                wchar_t* environment,std::wstring_view summary){
+    // Keep all inherited handles and the attribute list local to CreateProcess.
+    auto log=diag::serverOutput(summary);
+    winrt::handle input;
+    STARTUPINFOEXW si{};
+    auto& startup=si.StartupInfo;
+    startup.cb=sizeof(startup);
+    HANDLE handles[2]{};
+    std::unique_ptr<BYTE[]> storage;
+    std::unique_ptr<std::remove_pointer_t<LPPROC_THREAD_ATTRIBUTE_LIST>,decltype(&DeleteProcThreadAttributeList)>
+        attributes(nullptr,DeleteProcThreadAttributeList);
+    if(log){
+        SECURITY_ATTRIBUTES sa{sizeof(sa),nullptr,TRUE};
+        auto nul=CreateFileW(L"NUL",GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_WRITE,&sa,OPEN_EXISTING,0,nullptr);
+        if(nul!=INVALID_HANDLE_VALUE){
+            input.attach(nul);
+            handles[0]=nul;handles[1]=log.get();
+            SIZE_T bytes{};
+            InitializeProcThreadAttributeList(nullptr,1,0,&bytes);
+            if(bytes)storage.reset(new(std::nothrow) BYTE[bytes]);
+            auto list=reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(storage.get());
+            if(list && InitializeProcThreadAttributeList(list,1,0,&bytes)){
+                attributes.reset(list);
+                if(UpdateProcThreadAttribute(list,0,PROC_THREAD_ATTRIBUTE_HANDLE_LIST,handles,sizeof(handles),nullptr,nullptr)){
+                    si.lpAttributeList=list;
+                    startup.cb=sizeof(si);
+                    startup.dwFlags=STARTF_USESTDHANDLES;
+                    startup.hStdInput=nul;
+                    startup.hStdOutput=startup.hStdError=log.get();
+                }
+            }
+        }
+    }
+    const BOOL redirect=si.lpAttributeList!=nullptr;
+    if(!redirect)diag::warn(L"server",L"Output capture unavailable");
+    PROCESS_INFORMATION pi{};
+    DWORD flags=CREATE_SUSPENDED|CREATE_NO_WINDOW|CREATE_UNICODE_ENVIRONMENT;
+    if(redirect)flags|=EXTENDED_STARTUPINFO_PRESENT;
+    if(!CreateProcessW(exe.c_str(),command.data(),nullptr,nullptr,redirect,flags,
+                       environment,directory.c_str(),&startup,&pi)){
+        auto code=GetLastError();
+        diag::error(L"server",L"CreateProcess failed win32={}",code);
+        winrt::throw_hresult(HRESULT_FROM_WIN32(code));
+    }
+    return pi;
+}
+
 void Server::launch(const Config& cfg,Cancel stop){
     require(managedEndpoint(cfg) && host==cfg.host,"외부 주소는 연결만 가능합니다");
     if(ownsJob() || healthy(stop) || stop())return;
@@ -169,14 +247,17 @@ void Server::launch(const Config& cfg,Cancel stop){
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
     limits.BasicLimitInformation.LimitFlags=JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
     winrt::check_bool(SetInformationJobObject(group.get(),JobObjectExtendedLimitInformation,&limits,sizeof(limits)));
-    STARTUPINFOW si{};si.cb=sizeof(si);PROCESS_INFORMATION pi{};
-    winrt::check_bool(CreateProcessW(exe.c_str(),line.data(),nullptr,nullptr,FALSE,
-        CREATE_SUSPENDED|CREATE_NO_WINDOW|CREATE_UNICODE_ENVIRONMENT,env.empty()?nullptr:env.data(),root.c_str(),&si,&pi));
+    const auto summary=cfg.configuredBackend()==SetupBackend::Plamo3Fast?
+        L"Launch plamo3-fast cmd.exe / plamo3_server.py port=18082":
+        L"Launch Vulkan llama-server.exe port=18082";
+    diag::info(L"server",L"{}",summary);
+    auto pi=spawnServer(exe,line,root,env.empty()?nullptr:env.data(),summary);
     winrt::handle child(pi.hProcess),thread(pi.hThread);
     if(!AssignProcessToJobObject(group.get(),child.get())){
         TerminateProcess(child.get(),1);throw std::runtime_error("Cannot own server job");
     }
     require(ResumeThread(thread.get())!=DWORD(-1),"Server start failed");
+    launcher=std::move(child);
     job=std::move(group);
     launched=cfg.configuredBackend();
 }
@@ -184,8 +265,13 @@ void Server::launch(const Config& cfg,Cancel stop){
 Str Server::translate(const Str& ja,const History& h,Cancel cancel,bool ui){
     auto terms=activeBackend()==SetupBackend::LlamaCppVulkan?&currentGlossary():nullptr;
     auto reply=request(L"/v1/chat/completions",utf(payload(ja,h,ui,terms).Stringify()),cancel);
-    auto json=JsonObject::Parse(wide(reply));
-    if(json.HasKey(L"timings"))speed=json.GetNamedObject(L"timings").GetNamedNumber(L"predicted_per_second",0);
-    return parseResponse(json);
+    try{
+        auto json=JsonObject::Parse(wide(reply));
+        if(json.HasKey(L"timings"))speed=json.GetNamedObject(L"timings").GetNamedNumber(L"predicted_per_second",0);
+        return parseResponse(json);
+    }catch(...){
+        diag::warn(L"translation",L"Invalid or incomplete chat response");
+        throw;
+    }
 }
 }

@@ -1,5 +1,6 @@
 #include "ocr.h"
 #include "translation.h"
+#include "core/log.h"
 namespace md {
 // Only the caller reads the desktop, renders, or mutates blocks. Pool threads
 // share the WinHTTP connection, but every request owns its callback state.
@@ -80,7 +81,10 @@ Result<void> translateUi(Blocks& blocks,Cache& cache,LabelRequest ask,Cancel sto
             auto& ko=blocks[t.destinations.front()].ko;
             if(!ko.empty())cache.set(L"ui|"+t.text,ko);
         }
-        if(failed)throw std::runtime_error(utf(L"번역 실패 "+std::to_wstring(failed)+L"건 · 나머지 항목은 유지합니다."));
+        if(failed){
+            diag::warn(L"translation",L"UI requests failed={} total={} retaining partial results",failed,tasks.size());
+            throw std::runtime_error(utf(L"번역 실패 "+std::to_wstring(failed)+L"건 · 나머지 항목은 유지합니다."));
+        }
     });
 }
 }

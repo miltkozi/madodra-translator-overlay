@@ -10,6 +10,7 @@ struct SuiteEntry {
     void (TestSuite::*run)();
 };
 constexpr SuiteEntry suites[]{
+    {L"diagnostics",&TestSuite::diagnostics},
     {L"sceneModel",&TestSuite::sceneModel},
     {L"routing",&TestSuite::routing},
     {L"workerRegressions",&TestSuite::workerRegressions},
