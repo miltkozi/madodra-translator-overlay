@@ -3,7 +3,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20x64-0078D6.svg)](https://github.com/miltkozi/madodra-translator-overlay/releases/latest)
 [![Release](https://img.shields.io/badge/Release-v8.0.0-2ea44f.svg)](https://github.com/miltkozi/madodra-translator-overlay/releases/latest)
-[![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-miltkozi-FFDD00?logo=buy-me-a-coffee&logoColor=black)](https://buymeacoffee.com/miltkozi)
+[![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-Support-FFDD00?logo=buy-me-a-coffee&logoColor=black)](https://buymeacoffee.com/miltkozir)
 
 Windows 10 버전 2004 이상에서 마기아 엑세드라의 일본어 대사와 메뉴를 한국어로 표시하는 Windows x64 앱입니다. 기본 OCR 엔진은 PP-OCR입니다. Windows OCR을 사용하려면 일본어 OCR 언어 팩을 설치하세요.
 
