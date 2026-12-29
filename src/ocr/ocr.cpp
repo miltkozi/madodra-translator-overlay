@@ -260,8 +260,28 @@ void Ocr::appendHeading(const Frame& f,Rect box,bool requireEpisode,Blocks& out,
        Frame::changed(*titleHash,signature,true)){
         clearTitle();
         auto headings=readRows();
+        // Only the last baseline of a wrapped heading carries the episode
+        // number. Validate both gold runs before caching one title identity.
+        for(auto& row:headings)repairEpisode(row.ja);
+        if(headings.size()==2 && numberedEpisode(headings.back().ja) &&
+           !headings.front().ja.contains(L"Epis") && japanese(headings.front().ja)){
+            auto& first=headings.front();
+            auto& last=headings.back();
+            auto a=first.box,b=last.box;
+            int h=std::max(a.h,b.h),gap=b.y-a.bottom();
+            if(abs(a.x-b.x)<=h/2 && gap>=-h/5 && gap<=h*2/3 && std::min(a.h,b.h)*3>=2*h){
+                TitleInk upper,lower;
+                upper.remember(f,first);
+                lower.remember(f,last);
+                if(upper.fresh() && lower.fresh()){
+                    first.ja+=L"\n"+last.ja;
+                    first.box=united(a,b);
+                    first.lines={a,b};
+                    headings.pop_back();
+                }
+            }
+        }
         for(auto& row:headings){
-            repairEpisode(row.ja);
             // The right edge can disappear before the rest of the
             // heading, leaving just "Episod" or a Japanese suffix.
             bool numbered=numberedEpisode(row.ja);
@@ -622,18 +642,33 @@ Result<Blocks> Ocr::scanRaw(const Frame& f,Rect view,const Config& cfg,bool ui,b
         auto box=cfg.regions[3].pixels(view);
         appendHeading(f,box,requireEpisode,blocks,[&]{
             auto rows=masked(box,true);
-            std::ranges::sort(rows,{},[](auto& b){return b.box.x;});
-            Block heading{4,{},L"",L""};
-            for(auto& row:rows){
-                auto r=row.box;
-                if(r.h<view.h/85 || r.h>view.h/20 || (!japanese(row.ja) && !row.ja.contains(L"Episode")))continue;
-                if(heading.box.w && (r.x-heading.box.right()>r.h*2 || abs(r.y-heading.box.y)>r.h/2))continue;
-                heading.ja+=row.ja;heading.box=heading.box.w?united(heading.box,r):r;
-            }
+            // WinRT can split the gold text into words. Sort horizontally
+            // within each baseline only, keeping the upper line first.
+            std::erase_if(rows,[&](const Block& row){
+                return row.box.h<view.h/85 || row.box.h>view.h/20 ||
+                       (!japanese(row.ja) && !row.ja.contains(L"Episode"));
+            });
+            std::ranges::sort(rows,{},[](const Block& row){return row.box.y+row.box.h/2;});
             Blocks headings;
-            if(uiLabel(heading.ja)){
-                repair(heading.ja,false);heading.lines={heading.box};headings.push_back(heading);
-            }else{
+            for(auto first=rows.begin();first!=rows.end();){
+                auto end=first+1;
+                auto base=first->box;
+                while(end!=rows.end() && end->box.y+end->box.h/2<base.bottom())++end;
+                std::sort(first,end,[](const Block& a,const Block& b){return a.box.x<b.box.x;});
+                Block heading{4,first->box,first->ja,{}};
+                for(auto it=first+1;it!=end;++it){
+                    if(it->box.x-heading.box.right()>2*base.h)break;
+                    heading.ja+=it->ja;
+                    heading.box=united(heading.box,it->box);
+                }
+                if(uiLabel(heading.ja)){
+                    repair(heading.ja,false);
+                    heading.lines={heading.box};
+                    headings.push_back(std::move(heading));
+                }
+                first=end;
+            }
+            if(headings.empty()){
                 headings=read(f,box,true,false);
                 for(auto& h:headings)h.kind=4;
             }

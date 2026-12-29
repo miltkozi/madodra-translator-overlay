@@ -267,6 +267,93 @@ static void questRowCaption(Block& b,Rect view,int divider,bool carousel){
         b.clipped=b.singleLine=true;
     }
 }
+// Floating status tags also appear while the action keys are changing.
+// Look for a repeated phonetic run and a colored badge embedded between
+// the letters. Leave the whole composite native when the tags collide.
+static bool rejectOrFitStatus(const Frame& f,Block& b){
+    auto text=std::wstring_view(b.ja);
+    auto r=b.box;
+    if(!(text.ends_with(L"UP") || text.ends_with(L"DOWN")) || !japanese(text) || r.w<=3*r.h || r.h<8 ||
+       r.x<0 || r.y<0 || r.right()>f.w || r.bottom()>f.h)return false;
+    bool repeat=false;
+    for(size_t i=0;i+4<=text.size();++i){
+        auto run=text.substr(i,2);
+        if(!std::ranges::all_of(run,[](wchar_t c){return c>=L'ァ' && c<=L'ー';}))continue;
+        // The intervening badge may itself be decoded as one or two glyphs.
+        for(size_t step=2;step<=4 && i+step+2<=text.size();++step)
+            if(run==text.substr(i+step,2))repeat=true;
+    }
+    auto pixels=f.pixels().data();
+    auto coloredColumn=[&](int x){
+        int colored=0;
+        for(int y=r.y;y<r.bottom();++y){
+            auto p=pixels[size_t(y)*f.w+x];
+            int red=p>>16&255,green=p>>8&255,blue=p&255;
+            colored+=std::max(red,blue)>145 && green>90 && abs(red-blue)>55;
+        }
+        return colored;
+    };
+    int leading=0;
+    for(int x=std::max(0,r.x-r.h);x<r.x;++x)leading+=coloredColumn(x);
+    bool hasLeading=leading>r.h*r.h/8;
+    // At small sizes two effects may collapse into a mixed-script stem
+    // with no repeated kana. Require both badges and a measured low
+    // confidence. UP/DOWN itself is never evidence of a mixed stem.
+    auto stem=text.substr(0,text.size()-(text.ends_with(L"UP")?2:4));
+    bool mixed=hasLeading && b.confidence>0 && b.confidence<.8f &&
+               std::ranges::any_of(stem,[](wchar_t c){return (c>=L'A' && c<=L'Z') || (c>=L'a' && c<=L'z');});
+    if((repeat || mixed) && r.w>5*r.h){
+        // Look for an icon-sized peak in saturation between quieter
+        // columns. A uniform colored panel is not evidence of overlap.
+        int span=r.h/2;
+        std::vector<int> sums(r.w+1);
+        for(int i=0;i<r.w;++i)sums[i+1]=sums[i]+coloredColumn(r.x+i);
+        auto band=[&](int i){return sums[i+span]-sums[i];};
+        for(int i=span;i+2*span<=r.w;++i){
+            int peak=band(i);
+            if(peak*4>=span*r.h && peak>2*std::max(band(i-span),band(i+span)))return true;
+        }
+    }
+    if(!hasLeading)return false;
+
+    // Only the continuous band of neutral letters through the middle
+    // belongs to this effect. A detached bright arc below is a character
+    // emblem. Confine both erasure and layout to the measured lettering.
+    int left=r.right(),right=r.x;
+    auto letters=[&](int y){
+        int first=r.right(),end=r.x,count=0;
+        for(int x=r.x;x<r.right();++x){
+            auto p=pixels[size_t(y)*f.w+x];
+            int red=p>>16&255,green=p>>8&255,blue=p&255;
+            if(std::min({red,green,blue})<=202 || abs(red-blue)>42)continue;
+            first=std::min(first,x);end=x+1;++count;
+        }
+        if(count<std::max(1,r.w/100))return false;
+        left=std::min(left,first);right=std::max(right,end);
+        return true;
+    };
+    int top=r.y+r.h/2,bottom=top;
+    while(top>r.y && letters(top-1))--top;
+    while(bottom<r.bottom() && letters(bottom))++bottom;
+    if(bottom-top<r.h/3 || right-left<r.w*3/4)return false;
+    int pad=std::max(1,r.h/16);
+    left=std::max(r.x,left-pad);right=std::min(r.right(),right+pad);
+    top=std::max(r.y,top-pad);bottom=std::min(r.bottom(),bottom+pad);
+    b.box={left,top,right-left,bottom-top};
+    b.lines={b.box};
+    b.singleLine=b.clipped=true;
+    // If another badge touches the last letter, stop its erasure mask
+    // at the badge's horizontal black rim. Keep one text layout.
+    for(int y=bottom-r.h/6;y<bottom;++y){
+        auto line=pixels+size_t(y)*f.w;
+        int x=right;
+        while(x>left && luminance(line[x-1])<45)--x;
+        if(right-x<r.h/8 || right-x>r.h || right+pad>=f.w || luminance(line[right+pad])>=45)continue;
+        b.lines={{left,top,x-left,bottom-top},{x,top,right-x,y-top}};
+        break;
+    }
+    return false;
+}
 static bool standaloneRow(const Block& b){
     const auto& s=b.ja;
     return b.singleLine || remainingCount(s) || s==L"必殺技" || s.ends_with(L"付与") ||
@@ -386,13 +473,14 @@ void arrangeUi(const Frame& f,Rect view,Blocks& lines){
         }
     }
     alignExchangeRows(f,view,lines);
+    isolateCells(f,lines);
     Blocks groups;
     auto hud=SceneRouter::anchors(f,view);
     bool battle=hud==SceneKind::BattleCommand || hud==SceneKind::BattleAction;
     bool corridor=guideLayout(f,view)==GuideLayout::Corridor;
     for(auto& line:lines){
+        if(line.ja.empty() || rejectOrFitStatus(f,line))continue;
         Rect r=line.box;
-        if(line.ja.empty())continue;
         if(!line.ko.empty() || guideRow(r,view)){groups.push_back(std::move(line));continue;}
         if(!cleanUiLine(line,1.f,view,battle))continue;
         if(line.lines.empty())line.lines.push_back(line.box);

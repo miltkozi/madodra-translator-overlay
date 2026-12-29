@@ -148,6 +148,31 @@ void homeCaptions(Blocks& rows,Rect v){
         inset(b,b.box.right()-MulDiv(123,v.w,3840));
     }
 }
+// Repeated punctuation collapses in CTC. Restore three dots only when
+// the light bubble actually shows three small, evenly spaced dark marks.
+static bool trailingDots(const Frame& f,Rect r){
+    if(r.h<8 || r.w<4*r.h || r.x<0 || r.y<0 || r.right()>f.w || r.bottom()>f.h)return false;
+    std::array<int,3> centers{};
+    int count=0,edge=r.right(),top=r.h,bottom=-1;
+    for(int x=r.right()-1;x>=r.right()-4*r.h;--x){
+        bool dark=false;
+        for(int y=0;y<r.h;++y)if(luminance(f.pixels()[size_t(r.y+y)*f.w+x])<180){
+            top=std::min(top,y);bottom=std::max(bottom,y);dark=true;
+        }
+        if(dark)continue;
+        if(bottom>=0){
+            if(bottom-top+1>r.h/3 || edge-x-1>r.h/3 || abs(top+bottom-r.h)>r.h/3)return false;
+            centers[count++]=(x+edge)/2;
+            if(count==3){
+                int step=centers[0]-centers[1];
+                return step>=r.h/2 && step<=r.h*3/2 && abs(centers[1]-centers[2]-step)<=r.h/6;
+            }
+            top=r.h;bottom=-1;
+        }
+        edge=x;
+    }
+    return false;
+}
 void corridorCaptions(const Frame& f,Rect v,Blocks& rows){
     auto counter=hudBox(v,0,0,966,182);
     std::erase_if(rows,[&](const Block& b){
@@ -157,7 +182,9 @@ void corridorCaptions(const Frame& f,Rect v,Blocks& rows){
         if(inside(b.box,pickupBand.pixels(v)))pickup(f,b,v);
         if(inside(b.box,pathBubble.pixels(v))){
             std::replace(b.ja.begin(),b.ja.end(),L'·',L'・');
-            if(b.ja.ends_with(L"感じる・・"))b.ja+=L'・';
+            auto end=b.ja.find_last_not_of(L"・．…")+1;
+            if(end && end<b.ja.size() && b.ja.size()-end<3 && trailingDots(f,b.box))
+                b.ja.replace(end,Str::npos,L"・・・");
         }
     }
 }

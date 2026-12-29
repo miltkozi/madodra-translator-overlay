@@ -84,6 +84,7 @@ struct TestSuite {
     void video8();
     void video8Units();
     void soak8();
+    void pvp9();
     void refactor();
     void video8Frames();
     void video8Popup(Sweeps8&,TimedOcr&,const Str&,const Str&,const Frame&,const Blocks&);

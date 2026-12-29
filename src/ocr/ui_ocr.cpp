@@ -97,6 +97,62 @@ bool cleanUiLine(Block& b,float confidence,Rect view,bool battle){
     if(s.contains(L'灶') || (confidence<.65f && s.size()<=6 && std::ranges::all_of(s,[](auto c){return c>=0x4e00 && c<=0x9fff;})))return false;
     return true;
 }
+// A translucent confirmation has no close button and the battle can be
+// brighter than its panel. Find the paired, inward-facing edges underneath
+// a centered gold heading and a separate centered prompt.
+static int confirmationInset(const Frame& f,Rect v,const Blocks& rows){
+    bool heading=false,prompt=false;
+    for(auto& row:rows){
+        auto r=row.box;
+        if(!uiLabel(row.ja))continue;
+        int cy=r.y+r.h/2-v.y;
+        if(abs(2*(r.x-v.x)+r.w-v.w)>r.h)continue;
+        if(cy>v.h/3 && cy<v.h*2/3)prompt=true;
+        if(cy<v.h/4 && r.w<v.w/3){
+            TitleInk ink;
+            ink.remember(f,row);
+            heading|=ink.fresh();
+        }
+    }
+    if(!heading || !prompt)return 0;
+    // Button fill extends past the glyphs on both sides and contrasts
+    // with the panel above and below. A peripheral menu caption or a
+    // bright line of bare text cannot establish a confirmation dialog.
+    auto button=[&](const Block& row,int inset){
+        auto r=row.box;
+        int cy=r.y+r.h/2,dy=r.h*3/2;
+        if(r.h<4 || cy-v.y<=v.h*7/10 || cy-v.y>=v.h*9/10 ||
+           r.x-r.h<v.x+inset || r.right()+r.h>v.right()-inset ||
+           cy-dy<v.y || cy+dy>=v.bottom() || !uiLabel(row.ja))return false;
+        auto lum=[&](int x,int y){return luminance(f.pixels()[size_t(y)*f.w+x]);};
+        for(int side:{-1,1}){
+            int raised=0;
+            for(int i=1;i<=6;++i){
+                int x=(side<0?r.x:r.right()-1)+side*(i*r.h/6);
+                int fill=lum(x,cy);
+                raised+=fill>110 && fill>std::max(lum(x,cy-dy),lum(x,cy+dy))+24;
+            }
+            if(raised<4)return false;
+        }
+        return true;
+    };
+    int step=std::max(1,v.w/480);
+    for(int inset=v.w/16;inset<v.w/4;inset+=step){
+        int paired=0;
+        for(int i=0;i<20;++i){
+            int y=v.y+v.h*(10+3*i)/80;
+            auto p=f.pixels().data()+size_t(y)*f.w;
+            int l=v.x+inset,r=v.right()-1-inset;
+            auto edge=[&](int x,int dx){
+                int inner=luminance(p[x+dx]);
+                return inner<110 && luminance(p[x-dx])-inner>=18;
+            };
+            paired+=edge(l,step) && edge(r,-step);
+        }
+        if(paired>=15 && std::ranges::any_of(rows,[&](const Block& b){return button(b,inset);}))return inset;
+    }
+    return 0;
+}
 void filterForeground(const Frame& f,Rect view,Blocks& lines){
     // The history viewport clips rows independently of the outer modal.
     // Identify it from the close control, narrow right scroll rail and
@@ -224,6 +280,12 @@ void filterForeground(const Frame& f,Rect view,Blocks& lines){
     }
     if(view.w<320 || view.h<180)return;
     if(gachaMenu(f,view))return;
+    if(int inset=confirmationInset(f,view,lines)){
+        std::erase_if(lines,[&](const Block& b){
+            return b.box.x<view.x+inset || b.box.right()>view.right()-inset;
+        });
+        return;
+    }
     if(auto active=f.dualBubble(view);active.w){
         std::erase_if(lines,[&](auto& b){return !guideRow(b.box,view) && !inside(b.box,active);});
         return;

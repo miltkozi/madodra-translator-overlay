@@ -2,7 +2,7 @@
 #include "config.h"
 #include "core/log.h"
 #include "scene_router.h"
-#include "ui_ocr.h"
+#include "ui_text_detail.h"
 #include "../ocr_gpu/madodra_ocr_gpu.h"
 #include <bit>
 #include <dxgi1_2.h>
@@ -232,6 +232,9 @@ private:
             Rect r{roi.x+b.x,roi.y+b.y,b.w,b.h};
             Block line{ui?3:1,r,std::move(s),{},{r}};
             line.confidence=b.confidence;
+            // Keep the complete icon cell available for pixel measurement
+            // before the generic prefix cleanup estimates a glyph advance.
+            if(ui)ui_detail::measurePartyPrefix(frame,line);
             if(!line.ja.empty() && (!ui || cleanUiLine(line,b.confidence,viewport(frame.w,frame.h),battle)))lines.push_back(std::move(line));
         }
         std::ranges::sort(lines,{},[](auto& b){return b.box.y*2+b.box.h;});
@@ -261,6 +264,26 @@ public:
             }
             break;
         }
+    }
+
+    // At tiny sizes a dakuten can be a single source pixel. Check a
+    // magnified copy, accepting only a single added voicing mark in an
+    // otherwise identical long reading. Keep the original detector bounds.
+    void checkTinyKana(const Frame& f,Rect crop,Block& row,Ocr& stats){
+        if(crop.h>32 || row.ja.size()<10 || row.confidence>=.94f)return;
+        Frame large(4*crop.w,4*crop.h);
+        for(int y=0;y<large.h;++y)for(int x=0;x<large.w;++x)
+            large.data[size_t(y)*large.w+x]=f.pixels()[size_t(crop.y+y/4)*f.w+crop.x+x/4];
+        auto retry=read(large,large.rect(),false,stats,true);
+        if(retry.size()!=1 || retry[0].confidence<.85f)return;
+        auto& reading=row.ja;
+        const auto& alt=retry[0].ja;
+        auto end=reading.find_last_not_of(L"・．…")+1;
+        if(end!=alt.find_last_not_of(L"・．…")+1)return;
+        size_t pos=std::mismatch(reading.begin(),reading.begin()+end,alt.begin()).first-reading.begin();
+        if(pos<end && alt[pos]==reading[pos]+1 &&
+           std::wstring_view(L"かきくけこさしすせそたちつてとはひふへほ").contains(reading[pos]) &&
+           reading.compare(pos+1,end-pos-1,alt,pos+1,end-pos-1)==0)reading[pos]=alt[pos];
     }
 
     void recoverExchangeCells(const Frame& f,Rect v,Blocks& rows,Ocr& stats){
@@ -487,7 +510,10 @@ Blocks Ocr::scanGpu(const Frame& f,Rect view,const Config& cfg,bool ui,bool skil
                     for(auto& b:rows)if(uiLabel(b.ja))lines.push_back(std::move(b));
                 }
                 if(hud.bubble){
-                    auto rows=gpu->read(f,pathBubble.pixels(view),false,*this,true);
+                    // Preserve small diacritics across a long single-line bubble.
+                    auto crop=pathBubble.pixels(view);
+                    auto rows=gpu->read(f,crop,tier==L"v6M" && crop.w>8*crop.h,*this,true);
+                    if(tier==L"v5" && rows.size()==1)gpu->checkTinyKana(f,crop,rows.front(),*this);
                     for(auto& b:rows)if(uiLabel(b.ja))lines.push_back(std::move(b));
                 }
                 return lines;
@@ -680,11 +706,43 @@ Blocks Ocr::scanGpu(const Frame& f,Rect view,const Config& cfg,bool ui,bool skil
         auto box=cfg.regions[3].pixels(view);
         appendHeading(f,box,requireEpisode,result,[&]{
             auto headings=gpu->read(f,box,false,*this);
-            std::erase_if(headings,[&](const Block& row){
+            auto invalid=[&](const Block& row){
                 return !uiLabel(row.ja) || row.box.h<view.h/85 || row.box.h>view.h/20;
-            });
+            };
+            std::erase_if(headings,invalid);
             for(auto& row:headings){
                 row.kind=4;
+                constexpr std::wstring_view token=L"Episode";
+                auto marker=row.ja.find(token);
+                if(marker==Str::npos || numberedEpisode(row.ja) ||
+                   marker+token.size()+1!=row.ja.size() || iswalnum(row.ja.back()))continue;
+                // A bracket-like final glyph may be a misread digit.
+                auto r=row.box;
+                int pad=r.h/4;
+                auto matches=[&](Block& retry){
+                    repairEpisode(retry.ja);
+                    return numberedEpisode(retry.ja) &&
+                           trim(retry.ja.substr(0,retry.ja.find(token)))==trim(row.ja.substr(0,marker));
+                };
+                // A lone lower baseline can also mean the upper one was
+                // missed. Keep the full title height on the wide retry.
+                if(headings.size()==1 && r.y-box.y>=r.h*2/3){
+                    auto full=box;
+                    full.w=std::min(box.right(),r.right()+pad)-box.x;
+                    auto pair=gpu->wideStory(f,full,*this);
+                    std::erase_if(pair,invalid);
+                    if(pair.size()==2 && matches(pair.back()) && inside(pair.back().box,r)){
+                        for(auto& line:pair)line.kind=4;
+                        return pair;
+                    }
+                }
+                int x=std::max(box.x,r.x-pad),y=std::max(box.y,r.y-pad);
+                Rect band{x,y,std::min(box.right(),r.right()+pad)-x,std::min(box.bottom(),r.bottom()+pad)-y};
+                for(auto& retry:gpu->read(f,band,false,*this)){
+                    if(!matches(retry))continue;
+                    row.ja=std::move(retry.ja);
+                    break;
+                }
             }
             return headings;
         });

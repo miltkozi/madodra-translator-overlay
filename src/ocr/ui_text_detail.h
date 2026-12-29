@@ -3,6 +3,8 @@
 
 namespace md {
 namespace ui_detail {
+void isolateCells(const Frame&,Blocks&);
+void measurePartyPrefix(const Frame&,Block&);
 inline bool kana(wchar_t c){return (c>=L'ぁ' && c<=L'ゖ') || (c>=L'ァ' && c<=L'ヺ');}
 inline bool protectedCommand(const Str& s) {
     if(s.empty())return false;

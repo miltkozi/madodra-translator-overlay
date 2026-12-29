@@ -199,10 +199,18 @@ void recoverBattle(const Frame& f,Rect v,Blocks& rows,const ReadRegion& read){
         // Two independently located labels plus the same cube and a
         // text-bearing strip identify the other recipients of the buff.
         bool repeated=slot.h<=16 && confirmed>=2 && f.strokeCount(slot)>=25;
-        if(repeated || std::ranges::any_of(read(f,crop),[](const Block& candidate){
+        auto readable=[&](Rect area){return std::ranges::any_of(read(f,area),[](const Block& candidate){
             auto& s=candidate.ja;
             return s==L"バリア付与" || s==L"リア付与" || s==L"ア付与";
-        }))recovered.push_back({3,slot,L"バリア付与",{},{slot},true});
+        });};
+        bool found=repeated || readable(crop);
+        // At intermediate scales the detector may clip the initial kana.
+        if(!found && confirmed && slot.h>16 && slot.h<64){
+            int margin=slot.h/6;
+            Rect wider{crop.x-margin,crop.y-margin,crop.w+2*margin,crop.h+2*margin};
+            if(wider.x>=0 && wider.y>=0 && wider.right()<=f.w && wider.bottom()<=f.h)found=readable(wider);
+        }
+        if(found)recovered.push_back({3,slot,L"バリア付与",{},{slot},true});
     }
     replaceBarriers(rows,recovered);
     // Exclude the numbered keycap from the ultimate baseline.
@@ -236,6 +244,37 @@ void recoverBattle(const Frame& f,Rect v,Blocks& rows,const ReadRegion& read){
 }
 }
 
+// Use the other cards' title baselines to re-read a missing line above
+// a name. Require the same suffix in the retry before adding anything.
+static void recoverCardTitles(const Frame& f,Blocks& rows,const ReadRegion& read){
+    auto title=[](const Block& b){return b.ja.ends_with(L"のキオク");};
+    if(std::ranges::count_if(rows,title)<3)return;
+    Blocks added;
+    for(auto& name:rows){
+        if(!uiLabel(name.ja) || title(name))continue;
+        auto r=name.box;
+        int peers=0;
+        bool occupied=false;
+        for(auto& row:rows){
+            auto a=row.box;
+            if(a.y>=r.y || r.y-a.y>r.h || abs(a.bottom()-r.y)>r.h/3)continue;
+            if(abs(a.x+a.w/2-r.x-r.w/2)<r.h)occupied=true;
+            if(title(row))++peers;
+        }
+        if(occupied || peers<3)continue;
+        int pad=3*r.h/4;
+        Rect crop{r.x-pad,r.y-7*r.h/4,r.w+2*pad,2*r.h};
+        if(crop.x<0 || crop.y<0 || crop.right()>f.w || crop.bottom()>f.h)continue;
+        for(auto& hit:read(f,crop)){
+            if(!title(hit) || abs(hit.box.bottom()-r.y)>r.h/3)continue;
+            hit.kind=3;
+            added.push_back(std::move(hit));
+            break;
+        }
+    }
+    rows.append_range(std::move(added));
+}
+
 void recoverUiRegions(const Frame& f,Rect v,Blocks& rows,const ReadRegion& read,bool hasConfidence){
     if(!supportedView(v.w,v.h))return;
     // A selected Mission tab is gold on a moving gold highlight. Give the
@@ -260,6 +299,21 @@ void recoverUiRegions(const Frame& f,Rect v,Blocks& rows,const ReadRegion& read,
     }
     // WinRT supplies no confidence scores for the masked book pass.
     if(hasConfidence)recoverBook(f,v,rows,read);
+    recoverCardTitles(f,rows,read);
+    // A final small tsu on an action is an incomplete syllable. Require
+    // the original prefix in a wider crop before restoring the lost tail.
+    for(auto& row:rows){
+        auto r=row.box;
+        if(!row.ja.ends_with(L'ッ') || !actionBanner(r,v))continue;
+        Rect crop{r.x-r.h/2,r.y-r.h/4,r.w+2*r.h,3*r.h/2};
+        if(crop.x<0 || crop.y<0 || crop.right()>f.w || crop.bottom()>f.h)continue;
+        for(auto& hit:read(f,crop)){
+            if(hit.ja.size()!=row.ja.size()+1 || !hit.ja.starts_with(row.ja))continue;
+            row=std::move(hit);
+            row.kind=3;
+            break;
+        }
+    }
     recoverFormation(f,v,rows,read);
     recoverBattle(f,v,rows,read);
 }

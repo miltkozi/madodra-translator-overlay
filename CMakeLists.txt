@@ -35,6 +35,7 @@ add_library(MadodraCore STATIC
     src/ocr/ocr_text.cpp
     src/ocr/ui_captions.cpp
     src/ocr/ui_grouping.cpp
+    src/ocr/ui_cells.cpp
     src/ocr/ui_ocr.cpp
     src/ocr/ui_recovery.cpp
     src/scan/popup_evidence.cpp
@@ -128,6 +129,7 @@ add_executable(MadodraTests WIN32
     tests/tests_video8.cpp
     tests/tests_video8_bench.cpp
     tests/tests_video8_sweeps.cpp
+    tests/tests_pvp9.cpp
 )
 set_target_properties(MadodraTests PROPERTIES CXX_STANDARD 23 CXX_STANDARD_REQUIRED YES CXX_EXTENSIONS OFF)
 set_property(TARGET MadodraTests PROPERTY MSVC_RUNTIME_LIBRARY MultiThreaded)
