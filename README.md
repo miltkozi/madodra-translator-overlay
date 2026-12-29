@@ -4,6 +4,22 @@ Windows 10 버전 2004 이상에서 마기아 엑세드라의 일본어 대사�
 
 **비공식 팬 프로젝트**입니다. 게임 제작사·배급사와 제휴 관계가 없습니다. 데스크톱에 표시된 화면을 인식하며 게임 파일을 읽거나 변경하거나 함께 배포하지 않습니다. 자체 소스 코드는 [MIT 라이선스](LICENSE)로 제공합니다. 모델, 런타임, OCR 구성 요소에는 [각 배포처의 라이선스](THIRD_PARTY_LICENSES.md)가 적용됩니다.
 
+## 시스템 요구 사양 (추정)
+
+로컬 번역 LLM·OCR 엔진과 게임 본체를 함께 실행해야 하므로 GPU 전용 메모리(VRAM)가 가장 중요합니다. 아래 수치는 자체 측정 VRAM과 속도를 바탕으로 한 **추정치**이며, 게임 해상도(1080p/4K)와 그래픽 옵션·드라이버에 따라 달라질 수 있습니다.
+
+| 항목 | 최소 사양 (추정 · `0.8B`) | 권장 사양 (추정 · `2B`) | 최고 품질 권장 (추정 · `8B + 0.8B`) |
+| --- | --- | --- | --- |
+| **OS** | Windows 10 (2004 이상) / Windows 11 64-bit | Windows 10 / 11 64-bit | Windows 10 / 11 64-bit |
+| **GPU** | NVIDIA GTX 16 시리즈 / RTX 2060 이상 (`sm_75`+) 또는 Vulkan 지원 AMD/Intel GPU | NVIDIA RTX 3060 / 4060 / 3060 Ti 이상 (`sm_86`+) 또는 동급 AMD RX 6600 / 7600 이상 | NVIDIA RTX 3060 12GB / 4070 / 5070 이상 (`sm_86`+) |
+| **전용 VRAM** | **4~6 GB** 이상 *(4 GB급은 1080p + 게임 옵션 하향 권장)* | **8~10 GB** 이상 | **12~16 GB** 이상 |
+| **시스템 RAM** | 16 GB 이상 | 16~32 GB | 32 GB 권장 |
+| **저장 공간** | 약 1.5 GB *(앱 + `0.8B` 모델 + 런타임)* | 약 3 GB *(앱 + `2B` 모델 + 런타임)* | 약 7 GB *(앱 + `8B`·`0.8B` 모델 + 런타임)* |
+| **예상 엔진 VRAM (4K 4슬롯)** | 약 0.9 GB (`0.8B`) + OCR | 약 2.4~3.0 GB (`2B` / `2B K=5`) + OCR | 약 6.3~6.9 GB (`8B` / `8B K=7`) + OCR (~0.8 GB) |
+
+- **GPU 드라이버**: NVIDIA Fast 엔진은 CUDA 13.0 이상을 지원하는 최신 드라이버가 필요합니다. 미지원 GPU(AMD·Intel·GTX 10 시리즈 이하)는 원클릭 설치에서 `llama.cpp` Vulkan 백엔드를 자동으로 안내합니다.
+- **권장 조합**: 일반적인 게이밍 PC(VRAM 8 GB급)에서는 속도와 번역 품질 균형이 좋은 **`2B` 모델 + GPU OCR (`5S`)** 조합을, VRAM 12 GB 이상에서는 **`8B` (+ `0.8B` 추측 디코딩) + GPU OCR (`v6M`)** 조합을 추천합니다.
+
 ## 모델·런타임 원클릭 설치
 
 GitHub Releases에서 `MadodraOverlay-<버전>-win64.zip`을 받아 쓰기 가능한 폴더에 **전체 압축을 풀고** `MadodraOverlay.exe`를 실행하세요. Fast는 경로에 `%`가 있으면 시작하지 않습니다. 배포본에는 OCR 모델, 용어집, Fast 엔진과 전용 Python이 포함됩니다. 시스템 Python이나 pip는 필요 없습니다.
@@ -67,7 +83,7 @@ Fast가 사용하는 CUDA 검색 위치는 앱의 로컬 런타임, 실제 엔�
 - **외관과 동작 → OCR 엔진**에서 − / +로 GPU 자동, 장치별 GPU, Windows OCR (CPU)를 선택합니다. 자동은 보조 외장 GPU를 우선하며 장치가 하나면 해당 GPU를 씁니다. 첫 준비에는 수 초가 걸립니다. 설정은 즉시 저장되고 엔진은 백그라운드에서 교체됩니다. `ocr_gpu`의 DLL이나 모델이 없거나 초기화가 실패하면 Windows OCR로 전환합니다.
 - **외관과 동작 → OCR 모델**에서 − / +로 자동, v6 Medium, Hybrid 5S, v6 Small, v5 Mobile을 선택합니다. `config.json`의 `ocr_model` 값은 각각 `auto`, `v6m`, `5s`, `v6s`, `v5`입니다. 기존 설정에 이 항목이 없으면 자동입니다.
 - 자동은 전용 메모리가 8,192 MiB 이상인 GPU에서 v6M, 그보다 작은 GPU에서 5S, ONNX CPU에서 v5를 사용합니다. 모델 파일이 없거나 초기화에 실패하면 같은 장치에서 v5를 시도하고, 이마저 실패하면 Windows OCR로 전환합니다. Windows OCR에는 별도 모델 선택이 적용되지 않습니다. 모델 이름 옆의 표시는 현재 실행 중인 모델입니다.
-- `config.json`의 `ocr_backend`에는 `auto`, `winrt`, `gpu:NVIDIA GeForce GTX 1650`, `gpu#1`처럼 실제 이름이나 DXGI 인덱스를 지정할 수 있습니다. ONNX CPU 실행은 `cpu`로 지정합니다. 다른 PC로 옮길 때 실행 파일과 함께 `ocr_gpu` 폴더 전체를 복사하세요.
+- `config.json`의 `ocr_backend`에는 `auto`, `winrt`, `gpu:NVIDIA GeForce RTX 3060`, `gpu#1`처럼 실제 이름이나 DXGI 인덱스를 지정할 수 있습니다. ONNX CPU 실행은 `cpu`로 지정합니다. 다른 PC로 옮길 때 실행 파일과 함께 `ocr_gpu` 폴더 전체를 복사하세요.
 - **대사 갱신** 시 첫 글자나 화자 이름이 교체되면 다음 화면 확인 시점에 이전 자막을 지웁니다. 같은 대사가 이어지면 번역을 유지합니다. 비어 있는지 불확실하면 70ms 후 다시 확인합니다. 게임에 포커스가 있으면 기본 확인 간격은 40ms입니다. 기존 100ms 기본값도 같은 방식으로 처리하며 설정 파일을 덮어쓰지 않습니다.
 - **스토리 표시**는 중앙 내레이션과 하단 키 안내를 지원합니다. 키 안내는 정해진 한국어 문구와 UI 캐시를 사용합니다. 화자 이름은 장식 안에 맞추며 대사 기본 글자 크기는 이전보다 13% 작습니다.
 - **대사 입력 대기 시간**은 기본 210ms입니다. 줄바꿈 중 잠깐 멈춘 문장을 먼저 번역하지 않도록 마지막 글자 영역 변화부터 시간을 잽니다. 오른쪽 아래 진행 표시(✦)가 보이면 60ms 이상 안정된 시점에 바로 인식합니다. 기존 `config.json`의 값은 유지합니다. 이전 기본값 150ms를 사용 중이라면 앱을 종료하고 `"debounce_ms": 210`으로 변경한 뒤 다시 실행하세요.
@@ -131,7 +147,7 @@ VS 2022 Community x64 C++ 도구, Windows SDK 10.0.26100.0, CMake, Ninja가 필�
 .\MadodraOverlay.exe --self-test | Out-String
 .\MadodraOverlay.exe --idle-probe | Out-String
 .\MadodraOverlay.exe --test-settings-gui qa\settings-preview.png | Out-String
-.\MadodraOverlay.exe --test-image refs\jp\live-cutscene-aq.jpg --mode story --out qa\rtx.png --ocr-backend "gpu:NVIDIA GeForce RTX 5070 Ti" --benchmark | Out-String
+.\MadodraOverlay.exe --test-image refs\jp\live-cutscene-aq.jpg --mode story --out qa\rtx.png --ocr-backend "gpu:NVIDIA GeForce RTX 4070" --benchmark | Out-String
 .\MadodraOverlay.exe --test-image qa\story.png --out qa\story-preview.png --mode story | Out-String
 .\MadodraOverlay.exe --test-image qa\menu.png --out qa\menu-preview.png --mode ui --translate | Out-String
 ```
