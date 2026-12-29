@@ -208,6 +208,40 @@ struct Desktop {
             }
             return;
         }
+        case captureShot: {
+            if (!game.window || game.client.w <= 0 || game.client.h <= 0) {
+                notice(L"연결된 게임 창이 없습니다.");
+                return;
+            }
+            auto captured = Frame::capture(game.client);
+            if (!captured) {
+                notice(L"화면 캡처에 실패했습니다.");
+                return;
+            }
+            Frame shot(captured->w, captured->h);
+            const auto src = captured->pixels();
+            shot.data.assign(src.begin(), src.end());
+            if (!info.hidden && IsWindowVisible(overlay.handle())) compositeDisplayOver(shot);
+            else for (auto& px : shot.data) px |= 0xff000000u;
+            SYSTEMTIME st{};
+            GetLocalTime(&st);
+            wchar_t fileName[64]{};
+            swprintf_s(fileName, L"Madodra_%04u%02u%02u_%02u%02u%02u_%03u.png",
+                       st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond, st.wMilliseconds);
+            auto saved = attempt([&] {
+                auto dir = root / L"screenshots";
+                fs::create_directories(dir);
+                shot.save(dir / fileName);
+            });
+            if (!saved) {
+                diag::warn(L"capture", L"Screenshot save failed: {}", diag::detail(saved.error().message));
+                notice(L"캡처 저장 실패: " + saved.error().message);
+            } else {
+                diag::info(L"capture", L"Saved screenshot ({}x{})", shot.w, shot.h);
+                notice(Str(L"캡처 저장됨 · screenshots\\") + fileName);
+            }
+            return;
+        }
         case openLogs:
             if (!diag::openFolder(pill)) notice(L"로그 폴더를 열 수 없습니다.");
             return;

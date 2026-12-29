@@ -101,4 +101,22 @@ void present(HWND wnd,Rect r,const Frame& f,unsigned generation,const Damage& ch
     require(retryPresent([&]{return displayDib->show(wnd,r);}),"Overlay update failed");
     history.accepted(wnd,r,generation,change.revision);
 }
+bool compositeDisplayOver(Frame& bg) noexcept {
+    if(!displayDib || !displayDib->fits(bg.w,bg.h) || bg.data.size()!=size_t(bg.w)*bg.h)return false;
+    const auto over=displayDib->pixels();
+    for(size_t i=0;i<bg.data.size();++i){
+        const UINT32 s=over[i];
+        const UINT32 sa=s>>24;
+        if(!sa){bg.data[i]|=0xff000000u;continue;}
+        if(sa==255){bg.data[i]=0xff000000u|(s&0xffffffu);continue;}
+        const UINT32 d=bg.data[i],inv=255u-sa;
+        UINT32 out=0xff000000u;
+        for(int c:{0,8,16}){
+            const UINT32 sc=(s>>c)&255u,dc=(d>>c)&255u;
+            out|=std::min(255u,sc+(dc*inv+127u)/255u)<<c;
+        }
+        bg.data[i]=out;
+    }
+    return true;
+}
 }

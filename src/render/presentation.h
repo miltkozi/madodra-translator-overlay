@@ -26,6 +26,7 @@ public:
     }
 };
 void present(HWND,Rect,const Frame&,unsigned generation=0,const Damage& damage={});
+bool compositeDisplayOver(Frame&) noexcept;
 void invalidatePresentation() noexcept;
 void releaseCaptureSurface() noexcept;
 void releaseDisplaySurface() noexcept;

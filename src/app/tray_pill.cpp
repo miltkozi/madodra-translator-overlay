@@ -10,7 +10,7 @@ int TrayPill::unit(int n) const {
 
 void TrayPill::expand(bool on) {
     hover = on;
-    int w = unit(on ? 466 : 24), h = unit(on ? 70 : 24);
+    int w = unit(on ? 524 : 24), h = unit(on ? 70 : 24);
     SetWindowPos(window, HWND_TOPMOST, 0, 0, w, h, SWP_NOACTIVATE | SWP_NOMOVE);
     auto shape = CreateRoundRectRgn(0, 0, w + 1, h + 1, unit(24), unit(24));
     if (!SetWindowRgn(window, shape, TRUE)) DeleteObject(shape);
@@ -38,10 +38,10 @@ void TrayPill::paint() {
         Str s = info.linked ? L"MadokaExedra 연결됨" : L"게임 대기 중";
         s += info.online ? L"   ·   "+info.serverName(cfg)+L" 연결됨" : L"   ·   서버 대기 중";
         if (info.online && info.speed > 0) s += L"  " + std::to_wstring(info.speed) + L" t/s";
-        print({unit(8), 0, unit(450), unit(32)}, info.note.empty() ? s : info.note, info.online);
-        const wchar_t* items[] = {L"스토리", L"스캔", L"영역", L"표시", L"원문", L"용어", L"자동 UI", L"설정"};
-        bool states[] = {cfg.story, info.scanning, false, !info.hidden, cfg.original, false, cfg.autoUi, false};
-        for (int i = 0; i < 8; ++i) print({unit(1 + 58 * i), unit(32), unit(58), unit(32)}, items[i], states[i]);
+        print({unit(8), 0, unit(508), unit(32)}, info.note.empty() ? s : info.note, info.online);
+        const wchar_t* items[] = {L"스토리", L"스캔", L"영역", L"표시", L"원문", L"용어", L"자동 UI", L"캡처", L"설정"};
+        bool states[] = {cfg.story, info.scanning, false, !info.hidden, cfg.original, false, cfg.autoUi, false, false};
+        for (int i = 0; i < 9; ++i) print({unit(1 + 58 * i), unit(32), unit(58), unit(32)}, items[i], states[i]);
     }
     SelectObject(dc, prev);
     DeleteObject(font);
@@ -68,6 +68,7 @@ void TrayPill::menu() {
     add(choices, L"선택지 인식", cfg.choices);
     add(keep, L"다른 창에서도 표시 유지", cfg.always);
     add(launchAuto, L"실행 시 서버 시작", cfg.autostart);
+    add(captureShot, L"오버레이 포함 캡처");
     add(openLogs, L"로그 폴더 열기");
     add(quit, L"완전 종료");
     POINT pt{};
@@ -210,7 +211,9 @@ LRESULT TrayPill::handle(UINT msg, WPARAM wp, LPARAM lp) {
         return 1;
     case WM_LBUTTONUP: {
         int i = GET_X_LPARAM(lp) / unit(58);
-        command(!hover || GET_Y_LPARAM(lp) < unit(32) || i >= 7 ? options : i + 1);
+        if (!hover || GET_Y_LPARAM(lp) < unit(32) || i >= 8) command(options);
+        else if (i == 7) command(captureShot);
+        else command(i + 1);
         return 0;
     }
     case WM_RBUTTONUP:
