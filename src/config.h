@@ -1,4 +1,7 @@
 #pragma once
+#ifdef _WIN32
+#include <filesystem>
+#endif
 #include "geometry.h"
 
 namespace md {
@@ -61,10 +64,13 @@ struct Config {
     bool subtitles=false;
     int bgRefresh=1; // 0: off, 1: normal (~15Hz), 2: smooth (~30Hz)
     Config layout(bool letterbox,bool film=false)const;
-    void load(const Path&);
-    void save(const Path&) const;
+#ifdef _WIN32
+    void load(const std::filesystem::path&);
+    void save(const std::filesystem::path&) const;
+#endif
 };
 void validateEndpoint(const Str&);
+#ifdef _WIN32
 int cli(const std::vector<Str>&,const Config&);
-int desktop(HINSTANCE,Config,bool probe=false,const Str& updateToken={});
+#endif
 }

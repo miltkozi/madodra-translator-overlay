@@ -13,6 +13,7 @@ bool clockLine(View s){
     return digit(s[0]) && digit(s[1]) && digit(s[3]) && digit(s[4]) &&
            (s[0]-L'0')*10+s[1]-L'0'<24 && s[3]<L'6';
 }
+}
 // Validate language and centering only after the detector's horizontal
 // fragments have been assembled, independently for each contrast pass.
 Blocks joinNarration(Blocks pieces){
@@ -38,6 +39,7 @@ Blocks joinNarration(Blocks pieces){
     std::ranges::sort(rows,{},[](const Block& row){return row.box.y;});
     return rows;
 }
+namespace {
 bool narrationRow(const Block& b,Rect v){
     auto r=b.box;
     return (japanese(b.ja) || clockLine(b.ja)) && r.h>=v.h/50 && r.h<=v.h/12 &&
@@ -47,7 +49,7 @@ float readingScore(const Block& row){
     float score=row.confidence;
     for(size_t i=1;i+1<row.ja.size();++i){
         auto c=row.ja[i];
-        if((c==L'\ufffd' || (c>=L'0' && c<=L'9')) && jp(row.ja[i-1]) && jp(row.ja[i+1]))score-=.15f;
+        if((c==L'\ufffd' || (c>=L'0' && c<=L'9')) && jp(scalarAt(row.ja,i-1)) && jp(scalarAt(row.ja,i+1)))score-=.15f;
     }
     return score;
 }
@@ -107,7 +109,7 @@ Blocks readNarration(const Frame& f,Rect v,const ReadRegion& read){
         int l=luminance(p);
         if(black && coloredInk(p))l=std::max({int(p>>16&255),int(p>>8&255),int(p&255)});
         int level=std::clamp((l-(black?84:128))*3,0,255);
-        mask.data[size_t(y)*band.w+x]=0xff000000u|UINT32(level)*0x010101u;
+        mask.data[size_t(y)*band.w+x]=0xff000000u|uint32_t(level)*0x010101u;
     }
     auto lines=read(mask,mask.rect());
     for(auto& row:lines){

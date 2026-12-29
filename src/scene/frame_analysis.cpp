@@ -1,4 +1,5 @@
 #include "frame_observations.h"
+#include "portable/unicode.h"
 #include "config.h"
 #include "scene_router.h"
 #include "plate_projection.h"
@@ -8,8 +9,8 @@ namespace md {
 Rect Frame::plateInterior(Rect v,Rect band)const{
     int mid=v.x+v.w/2, cy=band.y+band.h/2;
     if(!supportedView(v.w,v.h) || abs(band.x+band.w/2-mid)>v.w/40 || band.w<v.w/6)return {};
-    auto dx=[&](int n){return MulDiv(n,v.w,3840);};
-    auto dy=[&](int n){return MulDiv(n,v.h,2160);};
+    auto dx=[&](int n){return scaledInt(n,v.w,3840);};
+    auto dy=[&](int n){return scaledInt(n,v.h,2160);};
     if(cy<v.y+dy(50) || cy>=v.bottom()-dy(50))return {};
     // Measure the full projected row, including the outermost kana.
     // A mouse pointer on only one side is not a symmetric plate edge.
@@ -95,8 +96,8 @@ Rect speakerCaption(const Frame& frame,Rect view,Rect box,std::wstring_view name
     if(r.x+r.right()!=2*mid || name.empty() || !r.h)return r;
     Rect band{mid-view.w/4,r.y,view.w/2,r.h};
     if(auto plate=frame.plateInterior(view,band);plate.w)return plate;
-    int expected=name==L"A-Q"?72:40*int(std::min<size_t>(name.size(),24));
-    int half=std::min(r.w/2,MulDiv(expected+12,view.w,3840));
+    int expected=name==L"A-Q"?72:40*int(std::min<size_t>(scalarCount(name),24));
+    int half=std::min(r.w/2,scaledInt(expected+12,view.w,3840));
     return {mid-half,r.y,2*half,r.h};
 }
 
@@ -197,7 +198,7 @@ Rect Frame::speechPanel(Rect view)const{
 }
 Rect Frame::speechInkBounds(Rect panel)const{
     if(!panel.w)return panel;
-    auto v=viewport(w,h);
+    auto v=view();
     // dualBubble already traces the exact cream surface. Never extend past
     // its inner feathered rim into moving labyrinth backgrounds.
     if(dualBubble(v).w){
@@ -208,7 +209,7 @@ Rect Frame::speechInkBounds(Rect panel)const{
     }
     // The cream detector only needs the quiet end near the portrait.
     // Track the full writing area, including the last kana near the middle.
-    int inset=MulDiv(1460,v.w,3840);
+    int inset=scaledInt(1460,v.w,3840);
     if(panel.x+panel.w/2<v.x+v.w/2)panel.w=std::max(panel.w,v.x+inset-panel.x);
     else{
         int left=std::min(panel.x,v.right()-inset);
@@ -291,7 +292,7 @@ bool Frame::cinema(Rect v)const{
 namespace {
 // Keep flat highlights below the stroke threshold even when the entire
 // backdrop is brighter than 175. Scale the shadow search to the viewport.
-int textSample(const UINT32* p,int lum,int dx,int dy){
+int textSample(const uint32_t* p,int lum,int dx,int dy){
     if(lum<=172)return 0;
     int low=std::min({luminance(p[-dx]),luminance(p[dx]),luminance(p[-dy]),luminance(p[dy])});
     // Grade both brightness and edge strength. A one-level change near
@@ -401,8 +402,8 @@ bool Frame::hasAdvanceDiamond(Rect v,bool cinematic)const{
     // Coordinates below are measured in a 3840x2160 reference viewport.
     // The bright star sits above the center of the bouncing advance marker.
     auto match=[&](int refX,int refY){
-        int cx=v.x+MulDiv(refX,v.w,3840),cy=v.y+MulDiv(refY,v.h,2160);
-        auto scale=[&](int d){return MulDiv(d,v.h,2160);};
+        int cx=v.x+scaledInt(refX,v.w,3840),cy=v.y+scaledInt(refY,v.h,2160);
+        auto scale=[&](int d){return scaledInt(d,v.h,2160);};
         int step=std::max(1,scale(2));
         for(int y=cy-scale(20);y<=cy+scale(20);y+=step)
         for(int x=cx-scale(4);x<=cx+scale(4);++x){

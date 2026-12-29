@@ -6,7 +6,9 @@ namespace md {
 bool japanese(std::wstring_view s){
     // A single kana in a mostly Latin label is commonly a misread 'n' or 'm'.
     int kana=0,latin=0;
-    for(auto ch:s){
+    auto rest=s;
+    while(!rest.empty()){
+        auto ch=takeScalar(rest);
         if(jp(ch))++kana;
         if((ch>=L'a'&&ch<=L'z') || (ch>=L'A'&&ch<=L'Z'))++latin;
     }
@@ -23,8 +25,10 @@ Str clean(Str s){
 }
 bool uiLabel(std::wstring_view s){
     if(!japanese(s))return false;
-    size_t significant=0,kana=0;wchar_t glyph{};
-    for(auto ch:s){
+    size_t significant=0,kana=0;uint32_t glyph{};
+    auto rest=s;
+    while(!rest.empty()){
+        auto ch=takeScalar(rest);
         if(jp(ch)){++kana;++significant;glyph=ch;}
         else if((ch>=L'0'&&ch<=L'9') || (ch>=L'a'&&ch<=L'z') || (ch>=L'A'&&ch<=L'Z'))++significant;
     }
@@ -132,7 +136,7 @@ void recoverUnknownSpeaker(const Frame& f,Rect v,Rect band,Blocks& rows){
     auto name=std::ranges::find(rows,0,&Block::kind);
     if(name!=rows.end() && (unknownSpeaker(name->ja) || knownUiTerm(name->ja) || latinSpeaker(name->ja)))return;
     int mid=v.x+v.w/2,cy=band.y+band.h/2;
-    int pitch=MulDiv(79,v.w,3840),half=MulDiv(43,v.h,2160);
+    int pitch=scaledInt(79,v.w,3840),half=scaledInt(43,v.h,2160);
     if(mid-2*pitch<band.x || mid+2*pitch>band.right() || cy-half<band.y || cy+half>=band.bottom())return;
     auto ink=[&](int x,int y){return luminance(f.pixels()[size_t(y)*f.w+x])>164;};
     for(int n:{4,3,2}){
@@ -169,7 +173,7 @@ bool subtitleCandidate(const Frame& f,Rect view,const Block& line){
     if(!japanese(line.ja))return false;
     int offset=abs(2*(r.x-view.x)+r.w-view.w);
     if(offset>view.w/5)return false;
-    if(line.ja.size()>3)return true;
+    if(scalarCount(line.ja)>3)return true;
     if(offset>view.w/14 || (line.confidence>0 && line.confidence<.78f))return false;
     // Short reactions must have a dark backplate rather than a bright
     // glint or the cropped end of a sign at the edge of the picture.
@@ -284,7 +288,7 @@ void repairEpisode(Str& s){
     auto marker=s.find(L"Episode");
     auto prev=s.find_last_not_of(L" 　\t",marker?marker-1:0);
     if(!marker || prev==Str::npos)return;
-    if(jp(s[prev]))s.erase(prev+1,marker-prev-1);
+    if(jp(scalarAt(s,prev)))s.erase(prev+1,marker-prev-1);
     else if(s[prev]==L'…'){
         while(prev && s[prev-1]==L'…')--prev;
         s.replace(prev,marker-prev,L"… ");

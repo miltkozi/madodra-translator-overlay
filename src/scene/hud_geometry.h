@@ -74,12 +74,12 @@ inline Rect united(Rect a, Rect b) {
     return {x, y, std::max(a.right(), b.right()) - x, std::max(a.bottom(), b.bottom()) - y};
 }
 
-inline bool coloredInk(UINT32 p){
+inline bool coloredInk(uint32_t p){
     int r=p>>16&255,g=p>>8&255,b=p&255;
     int peak=std::max({r,g,b});
     return peak>150 && peak-std::min({r,g,b})>60;
 }
-inline int luminance(UINT32 pixel) {
+inline int luminance(uint32_t pixel) {
     return int((pixel >> 16 & 255) * 3 + (pixel >> 8 & 255) * 6 + (pixel & 255)) / 10;
 }
 }

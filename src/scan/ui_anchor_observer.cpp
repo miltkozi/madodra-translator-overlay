@@ -40,12 +40,12 @@ Frame::Hash speechSignature(const Frame& frame,Rect panel,Rect next,bool dual,co
 }
 
 bool UiAnchorObserver::observePanel(const Frame& frame, Rect next) {
-    auto view=viewport(frame.w,frame.h);
+    auto view=frame.view();
     if(next.w && foreground(frame,view).close)next={};
     bool changed=!samePanel(panel,next,view);
     // Anchor the hash grid until the geometry really changes.
     if(changed)panel=next;
-    dualPanel=panel.w && frame.dualBubble(viewport(frame.w,frame.h)).w;
+    dualPanel=panel.w && frame.dualBubble(frame.view()).w;
     if (panel.w) {
         auto ink=speechSignature(frame,panel,next,dualPanel,panelInk);
         // Keep the last timer reset as the reference. A tiny glyph can

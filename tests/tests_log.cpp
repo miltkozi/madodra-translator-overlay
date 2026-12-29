@@ -226,6 +226,16 @@ void verifyCrash(TestSuite& suite,const Path& base){
     }
 }
 
+// resize_file pads these fixtures with NULs. Verify the exact binary
+// prefix and all padding without passing binary data to the text decoder.
+bool paddedLog(const Path& path,std::wstring_view prefix){
+    std::ifstream file(path,std::ios::binary);
+    std::string bytes{std::istreambuf_iterator<char>(file),{}};
+    auto expected=utf(prefix);
+    return bytes.size()==1048576 && bytes.starts_with(expected) &&
+           bytes.find_first_not_of('\0',expected.size())==std::string::npos;
+}
+
 void verifyRotationOwner(TestSuite& suite,const Path& base){
     auto dir=base/L"owner",logs=dir/L"logs",live=logs/L"overlay.log",prev=logs/L"overlay.prev.log";
     fs::create_directories(logs);
@@ -243,7 +253,7 @@ void verifyRotationOwner(TestSuite& suite,const Path& base){
     diag::info(L"test",L"competing launch");
     diag::stop();
     owner.close();
-    suite.test(fs::file_size(live)==1048576 && readFile(live).starts_with(L"active") && readFile(prev)==L"earlier",
+    suite.test(fs::file_size(live)==1048576 && paddedLog(live,L"active") && readFile(prev)==L"earlier",
                L"Contending log session cannot rotate or append to the owner's full live file");
     diag::start(dir);
     diag::info(L"test",L"new owner");
@@ -337,7 +347,7 @@ void TestSuite::diagnostics(){
     diag::start(base);
     diag::info(L"test",L"after rotation");
     diag::stop();
-    test(fs::file_size(backup)==cap && readFile(backup).starts_with(data) &&
+    test(fs::file_size(backup)==cap && paddedLog(backup,data) &&
          readFile(file).contains(L"after rotation") && fs::file_size(file)<cap,L"1 MiB rotation replaces stale backup");
     diag::start(base);
     Str block(4096,L'한');

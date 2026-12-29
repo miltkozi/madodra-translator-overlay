@@ -277,7 +277,7 @@ int cli(const std::vector<Str>& args, const Config& cfg) {
     if (!labelsPath.empty()) {
         JsonArray detected;
         for (auto& b : blocks) {
-            auto o = Roi::ratio(b.box, f.rect()).json();
+            auto o = roiJson(Roi::ratio(b.box, f.rect()));
             put(o, L"text", b.ja);
             detected.Append(o);
         }
@@ -304,7 +304,7 @@ int cli(const std::vector<Str>& args, const Config& cfg) {
         put(o, L"type", b.kind == 3 ? L"ui" : names[b.kind == 4 ? 3 : b.kind]);
         put(o, L"ja", b.ja);
         put(o, L"ko", b.ko);
-        o.SetNamedValue(L"box", Roi::ratio(b.box, f.rect()).json());
+        o.SetNamedValue(L"box", roiJson(Roi::ratio(b.box, f.rect())));
         boxes.Append(o);
     }
     Frame layer(f.w, f.h);

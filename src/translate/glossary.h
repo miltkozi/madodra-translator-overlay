@@ -1,5 +1,7 @@
 #pragma once
 #include "block.h"
+#include <map>
+#include <unordered_map>
 
 namespace md {
 class GlossaryMatcher{
@@ -14,11 +16,22 @@ class GlossaryMatcher{
     std::vector<size_t> longestFirst;
 public:
     explicit GlossaryMatcher(const Str& text={});
-    JsonArray translationTerms(const Str& context)const;
+    std::vector<std::pair<Str,Str>> translationTerms(const Str& context)const;
     Str speakerMatch(const Str&,bool* ambiguous=nullptr)const;
     Str normalize(Str text,bool shortLabel,bool speaker=false)const;
 };
-std::shared_ptr<const GlossaryMatcher> currentGlossary();
+using GlossarySnapshot=std::shared_ptr<const GlossaryMatcher>;
+GlossarySnapshot currentGlossary();
+// Install the desktop file loader at startup, before any worker is started.
+void setGlossaryLoader(GlossarySnapshot(*)());
+// Synchronous OCR passes bind a snapshot for nested UI helpers on this thread.
+class GlossaryScope {
+    GlossarySnapshot prior;
+public:
+    explicit GlossaryScope(GlossarySnapshot);
+    ~GlossaryScope();
+    GlossaryScope(const GlossaryScope&)=delete;
+};
 void normalizeGlossary(Blocks&);
 Str glossaryLabel(const Str&);
 Str fuzzySpeakerMatch(const Str&);

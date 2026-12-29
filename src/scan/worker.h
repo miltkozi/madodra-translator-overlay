@@ -1,4 +1,5 @@
 #pragma once
+#include "ocr.h"
 #include "translation.h"
 #include "app_controller.h"
 #include "frame_observations.h"

@@ -1,38 +1,11 @@
+#include "ocr.h"
 #include "ui_ocr.h"
 #include "config.h"
 #include "core/log.h"
 #include "scene_router.h"
-#include <emmintrin.h>
 namespace md {
 using namespace winrt::Windows::Graphics::Imaging;
 using namespace winrt::Windows::Media::Ocr;
-void halfRow(const UINT32* top, const UINT32* bottom, std::span<UINT32> out) {
-    int x = 0, w = int(out.size());
-    auto pair=[&](int i){
-        auto load=[](const UINT32* p){return _mm_loadu_si128(reinterpret_cast<const __m128i*>(p));};
-        // Round once across all four pixels. Two unsigned averages
-        // round upward twice and bias thin, anti-aliased strokes.
-        auto a=load(top+i),b=load(bottom+i),zero=_mm_setzero_si128();
-        auto lo=_mm_add_epi16(_mm_unpacklo_epi8(a,zero),_mm_unpacklo_epi8(b,zero));
-        auto hi=_mm_add_epi16(_mm_unpackhi_epi8(a,zero),_mm_unpackhi_epi8(b,zero));
-        auto sum=_mm_add_epi16(_mm_unpacklo_epi64(lo,hi),_mm_unpackhi_epi64(lo,hi));
-        return _mm_packus_epi16(_mm_srli_epi16(_mm_add_epi16(sum,_mm_set1_epi16(2)),2),zero);
-    };
-    for(;x+4<=w;x+=4){
-        auto v=_mm_unpacklo_epi64(pair(2*x),pair(2*x+4));
-        _mm_storeu_si128(reinterpret_cast<__m128i*>(out.data()+x),v);
-    }
-    for (; x < w; ++x) {
-        UINT32 pixel = 0;
-        int i = 2 * x;
-        for (int shift = 0; shift < 32; shift += 8) {
-            auto channel = [shift](UINT32 p) { return (p >> shift) & 255u; };
-            auto sum = channel(top[i]) + channel(top[i+1]) + channel(bottom[i]) + channel(bottom[i+1]);
-            pixel |= ((sum + 2u) / 4u) << shift;
-        }
-        out[x] = pixel;
-    }
-}
 static SoftwareBitmap preprocess(const Frame& f,Rect r,double scale,bool contrast){
     int w=int(r.w*scale),h=int(r.h*scale);
     winrt::Windows::Storage::Streams::Buffer buf(w*h*4);
@@ -223,25 +196,6 @@ Blocks Ocr::read(const Frame& f,Rect region,bool full,bool contrast,double force
     }
     return grouped;
 }
-// A centered Latin plate can disappear from the wide Japanese detector.
-// Check the horizontal hyphen, letter strokes, flanking gaps and two stars
-// independently, only in the short cinematic layout with a dialogue body.
-static bool aqPlate(const Frame& f,Rect view){
-    auto hits=[&](int x,int y,int right,int bottom){
-        auto r=hudBox(view,x,y,right,bottom);
-        int bright=0;
-        for(int j=r.y;j<r.bottom();++j)for(int i=r.x;i<r.right();++i)
-            bright+=luminance(f.pixels()[size_t(j)*f.w+i])>193;
-        return 100*bright/(r.w*r.h);
-    };
-    if(view.h<540 || guideLayout(f,view)!=GuideLayout::ShortStory)return false;
-    return hits(1912,1521,1930,1535)>=9 && hits(1908,1499,1936,1518)<6 &&
-           hits(1908,1534,1936,1547)<6 && hits(1860,1496,1906,1546)>8 &&
-           hits(1940,1496,1980,1546)>8 && hits(1824,1502,1856,1540)<4 &&
-           hits(1984,1502,2016,1540)<4 && hits(1782,1511,1808,1533)>35 &&
-           hits(2032,1511,2058,1533)>35;
-}
-
 void Ocr::clearTitle(){
     titleHash.reset();
     titleBounds={};
@@ -308,49 +262,7 @@ Result<Blocks> Ocr::scan(const Frame& f,Rect view,const Config& cfg,bool ui,bool
     if(ui || !cfg.episode)clearTitle();
     if(transition(f,view)){clearTitle();inferenceMs=0;reused=0;return Blocks{};}
     auto result=scanRaw(f,view,cfg,ui,skills,mode);
-    if(result){
-        if(ui){
-            if(skills)std::erase_if(*result,[&](const Block& b){
-                return b.ja.size()<2 || b.box.h<view.h/65 || b.box.h>view.h/12;
-            });
-            else filterForeground(f,view,*result);
-            finishUi(f,view,*result,skills);
-        }
-        if(!ui && !cfg.subtitles && std::ranges::any_of(*result,[](const Block& b){return b.kind==1;}) &&
-           aqPlate(f,view)){
-            auto r=hudBox(view,1840,1484,2000,1560);
-            std::erase_if(*result,[](const Block& b){return b.kind==0;});
-            result->insert(result->begin(),Block{0,r,L"A-Q",{}, {r}});
-        }
-        if(!ui && !cfg.subtitles && storyKeys(f,view))
-            recoverUnknownSpeaker(f,view,cfg.regions[0].pixels(view),*result);
-        bool reward = ui && rewardToast(f,view);
-        for (auto& b : *result) {
-            if(b.kind==1){
-                // WinRT confuses the isolated initial お with あ on this
-                // short plate. Restrict the repair to the entire utterance.
-                if(!gpu && b.ja==L"あまえは" && storyKeys(f,view))b.ja=L"おまえは";
-                repairDialogue(b.ja);
-            }
-            if(b.kind==0){
-                repairSpeaker(b.ja);
-                if(unknownSpeaker(b.ja))b.ko=b.ja;
-                b.box=speakerCaption(f,view,b.box,b.ja);
-                b.lines={b.box};
-            }
-            b.box = safeCaption(b.box,b.kind,view,reward);
-            if (reward && b.ja.starts_with(L"マギカストーン×")) {
-                auto quantity = b.ja.substr(b.ja.find(L'×')+1);
-                auto label = glossaryLabel(L"マギカストーン");
-                if (!label.empty() && !quantity.empty() && quantity.find_first_not_of(L"0123456789")==Str::npos)
-                    b.ko = label+L" × "+quantity;
-            }
-            for (auto& line : b.lines) line = safeCaption(line,b.kind,view,reward);
-            std::erase_if(b.lines, [](Rect line){return line.w==0;});
-        }
-        std::erase_if(*result, [](auto& b){return b.box.w==0;});
-        normalizeGlossary(*result);
-    }
+    if(result)finishOcr(f,view,cfg,ui,skills,!gpu,*result);
     return result;
 }
 Result<Blocks> Ocr::scanRaw(const Frame& f,Rect view,const Config& cfg,bool ui,bool skills,NarrationScan mode){
@@ -599,8 +511,8 @@ Result<Blocks> Ocr::scanRaw(const Frame& f,Rect view,const Config& cfg,bool ui,b
                 if(first==Str::npos)continue;
                 row.ja=row.ja.substr(first,row.ja.find_last_not_of(L" ー+・←→<>-")-first+1);
             }
-            if(i==0 && a.w>view.w*.17 && row.ja.size()<=6){
-                int inset=std::max(0,(a.w-int(row.ja.size())*a.h)/2);
+            if(i==0 && a.w>view.w*.17 && scalarCount(row.ja)<=6){
+                int inset=(a.w-fittedGlyphWidth(row.ja,a.h,100,a.w))/2;
                 a.x+=inset;a.w-=2*inset;
             }
             if(i==1 && row.ja.ends_with(L"…"))a.w=std::min(r.right()-a.x,a.w+a.h/2);

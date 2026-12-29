@@ -1,8 +1,8 @@
 #include "ui_ocr.h"
 #include <set>
+#include <sstream>
 
 namespace md {
-extern std::atomic_uint glossaryVersion;
 
 namespace {
 wchar_t foldKana(wchar_t c) {
@@ -20,12 +20,19 @@ wchar_t foldKana(wchar_t c) {
     }
 }
 
+bool bmpOnly(std::wstring_view text){
+    return std::ranges::all_of(text,[](wchar_t c){
+        const auto value=uint32_t(c);
+        return value<=0xffff && (value<0xd800 || value>0xdfff);
+    });
+}
 bool kanji(wchar_t c) {
     return c >= 0x3400 && c <= 0x9fff;
 }
 }
 
 GlossaryMatcher::GlossaryMatcher(const Str& text) {
+    require(text.empty() || validTranslationText(text),"Invalid glossary text");
     std::wistringstream input(text);
     std::map<Str, Str> aliases;
     std::set<Str> seen;
@@ -46,8 +53,10 @@ GlossaryMatcher::GlossaryMatcher(const Str& text) {
         translations.emplace_back(source,dest);
         if(!japanese(source))continue;
         labels.emplace(source, dest);
-        if(characters && source.size()>=4)speakers.push_back(source);
-        if (source.size() < 4) continue;
+        // Fuzzy OCR corrections below operate on single BMP glyphs. Keep
+        // supplementary names intact for exact matching and prompt selection.
+        if(source.size()<4 || !bmpOnly(source))continue;
+        if(characters)speakers.push_back(source);
         Str folded = source;
         for (auto& c : folded) c = foldKana(c);
         // First spelling wins only for aliases that have the same translation.
@@ -59,12 +68,12 @@ GlossaryMatcher::GlossaryMatcher(const Str& text) {
         terms.push_back({source, folded, proper});
     }
     std::stable_sort(longestFirst.begin(),longestFirst.end(),[&](size_t a,size_t b){
-        return translations[a].first.size()>translations[b].first.size();
+        return scalarCount(translations[a].first)>scalarCount(translations[b].first);
     });
     // Event cast members can be registered alongside UI terms. Require
     // either both name components or a separate alias before a middle dot.
     for(const auto& [key,value]:labels){
-        if(key.size()<4)continue;
+        if(key.size()<4 || !bmpOnly(key))continue;
         auto dot=key.find(L'・');
         bool alias=dot!=Str::npos && labels.contains(key.substr(0,dot));
         // An event surname and given name can be separate glossary entries.
@@ -74,7 +83,7 @@ GlossaryMatcher::GlossaryMatcher(const Str& text) {
     }
 }
 
-JsonArray GlossaryMatcher::translationTerms(const Str& context)const{
+std::vector<std::pair<Str,Str>> GlossaryMatcher::translationTerms(const Str& context)const{
     // Match Fast's select_glossary: suppress a short alias only if every
     // occurrence is covered by longer terms. Emit the original file order.
     std::vector<uint8_t> covered(context.size());
@@ -91,18 +100,14 @@ JsonArray GlossaryMatcher::translationTerms(const Str& context)const{
         if(matched)selected.push_back(i);
     }
     std::ranges::sort(selected);
-    JsonArray result;
-    for(auto i:selected){
-        JsonObject pair;
-        put(pair,L"source",translations[i].first);put(pair,L"target",translations[i].second);
-        result.Append(pair);
-    }
+    std::vector<std::pair<Str,Str>> result;
+    for(auto i:selected)result.push_back(translations[i]);
     return result;
 }
 
 Str GlossaryMatcher::speakerMatch(const Str& text,bool* ambiguous)const{
     if(ambiguous)*ambiguous=false;
-    if(text.size()<=3 || labels.contains(text) || !japanese(text))return text;
+    if(text.size()<=3 || !bmpOnly(text) || labels.contains(text) || !japanese(text))return text;
     const size_t limit=text.size()<7?1:2;
     size_t best=limit+1;
     const Str* match=nullptr;
@@ -126,6 +131,7 @@ Str GlossaryMatcher::speakerMatch(const Str& text,bool* ambiguous)const{
 }
 
 Str GlossaryMatcher::normalize(Str text, bool shortLabel, bool speaker) const {
+    if(!bmpOnly(text))return text;
     if (speaker && (text == L"美樹寸や" || text == L"美樹寸や加")) text[2] = L'さ';
     if(speaker){
         if(labels.contains(text))return text;
@@ -223,21 +229,18 @@ Str GlossaryMatcher::normalize(Str text, bool shortLabel, bool speaker) const {
     return text;
 }
 
-std::shared_ptr<const GlossaryMatcher> currentGlossary() {
-    static std::mutex mutex;
-    static unsigned loaded=0;
-    static std::shared_ptr<const GlossaryMatcher> snapshot;
-    static Clock::time_point retryAt{};
-    std::lock_guard lock(mutex);
-    const auto version=glossaryVersion.load();
-    if(version==loaded && snapshot && (retryAt==Clock::time_point{} || Clock::now()<retryAt))
-        return snapshot;
-    auto update=attempt([]{return std::make_shared<const GlossaryMatcher>(readFile(glossaryFile()));});
-    // Never leak the previous backend's terms while the new file is unavailable.
-    snapshot=update?std::move(*update):std::make_shared<const GlossaryMatcher>();
-    retryAt=update?Clock::time_point{}:Clock::now()+1s;
-    loaded=version;
-    return snapshot;
+namespace {
+thread_local GlossarySnapshot bound;
+GlossarySnapshot (*loadGlossary)()=nullptr;
+}
+void setGlossaryLoader(GlossarySnapshot(*load)()){loadGlossary=load;}
+GlossaryScope::GlossaryScope(GlossarySnapshot snapshot):prior(std::exchange(bound,std::move(snapshot))){}
+GlossaryScope::~GlossaryScope(){bound=std::move(prior);}
+GlossarySnapshot currentGlossary(){
+    if(bound)return bound;
+    if(loadGlossary)return loadGlossary();
+    static const auto empty=std::make_shared<const GlossaryMatcher>();
+    return empty;
 }
 
 Str fuzzySpeakerMatch(const Str& ocrName){

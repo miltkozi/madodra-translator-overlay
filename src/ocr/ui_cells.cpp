@@ -98,7 +98,7 @@ struct Ink {
         }
     }
     int gap(int position,int total)const{
-        int expected=left+MulDiv(right-left,position,total);
+        int expected=left+scaledInt(right-left,position,total);
         int best=0,distance=(bottom-top)/4+1;
         for(int x=left;x<right;){
             if(columns[x]){++x;continue;}
@@ -129,7 +129,8 @@ void isolateNumber(const Frame& f,Block& b,Blocks& suffixes){
     Ink ink(f,r);
     int span=ink.bottom-ink.top;
     if(span<r.h/3 || span>r.h*9/10)return;
-    int prefix=int(first)*10,number=int(end-first)*6,total=prefix+number+int(s.size()-end)*10;
+    int prefix=int(scalarCount(s.substr(0,first)))*10,number=int(end-first)*6;
+    int total=prefix+number+int(scalarCount(s.substr(end)))*10;
     int left=first?ink.gap(prefix,total):0;
     int right=end<s.size()?ink.gap(prefix+number,total):r.w;
     if((first && !left) || right<=left || (end<s.size() && r.w-right<span))return;
@@ -186,9 +187,9 @@ void playerCards(Blocks& rows){
     // Short labels still need an exact match. A single glyph may vary
     // on otherwise aligned ribbons; the sign is not part of the label.
     auto samePrefix=[](View a,View b){
-        if(a.size()!=b.size() || a.size()<3)return a==b;
+        if(scalarCount(a)!=scalarCount(b) || scalarCount(a)<3)return a==b;
         int differences=0;
-        for(size_t i=0;i<a.size();++i)if(a[i]!=b[i] && ++differences>1)return false;
+        while(!a.empty())if(takeScalar(a)!=takeScalar(b) && ++differences>1)return false;
         return true;
     };
     // Find the two closest confirmed cards in the same column. Never

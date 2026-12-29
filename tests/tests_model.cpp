@@ -333,7 +333,7 @@ void TestSuite::storage() {
         struct RestoreGlossary{~RestoreGlossary(){setActiveGlossary(std::nullopt);}} restore;
         setActiveGlossary(gl);
         auto missing=currentGlossary();
-        test(missing->translationTerms(L"猫").Size()==0,L"Missing glossary clears the previous snapshot");
+        test(missing->translationTerms(L"猫").size()==0,L"Missing glossary clears the previous snapshot");
         saveFile(gl,L"猫 => first\n猫 => second\n");
         require(appendTerm(gl,L"犬",L"dog"),"Glossary fixture append");
         std::shared_ptr<const GlossaryMatcher> a,b;
@@ -341,16 +341,16 @@ void TestSuite::storage() {
             std::jthread first([&]{a=currentGlossary();}),second([&]{b=currentGlossary();});
         }
         auto terms=a->translationTerms(L"猫");
-        test(a==b && a!=missing && glossaryLabel(L"猫")==L"first" && terms.Size()==1 &&
-             str(terms.GetObjectAt(0),L"target")==L"first",
+        test(a==b && a!=missing && glossaryLabel(L"猫")==L"first" && terms.size()==1 &&
+             terms.at(0).second==L"first",
              L"Version bump retries missing glossary and shares first-wins terms across workers");
         test(appendTerm(gl,L"鳥",L"bird") && currentGlossary()!=a && glossaryLabel(L"鳥")==L"bird" &&
-             a->translationTerms(L"鳥").Size()==0,L"Glossary replacement keeps in-flight snapshots immutable");
+             a->translationTerms(L"鳥").size()==0,L"Glossary replacement keeps in-flight snapshots immutable");
         auto transient=scratch/L"late-glossary.txt";
         setActiveGlossary(transient);
         auto unavailable=currentGlossary();
         saveFile(transient,L"猫 => recovered");
-        bool isolated=unavailable->translationTerms(L"猫").Size()==0;
+        bool isolated=unavailable->translationTerms(L"猫").size()==0;
         auto deadline=Clock::now()+2s;
         while(currentGlossary()==unavailable && Clock::now()<deadline)Sleep(10);
         test(isolated && glossaryLabel(L"猫")==L"recovered",

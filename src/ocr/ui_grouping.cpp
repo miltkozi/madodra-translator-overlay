@@ -5,8 +5,8 @@ namespace md {
 using namespace ui_detail;
 namespace {
 bool tail(const Str& a,const Str& b){
-    if(a.size()<2 || b.empty() || !kana(b.front()) || a.ends_with(L"。"))return false;
-    return b.size()==1 || (b.size()<=4 && b.ends_with(L"。") && (a.size()>=6 || a.ends_with(L"優し")));
+    if(scalarCount(a)<2 || b.empty() || !kana(b.front()) || a.ends_with(L"。"))return false;
+    return scalarCount(b)==1 || (scalarCount(b)<=4 && b.ends_with(L"。") && (scalarCount(a)>=6 || a.ends_with(L"優し")));
 }
 // CTC sometimes drops the entire last line of a wrapped word. Only restore a
 // known completion when the first cell below it contains an isolated glyph.
@@ -59,14 +59,14 @@ static void eventBonus(Block& b,Rect view){
     if(inside(b.box,hudBox(view,100,1410,800,1510)))left=240;
     if(inside(b.box,hudBox(view,0,1920,3840,2034))){
         for(int x=608;x<3840;x+=936){
-            int start=view.x+MulDiv(x,view.w,3840);
-            if(abs(b.box.x-start)<=MulDiv(115,view.w,3840)){left=x;break;}
+            int start=view.x+scaledInt(x,view.w,3840);
+            if(abs(b.box.x-start)<=scaledInt(115,view.w,3840)){left=x;break;}
         }
     }
     if(!left)return;
     if(icon)b.ja.erase(0,1);
     if(b.ja.size()>4 && b.ja.ends_with(L'%') && iswdigit(b.ja[4]))b.ja.insert(4,L" ");
-    inset(b,view.x+MulDiv(left,view.w,3840));
+    inset(b,view.x+scaledInt(left,view.w,3840));
     b.clipped=true;
 }
 bool remainingCount(std::wstring_view text){
@@ -93,7 +93,7 @@ static int productHalfWidth(const Frame& f,Rect view,int x,int y){
         if(hits>=std::max(1,r.h/16))extent=std::max(extent,abs(i-(r.x+r.w/2)));
     }
     // Round up to a stable width across compression and mascot glows.
-    int reach=MulDiv(extent,3840,view.w);
+    int reach=scaledInt(extent,3840,view.w);
     return std::clamp(((reach+31)/32)*32+20,128,320);
 }
 static void alignExchangeRows(const Frame& f,Rect view,Blocks& lines){
@@ -157,11 +157,11 @@ static void headerArrowCaption(const Frame& f,Block& b,Rect view){
             for(int x=patch.x;x<patch.right();++x)sum+=luminance(f.pixels()[size_t(y)*f.w+x]);
             peak=std::max(peak,sum/patch.w);
         }
-        int hollow=luminance(f.pixels()[size_t(view.y+MulDiv(98,view.h,2160))*f.w+view.x+MulDiv(145,view.w,3840)]);
-        if(peak>hollow+32)rule=view.x+MulDiv(228,view.w,3840);
+        int hollow=luminance(f.pixels()[size_t(view.y+scaledInt(98,view.h,2160))*f.w+view.x+scaledInt(145,view.w,3840)]);
+        if(peak>hollow+32)rule=view.x+scaledInt(228,view.w,3840);
     }
-    int divider=rule?rule+MulDiv(21,view.w,3840):b.box.x;
-    int arrowEnd=view.x+MulDiv(192,view.w,3840); // 5.0%
+    int divider=rule?rule+scaledInt(21,view.w,3840):b.box.x;
+    int arrowEnd=view.x+scaledInt(192,view.w,3840); // 5.0%
     // A clean box can still feather left across the rule on a light page.
     if(b.box.x>divider+view.w/80 || b.box.right()<=divider+view.w/64)return;
     if(b.box.x<arrowEnd && b.ja.size()>=3 && std::wstring_view(L"らつうっコユりち").contains(b.ja.front())){
@@ -179,16 +179,16 @@ static void statCaption(Block& b,Rect v){
     int left=0;
     if(inside(b.box,hudBox(v,302,918,1100,1320)))left=414;
     if(inside(b.box,hudBox(v,2360,1460,2870,1780)))left=2474;
-    if(!left || b.box.x>v.x+MulDiv(left+36,v.w,3840))return;
+    if(!left || b.box.x>v.x+scaledInt(left+36,v.w,3840))return;
     for(std::wstring_view name:{L"攻撃力",L"防御力",L"クリティカル率",L"クリティカルダメージ",L"スピード"}){
         if(!b.ja.ends_with(name) || b.ja.size()>name.size()+1)continue;
         // On the detail page the outgoing menu's ま can bleed through
         // the sword column. Only that overlap and the boxed icon read 回
         // may lose a prefix. A lexical modifier such as 総 is significant.
         if(b.ja.size()!=name.size() && b.ja.front()!=L'回' &&
-           !(left==2474 && b.ja==L"ま攻撃力" && b.box.x<v.x+MulDiv(2400,v.w,3840)))continue;
+           !(left==2474 && b.ja==L"ま攻撃力" && b.box.x<v.x+scaledInt(2400,v.w,3840)))continue;
         b.ja=name;
-        inset(b,v.x+MulDiv(left,v.w,3840));
+        inset(b,v.x+scaledInt(left,v.w,3840));
         b.singleLine=b.clipped=true;
         return;
     }
@@ -225,12 +225,12 @@ static int questDivider(const Frame& f,Rect v,const Blocks& rows){
     // During entry the buttons are still off-screen. The aligned power
     // rows and condition travel together, including the numeric column.
     bool aligned=power && party && abs(power-party)<=v.w/80;
-    if(!anchored && !(aligned && condition && abs(condition-power-MulDiv(104,v.w,3840))<=v.w/60))return 0;
+    if(!anchored && !(aligned && condition && abs(condition-power-scaledInt(104,v.w,3840))<=v.w/60))return 0;
     const auto panel=hudBox(v,2700,903,3280,978);
     auto search=panel;
-    int expected=v.x+MulDiv(2726,v.w,3840);
+    int expected=v.x+scaledInt(2726,v.w,3840);
     if(aligned || condition){
-        expected=condition?condition+MulDiv(624,v.w,3840):power+MulDiv(726,v.w,3840);
+        expected=condition?condition+scaledInt(624,v.w,3840):power+scaledInt(726,v.w,3840);
         int range=std::max(2,v.w/96);
         search.x=expected-range;
         search.w=range*2+1;
@@ -242,20 +242,20 @@ static int questDivider(const Frame& f,Rect v,const Blocks& rows){
     if(!rule && search!=panel)rule=locate(panel);
     // Offsets refer to the centre of the four-pixel rule. At subpixel
     // widths protect the whole detected column on the numeric side.
-    return rule?rule+std::max(1,MulDiv(2,v.w,3840)):expected;
+    return rule?rule+std::max(1,scaledInt(2,v.w,3840)):expected;
 }
 static void questRowCaption(Block& b,Rect view,int divider,bool carousel){
     // A carousel recommendation precedes an icon and a native numeric value.
     if(carousel && recommendation(b,view)){
         b.ja=L"推奨";
-        b.box.w=std::min(b.box.w,MulDiv(156,view.w,3840));
+        b.box.w=std::min(b.box.w,scaledInt(156,view.w,3840));
         b.lines={b.box};
         b.singleLine=b.clipped=true;
     }
     if(!divider || !inside(b.box,hudBox(view,1880,850,3550,1210)))return;
-    const int rightCol=divider+MulDiv(20,view.w,3840);
+    const int rightCol=divider+scaledInt(20,view.w,3840);
     if(b.ja==L"推奨" || b.ja==L"パーティ"){
-        inset(b,divider-MulDiv(642,view.w,3840));
+        inset(b,divider-scaledInt(642,view.w,3840));
         b.clipped=b.singleLine=true;
     }else if(b.ja.ends_with(L"推奨属性")){
         b.ja=L"推奨属性";
@@ -388,7 +388,7 @@ void arrangeUi(const Frame& f,Rect view,Blocks& lines){
         if(mission && b.box.x<view.x+view.w*45/1000 && b.box.right()>view.x+view.w*8/100 &&
            b.box.y>=view.y+view.h*12/100 && b.box.bottom()<=view.y+view.h*86/100){
             // Selected left-sidebar tab includes the glowing diamond star (x=1.8..4.8%).
-            inset(b,view.x+MulDiv(192,view.w,3840));
+            inset(b,view.x+scaledInt(192,view.w,3840));
             b.clipped=true;
         }
         eventBonus(b,view);
@@ -409,7 +409,8 @@ void arrangeUi(const Frame& f,Rect view,Blocks& lines){
             if(gap<0 || gap>h || abs(a.box.y-b.box.y)>h/4 || b.box.right()-a.box.x>view.w/5)continue;
             auto joined=a.ja+L"・"+b.ja;
             if(!knownUiTerm(joined))continue;
-            a.ja=std::move(joined);a.box=united(a.box,b.box);a.lines={a.box};b.ja.clear();break;
+            a.ja=std::move(joined);a.box=united(a.box,b.box);a.lines={a.box};
+            a.ruby.append_range(b.ruby);b.ja.clear();break;
         }
     }
     std::ranges::sort(lines,{},[](auto& b){return std::pair{b.box.y+b.box.h/2,b.box.x};});
@@ -425,6 +426,7 @@ void arrangeUi(const Frame& f,Rect view,Blocks& lines){
                 if(first.ja.ends_with(L"フィ"))first.ja+=L'ー';
                 first.ja+=second.ja;
                 first.lines={first.box,second.box};
+                first.ruby.append_range(second.ruby);
                 first.box=united(first.box,second.box);
                 first.clipped=true;
                 second.ja.clear();
@@ -448,14 +450,14 @@ void arrangeUi(const Frame& f,Rect view,Blocks& lines){
             // A bright promo can obscure the beginning of this centered
             // line. Reflect the right edge to cover the missing prefix.
             if(row.ja.starts_with(L"スガチャは封入する")){
-                int left=2*(view.x+MulDiv(1395,view.w,1920))-row.box.right();
+                int left=2*(view.x+scaledInt(1395,view.w,1920))-row.box.right();
                 if(left<row.box.x && left>=band.x){
                     row.box.w+=row.box.x-left;
                     row.box.x=left;
                     row.ja=L"ボーナ"+row.ja;
                 }
             }
-            if(!description.ja.empty() && row.ja.size()>3)description.ja+=L'\n';
+            if(!description.ja.empty() && scalarCount(row.ja)>3)description.ja+=L'\n';
             description.ja+=row.ja;
             int bottom=std::min(band.bottom(),row.box.bottom());
             row.box.y=std::max(band.y,row.box.y);
@@ -464,6 +466,7 @@ void arrangeUi(const Frame& f,Rect view,Blocks& lines){
             row.box.x=std::max(band.x,row.box.x);
             row.box.w=right-row.box.x;
             description.lines.push_back(row.box);
+            description.ruby.append_range(row.ruby);
             description.box=description.box.w?united(description.box,row.box):row.box;
             row.ja.clear();
         }
@@ -517,6 +520,7 @@ void arrangeUi(const Frame& f,Rect view,Blocks& lines){
         match->box=united(match->box,r);
         if(!wrap)match->ja+=L'\n';
         match->ja+=line.ja;match->lines.push_back(r);
+        match->ruby.append_range(line.ruby);
     }
     for(auto& b:groups)if(b.ko.empty() && !guideRow(b.box,view))recoverTail(f,view,b);
     // Baseline buckets make a row of cards read left to right despite OCR jitter.

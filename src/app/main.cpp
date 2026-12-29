@@ -56,6 +56,7 @@ static bool acquireDesktop(winrt::handle& singleton,bool postUpdate){
 }
 int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR cmdLine,int){
     using namespace md;
+    useDesktopGlossary();
     if(cmdLine && *cmdLine)SetErrorMode(SEM_FAILCRITICALERRORS|SEM_NOGPFAULTERRORBOX);
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     winrt::handle singleton;

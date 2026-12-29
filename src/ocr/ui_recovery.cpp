@@ -21,7 +21,7 @@ void recoverBook(const Frame& f,Rect v,Blocks& rows,const ReadRegion& read){
     for(int y=0;y<area.h;++y)for(int x=0;x<area.w;++x){
         auto px=f.pixels()[size_t(area.y+y)*f.w+area.x+x];
         auto value=std::clamp((luminance(px)-150)*5,0,255);
-        mask.data[size_t(y)*area.w+x]=0xff000000u|UINT32(value)*0x010101u;
+        mask.data[size_t(y)*area.w+x]=0xff000000u|uint32_t(value)*0x010101u;
     }
     for(auto& row:read(mask,mask.rect())){
         repairEpisode(row.ja);
@@ -68,14 +68,14 @@ void recoverFormation(const Frame& f,Rect v,Blocks& rows,const ReadRegion& read)
 std::vector<Rect> barrierSlots(const Frame& f,Rect v){
     if(!supportedView(v.w,v.h))return {};
     auto search=hudBox(v,80,1080,2900,1780);
-    auto dx=[&](int x){return MulDiv(x,v.w,3840);};
-    auto dy=[&](int y){return MulDiv(y,v.h,2160);};
+    auto dx=[&](int x){return scaledInt(x,v.w,3840);};
+    auto dy=[&](int y){return scaledInt(y,v.h,2160);};
     const int sx=std::max(1,dx(4)),sy=std::max(1,dy(4));
     const int side=dx(22),top=dy(20),bottom=dy(15),tip=dy(21),middle=dy(12);
     const int coreX=dx(6),coreY=dy(6),radius=v.h<2160?1:0;
     auto at=[&](int x,int y){return f.pixels()[size_t(y)*f.w+x];};
-    auto white=[](UINT32 p){return std::min({p&255,(p>>8)&255,(p>>16)&255})>222;};
-    auto blue=[](UINT32 p){
+    auto white=[](uint32_t p){return std::min({p&255,(p>>8)&255,(p>>16)&255})>222;};
+    auto blue=[](uint32_t p){
         int r=p>>16&255,g=p>>8&255,b=p&255;
         return b>148 && b-r>55 && b-g>13 && g>94 && g<213;
     };
@@ -134,8 +134,8 @@ void replaceBarriers(Blocks& rows,Blocks& recovered){
 // Fit the visible label and its erase mask together. Keep the original
 // OCR crops large enough to read the characters beside the number key.
 void protectUltimateKey(Blocks& rows,Rect v,Rect ultimate){
-    int cy=ultimate.y+ultimate.h/2,half=MulDiv(40,v.h,2160);
-    int keyX=ultimate.x-MulDiv(54,v.w,3840);
+    int cy=ultimate.y+ultimate.h/2,half=scaledInt(40,v.h,2160);
+    int keyX=ultimate.x-scaledInt(54,v.w,3840);
     for(auto& b:rows){
         if(b.ja!=L"バリア付与" || b.box.x>=keyX || b.box.right()<=keyX)continue;
         auto& r=b.box;
@@ -192,7 +192,7 @@ void recoverBattle(const Frame& f,Rect v,Blocks& rows,const ReadRegion& read){
     Blocks recovered;
     for(auto slot:slots){
         auto crop=slot;
-        int pad=std::max(1,MulDiv(1,v.h,2160));
+        int pad=std::max(1,scaledInt(1,v.h,2160));
         crop.y-=pad;
         crop.h+=2*pad;
         // A twelve-pixel line can disappear in a second OCR pass.
@@ -222,7 +222,7 @@ void recoverBattle(const Frame& f,Rect v,Blocks& rows,const ReadRegion& read){
             if(!label || label==Str::npos)continue;
             auto name=std::wstring_view(b.ja).substr(label);
             if(name!=L"必殺技" && name!=L"必救技")continue;
-            int width=std::min(b.box.w,MulDiv(188,v.w,3840));
+            int width=std::min(b.box.w,scaledInt(188,v.w,3840));
             b.box.x=b.box.right()-width;
             b.box.w=width;
             b.lines={b.box};
@@ -230,7 +230,7 @@ void recoverBattle(const Frame& f,Rect v,Blocks& rows,const ReadRegion& read){
             b.ja=L"必殺技";
         }
         auto r=b.box;
-        int pad=MulDiv(6,v.h,2160);
+        int pad=scaledInt(6,v.h,2160);
         Rect crop{r.x,r.y-pad,r.w,r.h+2*pad};
         for(const auto& hit:read(f,crop)){
             if(hit.ja!=b.ja)continue;

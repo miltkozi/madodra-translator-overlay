@@ -1,8 +1,22 @@
 #pragma once
+#ifdef _WIN32
+#include <filesystem>
+#endif
 #include "geometry.h"
 
 namespace md {
 class FrameAnalysis;
+void validateSize(int w,int h);
+enum class PixelFormat { RGBA8888, BGRA8888, PBGRA8888 };
+// Borrowed only for the duration of copy(). Strides are in bytes.
+struct Frame;
+struct FrameView {
+    std::span<const uint8_t> bytes;
+    int width,height;
+    size_t rowStride,pixelStride=4;
+    PixelFormat format=PixelFormat::RGBA8888;
+    Frame copy(std::optional<Rect> crop={})const;
+};
 struct Frame{
 private:
     friend class FrameAnalysis;
@@ -16,10 +30,13 @@ public:
     std::span<const uint32_t> pixels()const{return dib.empty()?std::span<const uint32_t>(data):dib;}
     Frame()=default;
     Frame(int width,int height);
+    Rect content{};
+    Rect view()const{return content.w?content:viewport(w,h);}
     Rect rect()const{return {0,0,w,h};}
-    static Frame load(const Path&);
-    static Frame loadPinned(const winrt::file_handle&);
+#ifdef _WIN32
+    static Frame load(const std::filesystem::path&);
     static Result<Frame> capture(Rect);
+#endif
     bool cinema(Rect view)const;
     bool film(Rect view)const;
     bool movie(Rect view)const;
@@ -31,7 +48,9 @@ public:
     Rect dualBubble(Rect view)const;
     int strokeCount(Rect)const;
     unsigned pickupRows(Rect)const;
-    void save(const Path&)const;
+#ifdef _WIN32
+    void save(const std::filesystem::path&)const;
+#endif
     using Hash=std::array<uint8_t,96*24>;
     Hash hash(Rect,bool text,bool outline=true,bool color=false,bool pill=false)const;
     Hash episodeHash(Rect)const;

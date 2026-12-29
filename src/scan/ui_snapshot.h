@@ -63,7 +63,7 @@ class UiSnapshot {
         std::vector<Signature> signatures;
     } pendingCard;
     std::vector<const Block*> arrivalRows(const Blocks&,uint64_t capturedThrough)const;
-    std::optional<POINT> cardOffset(const std::vector<const Block*>&,const Frame*)const;
+    std::optional<Point> cardOffset(const std::vector<const Block*>&,const Frame*)const;
     void observeTiles(const Frame&,bool pan);
     int lastScrollShift=0;
     enum class CollectionState { Vacant, Confirmed, Rejected };

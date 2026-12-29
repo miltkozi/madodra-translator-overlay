@@ -1,4 +1,5 @@
 #include "scene_router.h"
+#include "portable/unicode.h"
 #include "third_party/ort/onnxruntime_c_api.h"
 #include <bit>
 #include <sstream>
@@ -6,7 +7,8 @@
 namespace md {
 // CPU EP, one thread. Keep buffers and OrtValues alive for the entire session.
 // The overlay and its GPU OCR runtime need no new import or ABI dependency.
-struct SceneRouter::Model {
+struct Model final:SceneModel {
+    std::pair<int,int> inputSize()const override{return {width,height};}
     HMODULE dll{};
     const OrtApi* api{};
     OrtEnv* env{};
@@ -110,7 +112,7 @@ struct SceneRouter::Model {
                                                   ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, &output));
     }
 
-    Prediction predict(const Frame& f, Rect view) {
+    Prediction predict(const Frame& f, Rect view) override {
         auto pixels = f.pixels();
         const int plane = width * height;
         for (int y = 0; y < height; ++y) {
@@ -136,20 +138,6 @@ struct SceneRouter::Model {
     }
 };
 
-SceneRouter::SceneRouter() = default;
-SceneRouter::~SceneRouter() = default;
-
-std::pair<int, int> SceneRouter::inputSize() const {
-    return model ? std::pair{model->width, model->height} : std::pair{0, 0};
-}
-
-void SceneRouter::fallback() {
-    model.reset();
-    reset();
-    diagnostic = L"Scene HUD fallback: " + errorText().substr(0, 140);
-    OutputDebugStringW(diagnostic.c_str());
-}
-
 bool SceneRouter::open(const Path& dir) {
     reset();
     model.reset();
@@ -163,23 +151,10 @@ bool SceneRouter::open(const Path& dir) {
         return true;
     } catch (...) {
         fallback();
+        diagnostic+=L": "+Str(scalarPrefix(errorText(),140));
+        OutputDebugStringW(diagnostic.c_str());
         return false;
     }
 }
 
-std::optional<Prediction> SceneRouter::infer(const Frame& f, Rect view) {
-    if (model) {
-        try {
-            return model->predict(f, view);
-        } catch (...) {
-            fallback();
-        }
-    }
-    return {};
-}
-
-SceneKind SceneRouter::classify(const Frame& f, Rect view) {
-    auto hud = anchors(f, view);
-    return combine(hud, hud == SceneKind::Unknown ? infer(f, view) : std::nullopt);
-}
 }

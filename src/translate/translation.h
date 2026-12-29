@@ -1,12 +1,11 @@
 #pragma once
 #include "block.h"
 #include "config.h"
-#include "cache.h"
+#include "translation_plan.h"
 #include "endpoint_policy.h"
 #include "secret_store.h"
 
 namespace md {
-using History=std::deque<std::pair<Str,Str>>;
 class GlossaryMatcher;
 JsonObject payload(const Str&,const History&,bool ui=false,const GlossaryMatcher* terms=nullptr);
 bool managedEndpoint(const Config&);
@@ -29,12 +28,6 @@ void validateTranslationText(std::wstring_view);
 Str parseOpenAi(const JsonObject&);
 Str parseDeepL(const JsonObject&);
 Str deepLUsage(const JsonObject&);
-Str stripSpeaker(Str,std::wstring_view prefix,std::wstring_view body,std::wstring_view translatedName={});
-enum class FailureKind { None, Auth, Quota, Endpoint, RateLimit, Transient, Protocol, Input };
-struct TranslationFailure:std::runtime_error {
-    FailureKind kind;
-    TranslationFailure(FailureKind type,const char* text):std::runtime_error(text),kind(type){}
-};
 struct FailureState {
     FailureKind kind=FailureKind::None;
     Str notice;
@@ -129,8 +122,6 @@ private:
 using Progress=std::function<void(const Blocks&)>;
 using LabelRequest=std::function<Str(const Str&,const Cancel&)>;
 using StoryRequest=std::function<Str(const Str&,const History&,const Cancel&,bool)>;
-using PendingWrites=std::vector<std::pair<Str,Str>>;
-using ValidationCallback=std::function<void(bool,std::wstring_view)>;
 Result<void> translateUi(Blocks&,Cache&,LabelRequest,Cancel,Progress={},unsigned slots=4,bool replacing=false,
                          const TranslationKeys& keys={});
 Result<void> translateStory(Blocks&,const StoryRequest&,Cache&,History&,int,Cancel,PendingWrites* staged=nullptr,

@@ -9,9 +9,9 @@ void fitAction(Block& b,Rect view){
     if(!actionBanner(r,view) || b.ja.contains(L'\n') || !japanese(b.ja))return;
     // Centers of the attack, ultimate and battle-skill rings. Every
     // element uses the same prefix cell, including monochrome status icons.
-    int y=MulDiv(r.y+r.h/2-view.y,2160,view.h);
+    int y=scaledInt(r.y+r.h/2-view.y,2160,view.h);
     int center=y<1360?3554:y<1450?3244:3164;
-    if(abs(MulDiv(r.x+r.w/2-view.x,3840,view.w)-center)>138)return;
+    if(abs(scaledInt(r.x+r.w/2-view.x,3840,view.w)-center)>138)return;
     if((b.ja==L"パリ" || b.ja==L"バリ") && y<1360){
         b.ja=L"バリア";
         b.box=hudBox(view,3499,1272,3680,1344);
@@ -27,14 +27,17 @@ void fitAction(Block& b,Rect view){
         if(b.ja==label)break;
         if(b.ja.size()!=label.size()+1 || !b.ja.ends_with(label) ||
            !std::wstring_view(L"☆✦◇◆◎◯○°").contains(b.ja.front()))continue;
-        int iconEnd=view.x+MulDiv(center+16-int(label.size())*28,view.w,3840);
+        int iconEnd=view.x+scaledInt(center+16-int(label.size())*28,view.w,3840);
         if(r.x<iconEnd && r.right()>iconEnd+r.h)b.ja=label;
         break;
     }
     int width=0;
-    for(wchar_t c:b.ja)width+=c<128?41:56;
-    if(width>480)return;
-    int left=view.x+MulDiv(center+32-width/2,view.w,3840);
+    std::wstring_view glyphs=b.ja;
+    while(!glyphs.empty()){
+        width+=takeScalar(glyphs)<128?41:56;
+        if(width>480)return;
+    }
+    int left=view.x+scaledInt(center+32-width/2,view.w,3840);
     inset(b,left);
     b.clipped=true;
     b.battleBanner=true;
@@ -65,7 +68,7 @@ void rewardText(Str& s){
 }
 
 void pickup(const Frame& f,Block& b,Rect v){
-    inset(b,v.x+MulDiv(176,v.w,3840));
+    inset(b,v.x+scaledInt(176,v.w,3840));
     b.clipped=true;
     rewardText(b.ja);
     // A truncated Episode pickup uses a three-dot suffix. CTC often
@@ -88,8 +91,8 @@ void pickup(const Frame& f,Block& b,Rect v){
         // The detector sometimes includes the quantity in its transcription
         // but stops the box at ×. Measure the last bright column on this row.
         int mid=b.box.y+b.box.h/2;
-        int half=std::max(2,MulDiv(30,v.h,2160)),right=b.box.right();
-        for(int x=b.box.x;x<v.x+MulDiv(924,v.w,3840);++x){
+        int half=std::max(2,scaledInt(30,v.h,2160)),right=b.box.right();
+        for(int x=b.box.x;x<v.x+scaledInt(924,v.w,3840);++x){
             int hits=0;
             for(int y=mid-half;y<=mid+half;++y)hits+=luminance(f.pixels()[size_t(y)*f.w+x])>175;
             if(hits>=std::max(1,half/8))right=std::max(right,x+std::max(2,half/4));
@@ -145,7 +148,7 @@ void homeCaptions(Blocks& rows,Rect v){
         }
         if(!b.ja.ends_with(L"受取") || b.ja.find_first_not_of(L"F日 ")!=b.ja.size()-2)continue;
         b.ja=L"受取";b.ko=L"수령";b.clipped=true;
-        inset(b,b.box.right()-MulDiv(123,v.w,3840));
+        inset(b,b.box.right()-scaledInt(123,v.w,3840));
     }
 }
 // Repeated punctuation collapses in CTC. Restore three dots only when
@@ -192,7 +195,7 @@ void resultCaptions(const Frame& f,Rect v,Blocks& rows,RewardPanel panel){
     auto column=hudBox(v,852,562,2880,1210);
     for(auto& b:rows){
         if(b.ja.starts_with(L"記憶の光") && inside(b.box,column) && b.box.x<v.x+v.w*3/10){
-            inset(b,v.x+MulDiv(1008,v.w,3840));
+            inset(b,v.x+scaledInt(1008,v.w,3840));
             b.clipped=true;
         }
         if(b.ja==L"プレイヤーLv.UP")b.ja=L"プレイヤーLv. UP";
@@ -215,7 +218,7 @@ void resultCaptions(const Frame& f,Rect v,Blocks& rows,RewardPanel panel){
         if(panel!=RewardPanel::Result && !(memory && b.box.x<v.x+v.w*3/10))continue;
         bool heading=b.ja.contains(L"記憶の光");
         if(!heading)rewardText(b.ja);
-        inset(b,v.x+MulDiv(heading?1008:1070,v.w,3840));
+        inset(b,v.x+scaledInt(heading?1008:1070,v.w,3840));
         b.clipped=true;
     }
 }
@@ -229,8 +232,8 @@ void commandCaption(Block& b,Rect v,CommandSelection selected){
     int cx=skill?3554:3164;
     int cy=skill?(large?1739:1695):(large?1933:1880);
     auto r=b.box;
-    if(abs(MulDiv(r.x+r.w/2-v.x,3840,v.w)-cx)>70 ||
-       abs(MulDiv(r.y+r.h/2-v.y,2160,v.h)-cy)>17)return;
+    if(abs(scaledInt(r.x+r.w/2-v.x,3840,v.w)-cx)>70 ||
+       abs(scaledInt(r.y+r.h/2-v.y,2160,v.h)-cy)>17)return;
     int half=skill?(large?164:108):(large?132:92);
     int pad=large?39:33;
     b.box=hudBox(v,cx-half,cy-pad,cx+half,cy+pad);

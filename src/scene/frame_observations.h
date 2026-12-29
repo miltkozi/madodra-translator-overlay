@@ -52,16 +52,13 @@ public:
     FrameAnalysis& operator=(const FrameAnalysis&)=delete;
     uint64_t captureEpoch()const noexcept{return epoch;}
     void invalidate()noexcept{++epoch;buffer=nullptr;nextPlate=0;}
-    Result<Frame> capture(Rect region){
-        invalidate();
-        auto frame=Frame::capture(region);
-        if(frame)attach(*frame);
-        return frame;
-    }
+#ifdef _WIN32
+    Result<Frame> capture(Rect region);
+#endif
     // Offline replays own their input pixels and explicitly start a new epoch.
     Frame borrow(const Frame& source){
         invalidate();
-        Frame f; f.w=source.w;f.h=source.h;f.dib=source.pixels();attach(f);
+        Frame f; f.w=source.w;f.h=source.h;f.content=source.content;f.dib=source.pixels();attach(f);
         return f;
     }
     template<class T,class Fn>

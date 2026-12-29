@@ -10,11 +10,8 @@ JsonObject openAiPayload(const Str& text,const History& history,bool ui,const St
     Str context=text;
     if(!ui)for(auto& [src,dst]:history)context+=L"\n"+src+L"\n"+dst;
     auto matched=currentGlossary()->translationTerms(context);
-    if(matched.Size())prompt+=L"\nGlossary:";
-    for(auto term:matched){
-        auto pair=term.GetObject();
-        prompt+=L"\n"+str(pair,L"source")+L" => "+str(pair,L"target");
-    }
+    if(!matched.empty())prompt+=L"\nGlossary:";
+    for(const auto& [source,target]:matched)prompt+=L"\n"+source+L" => "+target;
     JsonArray messages;
     auto add=[&](auto role,const Str& content){
         JsonObject item;put(item,L"role",role);put(item,L"content",content);messages.Append(item);

@@ -12,11 +12,11 @@ public:
     PlateProjection()=default;
     PlateProjection(const Frame& frame,Rect view,int cy){measure(frame,view,cy);}
     void measure(const Frame& frame,Rect view,int cy){
-        auto dx=[&](int n){return MulDiv(n,view.w,3840);};
+        auto dx=[&](int n){return scaledInt(n,view.w,3840);};
         radius=std::max(dx(1000),dx(880)+dx(115)+1)+2;
         peaks.assign(2*radius,0);
         int mid=view.x+view.w/2;
-        int height=MulDiv(30,view.h,2160);
+        int height=scaledInt(30,view.h,2160);
         int left=mid-radius;
         require(left>=view.x && mid+radius<=view.right() && cy-height>=view.y &&
                 cy+height<view.bottom(),"Invalid plate projection");

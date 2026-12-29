@@ -1,4 +1,5 @@
 #include "frame_observations.h"
+#include "portable/unicode.h"
 #include "hud_sampler.h"
 
 namespace md {
@@ -74,5 +75,33 @@ SceneKind SceneRouter::combine(SceneKind hud,std::optional<Prediction> p){
     if(std::exchange(previous,p->kind)!=p->kind)return MenuPopup;
     uncertain=false;
     return p->kind;
+}
+
+std::pair<int,int> SceneRouter::inputSize()const{
+    return model?model->inputSize():std::pair{0,0};
+}
+void SceneRouter::fallback(){
+    model.reset();
+    reset();
+    diagnostic=L"Scene HUD fallback";
+}
+std::optional<Prediction> SceneRouter::infer(const Frame& f, Rect view) {
+    if (model) {
+        try {
+            return model->predict(f, view);
+        } catch (const std::exception& e) {
+            fallback();
+            try{diagnostic+=L": "+Str(scalarPrefix(utf8ToStr(e.what()),140));}
+            catch(const std::runtime_error&){} // Some third-party errors are not UTF-8.
+        } catch (...) {
+            fallback();
+        }
+    }
+    return {};
+}
+
+SceneKind SceneRouter::classify(const Frame& f, Rect view) {
+    auto hud = anchors(f, view);
+    return combine(hud, hud == SceneKind::Unknown ? infer(f, view) : std::nullopt);
 }
 }

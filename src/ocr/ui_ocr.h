@@ -1,6 +1,6 @@
 #pragma once
 #include "scene_router.h"
-#include "ocr.h"
+#include "ocr_text.h"
 #include "glossary.h"
 #include "cache.h"
 namespace md {
@@ -8,7 +8,13 @@ inline bool allowNarration(NarrationScan mode,const Frame& frame,Rect view) {
     return mode==NarrationScan::Confirmed ||
            (mode==NarrationScan::Auto && SceneRouter::anchors(frame,view)==SceneKind::Story);
 }
-void halfRow(const UINT32*, const UINT32*, std::span<UINT32>);
+void appendDetection(const Frame&,Blocks&,Rect,Str,float,bool ui,bool battle);
+void joinStory(Block&,const Block&);
+int fittedGlyphWidth(std::wstring_view,int pitch,int percent,int available);
+void normalizeLabel(Block&,Rect view);
+void finishOcr(const Frame&,Rect,const Config&,bool ui,bool skills,bool winOcr,Blocks&);
+bool selectStory(const Frame&,Rect,const Config&,Rect speaker,Blocks&,std::optional<Block>&,std::optional<Block>&);
+void halfRow(const uint32_t*, const uint32_t*, std::span<uint32_t>);
 void repair(Str&,bool);
 void repairSpeaker(Str&);
 void recoverUnknownSpeaker(const Frame&,Rect,Rect,Blocks&);
@@ -24,6 +30,7 @@ void repairSkillCost(Str&);
 void applyHudCaptions(const Frame&,Rect,Blocks&,bool skills);
 void finishUi(const Frame&,Rect,Blocks&,bool skills);
 bool cleanUiLine(Block&,float confidence=1,Rect view={},bool battle=false);
+Blocks joinNarration(Blocks);
 Blocks narration(Blocks,Rect);
 using ReadRegion=std::function<Blocks(const Frame&,Rect)>;
 void recoverRubyKana(const Frame&,Rect,Blocks&,const ReadRegion&);

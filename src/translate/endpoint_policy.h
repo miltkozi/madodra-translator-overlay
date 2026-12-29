@@ -3,7 +3,7 @@
 namespace md {
 struct Endpoint {
     Str host,origin,displayHost,chatRoute,testRoute,modelsRoute;
-    INTERNET_PORT port{};
+    uint16_t port{};
     bool secure{},privateHost{},openRouter{};
 };
 inline constexpr auto localUrl=L"http://127.0.0.1:18082";

@@ -53,7 +53,7 @@ void stripIcon(Block& b){
         std::replace(s.begin(),s.end(),L'(',L'（');
         std::replace(s.begin(),s.end(),L')',L'）');
     }
-    inset(b,b.box.x+b.box.w/int(s.size()+1));
+    inset(b,b.box.x+b.box.w/int(scalarCount(s)+1));
 }
 }
 bool rankHeading(const Block& b,Rect v){
@@ -86,7 +86,7 @@ bool cleanUiLine(Block& b,float confidence,Rect view,bool battle){
     if(s.size()<=5)for(size_t i=1;i+1<s.size();++i)
         if(latin(s[i]) && phonetic(s[i-1]) && phonetic(s[i+1]))return false;
     if(battle && view.w && b.box.h*1000>view.h*65 && inside(b.box,Roi{0,.24,1.,.54}.pixels(view)))return false;
-    if(s.size()<=2 && confidence<.92f){
+    if(scalarCount(s)<=2 && confidence<.92f){
         auto r=b.box;
         bool square=r.h>0 && 100*r.w>=65*r.h && 100*r.w<=155*r.h;
         bool ideographs=std::ranges::all_of(s,[](auto c){return c>=0x3400 && c<=0x9fff;});
@@ -166,10 +166,10 @@ void filterForeground(const Frame& f,Rect view,Blocks& lines){
         if(std::ranges::count_if(lines,historyRow)>=3){
             // The rail can be narrower than a pixel. Sample its center
             // directly instead of constructing a zero-width crop.
-            int railX=view.x+std::min(view.w-1,MulDiv(3795,view.w,3840));
+            int railX=view.x+std::min(view.w-1,scaledInt(3795,view.w,3840));
             int dark=0;
             for(int j=0;j<20;++j){
-                int y=view.y+MulDiv(225+j*1790/20,view.h,2160);
+                int y=view.y+scaledInt(225+j*1790/20,view.h,2160);
                 dark+=luminance(f.pixels()[size_t(y)*f.w+railX])<44;
             }
             if(dark>=12)std::erase_if(lines,[&](const Block& b){
@@ -262,7 +262,7 @@ void filterForeground(const Frame& f,Rect view,Blocks& lines){
     bool dropdown=std::ranges::any_of(lines,[](const Block& b){return b.ja.contains(L"編成プリセット");}) &&
                   std::ranges::any_of(lines,[](const Block& b){return b.ja.contains(L"自動編成");});
     if(dropdown){
-        int divider=view.x+MulDiv(2890,view.w,3840);
+        int divider=view.x+scaledInt(2890,view.w,3840);
         std::erase_if(lines,[&](const Block& b){
             return b.box.x<divider-view.w/32 && b.box.right()>divider+view.w/32 &&
                    inside(b.box,hudBox(view,2000,200,3700,1510));

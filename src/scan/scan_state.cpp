@@ -1,33 +1,14 @@
 #include "frame_observations.h"
 #include "scan_state.h"
-#include "core/log.h"
-#include "refresh_layer.h"
 
 namespace md {
-std::shared_ptr<const Frame> ScanState::refreshFrame(RefreshLayer& layer,const Frame& frame,bool storyMode,
-                                              Clock::time_point now,Clock::time_point deadline)const{
-    // A rejected frame still costs a capture. Throttle it before the next
-    // cancellation callback, without claiming that pixels were published.
-    if(!layer.beginAttempt(now) || !backgroundReady(storyMode))return {};
-    if(deadline!=Clock::time_point::max() && Clock::now()+refreshBudget>=deadline)return {};
-    auto view=viewport(frame.w,frame.h);
-    if(transition(frame,view) && !flash.paused)return {};
-    if(anchors.showingUi){
-        auto plate=route==ScanRoute::Skills?anchors.skills.activePlate(frame,view,now):Rect{};
-        if(!anchors.ui.canRepaint(frame,plate))return {};
-    }else if(!dialogue.guidesPresent(frame,view) ||
-             (storyMode && dialogue.display.inStory() && dialogue.display.replaced(frame)))return {};
-    if(refreshBackground(layer,frame,now,deadline))return layer.snapshot();
-    return {};
-}
-
 bool ScanState::selectRoute(SceneKind scene, bool provisional, bool manual,const Frame* live) {
     auto next = routeFor(scene, manual);
     // Uncertain CNN frames are not evidence of a story exit. Revalidate
     // through the same two-empty-read path as ordinary story changes.
     if (provisional && !manual && dialogue.display.inStory() && scene == SceneKind::MenuPopup) next = ScanRoute::Dialogue;
     if(live && !manual && route==ScanRoute::Dialogue && next==ScanRoute::Full && dialogue.display.centered){
-        auto v=viewport(live->w,live->h);
+        auto v=live->view();
         if(storyKeys(*live,v) && !foreground(*live,v).close && !dialogue.display.replaced(*live))
             next=ScanRoute::Dialogue;
     }
@@ -159,14 +140,14 @@ bool ScanState::discontinuity(const Frame& frame, const Frame::Hash& hash, bool 
     if (snapshot.changedHud(frame,phase)) return true;
     if((route==ScanRoute::Full || route==ScanRoute::Map) && anchors.hudChanged && !candidate)return true;
     if ((route == ScanRoute::Map || route == ScanRoute::Full) && snapshot.speakerChanged(frame)) return true;
-    if (route==ScanRoute::Map && guideLayout(frame,viewport(frame.w,frame.h))==GuideLayout::Corridor)return snapshot.replaced;
+    if (route==ScanRoute::Map && guideLayout(frame,frame.view())==GuideLayout::Corridor)return snapshot.replaced;
     if (snapshot.newModal(frame)) return true;
     if (route == ScanRoute::Full || route == ScanRoute::Commands) {
         if(snapshot.replaced)return true;
-        if(snapshot.collectionMoved)return guideLayout(frame,viewport(frame.w,frame.h))!=GuideLayout::Home;
+        if(snapshot.collectionMoved)return guideLayout(frame,frame.view())!=GuideLayout::Home;
         if(route==ScanRoute::Full && snapshot.tracksLabels() && !snapshot.isBanner() &&
            (candidate || anchors.holdingMenu || snapshot.popupAppeared || snapshot.canPrune()))return false;
-        if (snapshot.isBanner()) return !gachaMenu(frame, viewport(frame.w, frame.h));
+        if (snapshot.isBanner()) return !gachaMenu(frame, frame.view());
     }
     // Flash effects behind a battle banner are not evidence that its text
     // disappeared. Actual white/black frames are handled by FlashGate.
@@ -275,13 +256,5 @@ bool ScanState::clearAfterScan(bool empty, Clock::time_point now) {
     return false;
 }
 
-bool ScanState::acceptStory(const Result<void>& result) const {
-    // A cancelled WinHTTP wait can finish as either an error or a late success.
-    if (flash.paused || route != ScanRoute::Dialogue) return false;
-    if (!result) {
-        diag::warn(L"translation",L"Story translation failed, returning to scan retry");
-        throw std::runtime_error(utf(result.error().message));
-    }
-    return true;
-}
+
 }

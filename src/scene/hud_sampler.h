@@ -162,8 +162,8 @@ struct Hud {
     // straddles two rows, both reference rows lie outside that band.
     bool playerRule(int y,int contrast,int minimum,bool lower=false)const{
         int row=v.y+y*v.h/1080;
-        int radius=std::max(1,MulDiv(2,v.h,1080));
-        int side=std::max(radius+1,MulDiv(6,v.h,1080))*f.w;
+        int radius=std::max(1,scaledInt(2,v.h,1080));
+        int side=std::max(radius+1,scaledInt(6,v.h,1080))*f.w;
         auto line=f.pixels().data()+size_t(row)*f.w+v.x;
         int hits=0,right=0;
         for(int x=200;x<1720;x+=48){

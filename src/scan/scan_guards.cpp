@@ -30,7 +30,7 @@ bool mixedPages(const Blocks& rows,Rect v,const Foreground& front){
 // interior and a centered gold heading. The close cross can be very dim.
 bool operationPrompt(const Frame& f,Rect v){
     auto light=[&](int x,int y){
-        auto px=v.x+MulDiv(x,v.w,3840),py=v.y+MulDiv(y,v.h,2160);
+        auto px=v.x+scaledInt(x,v.w,3840),py=v.y+scaledInt(y,v.h,2160);
         return luminance(f.pixels()[size_t(py)*f.w+px]);
     };
     if(light(1920,1750)>90 || light(710,950)>95 || light(3010,1020)>95)return false;
@@ -45,11 +45,15 @@ bool operationPrompt(const Frame& f,Rect v){
 
 bool similarSubtitle(const Block& old,const Block& row){
     if(row.kind!=1 || !inside(row.box,old.box))return false;
-    auto& shortText=old.ja.size()<row.ja.size()?old.ja:row.ja;
-    auto& longText=old.ja.size()<row.ja.size()?row.ja:old.ja;
-    if(shortText.size()<5)return shortText==longText;
-    for(size_t i=0;i+5<=shortText.size();++i)
-        if(longText.contains(std::wstring_view(shortText).substr(i,5)))return true;
+    std::wstring_view shortText=old.ja,longText=row.ja;
+    if(scalarCount(shortText)>scalarCount(longText))std::swap(shortText,longText);
+    if(scalarCount(shortText)<5)return shortText==longText;
+    while(!shortText.empty()){
+        auto window=scalarPrefix(shortText,5);
+        if(scalarCount(window)<5)break;
+        if(longText.contains(window))return true;
+        takeScalar(shortText);
+    }
     return false;
 }
 
@@ -113,7 +117,7 @@ bool StoryTracker::holdIncomplete(const Blocks& rows,bool unmarked,Clock::time_p
     if(!std::ranges::any_of(rows,[&](const Block& b){
         if(b.kind!=1)return false;
         auto line=b.ja.rfind(L'\n');
-        bool shortRow=line!=Str::npos && b.ja.size()-line<=4;
+        bool shortRow=line!=Str::npos && scalarCount(std::wstring_view(b.ja).substr(line+1))<=3;
         bool growing=now-lastGrowth<100ms;
         // A completed first sentence can precede a still-undetected second
         // row. Its punctuation alone is not a completion signal.

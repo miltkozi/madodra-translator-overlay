@@ -1,5 +1,5 @@
-#include "caption_detail.h"
-#include "config.h"
+#include "erase.h"
+#include <tuple>
 
 namespace md {
 // Retain the middle third on each channel to reject strokes and sparkles.
@@ -19,15 +19,15 @@ namespace {
 struct Histogram {
     int channels[3][256]{};
     int count=0,lum=0;
-    void add(UINT32 pixel,int weight){
+    void add(uint32_t pixel,int weight){
         for(int c=0;c<3;++c)channels[c][pixel>>(8*c)&255]+=weight;
         count+=weight;
         lum+=weight*luminance(pixel);
     }
-    UINT32 middle()const{
+    uint32_t middle()const{
         // Intersect each bin with the sorted half-open interval [n/3,n-n/3).
         const int trim=count/3, end=count-trim;
-        UINT32 color=0;
+        uint32_t color=0;
         for(int c=0;c<3;++c){
             int index=0,sum=0;
             for(int value=0;value<256 && index<end;++value){
@@ -35,27 +35,27 @@ struct Histogram {
                 sum+=value*std::max(0,std::min(next,end)-std::max(index,trim));
                 index=next;
             }
-            color|=UINT32(sum/(end-trim))<<(8*c);
+            color|=uint32_t(sum/(end-trim))<<(8*c);
         }
         return color;
     }
 };
 struct EraseScratch {
     std::vector<uint8_t> dist,known;
-    std::vector<UINT32> colors;
+    std::vector<uint32_t> colors;
     std::vector<int> wave;
-    std::vector<std::array<UINT32,2>> strips;
+    std::vector<std::array<uint32_t,2>> strips;
 };
 thread_local EraseScratch scratch;
 }
 void releaseEraseScratch() noexcept {scratch={};}
 void releaseReconstructionScratch() noexcept {
     std::vector<uint8_t>().swap(scratch.known);
-    std::vector<UINT32>().swap(scratch.colors);
+    std::vector<uint32_t>().swap(scratch.colors);
     std::vector<int>().swap(scratch.wave);
 }
 
-static UINT32 backdrop(const Frame& f,Rect b,bool guide=false,bool cardStrip=false){
+static uint32_t backdrop(const Frame& f,Rect b,bool guide=false,bool cardStrip=false){
     if(b.w<=0 || b.h<=0)return 0x191a21;
     Histogram samples,lateral;
     const int weight=std::clamp(b.w/b.h,1,12);
@@ -86,11 +86,11 @@ static UINT32 backdrop(const Frame& f,Rect b,bool guide=false,bool cardStrip=fal
 }
 // Reconstruct gradients across the erased glyphs. Short strips on both sides of
 // each column track changes in scenery underneath the translucent dialogue UI.
-static UINT32 mixColor(UINT32 a,UINT32 b,int weight){
+static uint32_t mixColor(uint32_t a,uint32_t b,int weight){
     // Two independent 16-bit lanes. Even with rounding, the largest
     // weighted channel sum is 255*256+128, so red and blue never carry.
-    constexpr UINT32 rb=0x00ff00ff;
-    auto w=UINT32(weight);
+    constexpr uint32_t rb=0x00ff00ff;
+    auto w=uint32_t(weight);
     auto pair=((a&rb)*(256-w)+(b&rb)*w+0x00800080u)>>8;
     auto green=((a&0xff00)*(256-w)+(b&0xff00)*w+0x8000u)>>8;
     return (pair&rb)|(green&0xff00);
@@ -98,7 +98,7 @@ static UINT32 mixColor(UINT32 a,UINT32 b,int weight){
 // A bright glyph mask leaves the original icon rim and textured scenery
 // intact between strokes. Extend nearby unmasked colors inward in successive
 // rings, then smooth inside the mask to avoid horizontal or vertical streaks.
-static bool eraseLightInk(Frame& dst,const Frame& src,Rect b,UINT32 rgb,double opacity,bool guide,int limit,bool includeColor,bool fast=false){
+static bool eraseLightInk(Frame& dst,const Frame& src,Rect b,uint32_t rgb,double opacity,bool guide,int limit,bool includeColor,bool fast=false){
     int pad=std::clamp(b.h/12,2,7),radius=pad+2;
     int left=std::max(0,b.x-radius),right=std::min(src.w,b.right()+radius);
     int top=std::max(0,b.y-radius),bottom=std::min(src.h,b.bottom()+radius);
@@ -159,7 +159,7 @@ static bool eraseLightInk(Frame& dst,const Frame& src,Rect b,UINT32 rgb,double o
                     int alpha=int(255*opacity*(dist[y*w+j]==radius?.5:1.));
                     auto& d=dst.data[offset+j];
                     if(alpha==255){d=0xff000000u|color;continue;}
-                    UINT32 v=(alpha+((d>>24)*(255-alpha)+127)/255)<<24;
+                    uint32_t v=(alpha+((d>>24)*(255-alpha)+127)/255)<<24;
                     for(int c:{0,8,16})v|=((((color>>c)&255)*alpha+((d>>c)&255)*(255-alpha)+127)/255)<<c;
                     d=v;
                 }
@@ -180,7 +180,7 @@ static bool eraseLightInk(Frame& dst,const Frame& src,Rect b,UINT32 rgb,double o
     // Cache eligibility as well as visitation. A bright neighbour still
     // participates in the flood fill, but never contributes to an average.
     constexpr uint8_t usable=1,brightPixel=2;
-    auto classify=[](UINT32 color){return luminance(color)<=183?usable:brightPixel;};
+    auto classify=[](uint32_t color){return luminance(color)<=183?usable:brightPixel;};
     for(size_t i=0;i<dist.size();++i)known[i]=dist[i]>radius?classify(colors[i]):0;
     auto neighbours=[&](int i,auto visit){
         if(i%w)visit(i-1);
@@ -197,8 +197,8 @@ static bool eraseLightInk(Frame& dst,const Frame& src,Rect b,UINT32 rgb,double o
             weight+=wt;
         });
         if(!weight)return rgb;
-        UINT32 result=0;
-        for(int k=0;k<3;++k)result|=UINT32((sums[k]+weight/2)/weight)<<(8*k);
+        uint32_t result=0;
+        for(int k=0;k<3;++k)result|=uint32_t((sums[k]+weight/2)/weight)<<(8*k);
         return result;
     };
     size_t firstMasked=wave.size();
@@ -213,7 +213,7 @@ static bool eraseLightInk(Frame& dst,const Frame& src,Rect b,UINT32 rgb,double o
         int x=j%w;
         if(x && x+1<w && j>=w && j+w<w*h &&
            (known[j-1]&known[j+1]&known[j-w]&known[j+w])==usable){
-            UINT32 result=0;
+            uint32_t result=0;
             for(int k:{0,8,16}){
                 auto channel=[&](int p){return (colors[p]>>k)&255u;};
                 auto sum=3*(channel(j-1)+channel(j+1))+2*(channel(j-w)+channel(j+w));
@@ -233,13 +233,13 @@ static bool eraseLightInk(Frame& dst,const Frame& src,Rect b,UINT32 rgb,double o
         int j=wave[i],x=j%w,y=j/w;
         auto color=colors[j];
         int alpha=int(255*opacity*std::min(1.,(radius+1-dist[j])/2.));
-        auto& d=dst.data[(y+top)*src.w+x+left];UINT32 v=(alpha+((d>>24)*(255-alpha)+127)/255)<<24;
+        auto& d=dst.data[(y+top)*src.w+x+left];uint32_t v=(alpha+((d>>24)*(255-alpha)+127)/255)<<24;
         for(int c:{0,8,16})v|=((((color>>c)&255)*alpha+((d>>c)&255)*(255-alpha)+127)/255)<<c;
         d=v;
     }
     return true;
 }
-static void feather(Frame& dst,const Frame& src,Rect b,UINT32 rgb,bool dialogue,double opacity,bool guide,int limit,bool fast=false){
+static void feather(Frame& dst,const Frame& src,Rect b,uint32_t rgb,bool dialogue,double opacity,bool guide,int limit,bool fast=false){
     if(b.w<=0 || b.h<=0)return;
     const int lumBg=luminance(rgb);
     const bool warmGold=lumBg>=120 && int(rgb>>16&255)>int(rgb&255)+55;
@@ -260,7 +260,7 @@ static void feather(Frame& dst,const Frame& src,Rect b,UINT32 rgb,bool dialogue,
             for(int d=2;d<=4;++d){
                 int y=side?b.bottom()+d-1:b.y-d;
                 if(y<0 || y>=src.h)continue;
-                UINT32 p=pixels[size_t(y)*src.w+x];
+                uint32_t p=pixels[size_t(y)*src.w+x];
                 auto delta=[&](int shift){return int((p>>shift)&255)-int((rgb>>shift)&255);};
                 int lum=(3*delta(16)+6*delta(8)+delta(0))/10;
                 if(luminance(rgb)>=180){
@@ -273,8 +273,8 @@ static void feather(Frame& dst,const Frame& src,Rect b,UINT32 rgb,bool dialogue,
         for(int i=left-radius;i<left+radius;++i)column(i,1);
         for(int x=left;x<right;++x){
             column(x+radius,1);
-            UINT32 v=0;
-            if(count)for(int c=0;c<3;++c)v|=UINT32(sum[c]/count)<<(c*8);
+            uint32_t v=0;
+            if(count)for(int c=0;c<3;++c)v|=uint32_t(sum[c]/count)<<(c*8);
             strips[x-left][side]=count?v:rgb;
             column(x-radius,-1);
         }
@@ -298,7 +298,7 @@ static void feather(Frame& dst,const Frame& src,Rect b,UINT32 rgb,bool dialogue,
             auto color=mixColor(rgb,mixColor(top,bottom,gradient),236);
             auto& d=row[x];
             if(a==255){d=0xff000000u|color;continue;}
-            UINT32 v=(a+((d>>24)*(255-a)+127)/255)<<24;
+            uint32_t v=(a+((d>>24)*(255-a)+127)/255)<<24;
             for(int c:{0,8,16})v|=((((color>>c)&255)*a+((d>>c)&255)*(255-a)+127)/255)<<c;
             d=v;
         }
@@ -331,6 +331,20 @@ CaptionInk sampleLabel(const Frame& f,Rect box,int background){
     if(span>=box.h/3)ink.span=span;
     return ink;
 }
+
+// A reading belongs above its base. On a shared baseline prefer horizontal
+// overlap, then the nearest center for a reading in the gap between labels.
+void distributeRuby(std::vector<Rect> readings,Block& first,Block& second){
+    for(auto r:readings){
+        auto rank=[&](Rect base){
+            int overlap=std::min(base.right(),r.right())-std::max(base.x,r.x);
+            return std::tuple{std::abs(base.y-r.bottom()),-overlap,
+                              std::abs(2*(base.x-r.x)+base.w-r.w)};
+        };
+        auto& owner=rank(second.box)<rank(first.box)?second:first;
+        owner.ruby.push_back(r);
+    }
+}
 }
 
 // OCR groups these pairs for text recovery. Translate each line separately
@@ -344,11 +358,14 @@ void splitResultLabels(const Frame& f,Rect v,Blocks& rows){
         if(b.kind==3 && b.ja.starts_with(L"条件パーティ") && b.box.w>6*b.box.h &&
            inside(b.box,hudBox(v,1800,1660,3840,1790))){
             auto r=b.box;
-            Rect party{r.x+MulDiv(194,v.w,3840),r.y,MulDiv(198,v.w,3840),r.h};
+            Rect party{r.x+scaledInt(194,v.w,3840),r.y,scaledInt(198,v.w,3840),r.h};
             if(party.right()<=r.right()){
-                r.w=MulDiv(119,v.w,3840);
+                r.w=scaledInt(119,v.w,3840);
+                auto readings=std::move(b.ruby);
                 b={3,r,L"条件",L"조건",{r},true,false,true};
-                rows.insert(rows.begin()+i+1,Block{3,party,L"パーティ",L"파티",{party},true,false,true});
+                Block label{3,party,L"パーティ",L"파티",{party},true,false,true};
+                distributeRuby(std::move(readings),b,label);
+                rows.insert(rows.begin()+i+1,std::move(label));
                 ++i;
                 continue;
             }
@@ -366,6 +383,7 @@ void splitResultLabels(const Frame& f,Rect v,Blocks& rows){
         b.ja.resize(split);
         b.box=a;
         b.lines={a};
+        distributeRuby(std::exchange(b.ruby,{}),b,name);
         rows.insert(rows.begin()+i+1,std::move(name));
         ++i;
     }
@@ -379,7 +397,7 @@ void splitResultLabels(const Frame& f,Rect v,Blocks& rows){
                !inside(r,Roi{.59,.15,.34,.63}.pixels(v)))continue;
             if(sampleLabel(f,r,luminance(backdrop(f,r))).color!=0xfff2e0a8)continue;
             for(auto other:titles){
-                int pitch=MulDiv(abs(r.y-other.y),1000,v.h);
+                int pitch=scaledInt(abs(r.y-other.y),1000,v.h);
                 int steps=(pitch+63)/126;
                 if(abs(r.x-other.x)<v.w/50 && steps>=1 && steps<=4 && abs(pitch-126*steps)<=18){
                     rosterX=r.x;
@@ -441,8 +459,8 @@ bool eraseBlock(Frame& dst,const Frame& src,const Block& b,const Blocks& all,con
             for(int k=0;k<3;++k)sum[k]+=int(p>>(8*k)&255);
         }
         if(count>=32){
-            UINT32 color=0;
-            for(int k=0;k<3;++k)color|=UINT32(sum[k]/count)<<(8*k);
+            uint32_t color=0;
+            for(int k=0;k<3;++k)color|=uint32_t(sum[k]/count)<<(8*k);
             if(eraseLightInk(dst,src,box,color,cfg.opacity,true,dst.h,false)){
                 inkOut={0xfff6f7fbu};
                 return true;
@@ -460,7 +478,7 @@ bool eraseBlock(Frame& dst,const Frame& src,const Block& b,const Blocks& all,con
         feather(dst,src,r,r==box?rgb:backdrop(src,r,darkGuide,cardStrip),b.kind==1,cfg.opacity,guide || b.kind==0,limit,fast);
     };
     if(b.lines.empty())erase(b.box);else for(auto r:b.lines)erase(r);
-    if(b.kind==1)for(auto ruby:b.ruby)erase(ruby);
+    if(b.kind==1 || b.kind==3)for(auto ruby:b.ruby)erase(ruby);
     if(cached)return true;
     int lum=luminance(rgb);
     CaptionInk ink{lum>145?0xff1c1e26u:0xfff6f7fbu};

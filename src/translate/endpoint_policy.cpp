@@ -1,5 +1,10 @@
 #include "endpoint_policy.h"
+#include "portable/unicode.h"
+#ifdef _WIN32
 #include <ws2tcpip.h>
+#else
+#include <arpa/inet.h>
+#endif
 
 namespace md {
 std::wstring_view providerKey(TranslateProvider provider){
@@ -30,19 +35,19 @@ constexpr auto invalid="서버 주소를 확인하세요.";
 bool privateOrLoopback(Str& host){
     if(host==L"localhost")return true;
     if(host.starts_with(L'[')){
-        IN6_ADDR a{};
-        require(host.back()==L']' && InetPtonW(AF_INET6,host.substr(1,host.size()-2).c_str(),&a)==1,invalid);
-        wchar_t literal[INET6_ADDRSTRLEN]{};
-        require(InetNtopW(AF_INET6,&a,literal,std::size(literal))!=nullptr,invalid);
-        host=L"["+Str(literal)+L"]";
-        return IN6_IS_ADDR_LOOPBACK(&a) || (a.u.Byte[0]&0xfe)==0xfc || IN6_IS_ADDR_LINKLOCAL(&a);
+        in6_addr a{};
+        require(host.back()==L']' && inet_pton(AF_INET6,strToUtf8(host.substr(1,host.size()-2)).c_str(),&a)==1,invalid);
+        char literal[INET6_ADDRSTRLEN]{};
+        require(inet_ntop(AF_INET6,&a,literal,sizeof(literal))!=nullptr,invalid);
+        host=L"["+utf8ToStr(literal)+L"]";
+        return IN6_IS_ADDR_LOOPBACK(&a) || (a.s6_addr[0]&0xfe)==0xfc || IN6_IS_ADDR_LINKLOCAL(&a);
     }
     if(host.find_first_not_of(L"0123456789.")==Str::npos){
-        IN_ADDR a{};
-        require(InetPtonW(AF_INET,host.c_str(),&a)==1,invalid);
-        auto b=a.S_un.S_un_b;
-        return host==L"127.0.0.1" || b.s_b1==10 || (b.s_b1==172 && b.s_b2>=16 && b.s_b2<32) ||
-               (b.s_b1==192 && b.s_b2==168) || (b.s_b1==100 && b.s_b2>=64 && b.s_b2<128);
+        in_addr a{};
+        require(inet_pton(AF_INET,strToUtf8(host).c_str(),&a)==1,invalid);
+        auto b=reinterpret_cast<const unsigned char*>(&a);
+        return host==L"127.0.0.1" || b[0]==10 || (b[0]==172 && b[1]>=16 && b[1]<32) ||
+               (b[0]==192 && b[1]==168) || (b[0]==100 && b[1]>=64 && b[1]<128);
     }
     require(!host.empty() && host.size()<=253 && host.back()!=L'.',invalid);
     std::wstring_view suffix=host;
@@ -63,30 +68,30 @@ Endpoint parseEndpoint(TranslateProvider provider,std::wstring_view url){
     if(provider==Local)validateEndpoint(Str(url));
     require(!url.empty() && url.size()<=2048 && url.find_first_of(L"\\@?#%")==url.npos &&
             std::ranges::all_of(url,[](wchar_t c){return c>32 && c<127;}),invalid);
-    URL_COMPONENTS parts{sizeof(URL_COMPONENTS)};
-    parts.dwSchemeLength=parts.dwHostNameLength=parts.dwUrlPathLength=DWORD(-1);
-    require(WinHttpCrackUrl(url.data(),DWORD(url.size()),0,&parts) &&
-            (parts.nScheme==INTERNET_SCHEME_HTTP || parts.nScheme==INTERNET_SCHEME_HTTPS),invalid);
-    Endpoint e;
-    e.secure=parts.nScheme==INTERNET_SCHEME_HTTPS;
-    e.port=parts.nPort;
-    auto scheme=e.secure?L"https://":L"http://";
+    auto lower=[](wchar_t c){return c>=L'A' && c<=L'Z'?wchar_t(c+32):c;};
     auto start=url.find(L"://");
-    require(start==parts.dwSchemeLength && start!=url.npos && e.port,invalid);
+    require(start==4 || start==5,invalid);
+    Str protocol(url.substr(0,start));
+    std::ranges::transform(protocol,protocol.begin(),lower);
+    require(protocol==L"http" || protocol==L"https",invalid);
+    Endpoint e;
+    e.secure=protocol==L"https";
+    e.port=e.secure?443:80;
+    auto scheme=e.secure?L"https://":L"http://";
     auto rest=url.substr(start+3);
     auto slash=rest.find(L'/');
     auto authority=rest.substr(0,slash);
     auto colon=authority.find(L':',authority.starts_with(L'[')?authority.find(L']'):0);
     if(colon!=authority.npos){
         auto port=authority.substr(colon+1);
-        require(!port.empty() && port.size()<=5 && port.find_first_not_of(L"0123456789")==port.npos &&
-                std::stoul(Str(port))==e.port,invalid);
+        require(!port.empty() && port.size()<=5 && port.find_first_not_of(L"0123456789")==port.npos,invalid);
+        auto value=std::stoul(Str(port));
+        require(value && value<=65535,invalid);
+        e.port=uint16_t(value);
     }
     e.host=authority.substr(0,colon);
-    require(!e.host.empty() && parts.dwHostNameLength,invalid);
-    Str parsed(parts.lpszHostName,parts.dwHostNameLength);
-    require(parsed==e.host || (e.host.starts_with(L'[') && e.host==L"["+parsed+L"]"),invalid);
-    std::ranges::transform(e.host,e.host.begin(),[](wchar_t c){return wchar_t(towlower(c));});
+    require(!e.host.empty(),invalid);
+    std::ranges::transform(e.host,e.host.begin(),lower);
     e.privateHost=privateOrLoopback(e.host);
     require(e.secure || e.privateHost,"공용 서버에는 HTTPS 주소가 필요합니다.");
     auto port=L":"+std::to_wstring(e.port);
@@ -144,7 +149,7 @@ Str openRouterModelRoute(std::wstring_view model){
     return L"/api/v1/model/"+Str(model);
 }
 Endpoint translationEndpoint(const Config& cfg){
-    if(!cfg.translationIssue.empty())throw std::runtime_error(utf(cfg.translationIssue));
+    if(!cfg.translationIssue.empty())throw std::runtime_error(strToUtf8(cfg.translationIssue));
     if(cfg.provider==TranslateProvider::AzureTranslator){
         validateAzureRegion(cfg.azureRegion);
         if(cfg.externalEndpoint.empty())return parseEndpoint(cfg.provider,azureUrl);

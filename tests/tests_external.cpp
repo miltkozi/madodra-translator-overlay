@@ -819,6 +819,16 @@ void cloudTransport(TestSuite& suite,const History& h){
 void transport(TestSuite& suite,const History& h){
     Reply ok{200,R"({"choices":[{"message":{"content":"비밀 마법"},"finish_reason":"stop"}]})",{}};
     Reply models{200,R"({"data":[{"id":"model-id"}]})",{}};
+    {
+        auto malformed=ok;
+        malformed.data.insert(malformed.data.find("비밀"),1,'\xff');
+        Mock local({malformed,ok});
+        Server client(Config{});
+        ServerTestAccess::loopback(client,local.url);
+        suite.test(!attempt([&]{return client.translate(source,h,running);}) && local.count==1 &&
+                   client.translate(source,h,running)==translated && local.count==2,
+                   L"Local PLaMo rejects malformed UTF-8 in JSON and accepts the next valid reply");
+    }
     Mock chat({ok,models});
     auto c=chat.config(OpenAiCompat);
     Server server(c);

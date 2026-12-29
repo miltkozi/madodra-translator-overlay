@@ -63,7 +63,7 @@ void TitleInk::remember(const Frame& f,const Block& row){
     // A ceiling edge or the last bright letter of a fading heading
     // cannot seed a fresh baseline across the entire name.
     // At 320 px a whole glyph is only a few source samples wide.
-    int required=std::clamp(MulDiv(f.w,1,320),1,3);
+    int required=std::clamp(scaledInt(f.w,1,320),1,3);
     strong=strokes.size()>=8 && std::ranges::count_if(columns,[](int n){return n>=2;})>=required;
 }
 bool TitleInk::lost(const Frame& f,int percent)const{
@@ -148,7 +148,7 @@ bool StoryDisplay::replaced(const Frame& frame) const {
 // opens. Only transfer a translation if a single small displacement
 // registers all its original strokes, including the last line.
 bool StoryDisplay::followMotion(const Frame& f){
-    auto view=viewport(f.w,f.h);
+    auto view=f.view();
     if(centered || showingFilm || !heads[0].region.w || !heads[1].region.w ||
        remainingLines.empty() || (!storyKeys(f,view) && !f.hasAdvanceDiamond(view,showingCinema)))return false;
     auto moved=[](Rect r,int x,int y){r.x+=x;r.y+=y;return r;};
@@ -157,7 +157,7 @@ bool StoryDisplay::followMotion(const Frame& f){
     const int radius=std::clamp(head.region.h/4,2,std::max(2,view.h/72));
     int best=0,dx=0,dy=0;
     // Search sparse cores first. Hash only the best common displacement.
-    std::vector<POINT> cores;
+    std::vector<Point> cores;
     for(int j=0;j<24;++j)for(int i=0;i<96;i+=2){
         if(head.samples[j*96+i]<150)continue;
         auto r=head.region;
@@ -258,6 +258,7 @@ void StoryTracker::observeStory(const Signature& next, Clock::time_point now, bo
         lowerEmpty=false;
     }
     if (center) {
+        ++centerGeneration;
         if (display.centered) display.emptyOnce=false;
         centerStable=now;
         centerPending=true;

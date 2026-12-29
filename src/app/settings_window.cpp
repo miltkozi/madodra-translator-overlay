@@ -342,7 +342,7 @@ void SettingsWindow::preview(const Path& path,unsigned scale,const RECT* work){
                 "Settings layout overflow");
     }
     for(size_t i=0;i<buttons.size();++i)for(size_t j=0;j<i;++j){
-        auto a=buttons[i].second.native(),b=buttons[j].second.native();RECT hitBox{};
+        auto a=nativeRect(buttons[i].second),b=nativeRect(buttons[j].second);RECT hitBox{};
         require(!IntersectRect(&hitBox,&a,&b),"Settings controls overlap");
     }
     auto font=CreateFontW(-p.px(13),0,0,0,FW_NORMAL,0,0,0,DEFAULT_CHARSET,0,0,CLEARTYPE_QUALITY,0,L"Malgun Gothic");

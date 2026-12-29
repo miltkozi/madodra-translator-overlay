@@ -40,3 +40,5 @@
 #include <unordered_map>
 #include <vector>
 #include <variant>
+
+#include "windows_support.h"

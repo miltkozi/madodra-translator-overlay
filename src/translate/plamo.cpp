@@ -107,7 +107,11 @@ JsonObject payload(const Str& text,const History& history,bool ui,const Glossary
         Str context;
         for(auto message:messages)context+=str(message.GetObject(),L"content")+L"\n";
         auto matched=terms->translationTerms(context);
-        if(matched.Size())languages.SetNamedValue(L"glossary",matched);
+        JsonArray entries;
+        for(const auto& [source,target]:matched){
+            JsonObject pair;put(pair,L"source",source);put(pair,L"target",target);entries.Append(pair);
+        }
+        if(entries.Size())languages.SetNamedValue(L"glossary",entries);
     }
     body.SetNamedValue(L"chat_template_kwargs",languages);
     num(body,L"temperature",0);flag(body,L"cache_prompt",true);flag(body,L"stream",false);
@@ -474,7 +478,7 @@ Str Server::translate(const Str& ja,const History& h,Cancel cancel,bool ui,std::
         Str text;
         if(provider==AzureTranslator)text=parseAzure(responseText(reply));
         else{
-            auto json=JsonObject::Parse(provider==Local?wide(reply):responseText(reply));
+            auto json=JsonObject::Parse(responseText(reply));
             if(provider==OpenAiCompat)text=parseOpenAi(json);
             else if(provider==DeepL)text=parseDeepL(json);
             else if(provider==GoogleTranslate)text=parseGoogle(json);

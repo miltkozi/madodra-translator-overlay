@@ -61,19 +61,24 @@ struct Prediction {
     float confidence=0;
     std::array<float,6> probabilities{};
 };
+struct SceneModel {
+    virtual ~SceneModel()=default;
+    virtual Prediction predict(const Frame&,Rect)=0;
+    virtual std::pair<int,int> inputSize()const=0;
+};
 class SceneRouter {
-    struct Model;
-    std::unique_ptr<Model> model;
+    std::unique_ptr<SceneModel> model;
     bool uncertain=false;
     void fallback();
     SceneKind previous=SceneKind::Unknown;
 public:
-    SceneRouter();
+    explicit SceneRouter(std::unique_ptr<SceneModel> backend=nullptr):model(std::move(backend)){}
     Str diagnostic;
     std::pair<int,int> inputSize()const;
     bool provisional()const{return uncertain;}
-    ~SceneRouter();
-    bool open(const Path& dir);
+#ifdef _WIN32
+    bool open(const std::filesystem::path& dir);
+#endif
     std::optional<Prediction> infer(const Frame&,Rect);
     void reset(){uncertain=false;previous=SceneKind::Unknown;}
     static SceneKind anchors(const Frame&,Rect);

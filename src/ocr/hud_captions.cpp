@@ -114,8 +114,8 @@ void commandButtons(Blocks& rows,Rect v){
         auto zone=attack?hudBox(v,3010,1810,3310,1990):hudBox(v,3380,1610,3760,1800);
         auto expanded=std::ranges::find_if(rows,[&](const Block& b){
             return b.ja==slot.ja && inside(b.box,zone) &&
-                   b.box.w>MulDiv(attack?215:246,v.w,3840) &&
-                   b.box.y+b.box.h/2>=v.y+MulDiv(attack?1905:1715,v.h,2160);
+                   b.box.w>scaledInt(attack?215:246,v.w,3840) &&
+                   b.box.y+b.box.h/2>=v.y+scaledInt(attack?1905:1715,v.h,2160);
         });
         Rect r=expanded==rows.end()?hudBox(v,slot.left,slot.top,slot.right,slot.bottom):expanded->box;
         std::erase_if(rows,[&](const Block& b){return inside(b.box,zone);});
@@ -258,7 +258,7 @@ void autoFormationElements(Blocks& rows,const Frame& f,Rect v){
         int minRows=std::clamp(box.h/8,2,4),minCols=std::clamp(box.w/10,2,4);
         return total>0 && lit*100>=total*2 && lit*100<=total*55 && litRows>=minRows && litCols>=minCols;
     };
-    const int baseY=MulDiv(attr->box.y-v.y,2160,v.h);
+    const int baseY=scaledInt(attr->box.y-v.y,2160,v.h);
     for(const auto& e:elements){
         int top=baseY+e.dy,bottom=top+90;
         if(top<380 || bottom>1620)continue;

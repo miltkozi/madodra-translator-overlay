@@ -1,8 +1,10 @@
 #include "hud_geometry.h"
+#include "portable/unicode.h"
 #include "config.h"
 #include "endpoint_policy.h"
 #include "ocr.h"
 #include "cache.h"
+#include "glossary.h"
 namespace md {
 Str errorText(){
     try{throw;}catch(const winrt::hresult_error& e){return Str(e.message());}
@@ -25,12 +27,7 @@ static std::string readBytes(const Path& f){
 }
 Str decodeUtf8(std::string_view bytes){
     if(bytes.starts_with("\xef\xbb\xbf"))bytes.remove_prefix(3);
-    if(bytes.empty())return {};
-    int length=MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,bytes.data(),int(bytes.size()),nullptr,0);
-    require(length>0,"Invalid UTF-8");
-    Str s(length,L'\0');
-    require(MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,bytes.data(),int(bytes.size()),s.data(),length)==length,"Invalid UTF-8");
-    return s;
+    return utf8ToStr(bytes);
 }
 Str readFile(const Path& f){return decodeUtf8(readBytes(f));}
 void saveFile(const Path& file,std::wstring_view s){
@@ -39,16 +36,30 @@ void saveFile(const Path& file,std::wstring_view s){
     out<<utf(s);out.close();
     require(out.good() && MoveFileExW(tmp.c_str(),file.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH),"File save failed");
 }
-Str trim(Str s){
-    auto a=s.find_first_not_of(L" \t\r\n　");
-    return a==Str::npos?L"":s.substr(a,s.find_last_not_of(L" \t\r\n　")-a+1);
-}
 std::atomic_uint glossaryVersion=1;
 namespace {
 std::mutex glossaryLock;
 Path configuredFile=glossary;
 std::optional<Path> activeFile;
 }
+static GlossarySnapshot desktopGlossary() {
+    static std::mutex mutex;
+    static unsigned loaded=0;
+    static std::shared_ptr<const GlossaryMatcher> snapshot;
+    static Clock::time_point retryAt{};
+    std::lock_guard lock(mutex);
+    const auto version=glossaryVersion.load();
+    if(version==loaded && snapshot && (retryAt==Clock::time_point{} || Clock::now()<retryAt))
+        return snapshot;
+    auto update=attempt([]{return std::make_shared<const GlossaryMatcher>(readFile(glossaryFile()));});
+    // Never leak the previous backend's terms while the new file is unavailable.
+    snapshot=update?std::move(*update):std::make_shared<const GlossaryMatcher>();
+    retryAt=update?Clock::time_point{}:Clock::now()+1s;
+    loaded=version;
+    return snapshot;
+}
+
+void useDesktopGlossary(){setGlossaryLoader(desktopGlossary);}
 Path glossaryFile(){
     std::lock_guard guard(glossaryLock);
     return activeFile?*activeFile:configuredFile;
@@ -88,36 +99,11 @@ bool appendTerm(const Path& file,Str src,Str dst){
     if(file==glossaryFile())++glossaryVersion;
     return true;
 }
-Rect viewport(int w,int h){
-    int a=std::min(w,int(std::round(h*16./9))),b=std::min(h,int(std::round(w*9./16)));
-    return {(w-a)/2,(h-b)/2,a,b};
-}
-Rect Roi::pixels(Rect r)const{
-    int l=int(std::round(x*r.w)),t=int(std::round(y*r.h));
-    Rect result{r.x+l,r.y+t,int(std::round((x+w)*r.w))-l,int(std::round((y+h)*r.h))-t};
-    require(result.w>0 && result.h>0 && l>=0 && t>=0 && result.right()<=r.right() && result.bottom()<=r.bottom(),"ROI outside image or smaller than a pixel");
-    return result;
-}
-Roi Roi::ratio(Rect b,Rect v){return {double(b.x-v.x)/v.w,double(b.y-v.y)/v.h,double(b.w)/v.w,double(b.h)/v.h};}
-JsonObject Roi::json()const{
-    JsonObject o;num(o,L"x",x);num(o,L"y",y);num(o,L"w",w);num(o,L"h",h);return o;
-}
-
-Config Config::layout(bool letterbox,bool film)const{
-    Config c=*this;
-    if(cinematic && film){
-        c.subtitles=true;c.choices=false;c.episode=false;
-        c.regions[1]={.14,.839,.72,.11};
-    }else if(cinematic && letterbox){
-        for(int i=0;i<2;++i)c.regions[i].y=std::max(0.,regions[i].y-cinemaShift);
-    }
-    return c;
-}
 void Config::load(const Path& f){
     if(!fs::exists(f))return;
     auto o=JsonObject::Parse(readFile(f));
     for(int i=0;i<4;++i){
-        auto a=o.GetNamedObject(names[i],regions[i].json());
+        auto a=o.GetNamedObject(names[i],roiJson(regions[i]));
         Roi b{a.GetNamedNumber(L"x"),a.GetNamedNumber(L"y"),a.GetNamedNumber(L"w"),a.GetNamedNumber(L"h")};
         require(b.x>=0 && b.y>=0 && b.w>=.02 && b.h>=.018 && b.x+b.w<=1.000001 && b.y+b.h<=1.000001,"Invalid ROI");
         regions[i]=b;
@@ -193,7 +179,7 @@ void Config::load(const Path& f){
 void Config::save(const Path& f)const{
     if(!translationIssue.empty())throw std::runtime_error(utf(translationIssue));
     JsonObject o;
-    for(int i=0;i<4;++i)o.SetNamedValue(names[i],regions[i].json());
+    for(int i=0;i<4;++i)o.SetNamedValue(names[i],roiJson(regions[i]));
     flag(o,L"scan_episode_title",episode);flag(o,L"auto_ui",autoUi);
     put(o,L"titles",titles);put(o,L"class",windowClass);put(o,L"font",font);
     put(o,L"endpoint",savedEndpoint.value_or(host));put(o,L"cache",cache);put(o,L"alt_keys",keys);
@@ -238,17 +224,14 @@ void Config::save(const Path& f)const{
     num(o,L"bg_refresh",bgRefresh);
     saveFile(f,o.Stringify());
 }
-bool validTranslationText(std::wstring_view text)noexcept{
-    if(text.empty())return false;
-    for(size_t i=0;i<text.size();++i){
-        if(IS_HIGH_SURROGATE(text[i])){
-            ++i;
-            if(i==text.size() || !IS_LOW_SURROGATE(text[i]))return false;
-        }else if(!text[i] || IS_LOW_SURROGATE(text[i]))return false;
-    }
-    return true;
-}
-Cache::Cache(Path f,size_t limit,bool readOnly):file(std::move(f)),cap(limit),writable(!readOnly){
+Cache::Cache(Path file,size_t limit,bool readOnly):cap(limit),writable(!readOnly){
+    persist=[file](const Rows& records){
+        JsonArray data;
+        for(auto& [k,v]:records){
+            JsonArray a;a.Append(JsonValue::CreateStringValue(k));a.Append(JsonValue::CreateStringValue(v));data.Append(a);
+        }
+        saveFile(file,data.Stringify());
+    };
     std::error_code ec;
     if(!fs::exists(file,ec)){if(ec)writable=false;return;}
     auto bytes=attempt([&]{return readBytes(file);});
@@ -261,7 +244,7 @@ Cache::Cache(Path f,size_t limit,bool readOnly):file(std::move(f)),cap(limit),wr
         }
     });
     if(!loaded){
-        index.clear();rows.clear();
+        discardRows();
         if(!writable)return;
         auto backup=file;backup+=L".corrupt";
         if(fs::exists(backup,ec))backup+=L"."+std::to_wstring(GetTickCount64());
@@ -270,56 +253,5 @@ Cache::Cache(Path f,size_t limit,bool readOnly):file(std::move(f)),cap(limit),wr
         OutputDebugStringW(L"Madodra: malformed cache preserved; rebuilding.\n");
     }
     dirty=recovered;
-}
-Str Cache::get(const Str& k){
-    std::lock_guard lock(mutex);
-    auto it=index.find(k);if(it==index.end())return {};
-    rows.splice(rows.end(),rows,it->second);
-    return it->second->second;
-}
-void Cache::set(const Str& k,const Str& v){
-    // Both persisted rows and fresh translations enter the cache through set().
-    if(!validTranslationText(k) || !validTranslationText(v) || trim(v).empty())return;
-    std::lock_guard lock(mutex);
-    if(auto it=index.find(k);it!=index.end()){
-        it->second->second=v;
-        rows.splice(rows.end(),rows,it->second);
-    }else{
-        rows.emplace_back(k,v);
-        try{ index.emplace(k,std::prev(rows.end())); }
-        catch(...){ rows.pop_back();throw; }
-    }
-    if(rows.size()>cap){index.erase(rows.front().first);rows.pop_front();}
-    if(!dirty)since=Clock::now();
-    dirty=true;
-}
-void Cache::clear(){
-    require(writable,"캐시를 안전하게 읽지 못해 삭제할 수 없습니다.");
-    {std::lock_guard guard(mutex);index.clear();rows.clear();dirty=true;resetRetry();}
-    flush(true);
-}
-bool Cache::takeFailureWarning(){
-    std::lock_guard lock(mutex);
-    if(warnedFailure || nextRetry==Clock::time_point{})return false;
-    warnedFailure=true;
-    return true;
-}
-void Cache::flush(bool force,Clock::time_point now){
-    std::lock_guard lock(mutex);
-    if(!writable || !dirty || (!force && (now<nextRetry || now-since<1200ms)))return;
-    try{
-        JsonArray data;
-        for(auto& [k,v]:rows){
-            JsonArray a;a.Append(JsonValue::CreateStringValue(k));a.Append(JsonValue::CreateStringValue(v));data.Append(a);
-        }
-        saveFile(file,data.Stringify());
-    }catch(...){
-        // Even a slow failed write must leave a full interval before the next attempt.
-        nextRetry=std::max(now,Clock::now())+retryDelay;
-        retryDelay=std::min(60s,retryDelay*2);
-        throw;
-    }
-    dirty=false;
-    resetRetry();
 }
 }

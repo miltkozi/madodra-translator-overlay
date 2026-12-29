@@ -25,7 +25,7 @@ struct Entry {
         pin=open(path,info);
         // A junction may change even while the original file is pinned.
         // Decode that exact file and recheck the path before publication.
-        frame=std::make_shared<const Frame>(Frame::loadPinned(pin));
+        frame=std::make_shared<const Frame>(loadPinned(pin));
         validate(path);
     }
     void validate(const Path& path) const {

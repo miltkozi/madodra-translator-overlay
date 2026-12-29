@@ -1,3 +1,4 @@
+#include "ocr.h"
 #include "frame_observations.h"
 #include "config.h"
 #include "core/log.h"
@@ -223,19 +224,9 @@ private:
         for(int i=0;i<count;++i){
             auto& b=boxes[i];
             require(size_t(b.text_offset)+b.text_length<=text.size(),"Invalid OCR output");
-            if(b.confidence<.52f || b.w<=0 || b.h<=0 || b.x<0 || b.y<0 || b.x>roi.w-b.w || b.y>roi.h-b.h)continue;
-            auto s=trim(wide({text.data()+b.text_offset,b.text_length}));
-            // The hybrid recognizer occasionally returns a huge Latin
-            // background box below the skill description. It cannot be a
-            // ruby base for the smaller, valid Japanese lines above it.
-            if(ui && b.h>frame.h/5 && !japanese(s))continue;
-            Rect r{roi.x+b.x,roi.y+b.y,b.w,b.h};
-            Block line{ui?3:1,r,std::move(s),{},{r}};
-            line.confidence=b.confidence;
-            // Keep the complete icon cell available for pixel measurement
-            // before the generic prefix cleanup estimates a glyph advance.
-            if(ui)ui_detail::measurePartyPrefix(frame,line);
-            if(!line.ja.empty() && (!ui || cleanUiLine(line,b.confidence,viewport(frame.w,frame.h),battle)))lines.push_back(std::move(line));
+            if(b.w<=0 || b.h<=0 || b.x<0 || b.y<0 || b.x>roi.w-b.w || b.y>roi.h-b.h)continue;
+            auto s=trim(utf8ToStr({text.data()+b.text_offset,b.text_length}));
+            appendDetection(frame,lines,{roi.x+b.x,roi.y+b.y,b.w,b.h},std::move(s),b.confidence,ui,battle);
         }
         std::ranges::sort(lines,{},[](auto& b){return b.box.y*2+b.box.h;});
         removeRuby(lines);
@@ -419,53 +410,6 @@ void Ocr::prepare(const Str& backend,const Path& directory,const Str& model,Canc
     if(!tier.empty())notice+=L" ("+tier+L")";
 }
 namespace {
-void join(Block& a,const Block& b){
-    auto& last=a.lines.back();
-    auto r=b.box;
-    int height=std::max(last.h,r.h);
-    // Ruby can split the base line into two detections. Preserve their
-    // reading order and a single baseline when the centers coincide.
-    if(abs(2*(last.y-r.y)+last.h-r.h)<height/2 &&
-       std::max(last.x-r.right(),r.x-last.right())<height*3){
-        if(r.x<last.x){
-            auto begin=a.ja.rfind(L'\n');
-            a.ja.insert(begin==Str::npos?0:begin+1,b.ja+L"　");
-        }else a.ja+=L"　"+b.ja;
-        last=united(last,r);
-    }else{
-        a.ja+=L"\n"+b.ja;
-        a.lines.push_back(r);
-    }
-    a.box=united(a.box,r);
-    a.ruby.append_range(b.ruby);
-}
-void replaceOnce(Str& s,std::wstring_view from,std::wstring_view to){
-    auto i=s.find(from);
-    if(i!=s.npos)s.replace(i,from.size(),to);
-}
-void normalizeLabel(Block& line,int height){
-    auto& s=line.ja;
-    // Only remove leading accelerator glyphs when followed by a Japanese control.
-    for(std::wstring_view key:{L"BSIESC M",L"BSIESC",L"BS ESC",L"Enter",L"Tab",L"QE",L"T",L"M",L"*",L"9"}){
-        if(!s.starts_with(key))continue;
-        if(key==L"9" && s!=L"9スキップ")continue;
-        auto rest=trim(s.substr(key.size()));
-        if(rest.empty() || !japanese(std::wstring_view(rest).substr(0,1)))continue;
-        // The final small kana of the footer prompt can be lost at the frame edge.
-        if(key==L"Enter" && rest==L"次" && line.box.y>height*94/100 && line.box.w>line.box.h*3)rest+=L"へ";
-        int pitch=line.box.y>height*94/100?height*26/1000:line.box.h;
-        int inset=std::max(0,line.box.w-int(rest.size())*std::max(1,pitch));
-        line.box.x+=inset;line.box.w-=inset;line.lines={line.box};
-        s=rest;break;
-    }
-    // Common CTC omissions in fixed system prompts and mixed-script labels.
-    replaceOnce(s,L"タップて次へ",L"タップして次へ");
-    replaceOnce(s,L"盛リ",L"盛り");
-    if(s.ends_with(L"RankUP") || s.ends_with(L"Rank UP")){
-        s=trim(s.substr(0,s.rfind(L"Rank")))+L" Rank UP";
-    }
-
-}
 // Only narrow the default cinematic band if the outer margins have no white
 // lettering. A long line, custom ROI or bright background keeps the wide pass.
 Rect cinematicBand(const Frame& f,Rect view,Rect band){
@@ -616,7 +560,7 @@ Blocks Ocr::scanGpu(const Frame& f,Rect view,const Config& cfg,bool ui,bool skil
         if(!skills)recoverUiRegions(f,view,lines,[&](const Frame& frame,Rect r){
             return gpu->read(frame,r,false,*this);
         },true);
-        for(auto& b:lines)if(!guideRow(b.box,view))normalizeLabel(b,view.h);
+        for(auto& b:lines)if(!guideRow(b.box,view))normalizeLabel(b,view);
         arrangeUi(f,view,lines);return lines;
     }
     if(f.speechPanel(view).w)return {};
@@ -640,32 +584,7 @@ Blocks Ocr::scanGpu(const Frame& f,Rect view,const Config& cfg,bool ui,bool skil
         }
     }
     std::optional<Block> name,body;
-    for(auto& row:rows){
-        auto r=row.box;
-        if(r.h<view.h/60 || r.h>view.h/12)continue;
-        auto& s=row.ja;
-        if(!cfg.subtitles && inside(r,speaker) && !name){
-            auto first=s.find_first_not_of(L"◇◆+ ー・");
-            if(first==s.npos)continue;
-            s=s.substr(first,s.find_last_not_of(L"◇◆+ ・")-first+1);
-            // Remove plate diamonds before validating the Latin alphabet.
-            repairSpeaker(s);
-            if(!japanese(s) && !latinSpeaker(s) && !unknownSpeaker(s))continue;
-            int width=int(s.size())*r.h*(japanese(s) || unknownSpeaker(s)?85:46)/100;
-            int mid=speaker.x+speaker.w/2;
-            if(width>0 && width<r.w && mid-width/2>=r.x && mid+width/2<=r.right()){
-                row.box={mid-width/2,r.y,width,r.h};row.lines={row.box};
-            }
-            row.kind=0;name=row;continue;
-        }
-        if(!inside(r,dialogue) || !japanese(s))continue;
-        if(cfg.subtitles && !subtitleCandidate(f,view,row))continue;
-        if(floorLabel(s,r,view) || s==L"次へ" || s==L"閉じる")return {};
-        if(!cfg.subtitles && r.y>dialogue.bottom()-r.h-1 && r.h<view.h/40)continue;
-        std::replace(s.begin(),s.end(),L'~',L'〜');
-        if(body)join(*body,row);
-        else body=row;
-    }
+    if(!selectStory(f,view,cfg,speaker,rows,name,body))return {};
     if(body && !cfg.subtitles && unclosedDialogue(body->ja) && body->lines.size()>=2){
         // The narrow recognizer sometimes loses the end of a long second line.
         auto last=body->ja.rfind(L'\n');
@@ -688,7 +607,7 @@ Blocks Ocr::scanGpu(const Frame& f,Rect view,const Config& cfg,bool ui,bool skil
         for (auto& row : gpu->read(f,tight,false,*this)) {
             if (!japanese(row.ja) || row.box.h<view.h/60 || row.box.h>view.h/12 ||
                 floorLabel(row.ja,row.box,view) || row.ja==L"次へ" || row.ja==L"閉じる") continue;
-            if (body) join(*body,row);
+            if (body) joinStory(*body,row);
             else body=row;
         }
     }
@@ -769,7 +688,7 @@ Blocks Ocr::scanGpu(const Frame& f,Rect view,const Config& cfg,bool ui,bool skil
                 if((!knownUiTerm(line.ja) && line.ja!=L"A-Q") || r.h<view.h/60 || abs(2*r.x+r.w-speaker.w)>speaker.w/3)continue;
                 line.kind=0;
                 r.x+=speaker.x;r.y+=speaker.y;
-                int width=std::min(r.w,int(line.ja.size())*r.h*85/100);
+                int width=fittedGlyphWidth(line.ja,r.h,85,r.w);
                 r.x=speaker.x+(speaker.w-width)/2;r.w=width;line.lines={r};
                 name=std::move(line);
                 break;

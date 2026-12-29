@@ -4,9 +4,6 @@
 
 namespace md {
 namespace {
-void validateSize(int w,int h){
-    require(w>0 && h>0 && w<=16384 && h<=16384 && int64_t(w)*h<=67000000,"Invalid frame size");
-}
 com_ptr<IWICImagingFactory> wic(){
     com_ptr<IWICImagingFactory> factory;
     check_hresult(CoCreateInstance(CLSID_WICImagingFactory,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(factory.put())));
@@ -105,10 +102,6 @@ void releaseRenderScratch() noexcept {
     releaseEraseScratch();
     if(resources){resources->dropMain();resources->plate.reset();}
 }
-Frame::Frame(int width,int height):w(width),h(height){
-    validateSize(w,h);
-    data.resize(size_t(w)*h);
-}
 static Frame decodeFrame(IWICBitmapDecoder* dec){
     com_ptr<IWICBitmapFrameDecode> page;com_ptr<IWICFormatConverter> conv;
     check_hresult(dec->GetFrame(0,page.put()));UINT w0{},h0{};check_hresult(page->GetSize(&w0,&h0));
@@ -123,7 +116,7 @@ Frame Frame::load(const Path& file){
     check_hresult(types().imaging->CreateDecoderFromFilename(file.c_str(),nullptr,GENERIC_READ,WICDecodeMetadataCacheOnLoad,dec.put()));
     return decodeFrame(dec.get());
 }
-Frame Frame::loadPinned(const winrt::file_handle& pin){
+Frame loadPinned(const winrt::file_handle& pin){
     com_ptr<IWICBitmapDecoder> dec;
     check_hresult(types().imaging->CreateDecoderFromFileHandle(reinterpret_cast<ULONG_PTR>(pin.get()),
                                                                nullptr,WICDecodeMetadataCacheOnLoad,dec.put()));

@@ -1,14 +1,10 @@
 #pragma once
-#include "config.h"
+#include "erase.h"
 #include "render.h"
 #include "presentation.h"
 #include "text_raster.h"
 
 namespace md {
-struct CaptionInk {
-    UINT32 color=0xfff6f7fb;
-    int span=0,margin=INT_MAX;
-};
 class RefreshLayer {
     friend bool drawCached(RefreshLayer&,const Frame&,const Blocks&,const Config&,Rect,std::span<const Block>);
     friend bool refreshBackground(RefreshLayer&,const Frame&,Clock::time_point,Clock::time_point);

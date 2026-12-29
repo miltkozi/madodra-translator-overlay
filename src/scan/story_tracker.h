@@ -1,7 +1,7 @@
 #pragma once
 #include "scene_router.h"
 #include "cache.h"
-#include "ocr.h"
+#include "ocr_text.h"
 
 namespace md {
 inline constexpr auto diamondSettle = 35ms;
@@ -143,6 +143,7 @@ public:
     StoryDisplay display;
     Blocks guides;
     bool centerPending=false, lowerEmpty=false;
+    uint64_t centerGeneration{};
     Clock::time_point firstDirty{}, lastGrowth{}, stable{}, centerStable{};
     Signature story{};
     bool holdIncomplete(const Blocks&,bool unmarked,Clock::time_point);

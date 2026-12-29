@@ -143,7 +143,7 @@ void UiSnapshot::begin(const Frame& f, const Frame::Hash& hash, const Blocks& fo
     visible.clear();
     changedLabels.clear();
     growth = replaced = false;
-    auto view = viewport(f.w, f.h);
+    auto view = f.view();
     sourceView=view;
     front = foreground(f, view);
     panel = front.close || gachaMenu(f,view) ? Rect{} : f.speechPanel(view);
@@ -214,13 +214,16 @@ void UiSnapshot::begin(const Frame& f, const Frame::Hash& hash, const Blocks& fo
             boxes.push_back({index, r, sample(f, r), {}});
             if(index>=64)return;
             auto& tiles = boxes.back().neighbors;
-            int h = std::max({8, f.h / 55, r.h});
+            int h = std::max({8, view.h / 55, r.h});
             // Keep the original box for disappearance. Tile empty space separately
             // so a single growing line isn't diluted by the rest of the panel.
             auto watch = [&](Rect strip) {
-                int end = std::min(f.w, strip.right()), bottom = std::min(f.h, strip.bottom());
-                for (int y = strip.y; y < bottom && tiles.size() < 80; y += h)
-                    for (int x = strip.x; x < end && tiles.size() < 80; x += h) {
+                // Store only safe-area pixels for both the baseline and all
+                // later grew() samples. System bars can animate independently.
+                const int end=std::min(view.right(),strip.right());
+                const int bottom=std::min(view.bottom(),strip.bottom());
+                for (int y = std::max(view.y,strip.y); y < bottom && tiles.size() < 80; y += h)
+                    for (int x = std::max(view.x,strip.x); x < end && tiles.size() < 80; x += h) {
                         Rect tile{x, y, std::min(h, end - x), std::min(h, bottom - y)};
                         if (tile.w < h / 2 || tile.h < h / 2) continue;
                         if(front.close){
@@ -232,9 +235,9 @@ void UiSnapshot::begin(const Frame& f, const Frame::Hash& hash, const Blocks& fo
                         if(edges<15)tiles.push_back({tile,edges});
                     }
             };
-            watch({r.right(), r.y, f.w / 5, r.h});
-            watch({r.x, r.bottom(), r.w + f.w / 5, 2 * h});
-            int left = std::max(0, r.x - 3 * h);
+            watch({r.right(), r.y, view.w / 5, r.h});
+            watch({r.x, r.bottom(), r.w + view.w / 5, 2 * h});
+            int left = std::max(view.x, r.x - 3 * h);
             watch({left, r.y, r.x - left, r.h + 2 * h});
         };
         if (block.lines.empty())
@@ -324,7 +327,7 @@ bool UiSnapshot::withdrawn(const Blocks& rows,const Frame& f)const{
 }
 
 bool UiSnapshot::grew(const Frame& f) {
-    auto view=viewport(f.w,f.h);
+    auto view=f.view();
     if(!front.close && !samePanel(panel,f.speechPanel(view),view))return true;
     for (auto& b : boxes) {
         int hits = 0;
@@ -351,13 +354,13 @@ bool UiSnapshot::grew(const Frame& f) {
 }
 
 bool UiSnapshot::newModal(const Frame& f) const {
-    auto next = foreground(f, viewport(f.w, f.h));
+    auto next = foreground(f, f.view());
     return next.changed(front) ||
            next.close!=front.close || next.bounds!=front.bounds;
 }
 
 bool UiSnapshot::changedHud(const Frame& f,UiPhase phase) const {
-    auto view=viewport(f.w,f.h);
+    auto view=f.view();
     std::optional<MapHud> scratch;
     auto current=guideLayout(f,view);
     if(current==GuideLayout::Corridor || strip==GuideLayout::Corridor || map.active())
@@ -373,7 +376,7 @@ bool UiSnapshot::changedHud(const Frame& f,UiPhase phase) const {
 
 bool UiSnapshot::speakerChanged(const Frame& f) const {
     if (!panel.w) return false;
-    auto next = f.speechPanel(viewport(f.w, f.h));
+    auto next = f.speechPanel(f.view());
     return !next.w || (panel.x < f.w / 2) != (next.x < f.w / 2) ||
            (strip==GuideLayout::Corridor && !samePanel(panel,next,sourceView));
 }
@@ -388,10 +391,10 @@ static void readBanner(const Frame& frame,Rect view,BannerPage& page){
     // Sample both partially covered edge columns. The gold core can be
     // narrower than one physical pixel, split almost evenly across two.
     int x0=view.x+int(view.w*.898),x1=view.x+int(std::ceil(view.w*.901));
-    int top=view.y+MulDiv(view.h,271,1000),bottom=view.y+MulDiv(view.h,345,1000);
+    int top=view.y+scaledInt(view.h,271,1000),bottom=view.y+scaledInt(view.h,345,1000);
     page.bins=std::min(bottom-top,int(page.scroll.size()));
     int blend=std::clamp(600-view.w,0,300);
-    auto warmth=[](UINT32 p){return int(p>>16&255)-int(p>>8&255);};
+    auto warmth=[](uint32_t p){return int(p>>16&255)-int(p>>8&255);};
     for(int row=0;row<page.bins;++row){
         int y0=top+row*(bottom-top)/page.bins,y1=top+(row+1)*(bottom-top)/page.bins;
         int sum=0;
@@ -664,7 +667,7 @@ bool UiSnapshot::stale(const Frame& f,const Frame::Hash& hash,UiPhase phase,bool
                        std::optional<Clock::time_point> observed) {
     growth = popupAppeared = selectionChanged = partyChanged = collectionMoved = replaced = false;
     changedLabels.clear();
-    auto view = viewport(f.w, f.h);
+    auto view = f.view();
     // Only an analysis tick can schedule this request. A nested uiCurrent
     // validation must not consume it behind the scheduler's back.
     if(phase==UiPhase::displayed && observed && content.settled(f,*observed))growth=true;
@@ -768,7 +771,7 @@ bool UiSnapshot::stale(const Frame& f,const Frame::Hash& hash,UiPhase phase,bool
         if(!battle && !exchangeGrid && retainedInk(box,f,current))continue;
         if((!cut || front.close) && (((phase==UiPhase::displayed || phase==UiPhase::autoRequest) && !front.toast && !battle) ||
            (exchangeGrid && inside(box.region,hudBox(view,1600,396,3840,1890))))){
-            auto y=MulDiv(box.region.y+box.region.h/2-view.y,2160,view.h);
+            auto y=scaledInt(box.region.y+box.region.h/2-view.y,2160,view.h);
             bool product=exchangeGrid && box.region.x>=view.x+view.w*2/5 &&
                          (abs(y-596)<=16 || abs(y-1500)<=16);
             if(!ink.lost() && stableProductInk(box.samples,current,front.close,product))continue;

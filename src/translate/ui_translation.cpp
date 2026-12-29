@@ -7,26 +7,12 @@ namespace md {
 Result<void> translateUi(Blocks& blocks,Cache& cache,LabelRequest ask,Cancel stop,Progress render,unsigned slots,bool replacing,
                          const TranslationKeys& keys){
     return attempt([&]{
-        struct Task{Str text;std::vector<size_t> destinations;};
-        std::vector<Task> tasks;
-        std::unordered_map<Str,size_t> index;
-        // Progress exposes only drawable rows. Keep the full detection list
-        // in blocks in its original order for obstacle checks and retirement.
         Blocks visible;
-        for(size_t i=0;i<blocks.size();++i){
-            auto& b=blocks[i];
-            if(b.ko.empty())b.ko=cache.get(keys.ui+b.ja);
-            if(!b.ko.empty()){visible.push_back(b);continue;}
-            if(!japanese(b.ja))continue;
-            auto [it,inserted]=index.emplace(b.ja,tasks.size());
-            if(inserted)tasks.push_back({b.ja,{}});
-            tasks[it->second].destinations.push_back(i);
-        }
+        auto tasks=planLabels(blocks,cache,keys,visible);
         // A replacement must not temporarily erase uncached labels from a
         // visible layer. Keep progressive rendering for the initial scan.
         if((!replacing || tasks.empty()) && !visible.empty() && render && !stop())render(visible);
         if(tasks.empty() || stop())return;
-        std::ranges::stable_sort(tasks,[](const Task& a,const Task& b){return a.text.size()>b.text.size();});
         struct Finished{size_t i;Result<Str> result;};
         std::mutex mutex;std::condition_variable cv;
         std::vector<Finished> done;

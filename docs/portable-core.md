@@ -1,0 +1,72 @@
+# Madodra portable core
+
+`MadodraPortableCore` is a C++23 static library. The Windows app, its regression executable and the native portable tests link the same target. Only desktop targets use the WinRT precompiled header. The Android branch of [CMakeLists.txt](../CMakeLists.txt) returns before enabling the resource compiler or creating desktop targets.
+
+## Calling the bridge from a JNI adapter
+
+Use [mobile_engine.h](../src/portable/mobile_engine.h) as a C++ interface inside a single NDK build. The caller owns the engine and must finish outstanding calls before destroying it. Each instance serializes calls and has its own glossary, translation cache and context. Keep one engine per translation configuration. Changing providers, models or languages should start a fresh instance.
+
+1. Choose `StorySubtitle` for automatic dialogue and narration or `InPlace` for full UI. Pass safe insets in captured pixels, in left, top, right, bottom order. Aspect zero fills the safe area. A positive value such as `19./9` fits and centers that aspect within it. Desktop `viewport(w,h)` retains the 16:9 default. Minimum usable game area is 320×180.
+2. Pass standard UTF-8 byte arrays with explicit lengths. JNI modified UTF-8 is incompatible with the scalar validation rules. The bridge rejects embedded NULs, invalid encodings and lone surrogates. Native `Str` uses UTF-16 on Windows and UTF-32 on Android. Glossary lookup includes supplementary names, while single-glyph fuzzy corrections are limited to BMP text. `loadGlossary` accepts the desktop glossary syntax and invalidates cached translations and outstanding work.
+3. Submit a `FrameView` with a bounded byte span starting at the first pixel, width, height and byte strides. The core copies the frame into owned premultiplied BGRA pixels. The final row can omit padding. Straight RGBA and BGRA are premultiplied once, and PBGRA preserves its bytes. For independent crops, use `FrameView::copy(Rect)`. Release the image after the call, retaining any separate input required by the OCR provider.
+4. Use monotonic capture times. Honor `FrameDecision::clear` even when OCR is idle. A nonzero ticket requests OCR of this capture. Return raw text, confidence in [0,1] and full-image `[x,y,width,height]` rectangles to `ingestOcr`. Set `normalized` per detection for fractions of the entire captured image. Transform cropped or rotated provider coordinates back before submission.
+5. Send the returned requests to the selected provider. Dialogue includes prior source/target pairs and a speaker prefix when recognized. Glossary terms follow original file order. Validate the URL and Azure region with `MobileEngine::validateEndpoint` before using endpoint fields. The mobile caller owns transport, credentials and retries.
+6. When requests exist, call `complete` once with the same ticket and one UTF-8 reply per request in order. When `replace` is true, publish the whole caption list, including an empty list. A glossary or cache hit can return captions directly from `ingestOcr`. Both paths support `MobileBatch::json()`. Its rectangles are pixel arrays in capture coordinates. An empty erase rectangle protects the original. A nonempty rectangle bounds the erase work. Use `lines` and `ruby` for the actual masks. The bridge supplies placement and geometry. The app owns painting and screen-coordinate transforms.
+7. Cancel failed jobs by ticket. Superseded, duplicate and malformed submissions throw exceptions. Catch exceptions at the JNI boundary and discard stale work. Reconfigure on display changes. Capture transitions and resizes reset tracking and preserve dialogue history. Call `resetHistory()` to explicitly forget previous turns. Reloading the glossary also resets history.
+
+## Input and memory limits
+
+The bridge checks complete batches before decoding. A rejected reply can be retried with the same ticket. Detected labels are compared to subsequent frames during translation and after display. A center change supersedes older narration while allowing a still-current lower dialogue to finish.
+
+| Input | Per item | Total |
+| --- | --- | --- |
+| OCR | 4 KiB per detection | 256 KiB, up to 4,096 detections |
+| Translation | 16 KiB per reply | 512 KiB per batch |
+| Glossary | 16 KiB per line | 2 MiB per load |
+
+The LRU defaults to 20,000 entries and 32 MiB of native string data, counting both copies of the key and string terminators. Eviction uses both limits. The byte budget excludes container and allocator overhead.
+
+Windows provides the file-backed cache, glossary reload, capture, DirectWrite rendering, OCR providers, HTTP transport and ONNX loader. Android can inject a `SceneModel` or use HUD observations alone. Capture permissions, OCR SDKs, network access and a Kotlin renderer are outside this library. Synthetic frame tests do not establish actual game HUD positions on every phone.
+
+## Native checks
+
+From a Visual Studio x64 developer shell, run the following from the checkout root. These commands leave the executable in the build directory.
+
+```powershell
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build --target MadodraOverlay MadodraTests madodra_portable_tests
+.\build\madodra_portable_tests.exe
+```
+
+For the Android tests, use the SDK CMake and Ninja. The standalone executable links libc++ statically. API 26 is the compilation baseline for this test, independent of the Android 15 runtime.
+
+```powershell
+$sdk = $env:ANDROID_HOME
+if (!$sdk) { $sdk = "$env:LOCALAPPDATA\Android\Sdk" }
+$bin = "$sdk\cmake\3.31.6\bin"
+foreach ($abi in 'arm64-v8a', 'x86_64') {
+    $dir = if ($abi -eq 'arm64-v8a') { 'build-android-arm64' } else { 'build-android-x86_64' }
+    & "$bin\cmake.exe" -S . -B $dir -G Ninja `
+        "-DCMAKE_TOOLCHAIN_FILE=$sdk/ndk/29.0.14206865/build/cmake/android.toolchain.cmake" `
+        "-DCMAKE_MAKE_PROGRAM=$bin/ninja.exe" "-DANDROID_ABI=$abi" `
+        -DANDROID_PLATFORM=android-26 -DANDROID_STL=c++_static -DCMAKE_BUILD_TYPE=Release
+    if ($LASTEXITCODE) { throw "Configure failed for $abi" }
+    & "$bin\cmake.exe" --build $dir --target MadodraPortableCore madodra_portable_tests
+    if ($LASTEXITCODE) { throw "Build failed for $abi" }
+}
+adb -s 127.0.0.1:58526 push build-android-x86_64/madodra_portable_tests /data/local/tmp/madodra_portable_tests
+adb -s 127.0.0.1:58526 shell chmod 755 /data/local/tmp/madodra_portable_tests
+adb -s 127.0.0.1:58526 shell /data/local/tmp/madodra_portable_tests
+```
+
+## Milestone 1 source inventory
+
+The target definition in CMake is authoritative. This snapshot covers the 30 compilation units and their 31 local headers under `src/`.
+
+- `src/` — `block.h`, `config.h`, `frame.h`, `geometry.h`, `result.h`
+- `src/portable/` — `frame.cpp`, `mobile_engine.cpp`, `mobile_engine.h`, `simd.h`, `unicode.cpp`, `unicode.h`
+- `src/scene/` — `banner_page.h`, `foreground.cpp`, `frame_analysis.cpp`, `frame_observations.h`, `hud_geometry.h`, `hud_layout.cpp`, `hud_sampler.h`, `plate_projection.h`, `scene_router.cpp`, `scene_router.h`
+- `src/ocr/` — `guide_split.cpp`, `half_row.cpp`, `hud_captions.cpp`, `japanese_char.h`, `narration.cpp`, `ocr_text.cpp`, `ocr_text.h`, `postprocess.cpp`, `ui_captions.cpp`, `ui_cells.cpp`, `ui_grouping.cpp`, `ui_ocr.cpp`, `ui_ocr.h`, `ui_recovery.cpp`, `ui_text_detail.h`
+- `src/scan/` — `content_watch.h`, `label_ink.h`, `popup_evidence.cpp`, `scan_guards.cpp`, `scan_samples.h`, `scan_scheduler.h`, `scan_state.cpp`, `scan_state.h`, `skill_banner.cpp`, `story_tracker.cpp`, `story_tracker.h`, `ui_anchor_observer.cpp`, `ui_anchor_observer.h`, `ui_snapshot.cpp`, `ui_snapshot.h`
+- `src/translate/` — `cache.cpp`, `cache.h`, `endpoint_policy.cpp`, `endpoint_policy.h`, `glossary.cpp`, `glossary.h`, `translation_plan.cpp`, `translation_plan.h`
+- `src/render/` — `erase.cpp`, `erase.h`

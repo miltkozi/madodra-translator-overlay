@@ -84,13 +84,13 @@ static bool advanceKeys(const Frame& f,Rect v,const Blocks& blocks){
         auto row=f.pixels().data()+size_t(y)*f.w;
         int count=0;
         for(int i=0;i<12;++i)
-            count+=luminance(row[v.x+MulDiv(first+(last-first)*i/12,v.w,3840)])>210;
+            count+=luminance(row[v.x+scaledInt(first+(last-first)*i/12,v.w,3840)])>210;
         return count;
     };
     // A scaled rim can fall on either side of a row boundary. Require
     // both bright keys and the dark gap on the same physical row.
     auto nearRow=[&](int reference,auto matches){
-        int y=v.y+MulDiv(reference,v.h,2160);
+        int y=v.y+scaledInt(reference,v.h,2160);
         for(int j=std::max(v.y,y-1);j<=std::min(v.bottom()-1,y+1);++j)
             if(matches(j))return true;
         return false;
@@ -111,7 +111,7 @@ void splitGuides(const Frame& f,Rect view,Blocks& blocks){
     int pitch=std::max(2,int(std::round(view.h*.0255)));
     for(auto& b:blocks){
         if(!guideRow(b.box,view)){output.push_back(std::move(b));continue;}
-        if(advance && b.box.right()>view.x+MulDiv(3016,view.w,3840))continue;
+        if(advance && b.box.right()>view.x+scaledInt(3016,view.w,3840))continue;
         if(!groups){
             groups=guideGroups(f,view);
             iconEnds=guideIconEnds(f,view,pitch);
@@ -119,9 +119,9 @@ void splitGuides(const Frame& f,Rect view,Blocks& blocks){
         const auto& s=b.ja;
         std::vector<std::pair<Str,size_t>> captions;
         for(size_t i=0;i<s.size();){
-            if(!jp(s[i])){++i;continue;}
+            if(!jp(scalarAt(s,i))){++i;continue;}
             auto first=i++;
-            while(i<s.size() && (jp(s[i]) || s[i]==L'ー' || s[i]==L'・'))++i;
+            while(i<s.size() && (jp(scalarAt(s,i)) || s[i]==L'ー' || s[i]==L'・'))++i;
             auto word=s.substr(first,i-first);
             repairLabel(word);
             // Mobile OCR can omit the Y/mouse separator, or read it as リ.
@@ -141,7 +141,7 @@ void splitGuides(const Frame& f,Rect view,Blocks& blocks){
             if(uiLabel(word))captions.emplace_back(std::move(word),i);
         }
         for(auto& [word,pos]:captions){
-            int edge=b.box.x+int(pos*b.box.w/s.size());
+            int edge=b.box.x+int(scalarCount(std::wstring_view(s).substr(0,pos))*b.box.w/scalarCount(s));
             if(captions.size()==1)edge=b.box.right();
             // Match the end of the text run, excluding leading key and mouse icons.
             int best=std::max((word==L"クイックメニュー"?4:2)*pitch,b.box.w/5);const GuideGroup* match=nullptr;
@@ -149,13 +149,13 @@ void splitGuides(const Frame& f,Rect view,Blocks& blocks){
                 auto& g=group.ink;
                 // A wide gap after the mouse can isolate a key+mouse group.
                 // Never anchor a multi-glyph caption to that single icon.
-                if((g.right()-group.captionLeft)*2<int(word.size())*pitch)continue;
+                if((g.right()-group.captionLeft)*2<int(scalarCount(word))*pitch)continue;
                 int delta=std::abs(g.right()-edge);
                 if(delta<best && g.w>=pitch && g.right()>b.box.x && g.x<b.box.right()){
                     best=delta;match=&group;
                 }
             }
-            int width=int(word.size())*pitch;
+            int width=int(scalarCount(word))*pitch;
             if(word.starts_with(L"UI"))width-=pitch;
             int right=std::min(view.right(),match?match->ink.right()+std::max(1,pitch/12):edge);
             int left=std::max({view.x,b.box.x,right-width-std::max(1,pitch/10)});
@@ -170,7 +170,7 @@ void splitGuides(const Frame& f,Rect view,Blocks& blocks){
                 if(end>right-2*pitch)break;
                 left=std::max(left,end);
             }
-            if(right-left<std::max(2,MulDiv(16,view.w,3840)))continue;
+            if(right-left<std::max(2,scaledInt(16,view.w,3840)))continue;
             Rect r{left,b.box.y,right-left,b.box.h};
             if(std::ranges::any_of(output,[&](auto& prev){
                 return guideRow(prev.box,view) && std::abs(prev.box.right()-right)<pitch/2;

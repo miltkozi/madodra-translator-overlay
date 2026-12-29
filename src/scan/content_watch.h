@@ -30,7 +30,7 @@ class ContentWatch {
         int minimum()const{
             // Below 320 physical pixels across the description, neighbouring
             // cells increasingly share the same outline samples.
-            return ink==Ink::Outlined ? std::clamp(MulDiv(region.w,64,320),24,64) : 24;
+            return ink==Ink::Outlined ? std::clamp(scaledInt(region.w,64,320),24,64) : 24;
         }
         Frame::Hash read(const Frame& f)const{
             // Gacha lettering has dark edges even over white video.

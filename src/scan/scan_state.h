@@ -1,4 +1,5 @@
 #pragma once
+#include <type_traits>
 #include "story_tracker.h"
 #include "scan_scheduler.h"
 #include "ui_anchor_observer.h"
@@ -50,7 +51,9 @@ public:
         clear();
         return true;
     }
+#ifdef _WIN32
     bool acceptStory(const Result<void>&) const;
+#endif
     void retirePopups();
     bool popupMiss(Clock::time_point now,const ScanTicket&);
     bool deferPopup(const Blocks&,Clock::time_point,const ScanTicket&,const Frame*);
@@ -73,8 +76,10 @@ public:
     ScanTicket ticket(ManualTrigger trigger,bool manual)const{
         return {trigger,trigger==ManualTrigger::Popup && popup.retrying(),manual,anchors.ui.arrivalGeneration()};
     }
+#ifdef _WIN32
     std::shared_ptr<const Frame> refreshFrame(RefreshLayer& layer,const Frame& frame,bool storyMode,
                                               Clock::time_point now,Clock::time_point deadline)const;
+#endif
 
     bool backgroundReady(bool storyMode)const{
         if(!dialogue.guides.empty())return true;

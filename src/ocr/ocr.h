@@ -1,15 +1,7 @@
 #pragma once
-#include "frame.h"
-#include "block.h"
+#include "ocr_text.h"
 
 namespace md {
-struct Config;
-void splitGuides(const Frame&,Rect,Blocks&);
-bool floorLabel(const Str&,Rect,Rect);
-Str clean(Str);
-bool japanese(std::wstring_view);
-bool uiLabel(std::wstring_view);
-void removeRuby(Blocks&);
 struct OcrChoice {Str value,label;int index=-1;Str previewTier{};};
 const std::vector<OcrChoice>& ocrChoices();
 const OcrChoice& ocrChoice(const Str&,int step=0);
@@ -18,22 +10,6 @@ struct OcrModel {std::wstring_view value,label,folder,tier;};
 const OcrModel& ocrModelChoice(std::wstring_view,int step=0);
 Path ocrModels(const Path&,int adapterIndex,uint64_t vramMiB,std::wstring_view model=L"auto");
 Str previewOcrTier(const Config&,const Path& directory=root/L"ocr_gpu");
-// A title's original stroke-to-gap contrast is stable even when the
-// background itself has a large number of gold edges.
-class TitleInk {
-    struct Pair { size_t ink, gap; int contrast; };
-    std::vector<Pair> strokes;
-    Str caption;
-    bool strong=false;
-    int width=0,height=0;
-public:
-    void remember(const Frame&,const Block&);
-    bool lost(const Frame&,int percent=35) const;
-    bool fresh() const{return strong;}
-    bool matches(const Str& text) const{return caption==text;}
-    bool present(const Frame& f) const{return strokes.size()>=8 && !lost(f);}
-};
-
 class OcrGpu;
 struct OcrFailures{
     unsigned count=0;
@@ -43,7 +19,6 @@ struct OcrFailures{
         return deviceLost || ++count>=3;
     }
 };
-enum class NarrationScan { Auto, Skip, Confirmed };
 class Ocr{
     std::array<OcrFailures,2> failures{};
     bool lastUi=false;

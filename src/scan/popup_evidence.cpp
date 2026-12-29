@@ -119,16 +119,16 @@ bool UiSnapshot::inheritArrival(const UiSnapshot& old,uint64_t capturedThrough){
 
 // A retry can spell every label differently. Register the captured ink
 // before deciding whether the previous card's missing rows still matter.
-std::optional<POINT> UiSnapshot::cardOffset(const std::vector<const Block*>& rows,const Frame* frame)const{
+std::optional<Point> UiSnapshot::cardOffset(const std::vector<const Block*>& rows,const Frame* frame)const{
     const auto& card=pendingCard;
-    if(card.required.empty())return POINT{};
-    std::vector<POINT> offsets{{0,0}};
+    if(card.required.empty())return Point{};
+    std::vector<Point> offsets{{0,0}};
     auto propose=[&](int x,int y){
-        if(std::ranges::none_of(offsets,[&](POINT p){return p.x==x && p.y==y;}))
+        if(std::ranges::none_of(offsets,[&](Point p){return p.x==x && p.y==y;}))
             offsets.push_back({x,y});
     };
     bool subset=true;
-    std::optional<POINT> shared;
+    std::optional<Point> shared;
     for(auto b:rows){
         bool known=false;
         for(const auto& old:card.required){
@@ -137,7 +137,7 @@ std::optional<POINT> UiSnapshot::cardOffset(const std::vector<const Block*>& row
             bool exact=b->ja==old.ja;
             if(exact){
                 known=true;
-                if(!shared)shared=POINT{r.x-old.box.x,r.y-old.box.y};
+                if(!shared)shared=Point{r.x-old.box.x,r.y-old.box.y};
             }
             auto proposeBox=[&](Rect a,bool matched){
                 if(!matched && (std::max(a.h,r.h)>2*std::min(a.h,r.h) ||
@@ -153,8 +153,8 @@ std::optional<POINT> UiSnapshot::cardOffset(const std::vector<const Block*>& row
         }
         subset&=known;
     }
-    if(!frame || card.signatures.empty())return shared.value_or(POINT{});
-    auto aligned=[&](POINT delta){
+    if(!frame || card.signatures.empty())return shared.value_or(Point{});
+    auto aligned=[&](Point delta){
         size_t needed=card.signatures.size()/2+1,remaining=card.signatures.size();
         for(const auto& stamp:card.signatures){
             if(remaining<needed)return false;
@@ -173,7 +173,7 @@ std::optional<POINT> UiSnapshot::cardOffset(const std::vector<const Block*>& row
     // Search around each plausible anchor for independent OCR jitter.
     int radius=std::clamp(arrivals.front().region.w/24,2,16);
     for(auto delta:offsets)for(int dy=-radius;dy<=radius;++dy)for(int dx=-radius;dx<=radius;++dx){
-        POINT adjusted{delta.x+dx,delta.y+dy};
+        Point adjusted{delta.x+dx,delta.y+dy};
         if(aligned(adjusted))return adjusted;
     }
     // A strict label subset alone cannot prove replacement. Otherwise
@@ -208,7 +208,7 @@ bool UiSnapshot::rememberArrival(const Blocks& rows,const Frame* frame,uint64_t 
     if(card.empty())return false;
     auto registered=cardOffset(card,frame);
     if(!registered)pendingCard={};
-    auto delta=registered.value_or(POINT{});
+    auto delta=registered.value_or(Point{});
     // A registered card may be regrouped on retry. Keep each current
     // translation unit, and retire an old one only if every source band
     // has a distinct observation of the same kind in the new capture.

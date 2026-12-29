@@ -1,6 +1,6 @@
 #include "caption_detail.h"
 #include "config.h"
-#include <emmintrin.h>
+#include "portable/simd.h"
 
 namespace md {
 namespace {
@@ -179,6 +179,7 @@ void compositeOverRect(Frame& dst,RasterView over,Rect r){
         auto* dRow=dst.data.data()+size_t(y)*dst.w;
         const auto* sRow=pixels.data()+size_t(y)*over.w;
         for(int x=x0;x<x1;++x){
+#ifdef MADODRA_SSE2
             if(x+4<=x1){
                 auto group=_mm_loadu_si128(reinterpret_cast<const __m128i*>(sRow+x));
                 if(_mm_movemask_epi8(_mm_cmpeq_epi32(_mm_srli_epi32(group,24),_mm_setzero_si128()))==0xffff){
@@ -186,6 +187,7 @@ void compositeOverRect(Frame& dst,RasterView over,Rect r){
                     continue;
                 }
             }
+#endif
             UINT32 s=sRow[x];
             UINT32 sa=s>>24;
             if(!sa)continue;

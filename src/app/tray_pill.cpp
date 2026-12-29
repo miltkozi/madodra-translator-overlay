@@ -28,7 +28,7 @@ void TrayPill::paint() {
                             L"Malgun Gothic");
     auto prev = SelectObject(dc, font);
     auto print = [&](Rect r, const Str& label, bool highlight) {
-        auto a = r.native();
+        auto a = nativeRect(r);
         SetTextColor(dc, highlight ? RGB(163, 235, 213) : RGB(243, 238, 251));
         DrawTextW(dc, label.c_str(), -1, &a, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
     };
