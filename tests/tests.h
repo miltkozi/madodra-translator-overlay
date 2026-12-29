@@ -43,6 +43,7 @@ struct TestSuite {
     void workerModelSwitch();
     void requests();
     void controller();
+    void downloader();
     void timing();
     void snapshots();
     void overlay();

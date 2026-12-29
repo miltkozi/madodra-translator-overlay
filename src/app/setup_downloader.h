@@ -1,0 +1,72 @@
+#pragma once
+#include "config.h"
+
+namespace md {
+struct HardwareProbe {
+    Str gpu=L"GPU 정보 없음";
+    uint64_t vramBytes{};
+    bool nvidia{};
+    int major{},minor{},cuDriverVersion{};
+    bool hasAllThreeCuda13Dlls{},hasLocalLlamaServer{},hasFastServer{},legacyFast{};
+};
+struct SetupRecommendation {
+    SetupBackend backend;
+    SetupModel model;
+    bool blackwell{},needsCudaRuntime{},needsVulkanServer{},canDraft{};
+};
+HardwareProbe probeHardware(const Path& base);
+SetupRecommendation recommendSetup(const HardwareProbe&);
+Str modelRepository(SetupModel);
+Str modelFilename(SetupModel);
+constexpr bool fastSupportsModel(bool legacy,SetupModel model){
+    return !legacy || model==SetupModel::Eight;
+}
+Path fastDirectory(const Path& base,bool blackwell,const Path& legacy=runtime);
+Path checkedFastDirectory(const Path& base,const InstalledServer&,const Path& legacy=runtime);
+inline constexpr auto vulkanDirectory=L"runtime/llama-vulkan";
+inline constexpr auto cudaDirectory=L"runtime/cuda13";
+
+struct SetupProgress {
+    Str status;
+    uint64_t bytesDone{},bytesTotal{};
+    double speedBps{};
+};
+using SetupCallback=std::function<void(const SetupProgress&)>;
+struct SetupRequest {
+    InstalledServer server;
+    bool installRuntime{},consent{};
+};
+void installSetup(const Path&,const SetupRequest&,const std::atomic_bool&,const SetupCallback&);
+void applySetup(const Path& base,Config&,const InstalledServer&,const Path& legacy=runtime);
+
+namespace setup {
+struct Asset {
+    Str url,sha256;
+    uint64_t size;
+};
+enum class Package { CudaRuntime, Cublas, Vulkan };
+// Exact Windows x64 payload from llama-b13504-bin-win-vulkan-x64.zip.
+// Keep the executable last so its new dependencies are published first.
+inline constexpr std::string_view vulkanFiles[]{
+    "ggml.dll","ggml-base.dll","ggml-vulkan.dll","ggml-rpc.dll",
+    "ggml-cpu-alderlake.dll","ggml-cpu-cannonlake.dll","ggml-cpu-cascadelake.dll",
+    "ggml-cpu-cooperlake.dll","ggml-cpu-haswell.dll","ggml-cpu-icelake.dll",
+    "ggml-cpu-ivybridge.dll","ggml-cpu-piledriver.dll","ggml-cpu-sandybridge.dll",
+    "ggml-cpu-sapphirerapids.dll","ggml-cpu-skylakex.dll","ggml-cpu-sse42.dll",
+    "ggml-cpu-x64.dll","ggml-cpu-zen4.dll","llama.dll","llama-common.dll",
+    "llama-server-impl.dll","mtmd.dll","libomp.dll","llama-server.exe"
+};
+inline constexpr std::string_view cudaFiles[]{"cudart64_13.dll","cublas64_13.dll","cublasLt64_13.dll"};
+bool hasCompleteVulkanRuntime(const Path& directory);
+bool hasCompleteCuda13Runtime(const Path& directory);
+bool cudaAvailable(const Path& localRoot,const Path& fast,const Path& cudaPath,const Path& toolkitRoot);
+void publishRuntime(const Path& staged,const Path& destination,SetupBackend,
+                    const std::atomic_bool& cancel,const SetupCallback& notify={});
+bool allowedUrl(std::wstring_view url,unsigned redirects=0,bool modelFile=false);
+Asset modelAsset(const JsonObject&,SetupModel);
+Asset runtimeAsset(const JsonObject&,Package);
+// An already-received response is the test seam. No loopback exception in the HTTPS client.
+void receiveFile(HINTERNET response,const Path&,const Asset&,const std::atomic_bool&,const SetupCallback&);
+void extractArchive(const Path& archive,const Path& emptyDirectory,Package,const std::atomic_bool&);
+}
+}

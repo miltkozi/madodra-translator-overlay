@@ -11,7 +11,6 @@ namespace md {
 // the COM apartment, and all UI messages carry the current generation.
 struct AppController::Worker {
     AppController& app;
-    const Config& initial;
     bool probe;
     Server server;
     Cache cache;
@@ -38,7 +37,7 @@ struct AppController::Worker {
     Frame::Hash screen{};
 
     Worker(AppController& owner, const Config& config, bool probing)
-        : app(owner), initial(config), probe(probing), server(config.host),
+        : app(owner), probe(probing), server(config.host),
           cache(root / config.cache, 20000, probing) {
         if (probe) return;
         router.open(root / L"ocr_gpu");

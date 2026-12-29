@@ -67,7 +67,7 @@ void AppController::update(Target game,bool active,bool manual,bool skipUi){
 }
 void AppController::toggleServer(){
     Intent expected=Intent::idle;
-    if(!closing && pending.compare_exchange_strong(expected,owned?Intent::stop:Intent::start)){
+    if(!closing && pending.compare_exchange_strong(expected,activeServer.load()?Intent::stop:Intent::start)){
         wake.notify_one();
     }
 }

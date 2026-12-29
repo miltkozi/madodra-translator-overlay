@@ -27,6 +27,7 @@ bool kanji(wchar_t c) {
 GlossaryMatcher::GlossaryMatcher(const Str& text) {
     std::wistringstream input(text);
     std::map<Str, Str> aliases;
+    std::map<Str,size_t> translationIndex;
     bool characters = false;
     for (Str line; std::getline(input, line);) {
         if (line.starts_with(L"# ===")) {
@@ -36,7 +37,14 @@ GlossaryMatcher::GlossaryMatcher(const Str& text) {
         auto pos = line.find(L"=>");
         if (pos == Str::npos) continue;
         Str source = trim(line.substr(0, pos)), dest = trim(line.substr(pos + 2));
-        if (source.empty() || source.front() == L'#' || !japanese(source) || dest.empty()) continue;
+        if (source.empty() || source.front() == L'#' || dest.empty() ||
+            source.contains(L"<|") || dest.contains(L"<|")) continue;
+        auto [entry,added]=translationIndex.emplace(source,translations.size());
+        if(added){
+            longestFirst.push_back(translations.size());
+            translations.emplace_back(source,dest);
+        }else translations[entry->second].second=dest;
+        if(!japanese(source))continue;
         if(!labels.emplace(source, dest).second)continue;
         if(characters && source.size()>=4)speakers.push_back(source);
         if (source.size() < 4) continue;
@@ -50,6 +58,9 @@ GlossaryMatcher::GlossaryMatcher(const Str& text) {
         bool proper = characters && kanji(source[0]) && kanji(source[1]);
         terms.push_back({source, folded, proper});
     }
+    std::stable_sort(longestFirst.begin(),longestFirst.end(),[&](size_t a,size_t b){
+        return translations[a].first.size()>translations[b].first.size();
+    });
     // Event cast members can be registered alongside UI terms. Require
     // either both name components or a separate alias before a middle dot.
     for(const auto& [key,value]:labels){
@@ -61,6 +72,32 @@ GlossaryMatcher::GlossaryMatcher(const Str& text) {
             alias=labels.contains(key.substr(0,2)) && labels.contains(key.substr(2));
         if(alias && std::ranges::find(speakers,key)==speakers.end())speakers.push_back(key);
     }
+}
+
+JsonArray GlossaryMatcher::translationTerms(const Str& context)const{
+    // Match Fast's select_glossary: suppress a short alias only if every
+    // occurrence is covered by longer terms. Emit the original file order.
+    std::vector<uint8_t> covered(context.size());
+    std::vector<size_t> selected;
+    for(auto i:longestFirst){
+        auto& source=translations[i].first;
+        bool matched=false;
+        for(size_t pos=context.find(source);pos!=Str::npos;pos=context.find(source,pos+1)){
+            for(size_t j=pos;j<pos+source.size();++j){
+                if(!covered[j])matched=true;
+                covered[j]=1;
+            }
+        }
+        if(matched)selected.push_back(i);
+    }
+    std::ranges::sort(selected);
+    JsonArray result;
+    for(auto i:selected){
+        JsonObject pair;
+        put(pair,L"source",translations[i].first);put(pair,L"target",translations[i].second);
+        result.Append(pair);
+    }
+    return result;
 }
 
 Str GlossaryMatcher::speakerMatch(const Str& text,bool* ambiguous)const{
@@ -186,13 +223,14 @@ Str GlossaryMatcher::normalize(Str text, bool shortLabel, bool speaker) const {
     return text;
 }
 
-static const GlossaryMatcher& currentGlossary() {
+const GlossaryMatcher& currentGlossary() {
     thread_local unsigned loaded = 0;
     thread_local GlossaryMatcher matcher;
     auto version = glossaryVersion.load();
     if (version != loaded) {
-        auto update = attempt([] { return GlossaryMatcher(readFile(glossary)); });
-        if (update) matcher = std::move(*update);
+        auto update = attempt([] { return GlossaryMatcher(readFile(glossaryFile())); });
+        // A missing file after a backend switch must not leak the previous terms.
+        matcher = update ? std::move(*update) : GlossaryMatcher{};
         loaded = version;
     }
     return matcher;

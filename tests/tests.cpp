@@ -20,6 +20,7 @@ constexpr SuiteEntry suites[]{
     {L"video5",&TestSuite::video5},
     {L"auditV4",&TestSuite::auditV4},
     {L"controller",&TestSuite::controller},
+    {L"downloader",&TestSuite::downloader},
     {L"storage",&TestSuite::storage},
     {L"requests",&TestSuite::requests},
     {L"v7Units",&TestSuite::v7Units},

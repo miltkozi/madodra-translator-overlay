@@ -10,3 +10,8 @@ build-log.txt
 config.json
 cache.json
 cache.json.*
+models/
+runtime/
+*.gguf
+*.mp4
+*.part

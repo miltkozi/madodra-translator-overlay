@@ -5,15 +5,25 @@
 
 namespace md {
 using History=std::deque<std::pair<Str,Str>>;
-JsonObject payload(const Str&,const History&,bool ui=false);
+class GlossaryMatcher;
+JsonObject payload(const Str&,const History&,bool ui=false,const GlossaryMatcher* terms=nullptr);
 bool managedEndpoint(const Config&);
+Path glossaryPath(const Path& base,const Path& launcher,SetupBackend backend);
+Path configuredGlossaryPath(const Path& base,const Config&);
 Str serverArguments(const Config&);
+struct FastLaunch {
+    Path terms;
+    Str commandLine;
+};
+FastLaunch fastLaunchCommand(const Path& base,const Config&,const Path& legacy=runtime);
 Str parseResponse(const JsonObject&);
 Str stripSpeaker(Str,std::wstring_view prefix,std::wstring_view body,std::wstring_view translatedName={});
 class Server{
     HINTERNET session{},connection{};
     Str host;
     winrt::handle job;
+    std::optional<SetupBackend> launched;
+    Path launchedGlossary;
     std::string request(const wchar_t*,std::string_view,Cancel);
 public:
     explicit Server(const Str&);
@@ -22,8 +32,10 @@ public:
     std::atomic<double> speed=0;
     bool healthy(Cancel stop=[]{return false;});
     void launch(const Config&,Cancel);
-    void shutdown(){job.close();}
+    void shutdown(){job.close();launched.reset();}
     bool ownsJob()const;
+    std::optional<SetupBackend> activeBackend()const{return ownsJob()?launched:std::nullopt;}
+    const Path& activeGlossary()const{return launchedGlossary;}
     Str translate(const Str&,const History&,Cancel,bool ui=false);
 };
 using Progress=std::function<void(const Blocks&)>;

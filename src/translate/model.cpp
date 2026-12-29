@@ -42,12 +42,34 @@ Str trim(Str s){
     return a==Str::npos?L"":s.substr(a,s.find_last_not_of(L" \t\r\n　")-a+1);
 }
 std::atomic_uint glossaryVersion=1;
+namespace {
+std::mutex glossaryLock;
+Path configuredFile=glossary;
+std::optional<Path> activeFile;
+}
+Path glossaryFile(){
+    std::lock_guard guard(glossaryLock);
+    return activeFile?*activeFile:configuredFile;
+}
+void setConfiguredGlossary(Path file){
+    std::lock_guard guard(glossaryLock);
+    if(configuredFile==file)return;
+    configuredFile=std::move(file);
+    if(!activeFile)++glossaryVersion;
+}
+void setActiveGlossary(std::optional<Path> file){
+    std::lock_guard guard(glossaryLock);
+    if(activeFile==file)return;
+    activeFile=std::move(file);
+    ++glossaryVersion;
+}
 bool appendTerm(const Path& file,Str src,Str dst){
     static std::mutex appendLock;
     std::lock_guard guard(appendLock);
     src=trim(src);dst=trim(dst);
     for(auto& s:{src,dst})require(!s.empty() && s.front()!=L'#' && s.find_first_of(L"\n\r")==Str::npos &&
         s.find(L"=>")==Str::npos && s.find(L"<|")==Str::npos,"Invalid glossary entry");
+    if(file==glossaryFile())fs::create_directories(file.parent_path());
     auto raw=CreateFileW(file.c_str(),GENERIC_READ|GENERIC_WRITE,FILE_SHARE_READ,nullptr,OPEN_ALWAYS,FILE_ATTRIBUTE_NORMAL,nullptr);
     if(raw==INVALID_HANDLE_VALUE)winrt::throw_last_error();
     winrt::handle handle(raw);
@@ -61,7 +83,7 @@ bool appendTerm(const Path& file,Str src,Str dst){
     DWORD bytes{};
     require(WriteFile(raw,entry.data(),DWORD(entry.size()),&bytes,nullptr) && bytes==entry.size(),"Glossary append failed");
     handle.close();
-    if(file==glossary)++glossaryVersion;
+    if(file==glossaryFile())++glossaryVersion;
     return true;
 }
 Rect viewport(int w,int h){
@@ -116,6 +138,17 @@ void Config::load(const Path& f){
     ocrModel=ocrModelChoice(str(o,L"ocr_model",L"auto")).value;
     serverCtx=integer(L"server_ctx",4096,9,INT_MAX);
     managedPort=integer(L"managed_port",18082,1,65535);
+    installed.reset();
+    if(o.HasKey(L"translation_server")){
+        auto server=o.GetNamedObject(L"translation_server");
+        auto kind=str(server,L"backend"),size=str(server,L"model");
+        require(kind==L"plamo3-fast" || kind==L"llama-vulkan","Unknown translation backend");
+        require(size==L"8b" || size==L"2b" || size==L"0.8b","Unknown translation model");
+        installed=InstalledServer{kind==L"plamo3-fast"?SetupBackend::Plamo3Fast:SetupBackend::LlamaCppVulkan,
+                                  size==L"8b"?SetupModel::Eight:size==L"2b"?SetupModel::Two:SetupModel::Small,
+                                  server.GetNamedBoolean(L"blackwell",false),server.GetNamedBoolean(L"draft",false)};
+        require(!installed->draft || (kind==L"plamo3-fast" && size==L"8b"),"Invalid draft setting");
+    }
     validateEndpoint(L"http://127.0.0.1:"+std::to_wstring(managedPort));
     require(!titles.empty() && !font.empty() && Path(cache).filename()==Path(cache) && cache.ends_with(L".json") &&
         _wcsicmp(cache.c_str(),L"config.json")!=0,"Invalid config");
@@ -138,6 +171,13 @@ void Config::save(const Path& f)const{
     put(o,L"endpoint",savedEndpoint.value_or(host));put(o,L"cache",cache);put(o,L"alt_keys",keys);
     num(o,L"managed_port",savedPort.value_or(managedPort));
     num(o,L"server_slots",serverSlots);num(o,L"server_ctx",serverCtx);
+    if(installed){
+        JsonObject server;
+        put(server,L"backend",installed->backend==SetupBackend::Plamo3Fast?L"plamo3-fast":L"llama-vulkan");
+        put(server,L"model",installed->model==SetupModel::Eight?L"8b":installed->model==SetupModel::Two?L"2b":L"0.8b");
+        flag(server,L"blackwell",installed->blackwell);flag(server,L"draft",installed->draft);
+        o.SetNamedValue(L"translation_server",server);
+    }
     put(o,L"ocr_backend",ocrBackend);put(o,L"ocr_model",ocrModel);
     
     num(o,L"font_scale",scale);num(o,L"opacity",opacity);num(o,L"poll_ms",poll);

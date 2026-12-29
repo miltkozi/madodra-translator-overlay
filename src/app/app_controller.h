@@ -45,7 +45,8 @@ class AppController{
 public:
     Config cfg;
     std::atomic_uint generation=1;
-    std::atomic_bool online=false,owned=false;
+    std::atomic_bool online=false;
+    std::atomic<std::optional<SetupBackend>> activeServer{std::nullopt};
     std::atomic_size_t count=0;
     std::atomic_int speed=0;
     ~AppController();

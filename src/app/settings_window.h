@@ -5,10 +5,13 @@ enum Command:int{
     story=1,scan,edit,visible,original,terms,autoScan,
     serverToggle,options,quit,choices,keep,launchAuto,episode,cinema,
     fontPrev,fontNext,sizeDown,sizeUp,opacityDown,opacityUp,defaults,openTerms,clearCache,
-    ocrPrev,ocrNext,modelPrev,modelNext,bgRefreshPrev,bgRefreshNext,escape=40,enter,addTerm,cycleRegion
+    ocrPrev,ocrNext,modelPrev,modelNext,bgRefreshPrev,bgRefreshNext,openSetup,escape=40,enter,addTerm,cycleRegion
 };
 struct Status{
-    bool busy=false,linked=false,online=false,owned=false,hidden=false,scanning=false;
+    bool busy=false,linked=false,online=false,hidden=false,scanning=false;
+    std::optional<SetupBackend> activeServer;
+    Str serverName(const Config&)const;
+    Str pendingNotice(const Config&)const;
     size_t count=0;int speed=0;
     Str note,ocrTier,ocrStatus;
 };
@@ -52,5 +55,6 @@ private:
 Str fieldText(HWND);
 bool protectEdit(HWND);
 bool composing(HWND);
+INT_PTR CALLBACK glossaryDialog(HWND,UINT,WPARAM,LPARAM);
 inline bool confirmDelay(Clock::duration elapsed){return elapsed>=250ms && elapsed<4s;}
 }

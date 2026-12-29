@@ -1,4 +1,5 @@
 #include "config.h"
+#include "translation.h"
 #include "tray_pill.h"
 namespace md {
 void output(Str s){
@@ -29,6 +30,7 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR cmdLine,int){
         if(a.size()==1 && a.front()==L"--idle-probe")return desktop(instance,cfg,true);
         auto loaded=attempt([&]{cfg.load(root/L"config.json");});
         if(!loaded)throw std::runtime_error(utf(loaded.error().message));
+        setConfiguredGlossary(configuredGlossaryPath(root,cfg));
         cfg.savedEndpoint=cfg.host;cfg.savedPort=cfg.managedPort;
         bool external=false,portGiven=false;
         for(auto i=a.begin();i!=a.end();){
@@ -61,7 +63,6 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR cmdLine,int){
             }
             throw std::runtime_error("기존 설정 창을 열 수 없습니다.");
         }
-        if(!fs::exists(root/L"config.json"))cfg.save(root/L"config.json");
         return desktop(instance,cfg);
     }catch(...){
         auto e=errorText();

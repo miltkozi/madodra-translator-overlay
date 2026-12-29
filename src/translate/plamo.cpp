@@ -1,4 +1,6 @@
 #include "translation.h"
+#include "glossary.h"
+#include "setup_downloader.h"
 
 namespace md {
 static constexpr std::wstring_view allowedEndpoint=L"http://127.0.0.1:18082";
@@ -10,12 +12,78 @@ void validateEndpoint(const Str& s){(void)portOf(s);}
 bool managedEndpoint(const Config& cfg){
     return cfg.host==allowedEndpoint && cfg.managedPort==portOf(cfg.host);
 }
+Path glossaryPath(const Path& base,const Path& launcher,SetupBackend backend){
+    auto local=base/glossaryRelative,fast=launcher/glossaryRelative;
+    std::error_code ec;
+    if(backend==SetupBackend::LlamaCppVulkan && fs::is_regular_file(local,ec))return local;
+    return fs::is_regular_file(fast,ec)?fast:local;
+}
+Path configuredGlossaryPath(const Path& base,const Config& cfg){
+    auto backend=cfg.configuredBackend();
+    if(backend==SetupBackend::Plamo3Fast){
+        if(!cfg.installed)return glossaryPath(base,runtime,backend);
+        // Keep settings accessible when a saved launcher has since gone away.
+        auto dir=attempt([&]{return checkedFastDirectory(base,*cfg.installed);});
+        return dir?glossaryPath(base,*dir,backend):base/glossaryRelative;
+    }
+    auto path=glossaryPath(base,fastDirectory(base,cfg.installed->blackwell),backend);
+    std::error_code ec;
+    if(!fs::is_regular_file(path,ec)){
+        // A Vulkan-only config has no CUDA architecture selection. The sole
+        // existing glossary may be in the Blackwell or legacy installation.
+        path=glossaryPath(base,fastDirectory(base,true),backend);
+        if(!fs::is_regular_file(path,ec))path=glossaryPath(base,runtime,backend);
+    }
+    return path;
+}
 Str serverArguments(const Config& cfg){
     require(managedEndpoint(cfg),"External endpoint is connect-only");
-    return L"--port "+std::to_wstring(cfg.managedPort)+L" --slots "+std::to_wstring(cfg.serverSlots)+
+    Str common=L"--port "+std::to_wstring(cfg.managedPort)+L" --slots "+std::to_wstring(cfg.serverSlots)+
            L" --max-ctx "+std::to_wstring(cfg.serverCtx);
+    if(!cfg.installed)return common;
+    auto& server=*cfg.installed;
+    auto model=[](SetupModel size){return L"\"models\\"+modelFilename(size)+L"\"";};
+    if(server.backend==SetupBackend::LlamaCppVulkan)
+        return L"--host 127.0.0.1 --port 18082 --model "+model(server.model)+
+               L" -ngl 99 --ctx-size 4096 --parallel 4 --alias plamo-3-translate --jinja --no-prefill-assistant";
+    return L"--host 127.0.0.1 "+common+L" --model "+model(server.model)+L" --draft "+
+           (server.draft?model(SetupModel::Small):L"none");
 }
-JsonObject payload(const Str& text,const History& history,bool ui){
+FastLaunch fastLaunchCommand(const Path& base,const Config& cfg,const Path& legacy){
+    auto dir=cfg.installed?checkedFastDirectory(base,*cfg.installed,legacy):legacy;
+    auto script=dir/L"plamo3-madoka.cmd";
+    script.make_preferred();
+    require(fs::is_regular_file(script),"plamo3-madoka.cmd 경로를 확인하세요.");
+    auto terms=glossaryPath(base,dir,SetupBackend::Plamo3Fast);
+    terms.make_preferred();
+    // Both paths cross cmd.exe and the launcher's %* expansion. Quote each,
+    // disable delayed expansion, and reject embedded quotes and substitutions.
+    auto quoted=[](const Path& path){
+        auto& value=path.native();
+        require(path.is_absolute() && value.find_first_of(L"\"%\r\n")==Str::npos && !value.contains(L'\0'),
+                "Fast 실행기 또는 용어집 경로를 확인하세요.");
+        return L"\""+value+L"\"";
+    };
+    // The launcher supplies a default first. Python argparse keeps the last
+    // --glossary, so pass the very same path that the UI will edit.
+    auto line=L"cmd.exe /d /v:off /s /c \""+quoted(script)+L" "+serverArguments(cfg)+
+              L" --glossary "+quoted(terms)+L"\"";
+    return {std::move(terms),std::move(line)};
+}
+static void ensurePortableGlossary(const Path& file){
+    // The Fast server reads the supplied file at startup, even on a new
+    // installation with no terms. Never truncate an existing glossary.
+    if(file!=root/glossaryRelative || fs::is_regular_file(file))return;
+    fs::create_directories(file.parent_path());
+    auto raw=CreateFileW(file.c_str(),GENERIC_WRITE,FILE_SHARE_READ,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
+    if(raw==INVALID_HANDLE_VALUE){
+        auto error=GetLastError();
+        if(error==ERROR_FILE_EXISTS && fs::is_regular_file(file))return;
+        winrt::throw_hresult(HRESULT_FROM_WIN32(error));
+    }
+    CloseHandle(raw);
+}
+JsonObject payload(const Str& text,const History& history,bool ui,const GlossaryMatcher* terms){
     JsonArray messages;
     auto add=[&](auto role,const Str& content){
         JsonObject m;put(m,L"role",role);put(m,L"content",content);messages.Append(m);
@@ -23,6 +91,15 @@ JsonObject payload(const Str& text,const History& history,bool ui){
     if(!ui)for(auto& [src,dst]:history){add(L"user",src);add(L"assistant",dst);}
     add(L"user",text);
     JsonObject body;put(body,L"model",L"plamo-3-translate");body.SetNamedValue(L"messages",messages);
+    JsonObject languages;put(languages,L"source_lang",L"ja");put(languages,L"target_lang",L"ko");
+    if(terms){
+        // Let PLaMo's GGUF Jinja template serialize its own PFML markers.
+        Str context;
+        for(auto message:messages)context+=str(message.GetObject(),L"content")+L"\n";
+        auto matched=terms->translationTerms(context);
+        if(matched.Size())languages.SetNamedValue(L"glossary",matched);
+    }
+    body.SetNamedValue(L"chat_template_kwargs",languages);
     num(body,L"temperature",0);flag(body,L"cache_prompt",true);flag(body,L"stream",false);
     if(ui)num(body,L"max_tokens",double(std::clamp<size_t>(text.size()*3+12,24,256)));
     JsonArray stops;
@@ -47,32 +124,66 @@ bool Server::ownsJob()const{
     JOBOBJECT_BASIC_ACCOUNTING_INFORMATION info{};
     return job && QueryInformationJobObject(job.get(),JobObjectBasicAccountingInformation,&info,sizeof(info),nullptr) && info.ActiveProcesses;
 }
+// Supply the verified CUDA runtime to this child only. No global PATH mutation.
+static Str cudaEnvironment(const Path& cuda){
+    std::unique_ptr<wchar_t,decltype(&FreeEnvironmentStringsW)> env(GetEnvironmentStringsW(),FreeEnvironmentStringsW);
+    winrt::check_pointer(env.get());
+    Str block;
+    bool added=false;
+    auto add=[&](Str value){block+=value;block.push_back(0);};
+    for(auto p=env.get();*p;p+=wcslen(p)+1){
+        if(!added && _wcsicmp(p,L"CUDA_PATH=")>=0){add(L"CUDA_PATH="+cuda.wstring());added=true;}
+        if(!_wcsnicmp(p,L"CUDA_PATH=",10))continue;
+        add(p);
+    }
+    if(!added)add(L"CUDA_PATH="+cuda.wstring());
+    block.push_back(0);return block;
+}
 void Server::launch(const Config& cfg,Cancel stop){
     require(managedEndpoint(cfg) && host==cfg.host,"외부 주소는 연결만 가능합니다");
     if(ownsJob() || healthy(stop) || stop())return;
-    job.close();
-    auto script=runtime/L"plamo3-madoka.cmd";
-    require(fs::exists(script),"plamo3-madoka.cmd not found");
+    shutdown();
+    Path exe;
+    Str line,env;
+    if(cfg.installed){
+        require(fs::is_regular_file(root/L"models"/modelFilename(cfg.installed->model)),"설치된 모델을 확인하세요.");
+        if(cfg.installed->draft)require(fs::is_regular_file(root/L"models"/modelFilename(SetupModel::Small)),
+                                        "드래프트 모델을 확인하세요.");
+    }
+    if(cfg.installed && cfg.installed->backend==SetupBackend::LlamaCppVulkan){
+        launchedGlossary=configuredGlossaryPath(root,cfg);
+        exe=root/vulkanDirectory/L"llama-server.exe";
+        require(setup::hasCompleteVulkanRuntime(exe.parent_path()),"Vulkan 런타임을 복구 설치하세요.");
+        line=L"\""+exe.wstring()+L"\" "+serverArguments(cfg);
+    }else{
+        auto launch=fastLaunchCommand(root,cfg);
+        ensurePortableGlossary(launch.terms);
+        launchedGlossary=std::move(launch.terms);
+        line=std::move(launch.commandLine);
+        wchar_t sys[MAX_PATH]{};GetSystemDirectoryW(sys,MAX_PATH);
+        exe=Path(sys)/L"cmd.exe";
+        if(cfg.installed && setup::hasCompleteCuda13Runtime(root/cudaDirectory/L"bin/x64"))
+            env=cudaEnvironment(root/cudaDirectory);
+    }
     winrt::handle group(CreateJobObjectW(nullptr,nullptr));
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
     limits.BasicLimitInformation.LimitFlags=JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
     winrt::check_bool(SetInformationJobObject(group.get(),JobObjectExtendedLimitInformation,&limits,sizeof(limits)));
-    wchar_t sys[MAX_PATH]{};GetSystemDirectoryW(sys,MAX_PATH);
-    auto exe=Path(sys)/L"cmd.exe";
-    Str line=L"cmd.exe /d /s /c \"\""+script.wstring()+L"\" "+serverArguments(cfg)+L"\"";
     STARTUPINFOW si{};si.cb=sizeof(si);PROCESS_INFORMATION pi{};
-    winrt::check_bool(CreateProcessW(exe.c_str(),line.data(),nullptr,nullptr,FALSE,CREATE_SUSPENDED|CREATE_NO_WINDOW,
-        nullptr,root.c_str(),&si,&pi));
+    winrt::check_bool(CreateProcessW(exe.c_str(),line.data(),nullptr,nullptr,FALSE,
+        CREATE_SUSPENDED|CREATE_NO_WINDOW|CREATE_UNICODE_ENVIRONMENT,env.empty()?nullptr:env.data(),root.c_str(),&si,&pi));
     winrt::handle child(pi.hProcess),thread(pi.hThread);
     if(!AssignProcessToJobObject(group.get(),child.get())){
         TerminateProcess(child.get(),1);throw std::runtime_error("Cannot own server job");
     }
     require(ResumeThread(thread.get())!=DWORD(-1),"Server start failed");
     job=std::move(group);
+    launched=cfg.configuredBackend();
 }
 
 Str Server::translate(const Str& ja,const History& h,Cancel cancel,bool ui){
-    auto reply=request(L"/v1/chat/completions",utf(payload(ja,h,ui).Stringify()),cancel);
+    auto terms=activeBackend()==SetupBackend::LlamaCppVulkan?&currentGlossary():nullptr;
+    auto reply=request(L"/v1/chat/completions",utf(payload(ja,h,ui,terms).Stringify()),cancel);
     auto json=JsonObject::Parse(wide(reply));
     if(json.HasKey(L"timings"))speed=json.GetNamedObject(L"timings").GetNamedNumber(L"predicted_per_second",0);
     return parseResponse(json);

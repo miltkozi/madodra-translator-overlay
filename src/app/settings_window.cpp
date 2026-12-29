@@ -1,6 +1,7 @@
 #include "ocr.h"
 #include "translation.h"
 #include "settings_window.h"
+#include "window_painter.h"
 #include <commctrl.h>
 #include <imm.h>
 namespace md {
@@ -26,29 +27,7 @@ bool protectEdit(HWND h){return h && SetWindowSubclass(h,editProc,1,0);}
 
 namespace {
 constexpr int baseW=824,baseH=638;
-constexpr auto bg=RGB(17,19,27),card=RGB(26,29,41),sub=RGB(36,40,55),line=RGB(50,55,73);
-constexpr auto ink=RGB(239,241,251),muted=RGB(170,178,203),accent=RGB(193,177,255),mint=RGB(128,223,191);
-struct Painter{
-    HDC dc;unsigned dpi;
-    int px(int x)const{return MulDiv(x,dpi,96);}
-    RECT area(Rect r)const{return {px(r.x),px(r.y),px(r.right()),px(r.bottom())};}
-    void panel(Rect r,COLORREF color,int radius=10)const{
-        auto a=area(r);
-        auto old=SelectObject(dc,GetStockObject(DC_BRUSH));auto pen=SelectObject(dc,GetStockObject(NULL_PEN));
-        SetDCBrushColor(dc,color);
-        RoundRect(dc,a.left,a.top,a.right+1,a.bottom+1,px(radius*2),px(radius*2));
-        SelectObject(dc,old);SelectObject(dc,pen);
-    }
-    void text(Rect r,const Str& s,int size=14,COLORREF col=ink,bool center=false,bool bold=false,
-              const wchar_t* font=L"Malgun Gothic")const{
-        auto rect=area(r);
-        auto face=CreateFontW(-px(size),0,0,0,bold?FW_BOLD:FW_NORMAL,0,0,0,DEFAULT_CHARSET,0,0,CLEARTYPE_QUALITY,0,font);
-        auto prev=SelectObject(dc,face);
-        SetBkMode(dc,TRANSPARENT);SetTextColor(dc,col);
-        DrawTextW(dc,s.c_str(),-1,&rect,DT_VCENTER|DT_SINGLELINE|DT_NOPREFIX|DT_END_ELLIPSIS|(center?DT_CENTER:DT_LEFT));
-        SelectObject(dc,prev);DeleteObject(face);
-    }
-};
+using namespace ui;
 constexpr const wchar_t* fontNames[]={L"Pretendard",L"Noto Sans KR",L"맑은 고딕"};
 constexpr const wchar_t* bgRefreshNames[]={L"끔",L"보통",L"부드럽게"};
 constexpr Rect fields[]={{45,487,250,34},{319,487,250,34}};
@@ -65,6 +44,17 @@ SettingsWindow::~SettingsWindow(){
     if(smallIcon)DestroyIcon(smallIcon);
     if(editFont)DeleteObject(editFont);
     if(field)DeleteObject(field);
+}
+static Str backendName(SetupBackend backend){
+    return backend==SetupBackend::LlamaCppVulkan?L"llama.cpp":L"plamo3-madoka";
+}
+Str Status::serverName(const Config& cfg)const{
+    if(online && !activeServer)return L"외부 서버";
+    return backendName(activeServer.value_or(cfg.configuredBackend()));
+}
+Str Status::pendingNotice(const Config& cfg)const{
+    if(!activeServer || *activeServer==cfg.configuredBackend())return {};
+    return backendName(cfg.configuredBackend())+L" (다음 시작 시 변경 예정)";
 }
 void SettingsWindow::paint(HDC dc){
     Painter p{dc,dpi};buttons.clear();
@@ -91,12 +81,12 @@ void SettingsWindow::paint(HDC dc){
     };
     badge(406,162,info.linked?L"MadokaExedra 연결됨":L"게임 대기 중",info.linked);
     auto port=cfg.host.substr(cfg.host.rfind(L':'));
-    badge(578,221,L"plamo3-madoka "+port+(info.online?L" 연결됨":info.owned?L" 시작 중":L" 중지됨"),info.online);
+    badge(578,221,info.serverName(cfg)+L" "+port+(info.online?L" 연결됨":info.activeServer?L" 시작 중":L" 중지됨"),info.online);
     p.panel({24,64,382,348},card,15);p.panel({418,64,382,348},card,15);
     p.text({44,76,130,34},L"빠른 제어",17,ink,false,true);
-    bool external=!managedEndpoint(cfg) || (info.online && !info.owned);
+    bool external=!managedEndpoint(cfg) || (info.online && !info.activeServer);
     if(external)p.text({252,78,134,31},L"외부 서버 · 연결 전용",12,muted,true);
-    else button(serverToggle,{271,78,115,31},info.busy?L"처리 중…":info.owned?L"서버 중지":L"서버 시작",!info.online);
+    else button(serverToggle,{271,78,115,31},info.busy?L"처리 중…":info.activeServer?L"서버 중지":L"서버 시작",!info.online);
     auto key=[&](int id,Str title){return title+L"   Alt+"+cfg.keys[id-1];};
     toggle(launchAuto,{40,115,349,32},L"앱 실행 시 서버 자동 시작",cfg.autostart);
     toggle(story,{40,147,349,32},key(story,L"스토리 자동 번역"),cfg.story);
@@ -104,6 +94,7 @@ void SettingsWindow::paint(HDC dc){
     toggle(choices,{40,211,349,32},L"선택지 번역",cfg.choices);
     toggle(autoScan,{40,243,349,32},key(autoScan,L"자동 UI 스캔"),cfg.autoUi);
     toggle(original,{40,275,349,32},key(original,L"원문 함께 보기"),cfg.original);
+    button(openSetup,{44,312,342,35},L"모델·런타임 원클릭 설치...");
     button(scan,{44,356,169,38},key(scan,info.scanning?L"스캔 닫기":L"UI 1회 스캔"),true);
     button(edit,{221,356,165,38},key(edit,L"영역 드래그 조정"));
     p.text({438,76,180,34},L"외관과 동작",17,ink,false,true);
@@ -133,10 +124,11 @@ void SettingsWindow::paint(HDC dc){
     button(addTerm,{579,487,62,34},L"추가",true);
     button(openTerms,{650,487,130,34},L"용어집 파일 열기");
     button(clearCache,{579,433,201,34},armed?L"다시 눌러 삭제 확인":L"번역 캐시 비우기  ·  "+std::to_wstring(info.count)+L"건");
-    p.text({45,527,730,30},info.note.empty()?(info.ocrStatus.empty()?L"새 용어는 서버를 다시 시작한 뒤 새 번역부터 적용됩니다.":info.ocrStatus):info.note,13,
+    p.text({45,527,730,30},info.note.empty()?(info.ocrStatus.empty()?L"새 용어는 Vulkan에서 새 번역부터, Fast에서는 서버 재시작 후 적용됩니다.":info.ocrStatus):info.note,13,
         info.note.empty()?muted:mint);
     label(26,581,510,cfg.host+L"    ·    8080 / 8081 사용 차단");
-    p.text({26,605,537,20},L"창을 닫아도 트레이에서 번역을 계속합니다.",12,muted);
+    auto pending=info.pendingNotice(cfg);
+    p.text({26,605,537,20},pending.empty()?L"창을 닫아도 트레이에서 번역을 계속합니다.":pending,12,pending.empty()?muted:accent);
     button(quit,{680,583,118,35},L"완전 종료");
 }
 int SettingsWindow::hit(int x,int y)const{

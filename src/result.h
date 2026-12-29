@@ -30,7 +30,11 @@ inline void num(JsonObject const& o,const wchar_t* k,double v){o.SetNamedValue(k
 inline void flag(JsonObject const& o,const wchar_t* k,bool v){o.SetNamedValue(k,JsonValue::CreateBooleanValue(v));}
 inline Path root;
 inline const Path runtime=LR"(F:\Local LLM\runtimes\plamo3-fast)";
-inline const Path glossary=runtime/L"glossaries/madoka_exedra.txt";
+inline constexpr auto glossaryRelative=L"glossaries/madoka_exedra.txt";
+inline const Path glossary=runtime/glossaryRelative;
+Path glossaryFile();
+void setConfiguredGlossary(Path);
+void setActiveGlossary(std::optional<Path>);
 inline void require(bool ok,const char* reason){if(!ok)throw std::runtime_error(reason);}
 Str errorText();
 struct Error {Str message;};

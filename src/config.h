@@ -4,7 +4,17 @@
 namespace md {
 inline constexpr const wchar_t* names[]={L"speaker",L"dialogue",L"choices",L"episode_title"};
 inline constexpr const wchar_t* labels[]={L"화자 이름",L"스토리 대사",L"선택지"};
+enum class SetupBackend { Plamo3Fast, LlamaCppVulkan };
+enum class SetupModel { Eight, Two, Small };
+struct InstalledServer {
+    SetupBackend backend;
+    SetupModel model;
+    bool blackwell=false,draft=false;
+    bool operator==(const InstalledServer&)const=default;
+};
 struct Config {
+    std::optional<InstalledServer> installed; // Unset preserves the original managed launcher.
+    SetupBackend configuredBackend()const{return installed?installed->backend:SetupBackend::Plamo3Fast;}
     std::array<Roi,4> regions{{{.387,.734,.226,.057},{.156,.791,.688,.149},{.26,.756,.48,.105},{.01,.020,.43,.069}}};
     Str titles=L"MadokaExedra|Magia Exedra|マギアエクセドラ",windowClass=L"UnityWndClass";
     Str font=L"Pretendard",host=L"http://127.0.0.1:18082",cache=L"cache.json";

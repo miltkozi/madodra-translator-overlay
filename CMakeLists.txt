@@ -14,6 +14,9 @@ add_library(MadodraCore STATIC
     src/app/desktop.cpp
     src/app/overlay_window.cpp
     src/app/settings_window.cpp
+    src/app/setup_downloader.cpp
+    src/app/setup_archive.cpp
+    src/app/setup_window.cpp
     src/app/tray_pill.cpp
     src/scene/foreground.cpp
     src/scene/frame_analysis.cpp
@@ -66,7 +69,7 @@ target_include_directories(MadodraCore PUBLIC
 target_compile_definitions(MadodraCore PUBLIC UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN _WIN32_WINNT=0x0A00)
 target_compile_options(MadodraCore PUBLIC "$<$<COMPILE_LANGUAGE:CXX>:/utf-8;/W4;/WX;/permissive-;/EHsc;/Zc:__cplusplus>")
 target_precompile_headers(MadodraCore PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:${CMAKE_CURRENT_SOURCE_DIR}/src/pch.h>")
-target_link_libraries(MadodraCore PUBLIC d2d1 dwrite windowscodecs windowsapp winhttp shell32 dwmapi psapi comctl32 imm32 dxgi)
+target_link_libraries(MadodraCore PUBLIC d2d1 dwrite windowscodecs windowsapp winhttp shell32 dwmapi psapi comctl32 imm32 dxgi bcrypt)
 
 set_source_files_properties(src/app/dialog.rc PROPERTIES
     OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/app/madodra.ico")
@@ -96,6 +99,7 @@ add_executable(MadodraTests WIN32
     tests/tests_battle.cpp
     tests/tests_clips.cpp
     tests/tests_controller.cpp
+    tests/tests_downloader.cpp
     tests/tests_model.cpp
     tests/tests_ocr.cpp
     tests/tests_replay5.cpp
@@ -115,4 +119,4 @@ set_target_properties(MadodraTests PROPERTIES CXX_STANDARD 23 CXX_STANDARD_REQUI
 set_property(TARGET MadodraTests PROPERTY MSVC_RUNTIME_LIBRARY MultiThreaded)
 target_include_directories(MadodraTests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
 target_precompile_headers(MadodraTests REUSE_FROM MadodraCore)
-target_link_libraries(MadodraTests PRIVATE MadodraCore)
+target_link_libraries(MadodraTests PRIVATE MadodraCore ws2_32)

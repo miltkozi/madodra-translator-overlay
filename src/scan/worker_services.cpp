@@ -6,14 +6,25 @@ void AppController::Worker::serviceServer() {
     if (!probe && (Clock::now() >= nextHealth || action != Intent::idle)) {
         // A target/focus change cancels translations, never a server intent.
         auto exiting = [&] { return app.closing.load(); };
+        auto reportServer = [&] {
+            auto backend = server.activeBackend();
+            setActiveGlossary(backend ? std::optional<Path>(server.activeGlossary()) : std::nullopt);
+            app.activeServer = backend;
+        };
         bool explicitAction = action != Intent::idle;
-        if (action == Intent::stop) server.shutdown();
+        if (action == Intent::stop) {
+            server.shutdown();
+            reportServer();
+        }
         auto cancelled = [&] { return exiting() || (!explicitAction && app.busy()); };
         bool alive = server.healthy(cancelled);
         if (cancelled()) return;
         if (!alive && action == Intent::start) {
             auto started = attempt([&] {
-                server.launch(initial, exiting);
+                Config launchConfig;
+                { std::lock_guard guard(app.lock); launchConfig = app.state.config; }
+                server.launch(launchConfig, exiting);
+                reportServer();
                 auto deadline = Clock::now() + 60s;
                 while (!exiting() && server.ownsJob() && Clock::now() < deadline) {
                     if (server.healthy(exiting)) {
@@ -35,7 +46,7 @@ void AppController::Worker::serviceServer() {
             app.publish({seen, {}, {}, task.manual});
         }
         app.online = alive;
-        app.owned = server.ownsJob();
+        reportServer();
         if (explicitAction) app.pending = Intent::idle;
         nextHealth = Clock::now() + (alive ? 5s : 2s);
         PostMessageW(app.receiver, ready, 0, 0);

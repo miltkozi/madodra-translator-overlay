@@ -3,11 +3,11 @@
 #include "app_controller.h"
 #include "overlay_window.h"
 #include "settings_window.h"
+#include "setup_window.h"
 #include "tray_pill.h"
 
 namespace md {
-namespace {
-INT_PTR CALLBACK dialog(HWND h, UINT msg, WPARAM wp, LPARAM) {
+INT_PTR CALLBACK glossaryDialog(HWND h, UINT msg, WPARAM wp, LPARAM) {
     if (suppressMenu(msg, wp)) return TRUE;
     if (msg == WM_INITDIALOG) {
         if (!SetWindowDisplayAffinity(h, WDA_EXCLUDEFROMCAPTURE) || !protectEdit(GetDlgItem(h, 201)) ||
@@ -27,17 +27,18 @@ INT_PTR CALLBACK dialog(HWND h, UINT msg, WPARAM wp, LPARAM) {
     }
     if (LOWORD(wp) != IDOK) return FALSE;
     auto done =
-        attempt([&] { return appendTerm(glossary, fieldText(GetDlgItem(h, 201)), fieldText(GetDlgItem(h, 202))); });
+        attempt([&] { return appendTerm(glossaryFile(), fieldText(GetDlgItem(h, 201)), fieldText(GetDlgItem(h, 202))); });
     if (!done || !*done)
         SetDlgItemTextW(h, 203, done ? L"이미 등록된 원문입니다." : done.error().message.c_str());
     else {
-        SetDlgItemTextW(h, 203, L"추가했습니다. 서버 재시작 후 새 번역부터 적용됩니다.");
+        SetDlgItemTextW(h, 203, L"추가했습니다. Fast 서버는 재시작 후 적용됩니다.");
         SetDlgItemTextW(h, 201, L"");
         SetDlgItemTextW(h, 202, L"");
     }
     return TRUE;
 }
 
+namespace {
 struct Desktop {
     HINSTANCE instance{};
     AppController app;
@@ -45,6 +46,7 @@ struct Desktop {
     Status info;
     TrayPill tray{cfg, info};
     SettingsWindow settings{cfg, info};
+    SetupWindow setupWindow;
     OverlayWindow overlay;
     IdleRelease hiddenDisplay, idleEditor;
     Target game;
@@ -60,7 +62,7 @@ struct Desktop {
     void refresh() {
         info.busy = app.busy();
         info.online = app.online;
-        info.owned = app.owned;
+        info.activeServer = app.activeServer.load();
         info.count = app.count;
         info.speed = app.speed;
         info.linked = game.window != nullptr;
@@ -126,7 +128,7 @@ struct Desktop {
             sync(true);
         if (!info.note.empty() && ms(notified) > 8000)
             notice({});
-        else if (info.count != app.count || info.owned != app.owned || info.online != app.online)
+        else if (info.count != app.count || info.activeServer != app.activeServer.load() || info.online != app.online)
             refresh();
     }
 
@@ -141,6 +143,18 @@ struct Desktop {
             return;
         }
         switch (id) {
+        case openSetup:
+            disarm();
+            if (auto shown = attempt([&] {
+                setupWindow.show(instance, settings.window, [this](InstalledServer selected) {
+                    applySetup(root,cfg,selected);
+                    setConfiguredGlossary(configuredGlossaryPath(root,cfg));
+                    manual = false;
+                    sync(true);
+                    notice(L"설치 완료 · 다음 서버 시작부터 적용됩니다.");
+                });
+            }); !shown) notice(shown.error().message);
+            return;
         case quit:
             DestroyWindow(pill);
             return;
@@ -152,7 +166,7 @@ struct Desktop {
         case terms: {
             modal = true;
             track();
-            auto result = DialogBoxParamW(instance, MAKEINTRESOURCEW(101), pill, dialog, 0);
+            auto result = DialogBoxParamW(instance, MAKEINTRESOURCEW(101), pill, glossaryDialog, 0);
             modal = false;
             track();
             if (std::exchange(deferredSettings, false)) command(options);
@@ -165,18 +179,20 @@ struct Desktop {
                 return;
             }
             auto saved =
-                attempt([&] { return appendTerm(glossary, fieldText(settings.src), fieldText(settings.dst)); });
+                attempt([&] { return appendTerm(glossaryFile(), fieldText(settings.src), fieldText(settings.dst)); });
             if (!saved || !*saved)
                 notice(saved ? L"이미 등록된 원문입니다." : saved.error().message);
             else {
                 SetWindowTextW(settings.src, L"");
                 SetWindowTextW(settings.dst, L"");
-                notice(L"추가했습니다. 서버를 다시 시작하면 새 번역에 적용됩니다.");
+                notice(L"추가했습니다. Vulkan은 새 번역부터, Fast는 서버 재시작 후 적용됩니다.");
             }
             return;
         }
         case openTerms: {
-            Str arg = L"\"" + glossary.wstring() + L"\"";
+            auto file = glossaryFile();
+            fs::create_directories(file.parent_path());
+            Str arg = L"\"" + file.wstring() + L"\"";
             SHELLEXECUTEINFOW op{};
             op.cbSize = sizeof(op);
             op.fMask = SEE_MASK_FLAG_NO_UI;
@@ -201,7 +217,7 @@ struct Desktop {
             return;
         case serverToggle:
             if (app.busy()) return;
-            if (!managedEndpoint(cfg) || (app.online && !app.owned))
+            if (!managedEndpoint(cfg) || (app.online && !app.activeServer.load()))
                 notice(L"외부 서버에 연결 중입니다. 앱에서 중지하지 않습니다.");
             else {
                 app.toggleServer();
@@ -338,6 +354,7 @@ struct Desktop {
             restored.savedPort = cfg.savedPort;
             restored.serverSlots = cfg.serverSlots;
             restored.serverCtx = cfg.serverCtx;
+            restored.installed = cfg.installed;
             restored.keys = cfg.keys;
             restored.host = cfg.host;
             restored.managedPort = cfg.managedPort;
@@ -453,6 +470,7 @@ struct Desktop {
         startup = ms(boot);
         MSG msg{};
         while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
+            if (setupWindow.dispatch(msg)) continue;
             if (settings.window && msg.message == WM_KEYDOWN && !composing(msg.hwnd) &&
                 (msg.hwnd == settings.src || msg.hwnd == settings.dst)) {
                 if (msg.wParam == VK_RETURN) {
