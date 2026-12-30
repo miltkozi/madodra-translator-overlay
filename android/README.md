@@ -9,12 +9,12 @@ Android 12(API 31) 이상에서 실행하는 일본어 → 한국어 번역 오�
 JDK 21과 Android SDK 35, Build Tools 35.0.1, NDK 29.0.14206865, CMake 3.31.6을 사용합니다. 아래 명령은 PowerShell에서 이 폴더를 기준으로 실행합니다. `ANDROID_HOME`과 `JAVA_HOME`을 먼저 설정합니다.
 
 ```powershell
-.\gradlew.bat :app:testDebugUnitTest :app:lintDebug
+.\gradlew.bat :app:testDebugUnitTest :app:testReleaseUnitTest :app:lintDebug --no-daemon
 .\test-release-assets.ps1
-.\gradlew.bat :app:assembleDebug :app:assembleDebugAndroidTest
+.\gradlew.bat :app:assembleDebug :app:assembleDebugAndroidTest --no-daemon
 adb devices
 $env:ANDROID_SERIAL = '127.0.0.1:58526'
-.\gradlew.bat :app:connectedDebugAndroidTest
+.\gradlew.bat :app:connectedDebugAndroidTest --no-daemon
 adb -s $env:ANDROID_SERIAL install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
@@ -29,6 +29,7 @@ adb -s $env:ANDROID_SERIAL install -r app/build/outputs/apk/debug/app-debug.apk
 | `app/src/main/AndroidManifest.xml`, `res/` | 권한, 서비스, 테마, 아이콘, 백업 제외 |
 | `app/src/main/assets/glossaries/madoka_exedra.txt` | Windows 배포본과 공유하는 번들 용어 870개 |
 | `app/src/main/assets/ocr_v6_small/` | PP-OCRv6 Small 모델 2개, 일본어 사전, 변경 내역과 라이선스 |
+| `app/src/main/assets/ocr_5s/` | Hybrid 5S 전용 PP-OCRv5 경량 검출기 |
 | `app/src/main/cpp/{CMakeLists.txt,jni_bridge.cpp}` | 루트 MadodraPortableCore 링크, MobileEngine JNI 어댑터 |
 | `app/src/main/java/dev/miltkozi/madodra/` | 아래 Kotlin 파일 |
 | `Activities.kt` | MainActivity, DiagnosticActivity, 화면 공유 동의 |
@@ -40,19 +41,43 @@ adb -s $env:ANDROID_SERIAL install -r app/build/outputs/apk/debug/app-debug.apk
 | `OverlayController.kt`, `Geometry.kt`, `ScanLayout.kt` | 좌표 변환, 자막과 UI 표시 |
 | `MobileCore.kt`, `OcrEngine.kt`, `OcrBuffers.kt` | 동기화된 JNI 수명 관리, ML Kit 일본어 OCR과 버퍼 재사용 |
 | `OnnxMobileOcrEngine.kt`, `PaddleOcr.kt` | ONNX Runtime 추론, DBNet 영역 검출, CTC 문자 인식 |
+| `QnnDetector.kt`, `OcrStats.kt` | QNN 검출 가속, 초기 검증과 처리 시간 측정 |
 | `Settings.kt`, `TranslationPolicy.kt`, `Translator.kt` | 사용자 설정, Keystore, 제공자별 통신 |
 | `app/src/test/java/dev/miltkozi/madodra/*Test.kt` | 번역, 업데이트, 캡처 및 화면 처리 JVM 단위 테스트 |
 | `app/src/androidTest/java/dev/miltkozi/madodra/DeviceTest.kt` | 기기 통합 테스트 |
 
 ## 문자 인식 엔진
 
-기본값은 **파인튜닝 모바일 OCR v6 (기본 · 게임 폰트 특화)** 입니다. 저사양 기기나 경량 동작이 필요하면 설정에서 **ML Kit 일본어 OCR (저사양 · 가벼움)** 으로 전환할 수 있습니다. 설정을 저장하면 다음 화면 공유부터 적용됩니다. 두 엔진 모두 기기 안에서 실행하며 별도의 모델 다운로드가 필요 없습니다.
+기본값은 **파인튜닝 OCR v6 Small (기본 · 고정밀)** 과 **CPU**입니다. **파인튜닝 OCR Hybrid 5S (고속 · 경량 검출)** 는 검출기만 바꾸고 v6 Small의 인식기와 사전을 공유합니다. **ML Kit 일본어 OCR (초경량 · 호환)** 은 별도 가속기 설정을 사용하지 않습니다. 모두 기기에서 실행하며 모델 다운로드가 필요 없습니다. 설정을 저장하면 다음 공유부터 적용됩니다.
 
-v6 초기화에 실패하면 한 번 안내한 뒤 현재 화면 공유가 끝날 때까지 ML Kit을 사용합니다. 저장한 엔진 설정은 유지되므로 다음 공유에서 v6를 다시 시도합니다.
+**기기 진단 및 연결 테스트 → OCR 속도 검사**에서 저장 전에도 현재 선택한 조합으로 일본어 예문을 읽을 수 있습니다. 첫 실행은 모델 초기화와 그래프 컴파일 때문에 오래 걸릴 수 있습니다. 디버그 빌드에서 `adb logcat -s MadodraCapture:D`로 모델, 요청한 가속기, 실제 사용한 검출 경로와 초기화 시간(`initMs`)을 봅니다. 티켓마다 검출(`detMs`)과 인식(`recMs`) 시간을 밀리초로 합산하며 OCR 원문은 기록하지 않습니다. ML Kit은 전체 처리 시간을 `recMs`에 표시합니다.
 
-v6는 ONNX Runtime Android 1.24.3의 CPU 실행 공급자를 사용합니다. 첫 인식 때 작업 스레드가 APK의 압축하지 않은 ONNX 파일을 메모리에 매핑합니다. 일본어 중심의 사전에 없는 글자는 인식할 수 없습니다. 모델 출처와 변경 내역은 [Model-Changes.txt](app/src/main/assets/ocr_v6_small/Model-Changes.txt)에 있습니다. JVM 테스트는 번들 모델을 직접 실행합니다. 저장소에 `qa/s23u_story_half_translated_2026-12-30.png`가 있으면 두 번째 대사도 확인합니다.
+두 ONNX 모델은 검출과 인식에 독립된 세션을 사용합니다. ORT의 CPU 스레드는 최대 4개입니다. XNNPACK과 함께 사용할 때는 대기 중인 ORT 스레드가 CPU를 계속 점유하지 않도록 설정합니다. Qualcomm arm64 기기에서 NPU는 QNN HTP(`npu_qnn`), GPU는 QNN GPU(`gpu_qnn`)를 사용합니다. GPU는 게임 프레임과 발열에 영향을 줄 수 있습니다. 960×448 검출 입력만 가속하고 세로 화면이나 자막처럼 크기가 다른 입력은 별도 CPU 검출기로 처리합니다. 이 검출기를 만들거나 실행하지 못하면 새 CPU 세션에서 같은 크기로 다시 시도합니다. 가변 폭 인식기는 항상 CPU에서 실행합니다.
+
+초기화 때 더미 검출 1회를 실행해 결과가 유한하고 QNN이 실제 연산을 맡았는지 확인합니다. 지원하지 않거나 오류가 발생하면 가속 세션을 정리한 뒤 CPU로 전환하고 한 번 안내합니다. ONNX 초기화 자체가 실패하면 현재 공유에 ML Kit을 사용합니다. 저장한 설정은 유지합니다.
+
+### 모델 및 네이티브 라이브러리 검증
+
+첫 인식 때 선택한 ONNX 파일을 APK에서 압축 해제 없이 메모리에 매핑합니다. 일본어 중심 사전에 없는 글자는 인식할 수 없습니다. [모델 변경 내역](app/src/main/assets/ocr_v6_small/Model-Changes.txt)에 출처가 있습니다. JVM 테스트는 두 모델을 실행하며 `qa/s23u_story_half_translated_2026-12-30.png`가 있으면 두 번째 대사도 확인합니다.
+
+`test-release-assets.ps1`은 `ocr_5s/det.onnx`(2,394,845바이트)를 포함한 네 파일을 원본 및 [릴리스 해시 목록](../scripts/release-inputs.sha256)과 대조합니다. `ocr_gpu/models_5s/det.onnx`의 SHA-256은 `8D410A2437A08E0EFF2435DF99A66E3409F6B62A7A3C0CF35CC22D2B35775390`입니다. 인식기와 사전은 `ocr_v6_small/`에만 넣습니다.
+
+[ONNX Runtime Android QNN 1.24.3 POM](https://repo.maven.apache.org/maven2/com/microsoft/onnxruntime/onnxruntime-android-qnn/1.24.3/onnxruntime-android-qnn-1.24.3.pom)에 맞춰 QNN 런타임 2.42.0을 사용합니다. arm64 전용 QNN AAR을 보완하기 위해 같은 버전의 일반 Android AAR에서 x86_64용 ORT 라이브러리 두 개만 가져옵니다. QNN 백엔드가 실제 파일을 열 수 있도록 설치 시 JNI 라이브러리를 추출합니다.
+
+릴리스 검사는 ZIP 정렬과 모든 Android `.so`의 ELF `PT_LOAD` 16 KiB 정렬을 확인합니다. Hexagon V69·V73·V75·V79·V81용 DSP 프로그램은 4 KiB 정렬된 ELF32이므로 `assets/hexagon/*.bin`에 원본 그대로 보관합니다. 기기에서 그래프를 컴파일하는 `libQnnHtpPrepare.so`는 유지하고 구형 DSP와 V68은 제외합니다.
+
+QNN 초기화 전에 SoC 제조사를 확인합니다. 제조사가 비어 있거나 불명이면 하드웨어와 보드 이름을 검사합니다. Qualcomm 기기로 확인되지 않으면 DSP 파일을 풀지 않고 CPU를 사용합니다. NPU 선택 시 앱 전용 코드 캐시의 파일 길이와 SHA-256을 빌드 시 생성한 `assets/qnn/hexagon.sha256`과 대조합니다. 파일이 없거나 손상되면 임시 파일을 검증한 뒤 원자적으로 교체합니다. FastRPC의 `DSP_LIBRARY_PATH`와 `ADSP_LIBRARY_PATH` 모두 검증한 캐시 디렉터리를 먼저 검색합니다.
 
 자동 모드에서 같은 전체 화면을 두 번 이상 연속으로 읽고 글자가 없으면 재인식 간격을 최대 1.8초까지 늘립니다. 화면 변화와 팝업 확인은 평소 주기로 계속합니다. 새 화면, 스토리 대사, 영화 자막과 수동 스캔에는 이 대기를 적용하지 않습니다.
+
+이 작업 전의 로컬 디버그 APK는 118,920,001바이트, 변경 후 두 ABI를 포함한 디버그 APK는 131,084,393바이트였습니다. 증가량은 **12,164,392바이트**입니다. JNI 압축 방식 변경도 포함한 비교입니다. 설치 후에는 해당 ABI의 라이브러리와 NPU 사용 시 복원하는 DSP 파일을 저장할 공간이 추가로 필요합니다.
+
+NDK 29의 `llvm-readelf -lW`로 아래 17개 라이브러리의 모든 `LOAD` 정렬 값이 `0x4000`임을 확인했습니다.
+
+| ABI | 라이브러리 |
+| --- | --- |
+| arm64-v8a, x86_64 공통 (각 4개) | `libmadodra_android.so`, `libmlkit_google_ocr_pipeline.so`, `libonnxruntime.so`, `libonnxruntime4j_jni.so` |
+| arm64-v8a 전용 (9개) | `libQnnGpu.so`, `libQnnSystem.so`, `libQnnHtp.so`, `libQnnHtpPrepare.so`, `libQnnHtpV69Stub.so`, `libQnnHtpV73Stub.so`, `libQnnHtpV75Stub.so`, `libQnnHtpV79Stub.so`, `libQnnHtpV81Stub.so` |
 
 ## 처음 사용하기
 

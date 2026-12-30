@@ -66,13 +66,17 @@ internal class FallbackOcrEngine(
     }
 }
 
-internal class OnnxMobileOcrEngine(context: Context) : OcrEngine {
+internal class OnnxMobileOcrEngine(
+    context: Context, choice: OcrChoice = OcrChoice.ONNX_V6_SMALL,
+    accelerator: OcrAccelerator = OcrAccelerator.CPU, stats: OcrStats = OcrStats(),
+    notifyFallback: () -> Unit = {}
+) : OcrEngine {
     private val assets = context.applicationContext.assets
     private val pixels = PixelScratch()
     private val model = run {
-        val labels = assets.open("ocr_v6_small/dict.txt").bufferedReader().use { it.readLines() }
-        MobilePaddleOcr(labels) { file ->
-            assets.openFd("ocr_v6_small/$file").use { fd ->
+        val labels = assets.open(choice.asset("dict.txt")).bufferedReader().use { it.readLines() }
+        MobilePaddleOcr(labels, accelerator, stats, notifyFallback, context.applicationContext) { file ->
+            assets.openFd(choice.asset(file)).use { fd ->
                 fd.createInputStream().use { stream ->
                     stream.channel.map(FileChannel.MapMode.READ_ONLY, fd.startOffset, fd.length)
                 }
@@ -97,23 +101,39 @@ internal class OnnxMobileOcrEngine(context: Context) : OcrEngine {
     }
 }
 
-// ORT borrows the options for the lifetime of both sessions. Roll back in
-// reverse construction order even when loading the second model fails.
+// Every session borrows its own options. The same stack unwinds a partial
+// construction, a failed warmup and normal shutdown in reverse order.
 internal class OcrSessions<O : AutoCloseable, S : AutoCloseable>(
-    private val options: O, configure: (O) -> Unit, open: (String, O) -> S
+    private val options: () -> O,
+    private val configure: (O, Boolean) -> Unit,
+    private val open: (String, O) -> S
 ) : Closeable {
+    private val owned = ArrayDeque<AutoCloseable>()
     val detector: S
     val recognizer: S
+    // Portrait and cropped reads use their original aspect and resolution.
+    val dynamicDetector by lazy(LazyThreadSafetyMode.NONE) { create("det.onnx", false) }
 
     init {
-        var first: S? = null
         try {
-            configure(options)
-            detector = open("det.onnx", options)
-            first = detector
-            recognizer = open("rec.onnx", options)
+            detector = create("det.onnx", true)
+            recognizer = create("rec.onnx", false)
         } catch (failure: Throwable) {
-            releaseAll({ first?.closeNative() }, { options.closeNative() })
+            close()
+            throw failure
+        }
+    }
+
+    private fun create(file: String, primaryDetector: Boolean): S {
+        val owner = options()
+        try {
+            configure(owner, primaryDetector)
+            val session = open(file, owner)
+            owned.addLast(owner)
+            owned.addLast(session)
+            return session
+        } catch (failure: Throwable) {
+            owner.closeNative()
             throw failure
         }
     }
@@ -121,16 +141,98 @@ internal class OcrSessions<O : AutoCloseable, S : AutoCloseable>(
     private fun AutoCloseable.closeNative() {
         try { close() } catch (_: LinkageError) {
             // A missing JNI symbol must not prevent releasing the other handles.
+        } catch (_: Exception) { /* continue unwinding */ }
+    }
+
+    override fun close() {
+        while (owned.isNotEmpty()) owned.removeLast().closeNative()
+    }
+}
+
+internal fun <T : Closeable> validatedSessions(
+    accelerated: () -> T, warmup: (T) -> Unit, cpu: () -> T, notifyFallback: () -> Unit
+): T {
+    try {
+        val sessions = accelerated()
+        try {
+            warmup(sessions)
+            return sessions
+        } catch (failure: Throwable) {
+            sessions.close()
+            throw failure
+        }
+    } catch (_: LinkageError) {
+        // Missing JNI symbols or vendor libraries.
+    } catch (_: Exception) {
+        // Provider registration, graph compilation or inference failed.
+    }
+    return cpu().also { notifyFallback() }
+}
+
+// One serial owner for the warmed pair and its optional, lazily opened CPU
+// detector. A failed accelerator pair is discarded even if CPU recovery fails.
+internal class DetectorSessions<O : AutoCloseable, S : AutoCloseable>(
+    private var pair: OcrSessions<O, S>, private var active: OcrAccelerator,
+    private val cpu: () -> OcrSessions<O, S>, private val notifyFallback: () -> Unit
+) : Closeable {
+    private var terminal: OcrInitException? = null
+    val recognizer get() = pair.recognizer
+    val resolved get() = active
+
+    private fun stop(cause: Throwable): Nothing {
+        pair.close()
+        throw OcrInitException(cause).also { terminal = it }
+    }
+
+    fun detect(width: Int, height: Int, run: (S, Int, Int) -> FloatArray): FloatArray {
+        terminal?.let { throw it }
+        val dynamic = active != OcrAccelerator.CPU && (width != QNN_WIDTH || height != QNN_HEIGHT)
+        try {
+            return run(if (dynamic) pair.dynamicDetector else pair.detector, width, height)
+        } catch (failure: LinkageError) {
+            if (active == OcrAccelerator.CPU) stop(failure)
+        } catch (failure: Exception) {
+            if (active == OcrAccelerator.CPU) throw failure
+        }
+
+        pair.close()
+        active = OcrAccelerator.CPU
+        try {
+            pair = cpu()
+        } catch (failure: LinkageError) {
+            stop(failure)
+        } catch (failure: Exception) {
+            stop(failure)
+        }
+        notifyFallback()
+        return try {
+            run(pair.detector, width, height)
+        } catch (failure: LinkageError) {
+            stop(failure)
+        } catch (failure: Exception) {
+            stop(failure)
         }
     }
 
-    override fun close() = releaseAll(
-        { recognizer.closeNative() }, { detector.closeNative() }, { options.closeNative() })
+    override fun close() = pair.close()
+}
+
+internal fun configureCpuThreads(options: OrtSession.SessionOptions, xnnpack: Boolean): Int {
+    val threads = minOf(4, Runtime.getRuntime().availableProcessors())
+    options.setIntraOpNumThreads(threads)
+    options.setInterOpNumThreads(1)
+    // ORT fallback kernels still need the pool, but idle workers must yield to XNNPACK.
+    if (xnnpack) options.addConfigEntry("session.intra_op.allow_spinning", "0")
+    return threads
 }
 
 // All mutable buffers are local to the serial worker. Both networks share
 // the same direct input and pinned output; ORT never retains a frame.
-internal class MobilePaddleOcr(labels: List<String>, private val map: (String) -> ByteBuffer) : Closeable {
+internal class MobilePaddleOcr(
+    labels: List<String>, requested: OcrAccelerator = OcrAccelerator.CPU,
+    private val stats: OcrStats = OcrStats(), notifyFallback: () -> Unit = {},
+    context: Context? = null, private val map: (String) -> ByteBuffer
+) : Closeable {
     private val env = OrtEnvironment.getEnvironment()
     private val input = OcrInput()
     private val db = DbNet()
@@ -138,31 +240,58 @@ internal class MobilePaddleOcr(labels: List<String>, private val map: (String) -
     private var source = direct(0)
     private var target = direct(0)
     private var scores = FloatArray(0)
-
     private val sessions = run {
         require(ctc.classes == 12939) { "v6_small dictionary mismatch" }
-        try {
-            openSessions(OrtProvider.XNNPACK in OrtEnvironment.getAvailableProviders(), optimized = true)
+        var active = requested
+        val selected = if (requested == OcrAccelerator.CPU) cpuSessions()
+        else {
+            val qnn = QnnDetector(context, requested)
+            qnn.use {
+                validatedSessions(
+                    accelerated = { openSessions(configureDetector = qnn::configure) },
+                    warmup = { pair ->
+                        val dummy = FloatArray(3 * QNN_WIDTH * QNN_HEIGHT)
+                        val result = detect(pair.detector, QNN_WIDTH, QNN_HEIGHT, dummy)
+                        check(result.all { it.isFinite() })
+                        check(usedQnn(java.io.File(pair.detector.endProfiling())))
+                    },
+                    cpu = { active = OcrAccelerator.CPU; cpuSessions() }, notifyFallback = notifyFallback
+                )
+            }
+        }
+        stats.resolved = active
+        DetectorSessions(selected, active, ::cpuSessions, notifyFallback)
+    }
+
+    private fun cpuSessions(): OcrSessions<OrtSession.SessionOptions, OrtSession> {
+        return try {
+            openSessions()
         } catch (_: OrtException) {
-            openSessions(false, optimized = false)
+            openSessions(optimized = false)
         } catch (_: LinkageError) {
-            openSessions(false, optimized = false)
+            openSessions(optimized = false)
         }
     }
 
-    private fun openSessions(xnnpack: Boolean, optimized: Boolean) =
-        OcrSessions(OrtSession.SessionOptions(), configure = { options ->
-            val threads = minOf(4, Runtime.getRuntime().availableProcessors())
-            options.setIntraOpNumThreads(if (xnnpack) 1 else threads)
-            options.setInterOpNumThreads(1)
+    private fun openSessions(optimized: Boolean = true,
+                             configureDetector: ((OrtSession.SessionOptions) -> Unit)? = null) =
+        OcrSessions({ OrtSession.SessionOptions() }, configure = { options, detector ->
+            val accelerated = detector && configureDetector != null
+            val xnnpack = !accelerated && optimized && OrtProvider.XNNPACK in OrtEnvironment.getAvailableProviders()
+            val threads = configureCpuThreads(options, xnnpack)
             options.setDeterministicCompute(true)
             if (optimized) {
                 // FP16 cast insertion breaks this fusion in the bundled recognizer.
                 options.addConfigEntry("optimization.disable_specified_optimizers", "SimplifiedLayerNormFusion")
                 options.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
             } else options.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.BASIC_OPT)
-            if (xnnpack) options.addXnnpack(mapOf("intra_op_num_threads" to threads.toString()))
+            if (detector && configureDetector != null) configureDetector(options)
+            else if (xnnpack)
+                options.addXnnpack(mapOf("intra_op_num_threads" to threads.toString()))
         }) { file, options -> env.createSession(map(file), options) }
+
+    private fun detect(detector: OrtSession, w: Int, h: Int, frame: FloatArray) =
+        infer(detector, w, h, longArrayOf(1, 1, h.toLong(), w.toLong())) { frame }
 
     private fun direct(size: Int) =
         ByteBuffer.allocateDirect(size * Float.SIZE_BYTES).order(ByteOrder.nativeOrder()).asFloatBuffer()
@@ -198,7 +327,13 @@ internal class MobilePaddleOcr(labels: List<String>, private val map: (String) -
         if (!valid()) return emptyList()
         val (dw, dh) = detectorSize(w, h)
         val frame = input.resize(argb, w, Box(0, 0, w, h), dw, dh)
-        val map = infer(sessions.detector, dw, dh, longArrayOf(1, 1, dh.toLong(), dw.toLong())) { frame }
+        val start = System.nanoTime()
+        val map = sessions.detect(dw, dh) { detector, width, height ->
+            detect(detector, width, height, frame)
+        }
+        stats.resolved = sessions.resolved
+        stats.detection(if (dw == QNN_WIDTH && dh == QNN_HEIGHT) sessions.resolved else OcrAccelerator.CPU,
+            System.nanoTime() - start)
         if (!valid()) return emptyList()
         val boxes = db.boxes(map, dw, dh, w, h)
         val sizes = boxes.map { recognitionSize(it, h) }
@@ -215,9 +350,11 @@ internal class MobilePaddleOcr(labels: List<String>, private val map: (String) -
             }
             val steps = pitch / 8
             val shape = longArrayOf(batch.toLong(), steps.toLong(), ctc.classes.toLong())
+            val recStart = System.nanoTime()
             val result = infer(sessions.recognizer, pitch, 48, shape) { slot ->
                 input.resize(argb, w, boxes[i + slot], sizes[i + slot].first, 48, pitch, detect = false)
             }
+            stats.recNs += System.nanoTime() - recStart
             repeat(batch) { slot ->
                 ctc.decode(result, steps, boxes[i + slot], start = slot * steps * ctc.classes)?.let(lines::add)
             }

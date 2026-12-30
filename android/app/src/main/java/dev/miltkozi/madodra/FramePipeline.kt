@@ -40,6 +40,7 @@ internal class FramePipeline(
     private val patchPixels = PixelScratch()
     private val core = MobileCore()
     private var ocr: OcrEngine? = null
+    private val ocrStats = OcrStats()
     // Worker-only guard for frames queued before main processes the terminal failure.
     private var ocrStartupFailed = false
     private var translator: Translator? = null
@@ -50,16 +51,8 @@ internal class FramePipeline(
     fun initialize(settings: Settings) {
         core.load(settings.glossary())
         translator = settings.backend(core)
-        ocr = when (settings.ocrEngine) {
-            OcrChoice.MLKIT -> MlKitJapaneseOcrEngine()
-            OcrChoice.ONNX_V6_SMALL -> FallbackOcrEngine(
-                primary = { OnnxMobileOcrEngine(context) },
-                fallback = ::MlKitJapaneseOcrEngine
-            ) {
-                main.post {
-                    Toast.makeText(context, "파인튜닝 OCR 초기화 실패 · ML Kit OCR로 전환됨", Toast.LENGTH_LONG).show()
-                }
-            }
+        ocr = ocrStats.open(context, settings.ocrEngine, settings.ocrAccelerator) { message ->
+            main.post { Toast.makeText(context, message, Toast.LENGTH_LONG).show() }
         }
     }
 
@@ -230,6 +223,7 @@ internal class FramePipeline(
             if (ocrStartupFailed || !id.valid(ticket)) return
             val crop = decision.crop
             val engine = requireNotNull(ocr)
+            ocrStats.beginTicket()
             val subtitle = crop?.let {
                 val (x, y, width, height) = decision.viewport
                 engine.recognizeSubtitle(bitmap, it, Box(x, y, width, height), decision.subtitlePill,
@@ -238,6 +232,7 @@ internal class FramePipeline(
             val lines = subtitle?.lines ?: recoverSecondLine(engine.recognize(bitmap) { id.valid(ticket) }, decision) { ink ->
                 if (id.valid(ticket)) engine.readStoryLine(bitmap, ink, scaled) else emptyList()
             }
+            ocrStats.report(ticket)
             if (!id.valid(ticket)) {
                 trace.result(ticket, lines.size, null, SystemClock.elapsedRealtime(), subtitle)
                 return

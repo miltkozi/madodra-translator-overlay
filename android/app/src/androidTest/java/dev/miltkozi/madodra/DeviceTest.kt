@@ -296,7 +296,8 @@ class DeviceTest {
         }
         val prefs = fixture.getSharedPreferences("translation", 0)
         val old = prefs.all
-        val names = listOf("provider", "terms", "remote_plamo.url", "remote_plamo.model", "region", "ocr_engine")
+        val names = listOf("provider", "terms", "remote_plamo.url", "remote_plamo.model", "region",
+            OcrChoice.PREFERENCE, OcrAccelerator.PREFERENCE)
         try {
             val edit = prefs.edit()
             names.forEach { edit.putBoolean(it, true) }
@@ -304,13 +305,18 @@ class DeviceTest {
             val settings = Settings(fixture)
             assertEquals(Configuration(Provider.PLAMO), settings.configuration())
             assertEquals("", settings.overrides)
-            assertEquals(OcrChoice.MLKIT, settings.ocrEngine)
+            assertEquals(OcrChoice.ONNX_V6_SMALL, settings.ocrEngine)
+            assertEquals(OcrAccelerator.CPU, settings.ocrAccelerator)
             assertTrue(settings.needsRepair)
             settings.save(Configuration(Provider.PLAMO), "", "", OcrChoice.ONNX_V6_SMALL)
             val saved = Settings(fixture)
             assertEquals(OcrChoice.ONNX_V6_SMALL, saved.ocrEngine)
             assertFalse(saved.apply { configuration(); overrides }.needsRepair)
-            saved.save(Configuration(Provider.PLAMO), "", "", OcrChoice.MLKIT)
+            saved.save(Configuration(Provider.PLAMO), "", "", OcrChoice.ONNX_HYBRID_5S, OcrAccelerator.NPU)
+            assertEquals(OcrChoice.ONNX_HYBRID_5S, Settings(fixture).ocrEngine)
+            assertEquals(OcrAccelerator.NPU, Settings(fixture).ocrAccelerator)
+            saved.save(Configuration(Provider.PLAMO), "", "", OcrChoice.MLKIT, OcrAccelerator.GPU)
+            assertEquals(OcrAccelerator.GPU, Settings(fixture).ocrAccelerator)
             assertEquals(OcrChoice.MLKIT, Settings(fixture).ocrEngine)
         } finally {
             val edit = prefs.edit()

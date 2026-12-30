@@ -67,8 +67,14 @@ internal class SecretCipher(private val key: SecretKey) {
 }
 
 enum class OcrChoice(val key: String, val title: String) {
-    ONNX_V6_SMALL("onnx_v6_small", "파인튜닝 모바일 OCR v6 (기본 · 고정밀)"),
-    MLKIT("mlkit", "ML Kit 일본어 OCR (저사양 · 경량)");
+    ONNX_V6_SMALL("onnx_v6_small", "파인튜닝 OCR v6 Small (기본 · 고정밀)"),
+    ONNX_HYBRID_5S("onnx_5s", "파인튜닝 OCR Hybrid 5S (고속 · 경량 검출)"),
+    MLKIT("mlkit", "ML Kit 일본어 OCR (초경량 · 호환)");
+
+    fun asset(file: String): String {
+        require(this != MLKIT)
+        return if (this == ONNX_HYBRID_5S && file == "det.onnx") "ocr_5s/$file" else "ocr_v6_small/$file"
+    }
 
     companion object {
         const val PREFERENCE = "ocr_engine"
@@ -76,9 +82,21 @@ enum class OcrChoice(val key: String, val title: String) {
     }
 }
 
+enum class OcrAccelerator(val key: String, val title: String) {
+    CPU("cpu", "CPU (기본 · 게임 간섭 없음)"),
+    NPU("npu", "NPU (스냅드래곤 QNN · 게임 간섭 최소)"),
+    GPU("gpu", "GPU (하드웨어 가속 · 게임 프레임/발열 주의)");
+
+    companion object {
+        const val PREFERENCE = "ocr_accelerator"
+        fun fromKey(key: String?) = entries.firstOrNull { it.key == key } ?: CPU
+    }
+}
+
 internal class PreferenceReader(private val values: () -> Map<String, *>) {
     @Volatile var damaged = false
-    val ocrEngine get() = OcrChoice.fromKey(string(OcrChoice.PREFERENCE, ""))
+    val ocrEngine get() = OcrChoice.fromKey(string(OcrChoice.PREFERENCE, OcrChoice.ONNX_V6_SMALL.key))
+    val ocrAccelerator get() = OcrAccelerator.fromKey(string(OcrAccelerator.PREFERENCE, OcrAccelerator.CPU.key))
     fun string(name: String, fallback: String): String {
         val value = values()[name] ?: return fallback
         if (value is String) return value
@@ -98,6 +116,7 @@ class Settings(private val context: Context) {
     }
     val overrides get() = reader.string("terms", "")
     val ocrEngine get() = reader.ocrEngine
+    val ocrAccelerator get() = reader.ocrAccelerator
     fun configuration(p: Provider = selected) = Configuration(p,
         reader.string(p.key + ".url", p.defaultUrl),
         reader.string(p.key + ".model", p.defaultModel),
@@ -113,7 +132,8 @@ class Settings(private val context: Context) {
         return (custom + "\n").utf8() + bundled.strictText().removePrefix("\uFEFF").utf8()
     }
 
-    fun save(config: Configuration, key: String, terms: String, engine: OcrChoice = ocrEngine) = MobileCore().use { core ->
+    fun save(config: Configuration, key: String, terms: String, engine: OcrChoice = ocrEngine,
+             accelerator: OcrAccelerator = ocrAccelerator) = MobileCore().use { core ->
         val ep = core.validate(config)
         core.load(glossary(terms))
         val p = config.provider
@@ -123,6 +143,7 @@ class Settings(private val context: Context) {
         val edit = prefs.edit().putString("provider", p.key).putString(p.key + ".url", config.url)
             .putString(p.key + ".model", config.model).putString("terms", terms)
             .putString(OcrChoice.PREFERENCE, engine.key)
+            .putString(OcrAccelerator.PREFERENCE, accelerator.key)
         if (p == Provider.AZURE) edit.putString("region", config.region)
         check(edit.commit())
         reader.damaged = false

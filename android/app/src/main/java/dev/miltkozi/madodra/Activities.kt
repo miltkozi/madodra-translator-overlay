@@ -8,6 +8,8 @@ import androidx.lifecycle.MutableLiveData
 import android.content.Context
 import android.content.Intent
 import android.graphics.Color
+import android.graphics.Canvas
+import android.graphics.Paint
 import android.media.projection.MediaProjectionConfig
 import android.media.projection.MediaProjectionManager
 import android.net.Uri
@@ -20,6 +22,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.app.AlertDialog
 import androidx.core.content.FileProvider
+import androidx.core.graphics.createBitmap
 import androidx.lifecycle.Lifecycle
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.materialswitch.MaterialSwitch
@@ -170,11 +173,13 @@ internal fun liveSwitchChecked(api: Int, saved: Boolean?) = api >= 34 && saved !
 class MainActivity : Screen() {
     private lateinit var place: MaterialSwitch
     private lateinit var ocrChoice: OcrChoice
+    private lateinit var accelerator: OcrAccelerator
     private val updateWorker = Executors.newSingleThreadExecutor()
     private lateinit var updater: AppUpdater
     override fun onSaveInstanceState(out: Bundle) {
         out.putBoolean("liveChecked", place.isChecked)
         out.putString(OcrChoice.PREFERENCE, ocrChoice.key)
+        out.putString(OcrAccelerator.PREFERENCE, accelerator.key)
         super.onSaveInstanceState(out)
     }
     private val notifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
@@ -197,20 +202,41 @@ class MainActivity : Screen() {
         val start = button("설정 저장 후 번역 시작") {}
         val stopIntent = Intent(this, CaptureService::class.java)
         button("공유 중지") { stopService(stopIntent); result.text = "중지됨" }
-        button("기기 진단 및 연결 테스트") { startActivity(Intent(this, DiagnosticActivity::class.java)) }
+        button("기기 진단 및 연결 테스트") {
+            startActivity(Intent(this, DiagnosticActivity::class.java)
+                .putExtra(OcrChoice.PREFERENCE, ocrChoice.key)
+                .putExtra(OcrAccelerator.PREFERENCE, accelerator.key))
+        }
 
         label("문자 인식 엔진", 20f)
         ocrChoice = OcrChoice.fromKey(state?.getString(OcrChoice.PREFERENCE) ?: settings.ocrEngine.key)
+        accelerator = OcrAccelerator.fromKey(state?.getString(OcrAccelerator.PREFERENCE) ?: settings.ocrAccelerator.key)
+        val accelerators = RadioGroup(this)
+        fun selectEngine(engine: OcrChoice) {
+            ocrChoice = engine
+            accelerators.visibility = if (engine == OcrChoice.MLKIT) View.GONE else View.VISIBLE
+        }
         val engines = RadioGroup(this)
         OcrChoice.entries.forEach { engine ->
             engines.addView(RadioButton(this).apply {
                 id = View.generateViewId()
                 text = engine.title
                 isChecked = engine == ocrChoice
-                setOnCheckedChangeListener { _, checked -> if (checked) ocrChoice = engine }
+                setOnCheckedChangeListener { _, checked -> if (checked) selectEngine(engine) }
             })
         }
         panel.addView(engines)
+        label("검출 가속 · ML Kit에는 적용되지 않음", 16f)
+        OcrAccelerator.entries.forEach { backend ->
+            accelerators.addView(RadioButton(this).apply {
+                id = View.generateViewId()
+                text = backend.title
+                isChecked = backend == accelerator
+                setOnCheckedChangeListener { _, checked -> if (checked) accelerator = backend }
+            })
+        }
+        panel.addView(accelerators)
+        selectEngine(ocrChoice)
         label("번역 서버", 20f)
         val warning = label("", 14f, 0xffffcc99.toInt())
         fun checkSettings() {
@@ -288,10 +314,11 @@ class MainActivity : Screen() {
             val secret = key.text.toString().trim()
             val custom = terms.text.toString()
             val engine = ocrChoice
+            val backend = accelerator
             key.text.clear()
             (panel.parent as ScrollView).smoothScrollTo(0, 0)
             runTask({
-                settings.save(c, secret, custom, engine)
+                settings.save(c, secret, custom, engine, backend)
                 if (test) {
                     MobileCore().use { settings.backend(it).probe() }
                     "연결 성공 · ${c.provider.title}"
@@ -413,6 +440,30 @@ class DiagnosticActivity : Screen() {
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
         info = label("", 14f)
+        val choice = OcrChoice.fromKey(intent.getStringExtra(OcrChoice.PREFERENCE) ?: settings.ocrEngine.key)
+        val accelerator = OcrAccelerator.fromKey(intent.getStringExtra(OcrAccelerator.PREFERENCE) ?: settings.ocrAccelerator.key)
+        label(choice.title + if (choice == OcrChoice.MLKIT) "" else " · ${accelerator.name}")
+        button("OCR 속도 검사 · 일본어 예문") {
+            runTask({
+                val stats = OcrStats()
+                stats.open(applicationContext, choice, accelerator) { message ->
+                    runOnUiThread { Toast.makeText(applicationContext, message, Toast.LENGTH_LONG).show() }
+                }.use { engine ->
+                    val bitmap = createBitmap(1544, 720)
+                    try {
+                        bitmap.eraseColor(Color.BLACK)
+                        Canvas(bitmap).drawText("彼女たちが生きた証", 460f, 560f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                            color = Color.WHITE
+                            textSize = 42f
+                        })
+                        val lines = engine.recognize(bitmap)
+                        "${stats.diagnostic()} · ${lines.size}줄"
+                    } finally {
+                        engine.whenIdle { bitmap.recycle() }
+                    }
+                }
+            })
+        }
         button("JNI 코어 자체 검사") {
             runTask({
                 val start = SystemClock.elapsedRealtime()

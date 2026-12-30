@@ -1,7 +1,54 @@
+import java.security.MessageDigest
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
 }
+
+val ortVersion = "1.24.3"
+val qnnVersion = "2.42.0" // onnxruntime-android-qnn 1.24.3 POM
+val x86Ort by configurations.creating { isTransitive = false }
+val hexagon by configurations.creating { isTransitive = false }
+
+// The QNN AAR only contains arm64. Take just the x86_64 JNI pair from
+// the matching CPU AAR, without adding a second copy of the Java API.
+val extractEmulatorOrt by tasks.registering(Sync::class) {
+    from(zipTree(x86Ort.elements.map { it.single().asFile })) {
+        include("jni/x86_64/libonnxruntime*.so")
+        eachFile { path = path.removePrefix("jni/") }
+    }
+    into(layout.buildDirectory.dir("generated/ortJni"))
+}
+
+// These are 32-bit Hexagon DSP programs, never loaded by Android's ELF
+// loader. Keep them byte-exact, away from AGP stripping and APK lib/.
+val extractQnnAssets by tasks.registering(Sync::class) {
+    includeEmptyDirs = false
+    from(zipTree(hexagon.elements.map { it.single().asFile })) {
+        include("jni/arm64-v8a/libQnnHtpV*Skel.so", "NOTICE.txt", "LICENSE.pdf")
+        exclude("**/*V68Skel.so")
+        eachFile {
+            path = if (name.endsWith(".so")) "hexagon/" + name.removeSuffix(".so") + ".bin"
+                   else "qnn/$name"
+        }
+    }
+    val output = layout.buildDirectory.dir("generated/qnnAssets")
+    into(output)
+    // Pin the exact packaged bytes without decompressing every APK asset
+    // again just to validate a cache hit on the device.
+    doLast {
+        val dir = output.get().asFile
+        val skels = dir.resolve("hexagon").listFiles().orEmpty().sortedBy { it.name }
+        check(skels.isNotEmpty())
+        dir.resolve("qnn/hexagon.sha256").printWriter().use { manifest ->
+            for (skel in skels) {
+                val hash = MessageDigest.getInstance("SHA-256").digest(skel.readBytes())
+                manifest.println("${skel.name} ${skel.length()} ${hash.joinToString("") { "%02x".format(it) }}")
+            }
+        }
+    }
+}
+tasks.named("preBuild") { dependsOn(extractEmulatorOrt, extractQnnAssets) }
 
 android {
     namespace = "dev.miltkozi.madodra"
@@ -36,10 +83,20 @@ android {
         }
     }
     buildFeatures { buildConfig = true }
-    // Map the two models directly from the APK on the first v6 OCR request.
+    sourceSets["main"].apply {
+        jniLibs.srcDir(layout.buildDirectory.dir("generated/ortJni"))
+        assets.srcDir(layout.buildDirectory.dir("generated/qnnAssets"))
+    }
+    packaging.jniLibs {
+        // QNN dlopens its backends and HTP stubs from nativeLibraryDir.
+        useLegacyPackaging = true
+        excludes += listOf("**/libQnnDsp*.so", "**/libQnnHtpV68*.so", "**/*Skel.so")
+    }
+    // Map only the selected detector and shared recognizer directly from the APK.
     androidResources { noCompress += "onnx" }
     testOptions.unitTests.all {
         it.inputs.dir("src/main/assets/ocr_v6_small")
+        it.inputs.dir("src/main/assets/ocr_5s")
         it.inputs.files(fileTree("../../qa") { include("s23u_story_half_translated_2026-12-30.png") })
     }
     externalNativeBuild.cmake {
@@ -72,8 +129,10 @@ gradle.taskGraph.whenReady {
 kotlin { compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) } }
 
 dependencies {
-    val ortVersion = "1.24.3"
-    implementation("com.microsoft.onnxruntime:onnxruntime-android:$ortVersion")
+    implementation("com.microsoft.onnxruntime:onnxruntime-android-qnn:$ortVersion")
+    implementation("com.qualcomm.qti:qnn-runtime:$qnnVersion")
+    x86Ort("com.microsoft.onnxruntime:onnxruntime-android:$ortVersion@aar")
+    hexagon("com.qualcomm.qti:qnn-runtime:$qnnVersion@aar")
     testRuntimeOnly("com.microsoft.onnxruntime:onnxruntime:$ortVersion")
     implementation("com.google.android.material:material:1.12.0")
     implementation("com.google.mlkit:text-recognition-japanese:16.0.1")

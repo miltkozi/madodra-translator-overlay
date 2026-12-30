@@ -243,11 +243,14 @@ internal class OcrCompletion(private val timeoutMs: Long = 8000) {
 }
 
 class MlKitJapaneseOcrEngine : OcrEngine {
+    internal var stats: OcrStats? = null
     private val completion = OcrCompletion()
     override fun whenIdle(action: () -> Unit) = completion.whenIdle(action)
     private val client = TextRecognition.getClient(JapaneseTextRecognizerOptions.Builder().build())
     override fun recognize(bitmap: Bitmap): List<Line> {
+        val start = System.nanoTime()
         val result = completion.await(client.process(InputImage.fromBitmap(bitmap, 0)))
+        stats?.let { it.recNs += System.nanoTime() - start }
         return result.textBlocks.flatMap { block ->
             block.lines.mapNotNull { line ->
                 val r = Rect(line.boundingBox ?: return@mapNotNull null)

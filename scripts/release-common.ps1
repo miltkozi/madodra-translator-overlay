@@ -2,6 +2,7 @@
 $repo = Split-Path $PSScriptRoot
 $fastRelative = 'runtime/plamo3-fast'
 $glossary = 'glossaries/madoka_exedra.txt'
+$qnnHtpVersions = 69,73,75,79,81
 $releaseScreenshots = @(
     'docs/screenshots/01_story.jpg','docs/screenshots/02_battle_command.jpg',
     'docs/screenshots/03_battle_skill.jpg','docs/screenshots/04_party_formation.jpg',
@@ -73,11 +74,11 @@ function Get-AndroidBuildTools {
 }
 
 function Assert-ApkOcrAssets([IO.Compression.ZipArchive]$Archive) {
-    foreach ($file in 'det.onnx','rec.onnx','dict.txt') {
-        $source = "ocr_gpu/models_v6_small/$file"
+    foreach ($file in 'v6_small/det.onnx','v6_small/rec.onnx','v6_small/dict.txt','5s/det.onnx') {
+        $source = "ocr_gpu/models_$file"
         $pins = @($inputs | Where-Object Source -ceq $source)
         if ($pins.Count -ne 1) { throw "Expected one release hash for $source" }
-        $path = "assets/ocr_v6_small/$file"
+        $path = "assets/ocr_$file"
         $entry = $Archive.GetEntry($path)
         if (!$entry -or !$entry.Length) { throw "Missing or empty APK entry: $path" }
         if ($file.EndsWith('.onnx') -and $entry.CompressedLength -ne $entry.Length) {
@@ -87,6 +88,69 @@ function Assert-ApkOcrAssets([IO.Compression.ZipArchive]$Archive) {
         try { $digest = (Get-FileHash -InputStream $stream -Algorithm SHA256).Hash }
         finally { $stream.Dispose() }
         if ($digest -ne $pins[0].Hash) { throw "SHA-256 mismatch: $path" }
+    }
+    foreach ($duplicate in 'rec.onnx','dict.txt') {
+        if ($Archive.GetEntry("assets/ocr_5s/$duplicate")) { throw "Unexpected duplicate 5S asset: $duplicate" }
+    }
+}
+
+function Assert-ApkQnnAssets([IO.Compression.ZipArchive]$Archive) {
+    $manifest = @($Archive.Entries | Where-Object FullName -CEQ 'assets/qnn/hexagon.sha256')
+    if ($manifest.Count -ne 1 -or !$manifest[0].Length -or $manifest[0].Length -gt 1024) {
+        throw 'Invalid QNN manifest: missing, duplicate or invalid size'
+    }
+    # Match the cache loader's exact filenames and lowercase SHA-256 format.
+    $pending = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    foreach ($v in $qnnHtpVersions) { [void]$pending.Add("libQnnHtpV${v}Skel.bin") }
+    $reader = [IO.StreamReader]::new($manifest[0].Open(), [Text.UTF8Encoding]::new($false, $true), $false)
+    try {
+        while ($null -ne ($line = $reader.ReadLine())) {
+            if ($line -cnotmatch '^([^ ]+) ([1-9][0-9]*) ([0-9a-f]{64})$' -or !$pending.Remove($Matches[1])) {
+                throw 'Invalid QNN manifest: malformed, unexpected or duplicate entry'
+            }
+            $path = "assets/hexagon/$($Matches[1])"
+            $entries = @($Archive.Entries | Where-Object FullName -CEQ $path)
+            if ($entries.Count -ne 1 -or $entries[0].Length.ToString() -cne $Matches[2]) {
+                throw "Invalid QNN manifest: missing, duplicate or wrong size for $path"
+            }
+            $stream = $entries[0].Open()
+            try { $digest = (Get-FileHash -InputStream $stream -Algorithm SHA256).Hash }
+            finally { $stream.Dispose() }
+            if ($digest -ne $Matches[3]) { throw "Invalid QNN manifest: SHA-256 mismatch for $path" }
+        }
+        if ($pending.Count) { throw 'Invalid QNN manifest: missing entry' }
+    } finally { $reader.Dispose() }
+}
+
+# zipalign checks ZIP offsets only. Validate PT_LOAD alignment separately,
+# including compressed JNI libraries extracted by the package installer.
+function Assert-ApkElfAlignment([IO.Compression.ZipArchive]$Archive) {
+    foreach ($entry in $Archive.Entries) {
+        if (!$entry.FullName.EndsWith('.so')) { continue }
+        $reader = [IO.BinaryReader]::new($entry.Open())
+        try { $header = $reader.ReadBytes(65536) }
+        finally { $reader.Dispose() }
+        if ($header.Length -lt 64 -or [BitConverter]::ToUInt32($header,0) -ne 0x464C457F -or
+            $header[4] -ne 2 -or $header[5] -ne 1) { throw "Expected ELF64 little-endian: $entry" }
+        $offset = [BitConverter]::ToUInt64($header,32)
+        $stride = [BitConverter]::ToUInt16($header,54)
+        $count = [BitConverter]::ToUInt16($header,56)
+        if ($stride -lt 56 -or $offset + $count * $stride -gt $header.Length) {
+            throw "Invalid ELF program header table: $entry"
+        }
+        $loaded = $false
+        for ($i = 0; $i -lt $count; $i++) {
+            $p = $offset + $i * $stride
+            if ([BitConverter]::ToUInt32($header,$p) -ne 1) { continue }
+            $loaded = $true
+            $align = [BitConverter]::ToUInt64($header,($p + 48))
+            $fileOffset = [BitConverter]::ToUInt64($header,($p + 8))
+            $address = [BitConverter]::ToUInt64($header,($p + 16))
+            if ($align -lt 16384 -or $align % 16384 -ne 0 -or $fileOffset % 16384 -ne $address % 16384) {
+                throw "ELF PT_LOAD not 16 KiB aligned: $entry"
+            }
+        }
+        if (!$loaded) { throw "No ELF PT_LOAD segment: $entry" }
     }
 }
 
@@ -125,6 +189,9 @@ function Test-ReleaseApk([string]$File, [string]$Version, [string]$ExpectedCertS
         "assets/ocr_v6_small/Model-Changes.txt",
         "assets/ocr_v6_small/OnnxRuntime.txt",
         "assets/ocr_v6_small/ORT-Notices.txt",
+        "assets/qnn/NOTICE.txt",
+        "assets/qnn/LICENSE.pdf",
+        "assets/qnn/hexagon.sha256",
         "$models/taser_tflite_gocrjapanese_and_latin_mbv2_aksara_layout_gcn_mobile_engine.binarypb",
         "$lines/Jpan_ctc_cpu.binarypb",
         "$lines/Jpan_ctc/optical/assets.extra/LabelMap.pb",
@@ -135,6 +202,12 @@ function Test-ReleaseApk([string]$File, [string]$Version, [string]$ExpectedCertS
         $required += "lib/$abi/libmadodra_android.so","lib/$abi/libmlkit_google_ocr_pipeline.so"
         $required += "lib/$abi/libonnxruntime.so","lib/$abi/libonnxruntime4j_jni.so"
     }
+    foreach ($backend in 'Htp','HtpPrepare','System','Gpu') {
+        $required += "lib/arm64-v8a/libQnn$backend.so"
+    }
+    foreach ($v in $qnnHtpVersions) {
+        $required += "lib/arm64-v8a/libQnnHtpV${v}Stub.so","assets/hexagon/libQnnHtpV${v}Skel.bin"
+    }
     $archive = [IO.Compression.ZipFile]::OpenRead($File)
     try {
         foreach ($entry in $required) {
@@ -142,6 +215,8 @@ function Test-ReleaseApk([string]$File, [string]$Version, [string]$ExpectedCertS
             if (!$item -or !$item.Length) { throw "Missing or empty APK entry: $entry" }
         }
         Assert-ApkOcrAssets $archive
+        Assert-ApkQnnAssets $archive
+        Assert-ApkElfAlignment $archive
         $stream = $archive.GetEntry("assets/$glossary").Open()
         try { $digest = (Get-FileHash -InputStream $stream -Algorithm SHA256).Hash }
         finally { $stream.Dispose() }

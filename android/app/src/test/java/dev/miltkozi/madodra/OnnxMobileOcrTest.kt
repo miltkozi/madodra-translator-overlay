@@ -1,5 +1,8 @@
 package dev.miltkozi.madodra
 
+import ai.onnxruntime.OrtEnvironment
+import ai.onnxruntime.OrtSession
+import ai.onnxruntime.TensorInfo
 import java.io.File
 import java.nio.channels.FileChannel
 import org.junit.Assert.*
@@ -114,10 +117,23 @@ class OnnxMobileOcrTest {
         assertEquals(OcrChoice.ONNX_V6_SMALL, OcrChoice.entries.first())
         assertEquals("mlkit", OcrChoice.MLKIT.key)
         assertEquals("onnx_v6_small", OcrChoice.ONNX_V6_SMALL.key)
+        assertEquals("onnx_5s", OcrChoice.ONNX_HYBRID_5S.key)
+        assertEquals(OcrAccelerator.CPU, read().ocrAccelerator)
+        assertEquals(listOf("cpu", "npu", "gpu"), OcrAccelerator.entries.map { it.key })
         for (choice in OcrChoice.entries) {
             persisted[OcrChoice.PREFERENCE] = choice.key
-            assertEquals(choice, read().ocrEngine)
+            for (backend in OcrAccelerator.entries) {
+                persisted[OcrAccelerator.PREFERENCE] = backend.key
+                assertEquals(choice, read().ocrEngine)
+                assertEquals(backend, read().ocrAccelerator)
+            }
         }
+        persisted["ocr_accelerator"] = "unknown"
+        assertEquals(OcrAccelerator.CPU, read().ocrAccelerator)
+        persisted["ocr_accelerator"] = 42
+        val damaged = read()
+        assertEquals(OcrAccelerator.CPU, damaged.ocrAccelerator)
+        assertTrue(damaged.damaged)
         persisted["ocr_engine"] = "unsupported"
         assertEquals(OcrChoice.ONNX_V6_SMALL, read().ocrEngine)
         persisted["ocr_engine"] = false
@@ -184,18 +200,69 @@ class OnnxMobileOcrTest {
         return imageClass.getMethod("getRGB", *signature).invoke(image, 0, 0, w, h, null, 0, w) as IntArray
     }
 
-    private fun model(): MobilePaddleOcr {
-        val assets = File("src/main/assets/ocr_v6_small")
-        val labels = assets.resolve("dict.txt").readLines()
+    private fun model(choice: OcrChoice = OcrChoice.ONNX_V6_SMALL,
+                      requested: OcrAccelerator = OcrAccelerator.CPU,
+                      notify: () -> Unit = {}): MobilePaddleOcr {
+        val assets = File("src/main/assets")
+        val labels = assets.resolve(choice.asset("dict.txt")).readLines()
         assertEquals(12937, labels.size)
-        return MobilePaddleOcr(labels) { file ->
-            assets.resolve(file).inputStream().channel.use { it.map(FileChannel.MapMode.READ_ONLY, 0, it.size()) }
+        return MobilePaddleOcr(labels, requested, notifyFallback = notify) { file ->
+            assets.resolve(choice.asset(file)).inputStream().channel.use { it.map(FileChannel.MapMode.READ_ONLY, 0, it.size()) }
         }
     }
 
     private val s23 = "s23u_story_half_translated_2026-12-30.png"
     private val view = Box(132, 0, 1280, 720)
     private val dialogue = "彼女たちが生きた証"
+
+    @Test fun unavailableAndroidBackendsNotifyOnceAndRunCpuAcrossFrames() {
+        for (accelerator in listOf(OcrAccelerator.NPU, OcrAccelerator.GPU)) {
+            var notifications = 0
+            model(OcrChoice.ONNX_HYBRID_5S, accelerator) { notifications++ }.use { model ->
+                for ((w, h) in listOf(960 to 448, 448 to 960, 320 to 192))
+                    assertTrue(model.recognize(IntArray(w * h), w, h).isEmpty())
+            }
+            assertEquals(1, notifications)
+        }
+    }
+
+    @Test fun hybridUsesOnly5sDetectorAndReadsS23Story() {
+        val choice = OcrChoice.ONNX_HYBRID_5S
+        assertEquals("ocr_5s/det.onnx", choice.asset("det.onnx"))
+        for (file in listOf("dict.txt", "rec.onnx"))
+            assertEquals(OcrChoice.ONNX_V6_SMALL.asset(file), choice.asset(file))
+        model(choice).use { model ->
+            assertTrue(model.recognize(IntArray(320 * 192), 320, 192).isEmpty())
+            val image = fixture(s23) ?: return
+            val (w, h) = image.size
+            val lines = model.paired(image.capture(), w, h, "5s")
+            assertTrue(lines.requireLine(dialogue).y > h * .75)
+        }
+    }
+
+    @Test fun qnnProfileMustShowActualExecution() {
+        val profile = File.createTempFile("ocr", ".json")
+        try {
+            profile.writeText("""[{"name":"QNNExecutionProvider","args":{"provider":"CPUExecutionProvider"}}]""")
+            assertFalse(usedQnn(profile))
+            profile.appendText("""{"args":{"provider": "QNNExecutionProvider"}}""")
+            assertTrue(usedQnn(profile))
+        } finally { profile.delete() }
+    }
+
+    @Test fun bothDetectorsResolveToTheS23WarmupShape() {
+        for (choice in listOf(OcrChoice.ONNX_V6_SMALL, OcrChoice.ONNX_HYBRID_5S)) {
+            val model = File("src/main/assets", choice.asset("det.onnx"))
+            OrtSession.SessionOptions().use { options ->
+                options.setIntraOpNumThreads(4)
+                fixDetectorShape(options)
+                OrtEnvironment.getEnvironment().createSession(model.absolutePath, options).use { session ->
+                    val input = session.inputInfo.getValue("x").info as TensorInfo
+                    assertArrayEquals(longArrayOf(1, 3, 448, 960), input.shape)
+                }
+            }
+        }
+    }
 
     private fun List<Line>.requireLine(expected: String): Line {
         val line = singleOrNull { it.text == expected }
