@@ -46,8 +46,10 @@ class QnnDetectorTest {
     }
 
     @Test fun socVendorHasPriorityAndUnknownDevicesUseHardwareAndBoard() {
-        for (vendor in listOf("Qualcomm", "Qualcomm Technologies, Inc.", "qcom"))
+        for (vendor in listOf("Qualcomm", "Qualcomm Technologies, Inc.", "qcom", "QTI"))
             assertTrue(eligibleForQnn(vendor, "", ""))
+        assertTrue(eligibleForQnn("QTI", "qcom", "kalama"))
+        assertFalse(eligibleForQnn("eqtix", "qcom", "kalama"))
         for (vendor in listOf("Samsung", "Exynos", "Mediatek", "Google", "HiSilicon", "Kirin", "UNISOC"))
             assertFalse(eligibleForQnn(vendor, "qcom", "kalama"))
         assertTrue(eligibleForQnn(" ", "QCOM", ""))
@@ -58,5 +60,13 @@ class QnnDetectorTest {
             assertFalse(eligibleForQnn("", "qcom", value))
         }
         assertFalse(eligibleForQnn("unknown", "", "unknown"))
+    }
+
+    @Test fun fallbackLogKeepsOnlyFirstLineDiagnostics() {
+        val cause = UnsatisfiedLinkError("dlopen /data/user/0/private/libQnnHtp.so error 1001\nFastRPC secret")
+        assertEquals("ocr accel fallback requested=npu stage=init error=UnsatisfiedLinkError: dlopen libQnnHtp.so error 1001",
+            acceleratorFallbackLog(OcrAccelerator.NPU, "init", cause))
+        assertEquals("ocr accel fallback requested=gpu stage=warmup error=IllegalStateException: no_qnn_nodes",
+            acceleratorFallbackLog(OcrAccelerator.GPU, "warmup", IllegalStateException("no_qnn_nodes")))
     }
 }

@@ -18,7 +18,7 @@ internal const val QNN_HEIGHT = 448
 // API 31+ exposes the SoC vendor independently of the handset brand.
 internal fun eligibleForQnn(manufacturer: String, hardware: String, board: String): Boolean {
     val vendor = manufacturer.trim().lowercase()
-    fun qualcomm(value: String) = value.contains("qualcomm") || value.contains("qcom") ||
+    fun qualcomm(value: String) = value == "qti" || value.contains("qualcomm") || value.contains("qcom") ||
         value.contains("snapdragon")
     if (vendor !in listOf("", "unknown", "n/a")) return qualcomm(vendor)
     val identifiers = listOf(hardware, board).map { it.trim().lowercase() }
@@ -84,11 +84,11 @@ internal class QnnDetector(private val context: Context?, private val accelerato
     private var profileDir: File? = null
     fun configure(options: OrtSession.SessionOptions) {
         val context = requireNotNull(context)
-        check(eligibleForQnn(Build.SOC_MANUFACTURER, Build.HARDWARE, Build.BOARD))
-        check(OrtProvider.QNN in OrtEnvironment.getAvailableProviders())
+        check(eligibleForQnn(Build.SOC_MANUFACTURER, Build.HARDWARE, Build.BOARD)) { "unsupported_soc" }
+        check(OrtProvider.QNN in OrtEnvironment.getAvailableProviders()) { "provider_unavailable" }
         val npu = accelerator == OcrAccelerator.NPU
         val backend = File(context.applicationInfo.nativeLibraryDir, if (npu) "libQnnHtp.so" else "libQnnGpu.so")
-        check(backend.isFile)
+        check(backend.isFile) { "backend_missing" }
         val config = mutableMapOf("backend_path" to backend.absolutePath)
         if (npu) {
             prepareHexagon(context)

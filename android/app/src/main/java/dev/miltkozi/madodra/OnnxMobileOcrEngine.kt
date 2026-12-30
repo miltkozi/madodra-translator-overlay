@@ -7,6 +7,7 @@ import ai.onnxruntime.OrtProvider
 import ai.onnxruntime.OrtSession
 import android.content.Context
 import android.graphics.Bitmap
+import android.util.Log
 import java.io.Closeable
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -149,10 +150,24 @@ internal class OcrSessions<O : AutoCloseable, S : AutoCloseable>(
     }
 }
 
+// Vendor messages can include installation paths and arbitrary input. Keep only
+// diagnostic tokens from the first line, never a raw message or stack trace.
+internal fun acceleratorFallbackLog(requested: OcrAccelerator, stage: String, failure: Throwable): String {
+    val line = failure.message.orEmpty().lineSequence().first().take(1024)
+    val tokens = Regex(
+        """\b(?:unsupported_soc|provider_unavailable|backend_missing|nonfinite_output|no_qnn_nodes|""" +
+            """(?:QNN|ORT)_[A-Z0-9_]+|(?i:fastrpc|cdsp|htp|opencl|dlopen|lib(?:Qnn\w+|cdsprpc|OpenCL)\.so|""" +
+            """(?:error|code|status)[ :=]+(?:0x[a-f0-9]+|\d+)))\b"""
+    )
+    val detail = tokens.findAll(line).map { it.value }.distinct().joinToString(" ").take(120)
+    return "ocr accel fallback requested=${requested.key} stage=$stage error=${failure.javaClass.simpleName}" +
+        if (detail.isEmpty()) "" else ": $detail"
+}
+
 internal fun <T : Closeable> validatedSessions(
-    accelerated: () -> T, warmup: (T) -> Unit, cpu: () -> T, notifyFallback: () -> Unit
+    accelerated: () -> T, warmup: (T) -> Unit, cpu: () -> T, notifyFallback: (Throwable) -> Unit
 ): T {
-    try {
+    val cause = try {
         val sessions = accelerated()
         try {
             warmup(sessions)
@@ -161,12 +176,12 @@ internal fun <T : Closeable> validatedSessions(
             sessions.close()
             throw failure
         }
-    } catch (_: LinkageError) {
-        // Missing JNI symbols or vendor libraries.
-    } catch (_: Exception) {
-        // Provider registration, graph compilation or inference failed.
+    } catch (failure: LinkageError) {
+        failure
+    } catch (failure: Exception) {
+        failure
     }
-    return cpu().also { notifyFallback() }
+    return cpu().also { notifyFallback(cause) }
 }
 
 // One serial owner for the warmed pair and its optional, lazily opened CPU
@@ -247,15 +262,22 @@ internal class MobilePaddleOcr(
         else {
             val qnn = QnnDetector(context, requested)
             qnn.use {
+                var stage = "init"
                 validatedSessions(
                     accelerated = { openSessions(configureDetector = qnn::configure) },
                     warmup = { pair ->
+                        stage = "warmup"
                         val dummy = FloatArray(3 * QNN_WIDTH * QNN_HEIGHT)
                         val result = detect(pair.detector, QNN_WIDTH, QNN_HEIGHT, dummy)
-                        check(result.all { it.isFinite() })
-                        check(usedQnn(java.io.File(pair.detector.endProfiling())))
+                        check(result.all { it.isFinite() }) { "nonfinite_output" }
+                        check(usedQnn(java.io.File(pair.detector.endProfiling()))) { "no_qnn_nodes" }
                     },
-                    cpu = { active = OcrAccelerator.CPU; cpuSessions() }, notifyFallback = notifyFallback
+                    cpu = { active = OcrAccelerator.CPU; cpuSessions() },
+                    notifyFallback = { cause ->
+                        if (BuildConfig.DEBUG && context != null)
+                            Log.d("MadodraCapture", acceleratorFallbackLog(requested, stage, cause))
+                        notifyFallback()
+                    }
                 )
             }
         }
