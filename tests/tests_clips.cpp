@@ -165,6 +165,9 @@ void TestSuite::clipRegressions() {
     test(story.dialogue.expireStoryLayout(false, false, now) && story.dialogue.display.layer.empty(),
          L"Cinematic shift invalidates the old story geometry");
 
+    // The 60 fps qa/clips and qa/battle fixtures were intentionally deleted before v8.1.0.
+    // No 60 fps backup exists. The baseline is one skip here and two in tests_battle.cpp.
+    // Do not reconstruct from 30 fps AV1 archives. Their 33.3 ms cadence shifts command dismissal in 3/742 samples.
     auto clips = dir / L"clips";
     if (!hasFixture(clips / L"913.jpg")) return;
     auto load = [&](const Str& id) { return Frame::load(clips / (id + L".jpg")); };

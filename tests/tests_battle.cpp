@@ -156,6 +156,9 @@ void TestSuite::battleRefresh() {
              L"All failed replacement requests signal clear and retry without committing candidate");
     }
 
+    // The 60 fps qa/battle and qa/clips fixtures were intentionally deleted before v8.1.0.
+    // No 60 fps backup exists. The baseline is two skips here and one in tests_clips.cpp.
+    // Do not reconstruct from 30 fps AV1 archives. Their 33.3 ms cadence shifts command dismissal in 3/742 samples.
     const auto frames = dir / L"battle";
     auto real = [&](int id) { return Frame::load(frames / L"real" / (std::to_wstring(id) + L".jpg")); };
     if (hasFixture(frames / L"real/22093.jpg")) {
