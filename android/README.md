@@ -1,8 +1,8 @@
-# 마도라 번역 모바일 (베타 · 불안정 / Beta · Unstable)
+# 마도라 번역 모바일 · Android 베타 (불안정) / Beta (Unstable)
 
-> **베타 (불안정) 안내**: Android 버전은 현재 **베타 (불안정)** 단계로 활발히 개선 중입니다. 기기·OS 버전·게임 최적화 기능(GOS 등)과 발열 상태에 따라 지연이나 인식·레이아웃 편차가 발생할 수 있습니다.
+> 기기와 Android 버전, 게임 최적화 설정, 발열 상태에 따라 번역이 늦어지거나 글자 인식과 오버레이 위치에 오차가 생길 수 있습니다.
 
-Android 12(API 31) 이상에서 실행하는 일본어 → 한국어 번역 오버레이입니다. [GitHub Releases](https://github.com/miltkozi/madodra-translator-overlay/releases/latest)에서 `MadodraOverlay-v8.2.1-android.apk`를 설치하세요. 앱 ID는 `dev.miltkozi.madodra`입니다. 소스는 상위 저장소의 CMake 대상을 직접 사용하므로 저장소 전체를 체크아웃해야 합니다.
+Android 12(API 31) 이상에서 실행하는 일본어 → 한국어 번역 오버레이입니다. [GitHub Releases](https://github.com/miltkozi/madodra-translator-overlay/releases/latest)에서 `MadodraOverlay-v8.3.0-android.apk`를 설치하세요. 앱 ID는 `dev.miltkozi.madodra`입니다. 소스는 상위 저장소의 CMake 대상을 직접 사용하므로 저장소 전체를 체크아웃해야 합니다.
 
 ## 빌드와 테스트
 
@@ -48,7 +48,9 @@ adb -s $env:ANDROID_SERIAL install -r app/build/outputs/apk/debug/app-debug.apk
 
 ## 문자 인식 엔진
 
-기본값은 **파인튜닝 OCR v6 Small (기본 · 고정밀)** 과 **CPU**입니다. **파인튜닝 OCR Hybrid 5S (고속 · 경량 검출)** 는 검출기만 바꾸고 v6 Small의 인식기와 사전을 공유합니다. **ML Kit 일본어 OCR (초경량 · 호환)** 은 별도 가속기 설정을 사용하지 않습니다. 모두 기기에서 실행하며 모델 다운로드가 필요 없습니다. 설정을 저장하면 다음 공유부터 적용됩니다.
+기본 설정은 **파인튜닝 OCR v6 Small**(ONNX `v6_small`)과 **CPU**입니다. 검출 속도를 높이려면 **Hybrid 5S**를 선택하세요. 경량 검출기를 사용하고 v6 Small의 인식기와 사전을 공유합니다. 두 ONNX 모델은 **CPU / NPU / GPU** 중에서 검출 가속기를 선택할 수 있습니다. NPU와 GPU는 Qualcomm QNN을 지원하는 Snapdragon 기기에서 사용할 수 있으며, 가속에 실패하면 CPU로 자동 전환합니다.
+
+**ML Kit 일본어 OCR**을 직접 선택할 수도 있습니다. ML Kit에는 검출 가속기 설정이 적용되지 않습니다. 모든 OCR 엔진은 기기에서 실행하며 모델을 따로 내려받을 필요가 없습니다. 저장한 설정은 다음 공유부터 적용됩니다.
 
 **기기 진단 및 연결 테스트 → OCR 속도 검사**에서 저장 전에도 현재 선택한 조합으로 일본어 예문을 읽을 수 있습니다. 첫 실행은 모델 초기화와 그래프 컴파일 때문에 오래 걸릴 수 있습니다. 디버그 빌드에서 `adb logcat -s MadodraCapture:D`로 모델, 요청한 가속기, 실제 사용한 검출 경로와 초기화 시간(`initMs`)을 봅니다. 티켓마다 검출(`detMs`)과 인식(`recMs`) 시간을 밀리초로 합산하며 OCR 원문은 기록하지 않습니다. ML Kit은 전체 처리 시간을 `recMs`에 표시합니다.
 
@@ -119,7 +121,7 @@ API 키는 Android Keystore의 AES-256-GCM 키로 암호화하고 제공자와 �
 
 ## 릴리스 서명과 패키징
 
-v8.2.1은 `versionName = "8.2.1"`, `versionCode = 80201`입니다. 릴리스 APK와 앱 번들을 만들려면 빌드 프로세스의 환경 변수 `MADODRA_KEYSTORE_PATH`, `MADODRA_KEYSTORE_PASSWORD`, `MADODRA_KEY_ALIAS`, `MADODRA_KEY_PASSWORD`를 모두 설정하세요. 하나라도 비어 있거나 키스토어 파일이 없으면 패키징이 중단됩니다. 서명 없는 릴리스는 생성하지 않습니다. 디버그 빌드와 단위 테스트, lint는 서명 정보 없이 실행할 수 있습니다. 기존 앱과 같은 키를 사용하고 서명 정보는 저장소에 넣지 마세요.
+v8.3.0은 `versionName = "8.3.0"`, `versionCode = 80300`입니다. 릴리스 APK와 앱 번들을 만들려면 빌드 프로세스의 환경 변수 `MADODRA_KEYSTORE_PATH`, `MADODRA_KEYSTORE_PASSWORD`, `MADODRA_KEY_ALIAS`, `MADODRA_KEY_PASSWORD`를 모두 설정하세요. 하나라도 비어 있거나 키스토어 파일이 없으면 패키징이 중단됩니다. 서명 없는 릴리스는 생성하지 않습니다. 디버그 빌드와 단위 테스트, lint는 서명 정보 없이 실행할 수 있습니다. 기존 앱과 같은 키를 사용하고 서명 정보는 저장소에 넣지 마세요.
 
 ```powershell
 .\gradlew.bat --no-daemon testDebugUnitTest testReleaseUnitTest lintDebug lintRelease compileDebugAndroidTestKotlin assembleRelease
