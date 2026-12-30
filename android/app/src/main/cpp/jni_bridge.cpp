@@ -148,7 +148,12 @@ NATIVE(jlongArray, nativeIngestFrameRgba)(JNIEnv* env, jobject, jlong h, jobject
         auto d = session(h).engine.ingestFrame({{ptr, size_t(size)}, w, height, size_t(stride), size_t(pixel)});
         auto v = d.viewport;
         auto r = d.ocrRegion;
-        jlong fields[]{jlong(d.ticket), d.clear, v.x, v.y, v.w, v.h, d.ui, r.x, r.y, r.w, r.h, d.subtitlePill};
+        auto line = d.secondLine;
+        auto first = d.firstLine;
+        auto band = d.dialogue;
+        jlong fields[]{jlong(d.ticket), d.clear, v.x, v.y, v.w, v.h, d.ui, r.x, r.y, r.w, r.h, d.subtitlePill,
+                       line.x, line.y, line.w, line.h, first.x, first.y, first.w, first.h,
+                       band.x, band.y, band.w, band.h};
         constexpr auto count = jsize(std::size(fields));
         auto result = env->NewLongArray(count);
         check(env);

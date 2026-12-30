@@ -1403,6 +1403,91 @@ void atejiRuby(){
     check(result.captions.size()==2 && result.captions[0].ruby==std::vector{Rect{411,396,40,11}},
           "960x540 retains padded speaker reading erase area");
 }
+void cinemaDialogue(){
+    constexpr int w=1544,h=720;
+    std::vector<uint8_t> pixels(w*h*4,255);
+    FrameView frame{pixels,w,h,w*4};
+    auto paint=[&](Rect r,int level){
+        for(int y=r.y;y<r.bottom();++y)for(int x=r.x;x<r.right();++x)
+            std::fill_n(pixels.data()+4*(y*w+x),3,uint8_t(level));
+    };
+    paint({0,0,w,h},0);
+    paint({0,67,w,586},48);
+    paint({1229,589,9,3},230);
+    paint({1232,586,3,9},230);
+    auto ink=[&](int y,int width){
+        for(int x=613;x<613+width;x+=7)paint({x,y,2,24},245);
+    };
+    ink(539,316);
+    auto t=Clock::now();
+    MobileEngine engine({DisplayMode::AutoRoute,{63,0,63,0},16./9});
+    auto first=engine.ingestFrame(frame,t);
+    check(!first.ui && first.viewport==Rect{132,0,1280,720},"S23 cinema viewport");
+    auto one=engine.ingestFrame(frame,t+166ms);
+    check(one.ticket && !one.ocrRegion.w && !one.secondLine.w,"one baseline needs no crop");
+    MobileBox lines[]={{"???",{749,499,46,16}},{"魔法少女の経験そのもので",{613,539,316,24}},
+                       {"彼女たちが生きた証",{613,592,240,24},.41f}};
+    auto publish=[&](uint64_t id,bool both){
+        auto batch=engine.ingestOcr(id,lines);
+        check(batch.requests.size()==1 && batch.requests.front().input.ends_with(
+            both?"魔法少女の経験そのもので\n彼女たちが生きた証":"魔法少女の経験そのもので"),"one request per dialogue");
+        auto out=engine.complete(id,std::array{std::string("마법소녀의 경험")});
+        check(!out.captions.empty() && out.captions.back().lines.size()==(both?2u:1u),
+              "only pixel-backed weak second line adds erase geometry");
+    };
+    publish(one.ticket,false);
+    ink(592,240);
+    check(engine.ingestFrame(frame,t+332ms).clear,"late second line invalidates first");
+    auto two=engine.ingestFrame(frame,t+498ms);
+    check(two.ticket && two.secondLine==Rect{613,592,240,24} && two.dialogue==Rect{332,526,880,107},
+          "report exact selection bounds and second baseline in full-frame coordinates");
+    publish(two.ticket,true);
+    check(!engine.ingestFrame(frame,t+31s).ticket,"complete cinema dialogue stays settled");
+    auto read=[&](std::initializer_list<MobileBox> boxes,bool paired=true){
+        MobileEngine test({DisplayMode::AutoRoute,{63,0,63,0},16./9});
+        test.ingestFrame(frame,t);
+        auto job=test.ingestFrame(frame,t+300ms);
+        check(job.ticket && bool(job.firstLine.w)==paired && bool(job.secondLine.w)==paired,
+              "only sustained upper and lower strokes enable paired recovery");
+        auto batch=test.ingestOcr(job.ticket,boxes);
+        check(batch.requests.size()==1,"partial OCR must preserve a valid dialogue or narration");
+        return batch.requests.front().input;
+    };
+    paint({345,579,1,1},255);
+    check(read({lines[2],lines[1]})==lines[1].text+"\n"+lines[2].text,
+          "a single midpoint glint cannot disable recovery, even with reversed OCR order");
+    const MobileBox centered{"遠い記憶",{652,346,240,28}};
+    check(read({centered,lines[2]})==centered.text,"weak lower stripe cannot replace centered narration");
+    check(read({lines[1],{"閉じる",{613,592,240,24},.41f}})==lines[1].text,
+          "weak close button cannot veto first line");
+    check(read({lines[1],{"第３階層",{613,600,240,24},.41f}})==lines[1].text,
+          "weak floor label cannot veto first line");
+    for(auto floor:{"第３階層","第12階層","３階層","12階層"})
+        check(read({lines[1],{floor,{613,592,240,24},.41f}})==lines[1].text,
+              "weak floor text above the positional cutoff cannot become dialogue");
+    check(read({lines[1],{"第３階層へ行こう",{613,592,240,24},.41f}}).ends_with("第３階層へ行こう"),
+          "a complete sentence mentioning a floor remains dialogue");
+    check(read({lines[1],{"彼女たち",{613,592,110,24},.51f},{"が生きた証",{743,592,110,24},.50f}})==lines[1].text,
+          "individual weak fragments below half coverage remain ineligible");
+    check(read({lines[1],{"彼女たち",{613,592,110,24},.95f},{"が生きた証",{743,592,110,24},.95f}})==
+          lines[1].text+"\n彼女たち　が生きた証","strong split second line joins on its baseline");
+    paint({613,592,240,24},48);
+    ink(609,240);
+    check(read({lines[1],{"彼女たちが生きた証",{613,609,240,24},.41f}}).ends_with(lines[2].text),
+          "full-height weak line touching the bottom remains eligible");
+    check(read({lines[1],{"彼女たちが生きた証",{613,621,240,12},.95f}})==lines[1].text,
+          "short bottom-edge crop would be rejected by native selection");
+    paint({613,609,240,24},48);
+    ink(592,240);
+    paint({613,539,317,24},48);
+    paint({760,539,3,11},255);
+    check(read({centered,{"閉じる",{613,592,240,24},.41f}},false)==centered.text,
+          "a three by eleven glint above stripes does not establish an upper baseline");
+    paint({760,539,3,11},48);
+    check(engine.ingestFrame(frame,t+32s).clear,"first line removal invalidates dialogue");
+    auto lone=engine.ingestFrame(frame,t+33s);
+    check(lone.ticket && !lone.secondLine.w,"lone lower label cannot trigger second-line recovery");
+}
 void story(){
     Capture f;
     MobileEngine engine;
@@ -1581,7 +1666,7 @@ int main(int argc,char** argv){
             return 2;
         }
         copyParity();eraseParity();projectionParity();motionParity();hashParity();
-        unicode();glossaryBoundaries();images();routing();endpoints();atejiRuby();story();cancellation();overlay();autoRoute();
+        unicode();glossaryBoundaries();images();routing();endpoints();atejiRuby();story();cinemaDialogue();cancellation();overlay();autoRoute();
         gameplay(nullptr);titleLogo();movieRegressions();platformParity();vacancyGrowth();
         if(argc==2)gameplay(argv[1]);
         opening(540);opening(720);

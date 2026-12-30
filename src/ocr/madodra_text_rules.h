@@ -11,6 +11,12 @@ inline constexpr Correction prompts[]{{L"タップて次へ",L"タップして�
 inline constexpr View skipAccelerator=L"9スキップ";
 inline constexpr View nonDialogue[]{L"次へ",L"閉じる"};
 inline constexpr View floorPrefix=L"第", floorSuffix=L"階層", digits=L"0123456789０１２３４５６７８９";
+constexpr bool floorText(View text){
+    if(text.starts_with(floorPrefix))text.remove_prefix(floorPrefix.size());
+    if(!text.ends_with(floorSuffix))return false;
+    text.remove_suffix(floorSuffix.size());
+    return !text.empty() && text.find_first_not_of(digits)==text.npos;
+}
 inline constexpr View bookTitle=L"もう何も恐くない", memoryTitle=L"記憶の光";
 inline constexpr View books[]{bookTitle,L"記憶の光（",L"記憶の光("};
 inline constexpr View rewardTitles[]{bookTitle,L"戦う使命を課された者たち",L"ふたりきりの病室で"};

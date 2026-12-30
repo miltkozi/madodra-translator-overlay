@@ -3,7 +3,10 @@ package dev.miltkozi.madodra
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-internal const val OVERLAY_ALPHA = 0.79f
+private const val OPACITY = 79
+internal const val OVERLAY_ALPHA = OPACITY / 100f
+private const val SOURCE = 100 - OPACITY
+private const val MIN_CHANNEL = (SOURCE * 255 + 99) / 100
 
 internal fun Box.union(other: Box): Box {
     if (w <= 0 || h <= 0) return other
@@ -22,17 +25,36 @@ internal fun Box.expand(dx: Int, dy: Int, width: Int, height: Int): Box {
 internal data class ScanLabel(val text: String, val placement: Box, val erase: Box, val lines: List<Box>) {
     // An empty native erase rectangle explicitly protects a label.
     val source = if (erase.w > 0 && erase.h > 0) lines.fold(erase, Box::union) else null
+    // Native erase padding can overlap adjacent glyphs. Only unpadded
+    // lines own space between labels. Protected labels reserve their placement.
+    val glyphs = if (source == null) listOf(placement) else lines.ifEmpty { listOf(erase) }
+    val ink = glyphs.reduce(Box::union)
 }
 
-internal data class ScanBounds(val text: Box, val plate: Box?)
+internal data class ScanBounds(val text: Box, val plate: Box?, val extensions: List<Box> = emptyList())
+
+private fun Box.overlaps(r: Box) = x < r.right && right > r.x && y < r.bottom && bottom > r.y
+
+// Keep full-height left/right strips for text and the remaining corners for
+// erase only. Every piece is disjoint, so no pixel gets compensated twice.
+private fun Box.without(r: Box): List<Box> {
+    if (!overlaps(r)) return listOf(this)
+    val l = maxOf(x, r.x)
+    val end = minOf(right, r.right)
+    return buildList {
+        if (x < l) add(Box(x, y, l - x, h))
+        if (end < right) add(Box(end, y, right - end, h))
+        if (y < r.y) add(Box(l, y, end - l, r.y - y))
+        if (bottom > r.bottom) add(Box(l, r.bottom, end - l, bottom - r.bottom))
+    }
+}
 
 // A clipped final kana can extend beyond the normal pad. Follow adjacent ink for
 // at most one glyph, stopping at a gap, a solid divider or the next label.
-internal fun trailingInk(box: Box, direction: Int, width: Int, height: Int, scratch: PixelScratch,
-                         pixel: (Int, Int) -> Int): Int {
-    if (box.h !in 10..(height / 12)) return 0
+private fun trailingInk(box: Box, direction: Int, width: Int, color: Int,
+                        pixel: (Int, Int) -> Int): Int {
     fun light(c: Int) = ((c ushr 16 and 255) + 2 * (c ushr 8 and 255) + (c and 255)) / 4
-    val background = light(perimeterColor(box, width, height, scratch, pixel))
+    val background = light(color)
     var extent = 0
     val gap = (box.h / 7).coerceIn(2, 6)
     for (distance in 1..box.h) {
@@ -59,25 +81,48 @@ internal fun scanBounds(
     var left = padded.x
     var right = padded.right
     if (pixel != null) {
-        left = (left - trailingInk(base, -1, width, height, scratch, pixel)).coerceAtLeast(0)
-        right = (right + trailingInk(base, 1, width, height, scratch, pixel)).coerceAtMost(width)
+        // A two-line union is taller than trailingInk's single-glyph limit.
+        // Follow each exposed edge at its own baseline before clipping to neighbors.
+        val bg = perimeterColor(base, width, height, scratch, pixel)
+        fun follow(row: Box) {
+            if (row.w <= 0 || row.h !in 10..(height / 12)) return
+            if (row.x - row.h < base.x) left = minOf(left, row.x - pad - trailingInk(row, -1, width, bg, pixel))
+            if (row.right + row.h > base.right) right = maxOf(right, row.right + pad + trailingInk(row, 1, width, bg, pixel))
+        }
+        if (base.h > height / 12) label.lines.forEach { follow(it.expand(0, 0, width, height)) }
+        else follow(base)
+        left = left.coerceAtLeast(0)
+        right = right.coerceAtMost(width)
     }
     var top = padded.y
     var bottom = padded.bottom
+    val ink = label.ink
     for (other in all) {
         if (label === other) continue
-        val r = other.source ?: other.placement
+        val r = other.ink
         if (r.y < bottom && r.bottom > top) {
-            if (r.right <= base.x) left = maxOf(left, (base.x + r.right + 1) / 2)
-            if (r.x >= base.right) right = minOf(right, (base.right + r.x) / 2)
+            if (r.right <= ink.x) left = maxOf(left, (ink.x + r.right + 1) / 2)
+            if (r.x >= ink.right) right = minOf(right, (ink.right + r.x) / 2)
         }
         if (r.x < right && r.right > left) {
-            if (r.bottom <= base.y) top = maxOf(top, (base.y + r.bottom + 1) / 2)
-            if (r.y >= base.bottom) bottom = minOf(bottom, (base.bottom + r.y) / 2)
+            if (r.bottom <= ink.y) top = maxOf(top, (ink.y + r.bottom + 1) / 2)
+            if (r.y >= ink.bottom) bottom = minOf(bottom, (ink.bottom + r.y) / 2)
         }
     }
     val plate = Box(left, top, right - left, bottom - top)
-    return ScanBounds(plate, plate)
+    // Midpoint clipping handles separate labels. A shorter second line can
+    // leave a neighbor inside the union itself, including its new padding.
+    var pieces: List<Box>? = null
+    for (other in all) {
+        if (label === other || !plate.overlaps(other.ink)) continue
+        for (r in other.glyphs) {
+            if (r.w <= 0 || r.h <= 0 || !plate.overlaps(r)) continue
+            pieces = pieces?.flatMap { it.without(r) } ?: plate.without(r)
+        }
+    }
+    val safe = pieces ?: return ScanBounds(plate, plate)
+    val main = safe.maxByOrNull { it.w * it.h } ?: return ScanBounds(Box(0, 0, 0, 0), null)
+    return ScanBounds(main, main, safe - main)
 }
 
 // Equal weight for all four sides. Sample the middle third, avoiding corner ornaments.
@@ -107,8 +152,14 @@ internal fun perimeterColor(r: Box, width: Int, height: Int, scratch: PixelScrat
     return (255 shl 24) or (median(16) shl 16) or (median(8) shl 8) or median(0)
 }
 
-// At 79% window opacity, 54 is the darkest uniform gray achievable over white.
-internal val moviePlate = 0xff363636.toInt()
+// Choose one attainable target for the entire plate. Clamping only the
+// inverse paint leaves white strokes brighter than the adjacent background.
+internal fun eraseTarget(color: Int): Int {
+    fun channel(shift: Int) = maxOf(MIN_CHANNEL, color ushr shift and 255) shl shift
+    return (255 shl 24) or channel(16) or channel(8) or channel(0)
+}
+
+internal val moviePlate = eraseTarget(0)
 
 // WindowManager blends the entire layer, even opaque paint. Cancel the original ink's
 // contribution where the required channel value lies within the display gamut.
@@ -116,7 +167,7 @@ internal fun compensatedColor(background: Int, original: Int): Int {
     fun component(shift: Int): Int {
         val target = background ushr shift and 255
         val source = original ushr shift and 255
-        return ((100 * target - 21 * source + 39) / 79).coerceIn(0, 255)
+        return ((100 * target - SOURCE * source + OPACITY / 2) / OPACITY).coerceIn(0, 255)
     }
     return (255 shl 24) or (component(16) shl 16) or (component(8) shl 8) or component(0)
 }

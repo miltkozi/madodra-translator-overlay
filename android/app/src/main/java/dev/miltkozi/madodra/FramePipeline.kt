@@ -218,7 +218,9 @@ internal class FramePipeline(
                 engine.recognizeSubtitle(bitmap, it, Box(x, y, width, height), decision.subtitlePill,
                     stripPixels, scaled) { id.valid(ticket) }
             }
-            val lines = subtitle?.lines ?: engine.recognize(bitmap)
+            val lines = subtitle?.lines ?: recoverSecondLine(engine.recognize(bitmap), decision) { ink ->
+                if (id.valid(ticket)) engine.readStoryLine(bitmap, ink, scaled) else emptyList()
+            }
             if (!id.valid(ticket)) {
                 trace.result(ticket, lines.size, null, SystemClock.elapsedRealtime(), subtitle)
                 return
@@ -245,7 +247,7 @@ internal class FramePipeline(
                         overlay?.show(captions, w, h, scan, inPlace)
                         if (scan && captions.isNotEmpty()) {
                             val screen = wm.currentWindowMetrics.bounds
-                            val masks = captions.map { it.placement }
+                            val masks = captions.flatMap { c -> listOf(c.placement) + c.extensions.map { it.placement } }
                             frames.post { watchFrozen(id, ticket, masks, screen.width(), screen.height()) }
                         }
                         if (scan && captions.isEmpty())

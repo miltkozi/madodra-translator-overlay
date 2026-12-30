@@ -1,5 +1,7 @@
 package dev.miltkozi.madodra
 
+import kotlin.math.roundToInt
+import org.json.JSONArray
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -57,6 +59,36 @@ class ScanLayoutTest {
         assertEquals(966, bounds.text.right)
     }
 
+    @Test fun overlappingNativeErasePaddingLeavesNoExposedGlyphRows() {
+        fun label(y: Int): ScanLabel {
+            val glyphs = Box(200, y, 100, 24)
+            return ScanLabel("UI", glyphs, Box(190, y - 5, 120, 34), listOf(glyphs))
+        }
+        val labels = listOf(label(100), label(126))
+        val bounds = labels.map { scanBounds(it, labels, 1544, 720) }
+        val plates = bounds.map { requireNotNull(it.plate) }
+        assertEquals(125, plates[0].bottom)
+        assertEquals(125, plates[1].y)
+        assertTrue(bounds.all { it.extensions.isEmpty() })
+        for (y in 100 until 150) for (x in 200 until 300) {
+            assertEquals(1, plates.count { x in it.x until it.right && y in it.y until it.bottom })
+        }
+    }
+
+    @Test fun multilineCornerClipsOnlyActualNeighborGlyphs() {
+        val upper = Box(613, 539, 310, 24)
+        val lower = Box(613, 592, 238, 24)
+        val label = ScanLabel("대사", upper, upper.union(lower), listOf(upper, lower))
+        val glyph = Box(854, 592, 20, 24)
+        val other = ScanLabel("UI", glyph, Box(844, 587, 40, 34), listOf(glyph))
+        val bounds = scanBounds(label, listOf(label, other), 1544, 720)
+        val plates = listOf(requireNotNull(bounds.plate)) + bounds.extensions
+        for (y in 592 until 616) {
+            assertTrue(plates.any { 850 in it.x until it.right && y in it.y until it.bottom })
+            assertFalse(plates.any { 854 in it.x until it.right && y in it.y until it.bottom })
+        }
+    }
+
     @Test fun allFourSidesContributePerChannelMedians() {
         val r = Box(40, 40, 120, 30)
         val colors = intArrayOf(0xff003254.toInt(), 0xff14285a.toInt(), 0xff281e64.toInt(), 0xffff146e.toInt())
@@ -81,6 +113,79 @@ class ScanLayoutTest {
         assertEquals(112f, c * OVERLAY_ALPHA + 255f * (1 - OVERLAY_ALPHA), 1f)
         assertEquals(0, compensatedColor(0xff242424.toInt(), -1) and 255)
         assertTrue(OVERLAY_ALPHA < .8f)
+    }
+
+    @Test fun cinemaPatchCoversBothBaselinesAndClippedOuterStrokes() {
+        val data = JSONArray("""[{"text":{"target":"마법소녀의 경험\n그들이 살아온 증거"},
+            "placement":[1,2,3,4],"erase":[0,0,0,0],"lines":[[619,539,304,24],[613,592,238,24]],"ruby":[]}]""")
+        val captions = readCaptions(data, 1544, 720, true, true, null, { x, y ->
+            if ((x in 613..624 || x in 920..929) && y in 545..555) -1 else 0xff29231c.toInt()
+        }) { r, bg ->
+            assertEquals(moviePlate, bg)
+            assertTrue(r.x <= 613 && r.right > 929 && r.y <= 539 && r.bottom >= 616)
+            null
+        }
+        val screen = captions.single().placement.fit(1544, 720, 2316, 1080)
+        assertTrue(screen.x <= 919 && screen.right >= 1395 && screen.bottom >= 924)
+    }
+
+    @Test fun expandedMultilineCornerNeverPaintsAProtectedNeighbor() {
+        val upper = Box(619, 539, 304, 24)
+        val lower = Box(613, 592, 238, 24)
+        val label = ScanLabel("대사", upper, upper.union(lower), listOf(upper, lower))
+        val neighbor = Box(922, 592, 11, 24)
+        val protected = ScanLabel("button", neighbor, Box(0, 0, 0, 0), emptyList())
+        val pixel = { x: Int, y: Int -> if (x in 920..929 && y in 545..555) -1 else 0xff29231c.toInt() }
+        assertEquals(933, scanBounds(label, listOf(label), 1544, 720, pixel = pixel).plate!!.right)
+        val bounds = scanBounds(label, listOf(label, protected), 1544, 720, pixel = pixel)
+        val plates = listOf(requireNotNull(bounds.plate)) + bounds.extensions
+        fun covered(x: Int, y: Int) = plates.count { x in it.x until it.right && y in it.y until it.bottom }
+        assertTrue(bounds.text.right <= neighbor.x)
+        for (y in neighbor.y until neighbor.bottom) for (x in neighbor.x until neighbor.right)
+            assertEquals(0, covered(x, y))
+        assertEquals(1, covered(929, 550))
+        assertEquals(1, covered(850, 615))
+
+        val data = JSONArray("""[{"text":{"target":"대사"},"placement":[613,539,310,77],
+            "erase":[613,539,310,77],"lines":[[619,539,304,24],[613,592,238,24]],"ruby":[]},
+            {"text":{"target":"button"},"placement":[922,592,11,24],"erase":[0,0,0,0],"lines":[],"ruby":[]}]""")
+        val patches = mutableListOf<Box>()
+        val result = readCaptions(data, 1544, 720, true, false, null, pixel) { r, _ -> patches.add(r); null }
+        assertEquals(plates, patches)
+        assertEquals(bounds.extensions, result.first().extensions.map { it.placement })
+        assertTrue(result.last().extensions.isEmpty())
+    }
+
+    @Test fun inverseOfEvenCaptureFitPreservesFractionalEdges() {
+        val (w, h) = captureSize(2992, 1344)
+        assertEquals(1602 to 720, w to h)
+        val transform = CaptureTransform(2992, 1344, w, h)
+        val scale = 1602.0 / 2992
+        val padY = (720 - 1344 * scale) / 2
+        for (x in listOf(0, 613, 929, 1602))
+            assertEquals(x / scale, transform.displayX(x).toDouble(), .0002)
+        for (y in listOf(0, 539, 592, 616, 720))
+            assertEquals((y - padY) / scale, transform.displayY(y).toDouble(), .0002)
+        assertEquals(2992, transform.displayBox(Box(0, 0, w, h)).right)
+    }
+
+    @Test fun darkPlatesCancelEverySourceLevelAndRetainLightUi() {
+        val data = JSONArray("""[{"text":{"target":"테스트"},"placement":[20,20,90,24],
+            "erase":[20,20,90,24],"lines":[[20,20,90,24]],"ruby":[]}]""")
+        fun background(story: Boolean, rgb: Int) = readCaptions(data, 180, 90, true, story, null,
+            { _, _ -> rgb }) { _, _ -> null }.single().background
+        for (story in listOf(true, false)) {
+            val bg = background(story, 0xff41231c.toInt())
+            assertEquals(0xff413636.toInt(), bg)
+            for (source in 0..255) {
+                val paint = compensatedColor(bg, source * 0x010101)
+                for (shift in listOf(0, 8, 16)) {
+                    val blended = (paint ushr shift and 255) * OVERLAY_ALPHA + source * (1 - OVERLAY_ALPHA)
+                    assertEquals(bg ushr shift and 255, blended.roundToInt())
+                }
+            }
+        }
+        for (rgb in listOf(0xffefefef.toInt(), 0xffffcc10.toInt())) assertEquals(rgb, background(false, rgb))
     }
 
     @Test fun monitorNeverReadsCaptionsOrPill() {

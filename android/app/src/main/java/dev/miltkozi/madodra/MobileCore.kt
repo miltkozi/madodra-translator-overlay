@@ -12,7 +12,8 @@ internal fun nativeConfidence(score: Float): Float {
 }
 enum class CoreMode(val id: Int) { STORY(0), UI(1), AUTO(2) }
 data class Decision(val ticket: Long, val clear: Boolean, val viewport: List<Int>, val ui: Boolean,
-                    val crop: Box? = null, val subtitlePill: Boolean = false)
+                    val crop: Box? = null, val subtitlePill: Boolean = false, val secondLine: Box? = null,
+                    val firstLine: Box? = null, val dialogue: Box? = null)
 
 internal fun decodeEndpoint(provider: Provider, data: ByteArray): Endpoint {
     val fields = data.strictText().split('\n')
@@ -46,8 +47,10 @@ class MobileCore : Closeable {
         // already spans the entire buffer, including on repeated debounce polls.
         val input = if (buffer.remaining() == buffer.capacity()) buffer else buffer.slice()
         val d = nativeIngestFrameRgba(open(), input, w, h, rowStride, pixelStride)
-        val crop = if (d[9] > 0) Box(d[7].toInt(), d[8].toInt(), d[9].toInt(), d[10].toInt()) else null
-        return Decision(d[0], d[1] != 0L, List(4) { d[it + 2].toInt() }, d[6] != 0L, crop, d[11] != 0L)
+        fun box(i: Int) = if (d[i + 2] > 0)
+            Box(d[i].toInt(), d[i + 1].toInt(), d[i + 2].toInt(), d[i + 3].toInt()) else null
+        return Decision(d[0], d[1] != 0L, List(4) { d[it + 2].toInt() }, d[6] != 0L,
+            box(7), d[11] != 0L, box(12), box(16), box(20))
     }
 
     @Synchronized fun submit(id: Long, lines: List<Line>): JSONObject {

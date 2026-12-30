@@ -126,9 +126,74 @@ internal fun OcrEngine.recognizeSubtitle(bitmap: Bitmap, strip: Box, view: Box, 
         bitmap.getPixels(pixels, 0, strip.w, 0, 0, strip.w, strip.h)
         SubtitleCrop.measure(strip, pixels)
     }
-    val x = crop.source.x - strip.x
-    val src = Rect(x, 0, x + crop.source.w, strip.h)
-    val dest = Rect(0, crop.top, crop.width, crop.top + strip.h * 2)
+    return withScaledCrop(bitmap, strip, crop, pill, scaled) { pass ->
+        chooseSubtitle(crop.dark, view, valid, pass)
+    }
+}
+
+private val floorText = Regex("第?[0-9０-９]+階層")
+
+// The story ticket owns the full bitmap. A missing baseline gets one
+// inverted, enlarged read on that same capture before the ticket is consumed.
+internal fun recoverSecondLine(lines: List<Line>, decision: Decision, retry: (Box) -> List<Line>): List<Line> {
+    val first = decision.firstLine ?: return lines
+    val ink = decision.secondLine ?: return lines
+    val dialogue = decision.dialogue ?: return lines
+    val viewHeight = decision.viewport[3]
+    if (lines.size >= 4096) return lines
+    fun width(line: Line, band: Box) = minOf(band.right, line.x + line.width) - maxOf(band.x, line.x)
+    fun onRow(line: Line, band: Box): Boolean {
+        val overlap = minOf(band.bottom, line.y + line.height) - maxOf(band.y, line.y)
+        return overlap * 2 >= maxOf(band.h, line.height) && width(line, band) > 0
+    }
+    fun eligible(line: Line, band: Box): Boolean {
+        // Match selectStory's center and bottom-edge filters in capture coordinates.
+        if (line.height !in viewHeight / 60..viewHeight / 12 || !onRow(line, band) ||
+            line.x + line.width / 2 !in dialogue.x until dialogue.right ||
+            line.y + line.height / 2 !in dialogue.y until dialogue.bottom ||
+            (line.y + line.height >= dialogue.bottom && line.height < viewHeight / 40)) return false
+        val text = line.text.trim()
+        return japanese(text) && text != "閉じる" && text != "次へ" && !floorText.matches(text)
+    }
+    fun covers(line: Line, band: Box) = width(line, band) * 2 >= maxOf(band.w, line.width)
+    fun score(line: Line) = nativeConfidence(line.confidence)
+    if (lines.none { eligible(it, first) && covers(it, first) && score(it) >= .52f }) return lines
+    // Native joinStory accepts separate strong detections. Count their union
+    // inside the ink, excluding gaps and duplicate detections.
+    val originals = lines.filter { eligible(it, ink) }
+    var end = ink.x
+    var covered = 0
+    for (line in originals.sortedBy { it.x }) {
+        if (score(line) < .52f) continue
+        val right = minOf(ink.right, line.x + line.width)
+        covered += maxOf(0, right - maxOf(end, line.x))
+        if (covered * 2 >= ink.w) return lines
+        end = maxOf(end, right)
+    }
+    // Weak boxes must qualify individually for native ink corroboration.
+    val originalWidth = originals.filter { covers(it, ink) }.maxOfOrNull { width(it, ink) } ?: 0
+    // Only native code can verify stroke contrast. Keep an existing weak
+    // candidate over another weak read that may fail that final check.
+    val recovered = retry(ink).filter {
+        if (!eligible(it, ink) || !covers(it, ink)) return@filter false
+        if (score(it) < .52f) return@filter originalWidth == 0 && covered == 0
+        width(it, ink) * 4 >= originalWidth * 3
+    }.maxWithOrNull(compareBy<Line> { score(it) }.thenBy { width(it, ink) }) ?: return lines
+    return lines.filterNot { onRow(it, ink) } + recovered
+}
+
+internal fun OcrEngine.readStoryLine(bitmap: Bitmap, ink: Box, scaled: ImagePool<Bitmap>): List<Line> {
+    val full = Box(0, 0, bitmap.width, bitmap.height)
+    val crop = SubtitleCrop(ink.expand(ink.h, ink.h / 2, full.w, full.h), true)
+    return withScaledCrop(bitmap, full, crop, true, scaled) { pass -> pass(true) }
+}
+
+private fun <T> OcrEngine.withScaledCrop(bitmap: Bitmap, bounds: Box, crop: SubtitleCrop, pill: Boolean,
+                                         scaled: ImagePool<Bitmap>?, read: ((Boolean) -> List<Line>) -> T): T {
+    val x = crop.source.x - bounds.x
+    val y = crop.source.y - bounds.y
+    val src = Rect(x, y, x + crop.source.w, y + crop.source.h)
+    val dest = Rect(0, crop.top, crop.width, crop.top + crop.source.h * 2)
     val input = scaled?.acquire(crop.width, crop.height)
         ?: Bitmap.createBitmap(crop.width, crop.height, Bitmap.Config.ARGB_8888)
     fun pass(invert: Boolean): List<Line> {
@@ -147,7 +212,7 @@ internal fun OcrEngine.recognizeSubtitle(bitmap: Bitmap, strip: Box, view: Box, 
         return recognize(input).mapNotNull(crop::restore)
     }
     try {
-        return chooseSubtitle(crop.dark, view, valid, ::pass)
+        return read(::pass)
     } finally {
         // Tasks.await can time out while ML Kit still owns its input.
         if (scaled != null) scaled.releaseWhenIdle(input, this) else whenIdle { input.recycle() }

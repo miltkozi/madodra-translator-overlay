@@ -36,6 +36,8 @@ struct FrameDecision {
     bool ui=false; // The ticket owns its route, even if later frames change scenes.
     Rect ocrRegion{}; // Optional crop in input pixels. Submit boxes in full image coordinates.
     bool subtitlePill=false; // Crop is the measured dark interior, including text margins.
+    Rect firstLine{},secondLine{}; // Paired ink only. Keep full-frame OCR for the speaker and narration.
+    Rect dialogue{}; // Exact selection bounds for the optional second-line retry.
     bool needsOcr()const{return ticket!=0;}
 };
 struct TextPair { std::string source,target; };

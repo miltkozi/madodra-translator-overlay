@@ -77,10 +77,26 @@ internal class SubtitleLayout(private val sw: Int, private val sh: Int) {
     }
 }
 
-internal fun Box.fitMask(sw: Int, sh: Int, w: Int, h: Int): Box {
+// MediaProjection fits the display into the even-sized capture. The inverse
+// must remove that exact padding before scaling back to display coordinates.
+internal class CaptureTransform(sw: Int, sh: Int, w: Int, h: Int) {
     val scale = minOf(w.toDouble() / sw, h.toDouble() / sh)
     val dx = (w - sw * scale) / 2
     val dy = (h - sh * scale) / 2
+    fun displayX(x: Int) = ((x - dx) / scale).toFloat()
+    fun displayY(y: Int) = ((y - dy) / scale).toFloat()
+    fun displayBox(box: Box): Box {
+        val l = displayX(box.x).roundToInt()
+        val t = displayY(box.y).roundToInt()
+        return Box(l, t, displayX(box.right).roundToInt() - l, displayY(box.bottom).roundToInt() - t)
+    }
+}
+
+internal fun Box.fitMask(sw: Int, sh: Int, w: Int, h: Int): Box {
+    val transform = CaptureTransform(sw, sh, w, h)
+    val scale = transform.scale
+    val dx = transform.dx
+    val dy = transform.dy
     val left = floor(dx + x * scale).toInt().coerceIn(0, w)
     val top = floor(dy + y * scale).toInt().coerceIn(0, h)
     val end = ceil(dx + right * scale).toInt().coerceIn(left, w)

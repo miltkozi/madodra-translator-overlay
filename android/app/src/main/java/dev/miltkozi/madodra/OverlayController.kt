@@ -30,7 +30,9 @@ fun overlayParams(w: Int, h: Int, touchable: Boolean) = LayoutParams(
     alpha = if (touchable) 1f else OVERLAY_ALPHA
 }
 
-internal data class Caption(val text: String, val placement: Box, val background: Int, val patch: Bitmap?)
+internal data class ErasePatch(val placement: Box, val bitmap: Bitmap?)
+internal data class Caption(val text: String, val placement: Box, val background: Int, val patch: Bitmap?,
+                            val extensions: List<ErasePatch> = emptyList())
 
 private fun JSONArray.box() = Box(getInt(0), getInt(1), getInt(2), getInt(3))
 
@@ -77,19 +79,31 @@ internal fun readCaptions(data: JSONArray, width: Int, height: Int, inPlace: Boo
         val bounds = scanBounds(label, labels, width, height, scratch, pixel)
         val plate = bounds.plate
         if (plate == null || !inPlace) return@map Caption(label.text, bounds.text, Color.BLACK, null)
-        val r = if (crop == null) plate else {
+        fun clipped(area: Box): Box {
+            if (crop == null) return area
             // Native boxes are full-frame. Clip only the erase padding at strip edges.
-            val left = maxOf(plate.x, crop.x)
-            val top = maxOf(plate.y, crop.y)
-            Box(left, top, minOf(plate.right, crop.right) - left, minOf(plate.bottom, crop.bottom) - top)
+            val left = maxOf(area.x, crop.x)
+            val top = maxOf(area.y, crop.y)
+            return Box(left, top, minOf(area.right, crop.right) - left, minOf(area.bottom, crop.bottom) - top)
         }
-        val background = if (story && crop != null) moviePlate else perimeterColor(r, width, height, scratch, pixel)
-        val pixels = r.w * r.h
-        val patch = if (pixels <= budget) {
+        val r = clipped(plate)
+        if (r.w <= 0 || r.h <= 0) return@map Caption("", Box(0, 0, 0, 0), Color.BLACK, null)
+        val background = if (story && crop != null) moviePlate else {
+            val sampled = perimeterColor(r, width, height, scratch, pixel)
+            // Preserve bright UI colors, including saturated button backgrounds.
+            if (story || maxOf(sampled ushr 16 and 255, sampled ushr 8 and 255, sampled and 255) < 128)
+                eraseTarget(sampled) else sampled
+        }
+        fun patch(area: Box): Bitmap? {
+            val pixels = area.w * area.h
+            if (pixels > budget) return null
             budget -= pixels
-            patchFor(r, background)
-        } else null
-        Caption(label.text, r, background, patch)
+            return patchFor(area, background)
+        }
+        return@map Caption(label.text, r, background, patch(r), bounds.extensions.mapNotNull {
+            val area = clipped(it)
+            if (area.w > 0 && area.h > 0) ErasePatch(area, patch(area)) else null
+        })
     }
 }
 
@@ -99,14 +113,29 @@ internal class CaptionView(context: Context) : View(context) {
     var captions = emptyList<Caption>()
     var mode = Mode.STORY
     var inPlace = false
-    var sourceWidth = 1
-    var sourceHeight = 1
+    private var sourceWidth = 1
+    private var sourceHeight = 1
+    private var transform = CaptureTransform(1, 1, 1, 1)
+
+    fun sourceSize(w: Int, h: Int) {
+        if (w == sourceWidth && h == sourceHeight) return
+        sourceWidth = w
+        sourceHeight = h
+        if (width > 0 && height > 0) transform = CaptureTransform(width, height, w, h)
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        if (w > 0 && h > 0) transform = CaptureTransform(w, h, sourceWidth, sourceHeight)
+    }
+
     var safe = SafeArea()
     val subtitleBar get() = safe.subtitle(width, height)
     private val ink = TextPaint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply { typeface = Typeface.DEFAULT_BOLD }
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val glyphs = Rect()
-    private val target = Rect()
+    private val target = RectF()
+    private val patchPaint = Paint(Paint.FILTER_BITMAP_FLAG)
 
     override fun onDraw(canvas: Canvas) {
         marker?.let { box ->
@@ -121,7 +150,8 @@ internal class CaptionView(context: Context) : View(context) {
             return
         }
         if (captions.isEmpty()) return
-        fun map(box: Box) = box.fit(sourceWidth, sourceHeight, width, height)
+        if (width <= 0 || height <= 0) return
+        fun map(box: Box) = transform.displayBox(box)
         fun plate(r: Box, color: Int, radius: Float) {
             paint.color = color
             canvas.drawRoundRect(r.x.toFloat(), r.y.toFloat(), r.right.toFloat(), r.bottom.toFloat(), radius, radius, paint)
@@ -167,14 +197,19 @@ internal class CaptionView(context: Context) : View(context) {
             write(bar, captions.joinToString("  ") { it.text }, true, context.dp(21).toFloat())
             return
         }
+        fun erase(p: Box, patch: Bitmap?, background: Int) {
+            if (patch != null) {
+                target.set(transform.displayX(p.x), transform.displayY(p.y),
+                    transform.displayX(p.right), transform.displayY(p.bottom))
+                canvas.drawBitmap(patch, null, target, patchPaint)
+            } else if (background != Color.BLACK) plate(map(p), background, 0f)
+        }
         for (c in captions) {
-            val r = map(c.placement)
-            if (!inPlace) plate(r, 0xff181629.toInt(), 6f)
-            else if (c.patch != null) {
-                target.set(r.x, r.y, r.right, r.bottom)
-                canvas.drawBitmap(c.patch, null, target, null)
+            if (!inPlace) plate(map(c.placement), 0xff181629.toInt(), 6f)
+            else {
+                erase(c.placement, c.patch, c.background)
+                for (extra in c.extensions) erase(extra.placement, extra.bitmap, c.background)
             }
-            else if (c.background != Color.BLACK) plate(r, c.background, 0f)
         }
         for (c in captions) {
             write(map(c.placement), c.text, Color.luminance(c.background) < .43f, context.dp(22).toFloat())
@@ -554,8 +589,7 @@ internal class OverlayController(private val context: Context, private val wm: W
         if (frozen) mode = Mode.SCAN_FROZEN
         layer.mode = mode
         layer.inPlace = (frozen || verified) && inPlace
-        layer.sourceWidth = w
-        layer.sourceHeight = h
+        layer.sourceSize(w, h)
         layer.captions = captions
         updateChips()
         layer.invalidate()

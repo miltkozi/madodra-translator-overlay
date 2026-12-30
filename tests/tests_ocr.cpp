@@ -184,6 +184,23 @@ void TestSuite::ocrFixtures(){
 }
 
 void TestSuite::rubyGuards(){
+    {
+        Frame f(1544,720);
+        const auto view=f.view();
+        const auto layout=Config{}.layout(true);
+        const auto speaker=layout.regions[0].pixels(view);
+        Blocks rows;
+        appendDetection(f,rows,{749,499,46,16},L"???",.95f,false,false);
+        appendDetection(f,rows,{608,533,326,33},L"魔法少女の経験そのもので",.95f,false,false);
+        appendDetection(f,rows,{610,588,245,32},L"彼女たちが生きた証",.51f,false,false);
+        test(rows.size()==2,L"Desktop PP-OCR keeps its confidence threshold");
+        appendDetection(f,rows,{610,588,245,32},L"彼女たちが生きた証",.95f,false,false);
+        removeRuby(rows,RubyMode::Story,speaker);
+        std::optional<Block> name,body;
+        test(selectStory(f,view,layout,speaker,rows,name,body) && name && body &&
+             body->ja==L"魔法少女の経験そのもので\n彼女たちが生きた証" && body->lines.size()==2,
+             L"Cinematic speaker and two dialogue baselines survive ruby filtering");
+    }
     for(int h:{28,32}){
         Blocks distant={{1,{880,436-4-h,160,h},L"ありがとう",{}},
                         {1,{672,436,576,52},L"これからもよろしくね先生",{}}};

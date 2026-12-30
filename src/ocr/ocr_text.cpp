@@ -505,10 +505,6 @@ void repair(Str& s,bool ui){
 }
 bool floorLabel(const Str& text,Rect r,Rect v){
     if(r.y+r.h/2<v.y+v.h*85/100 || std::abs(2*(r.x-v.x)+r.w-v.w)>v.w/5)return false;
-    auto s=std::wstring_view(text);
-    if(s.starts_with(textRules::floorPrefix))s.remove_prefix(textRules::floorPrefix.size());
-    if(!s.ends_with(textRules::floorSuffix))return false;
-    s.remove_suffix(textRules::floorSuffix.size());
-    return !s.empty() && s.find_first_not_of(textRules::digits)==s.npos;
+    return textRules::floorText(text);
 }
 }

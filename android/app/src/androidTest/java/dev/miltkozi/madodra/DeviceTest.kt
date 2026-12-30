@@ -375,11 +375,15 @@ class DeviceTest {
         scan.committed(false)
         assertTrue(scan.takeFrame())
         val caption = readCaptions(data, bitmap, scan.inPlace).single()
-        assertEquals(brown, caption.background)
+        val target = eraseTarget(brown)
+        assertEquals(0xff363636.toInt(), target)
+        assertEquals(target, caption.background)
         assertEquals(Box(744, 432, 189, 33), caption.placement)
         val patch = requireNotNull(caption.patch)
-        assertEquals(Color.BLACK, patch.getPixel(919 - caption.placement.x, 447 - caption.placement.y))
-        assertEquals(brown, patch.getPixel(1, 1))
+        val whitePaint = compensatedColor(target, Color.WHITE)
+        assertEquals(0xff010101.toInt(), whitePaint)
+        assertEquals(whitePaint, patch.getPixel(919 - caption.placement.x, 447 - caption.placement.y))
+        assertEquals(compensatedColor(target, brown), patch.getPixel(1, 1))
         bitmap.recycle()
     }
 

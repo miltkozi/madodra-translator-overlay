@@ -5,6 +5,7 @@
 #include "route_policy.h"
 #include "translation_plan.h"
 #include "ui_ocr.h"
+#include "madodra_text_rules.h"
 
 namespace md {
 namespace {
@@ -54,26 +55,80 @@ std::optional<Rect> movieInk(const Frame& f,Rect view,Rect band,Rect r){
     return Rect{r.x,top,r.w,height};
 }
 
+// Require a sustained horizontal spread on both baselines. Isolated bright
+// pixels in the gap must not enlarge the bounds or merge the two rows.
+Rect baselineInk(const Frame& f,Rect band){
+    int left=band.right(),right=band.x,top=band.bottom(),bottom=band.y;
+    int bright=0,dark=0,rows=0;
+    for(int y=band.y;y<band.bottom();++y){
+        auto row=f.pixels().data()+size_t(y)*f.w;
+        int first=band.right(),last=band.x,lit=0;
+        for(int x=band.x;x<band.right();++x){
+            int l=luminance(row[x]);
+            dark+=l<100;
+            if(l<=172)continue;
+            ++lit;
+            first=std::min(first,x);
+            last=x+1;
+        }
+        if(lit<3 || last-first<band.h/2)continue;
+        ++rows;
+        bright+=lit;
+        left=std::min(left,first);right=std::max(right,last);
+        top=std::min(top,y);bottom=y+1;
+    }
+    const Rect ink{left,top,right-left,bottom-top};
+    if(rows<band.h/5 || ink.h<band.h*2/7 || ink.h>band.h*4/5 || ink.w<ink.h*2 ||
+       dark*4<3*band.w*band.h || bright<ink.w ||
+       bright>ink.w*ink.h/2 || f.strokeCount(ink)<16)return {};
+    return ink;
+}
+
+struct DialogueInk { Rect upper{},lower{}; };
+DialogueInk dialogueInk(const Frame& f,Rect band){
+    const int half=band.h/2;
+    auto lower=baselineInk(f,{band.x,band.y+half,band.w,band.h-half});
+    if(!lower.w || lower.y<=band.y+half)return {};
+    auto upper=baselineInk(f,{band.x,band.y,band.w,half});
+    if(!upper.w || upper.bottom()>=band.y+half)return {};
+    return {upper,lower};
+}
+
+bool coversInk(Rect r,Rect ink){
+    auto overlap=intersect(r,ink);
+    return overlap.w*2>=std::max(r.w,ink.w) && overlap.h*2>=std::max(r.h,ink.h);
+}
+
 Blocks postprocess(const Frame& f,const Config& layout,SceneKind scene,bool ui,
-                   NarrationScan pass,std::span<const MobileBox> boxes){
+                   NarrationScan pass,DialogueInk ink,std::span<const MobileBox> boxes){
     require(boxes.size()<=4096,"Excessive OCR detections");
     size_t remaining=MobileLimits::ocrBatch;
     for(const auto& box:boxes)consumeBytes(box.text.size(),MobileLimits::ocrBox,remaining);
     const auto view=f.view();
     const bool battle=scene==SceneKind::BattleAction || scene==SceneKind::BattleCommand;
     Blocks rows;
+    std::optional<Block> weak;
     for(const auto& b:boxes){
         auto r=intersect(boxPixels(b,f.rect()),view);
         auto text=trim(utf8ToStr(b.text));
         if(!r.w || text.empty())continue;
+        if(ink.lower.w && b.confidence<.52f){
+            if(r.h>=view.h/60 && r.h<=view.h/12 && coversInk(r,ink.lower) && japanese(text) &&
+               !textRules::floorText(text) && !textRules::matches(text,textRules::nonDialogue) &&
+               f.strokeCount(r)>=16 && (!weak || b.confidence>weak->confidence)){
+                weak=Block{1,r,std::move(text),{},{r}};
+                weak->confidence=b.confidence;
+            }
+            continue;
+        }
         if(!ui && layout.subtitles && boxes.size()==1 &&
            (b.confidence<.78f || r.h<view.h/60 || r.h>view.h/12) && japanese(text)){
             const auto band=layout.regions[1].pixels(view);
             if(band==letterboxBand.pixels(view) || band==mobileSubtitlePill(f,view)){
-                if(auto ink=movieInk(f,view,band,r)){
+                if(auto movie=movieInk(f,view,band,r)){
                     // Leave the desktop confidence unset. selectStory still
                     // checks Japanese, centering, size and short-reaction ink.
-                    rows.push_back(Block{1,*ink,std::move(text),{},{*ink}});
+                    rows.push_back(Block{1,*movie,std::move(text),{},{*movie}});
                     continue;
                 }
             }
@@ -83,6 +138,19 @@ Blocks postprocess(const Frame& f,const Config& layout,SceneKind scene,bool ui,
     std::ranges::sort(rows,{},[](const Block& b){return b.box.y*2+b.box.h;});
     auto speaker=ui || layout.subtitles?Rect{}:speakerCrop(f,view,layout.regions[0].pixels(view));
     removeRuby(rows,ui?RubyMode::EraseOnly:RubyMode::Story,speaker);
+    // Confirm an actual first dialogue line independently of detector order.
+    // A weak second box alone must never preempt centered narration.
+    if(weak){
+        auto recognized=[&](Rect baseline){
+            return std::ranges::any_of(rows,[&](const Block& b){
+                auto r=b.box;
+                return r.h>=view.h/60 && r.h<=view.h/12 && coversInk(r,baseline) &&
+                       inside(r,layout.regions[1].pixels(view)) && japanese(b.ja) &&
+                       !textRules::floorText(b.ja) && !textRules::matches(b.ja,textRules::nonDialogue);
+            });
+        };
+        if(recognized(ink.upper) && !recognized(ink.lower))rows.push_back(std::move(*weak));
+    }
     if(ui){
         for(auto& b:rows)if(!guideRow(b.box,view))normalizeLabel(b,view);
         arrangeUi(f,view,rows);
@@ -132,6 +200,7 @@ struct MobileEngine::State {
         Frame frame;
         Clock::time_point captured;
         Config layout;
+        DialogueInk ink;
         NarrationScan pass=NarrationScan::Skip;
         bool ui=false,centered=false,awaitingReply=false;
         Blocks rows;
@@ -353,6 +422,12 @@ FrameDecision MobileEngine::ingestFrame(FrameView source,Clock::time_point now){
     decision.ticket=j->id=++s.sequence;
     j->centerGeneration=s.tracker.centerGeneration;
     j->frame=std::move(pixels);
+    if(!ui && !layout.subtitles){
+        decision.dialogue=layout.regions[1].pixels(v);
+        j->ink=dialogueInk(j->frame,decision.dialogue);
+        decision.firstLine=j->ink.upper;
+        decision.secondLine=j->ink.lower;
+    }
     j->layout=std::move(layout);
     j->captured=now;
     j->ui=ui;
@@ -366,7 +441,7 @@ MobileBatch MobileEngine::ingestOcr(uint64_t ticket,std::span<const MobileBox> b
     GlossaryScope scope(s.glossary);
     auto& j=s.pending(ticket);
     require(!j.awaitingReply,"OCR already submitted");
-    j.rows=postprocess(j.frame,j.layout,s.scene,j.ui,j.pass,boxes);
+    j.rows=postprocess(j.frame,j.layout,s.scene,j.ui,j.pass,j.ink,boxes);
     MobileBatch out{ticket,{},{},false};
     if(j.ui){
         auto hash=j.frame.hash(s.area,false);

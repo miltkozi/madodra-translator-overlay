@@ -17,6 +17,89 @@ class SubtitleTest {
     private val pink = 0xffe9cada.toInt()
     private val view = Box(132, 0, 1280, 720)
     private val good = Line("急がないと…", 693, 660, 156, 24, .9f)
+    private val upper = Box(613, 539, 316, 24)
+    private val lower = Box(613, 592, 240, 24)
+    private val dialogue = Line("魔法少女の経験そのもので", upper.x, upper.y, upper.w, upper.h)
+    private val tail = Line("彼女たちが生きた証", lower.x, lower.y, lower.w, lower.h, .95f)
+    private val story = Decision(1L, false, listOf(view.x, view.y, view.w, view.h), false,
+        firstLine = upper, secondLine = lower, dialogue = Box(332, 526, 880, 107))
+
+    @Test fun joinedStrongFragmentsPreventAWeakerRetry() {
+        val left = tail.copy(text = "彼女たち", x = 613, width = 110)
+        val right = tail.copy(text = "が生きた証", x = 743, width = 110)
+        var calls = 0
+        for (lines in listOf(listOf(dialogue, left, right), listOf(dialogue, right, left))) {
+            assertSame(lines, recoverSecondLine(lines, story) {
+                calls++
+                listOf(tail.copy(x = 615, width = 224, confidence = .41f))
+            })
+        }
+        assertEquals(0, calls)
+        // Two detections of the same 110px fragment cover less than half.
+        assertEquals(listOf(dialogue, tail), recoverSecondLine(listOf(dialogue, left, left), story) { listOf(tail) })
+    }
+
+    @Test fun shortBottomEdgeRetryCannotDisplaceValidOriginal() {
+        val ticket = story.copy(secondLine = lower.copy(y = 609))
+        val original = listOf(dialogue, tail.copy(y = 609, confidence = .41f))
+        val clipped = tail.copy(y = 621, height = 12)
+        assertSame(original, recoverSecondLine(original, ticket) { listOf(clipped) })
+        for (valid in listOf(clipped.copy(y = 620), clipped.copy(y = 615, height = 18))) {
+            assertEquals(listOf(dialogue, valid), recoverSecondLine(original, ticket) { listOf(valid) })
+        }
+    }
+
+    @Test fun weakFullLineSurvivesTwoIndividuallyIneligibleRetryFragments() {
+        val original = listOf(dialogue, tail.copy(confidence = .41f))
+        val result = recoverSecondLine(original, story) {
+            listOf(tail.copy(text = "彼女たち", width = 110, confidence = .51f),
+                tail.copy(text = "が生きた証", x = 743, width = 110, confidence = .50f))
+        }
+        assertSame(original, result)
+        for (label in listOf("閉じる", "次へ", "第３階層")) {
+            assertSame(original, recoverSecondLine(original, story) { listOf(tail.copy(text = label)) })
+        }
+    }
+
+    @Test fun onePixelOverlapCannotSuppressRecovery() {
+        val fragment = tail.copy(x = lower.right - 1, width = 24, text = "証")
+        val lines = recoverSecondLine(listOf(dialogue, fragment), story) { listOf(tail) }
+        assertEquals(listOf(dialogue, tail), lines)
+    }
+
+    @Test fun narrationAndUiNeverAuthorizeASecondDialogueRead() {
+        val narration = Line("遠い記憶", 652, 346, 240, 28)
+        for (first in listOf(narration, dialogue.copy(text = "閉じる"), dialogue.copy(confidence = .41f),
+            dialogue.copy(text = "AUTO"), dialogue.copy(width = 3, height = 11))) {
+            val original = listOf(first, tail.copy(text = "閉じる", confidence = .41f))
+            assertSame(original, recoverSecondLine(original, story) { error("unexpected retry") })
+        }
+    }
+
+    @Test fun missingCinemaBaselineRetriesOnceInFullFrameCoordinates() {
+        val first = listOf(Line("???", 749, 499, 46, 16), dialogue)
+        val ink = Box(613, 592, 238, 24)
+        val second = Line("彼女たちが生きた証", ink.x, ink.y, ink.w, ink.h, .95f)
+        val ticket = story.copy(secondLine = ink)
+        assertSame(first, recoverSecondLine(first, ticket.copy(secondLine = null)) { error("no second baseline") })
+        val complete = first + second
+        assertSame(complete, recoverSecondLine(complete, ticket) { error("already complete") })
+        for (lines in listOf(first, first + second.copy(text = "noise"), first + second.copy(confidence = .51f))) {
+            var calls = 0
+            val result = recoverSecondLine(lines, ticket) {
+                calls++
+                val crop = SubtitleCrop(it.expand(it.h, it.h / 2, 1544, 720), true)
+                val restored = crop.restore(second.copy(x = 48, y = crop.top + 24, width = 476, height = 48))
+                listOf(first.last(), requireNotNull(restored))
+            }
+            assertEquals(1, calls)
+            assertEquals(complete, result)
+        }
+        val weak = first + second.copy(confidence = .38f)
+        assertSame(weak, recoverSecondLine(weak, ticket) { listOf(second.copy(text = "noise")) })
+        assertSame(weak, recoverSecondLine(weak, ticket) { listOf(second.copy(confidence = .21f)) })
+        assertSame(weak, recoverSecondLine(weak, ticket) { listOf(second.copy(width = 45)) })
+    }
 
     @Test fun retryOnNonemptyGarbageWeakOrBadGeometry() {
         for (bad in listOf(good.copy(text = "abcde"), good.copy(text = "abcdeは"),
