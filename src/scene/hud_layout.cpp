@@ -54,10 +54,10 @@ bool compactCommands(const Frame& f,Rect v){
     Hud h{f,v};
     return h.ring(hud::attackRing.x,hud::attackRing.y,true) && h.ring(hud::skillRing.x,hud::skillRing.y,true);
 }
-CommandSelection commandSelection(const Frame& f,Rect v){
-    return FrameAnalysis::get(f,v,&FrameAnalysis::command,[&]() -> CommandSelection {
+CommandSelection commandSelection(const Frame& f,Rect v,bool keyboard){
+    return FrameAnalysis::get(f,v,keyboard?&FrameAnalysis::command:&FrameAnalysis::commandNoKeys,[&]() -> CommandSelection {
         Hud h{f,v};
-        auto strip=guideLayout(f,v);
+        auto strip=keyboard?guideLayout(f,v):GuideLayout::None;
         if(strip==GuideLayout::Tab || strip==GuideLayout::SingleTab){
             if(auto command=underlinedCommand(f,v);command!=CommandSelection::None)return command;
         }
@@ -111,7 +111,7 @@ bool homeSpeechVisible(const Frame& f,Rect v){
            changes>=14 && std::popcount(columns)>=6;
 }
 
-bool letterboxMovie(const Frame& f,Rect v){
+bool letterboxMovie(const Frame& f,Rect v,bool allowHybridMask){
     if(!supportedView(v.w,v.h))return false;
     Hud h{f,v};
     // The opening movie fills 13–87% of the screen. Sample both black
@@ -134,7 +134,7 @@ bool letterboxMovie(const Frame& f,Rect v){
         // its declared geometry and two exposed picture rows below it.
         const auto mask=f.hybridSubtitleMask;
         const int seam=v.y+165*v.h/1080;
-        if(mask.w && mask.y<=seam && mask.bottom()>seam){
+        if(allowHybridMask && mask.w && mask.y<=seam && mask.bottom()>seam){
             const int overlap=std::min(mask.right(),v.right())-std::max(mask.x,v.x);
             const int below=scaledInt(mask.bottom()-v.y,1080,v.h)+32;
             if(overlap>=v.w*3/4 && below<400 && litRow(below)>=4 && litRow(below+60)>=4)return true;
@@ -151,8 +151,8 @@ bool letterboxMovie(const Frame& f,Rect v){
 }
 // The second line of ordinary dialogue occupies the same band as the
 // touch player's subtitle. Look for evidence outside that band.
-bool touchStory(const Frame& f,Rect v){
-    if(!supportedView(v.w,v.h) || guideLayout(f,v)!=GuideLayout::None)return false;
+bool touchStory(const Frame& f,Rect v,bool keyboard){
+    if(!supportedView(v.w,v.h) || (keyboard && guideLayout(f,v)!=GuideLayout::None))return false;
     if(f.hasAdvanceDiamond(v,false))return true;
     // On ultrawide phones the five gold controls are positioned from the
     // display's right edge, independently of the centered game viewport.
@@ -182,9 +182,9 @@ bool touchStory(const Frame& f,Rect v){
 // The touch player draws a single line at 90.3% height. Find the inner
 // rectangle of its rounded plate, not the outer video (which can be darker
 // than the plate itself). The Japanese glyphs can be white or pale pink.
-Rect mobileSubtitlePill(const Frame& f,Rect v){
-    return FrameAnalysis::get(f,v,&FrameAnalysis::subtitlePill,[&]() -> Rect {
-        if(!supportedView(v.w,v.h) || guideLayout(f,v)!=GuideLayout::None)return {};
+Rect mobileSubtitlePill(const Frame& f,Rect v,bool keyboard){
+    return FrameAnalysis::get(f,v,keyboard?&FrameAnalysis::subtitlePill:&FrameAnalysis::subtitlePillNoKeys,[&]() -> Rect {
+        if(!supportedView(v.w,v.h) || (keyboard && guideLayout(f,v)!=GuideLayout::None))return {};
         const int cx=v.x+v.w/2,gap=v.h/27;
         auto band=hud::subtitlePill.pixels(v);
         auto light=[&](int x,int y){return luminance(f.pixels()[size_t(y)*f.w+x]);};
@@ -224,8 +224,8 @@ Rect mobileSubtitlePill(const Frame& f,Rect v){
         if(bottom-top<v.h/45 || bottom-top>v.h/19 ||
            abs(top+bottom-band.y-band.bottom())>v.h/75 ||
            ink<area/28 || ink>area/3 || dark<area*3/5 || edges<width/3 || rim<width)return {};
-        const auto modal=foreground(f,v);
-        if(modal.close || modal.bounds.w || gachaMenu(f,v) || f.speechPanel(v).w || touchStory(f,v))return {};
+        const auto modal=foreground(f,v,keyboard);
+        if(modal.close || modal.bounds.w || gachaMenu(f,v,keyboard) || f.speechPanel(v,keyboard).w || touchStory(f,v,keyboard))return {};
         const int pad=std::min(v.h/60,v.w/12);
         return {left-pad,band.y,width+2*pad,band.h};
     });
@@ -301,8 +301,8 @@ const MapHud& FrameAnalysis::mapFor(const Frame& f,Rect v,std::optional<MapHud>&
     }
     return slot.value;
 }
-bool gachaMenu(const Frame& f,Rect v){
-    return FrameAnalysis::get(f,v,&FrameAnalysis::gacha,[&]() -> bool {
+bool gachaMenu(const Frame& f,Rect v,bool keyboard){
+    return FrameAnalysis::get(f,v,keyboard?&FrameAnalysis::gacha:&FrameAnalysis::gachaNoKeys,[&]() -> bool {
         if(v.w<320 || v.h<180)return false;
         // The six light dots of the banner-list button survive even a full flash
         // in the promotional video. Check the dark gaps, not the background art.
@@ -310,7 +310,8 @@ bool gachaMenu(const Frame& f,Rect v){
         int dots=0,contrast=std::clamp(v.h/4,44,65);
         for(int x:{86,108})for(int y:{929,949,969})
             dots+=h.lum(x,y)>150 && h.lum(x,y)>h.lum(x,y+9)+contrast;
-        return dots>=5 && (h.key(hud::key::gacha) || h.key(hud::key::quickMenu) || h.bright(1740,12,150,73,160)>5);
+        return dots>=5 && ((keyboard && (h.key(hud::key::gacha) || h.key(hud::key::quickMenu))) ||
+                           h.bright(1740,12,150,73,160)>5);
     });
 }
 bool rewardToast(const Frame& f,Rect v){

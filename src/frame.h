@@ -43,15 +43,15 @@ public:
     Rect hybridSubtitleMask{};
     Rect view()const{return content.w?content:viewport(w,h);}
     Rect rect()const{return {0,0,w,h};}
-    bool cinema(Rect view)const;
-    bool film(Rect view)const;
+    bool cinema(Rect view,bool keyboard=true)const;
+    bool film(Rect view,bool keyboard=true)const;
     bool movie(Rect view)const;
     Rect plateInterior(Rect view,Rect band)const;
     bool whiteout(Rect view)const;
     bool hasAdvanceDiamond(Rect view,bool cinematic)const;
-    Rect speechPanel(Rect view)const;
+    Rect speechPanel(Rect view,bool keyboard=true)const;
     Rect speechInkBounds(Rect panel)const;
-    Rect dualBubble(Rect view)const;
+    Rect dualBubble(Rect view,bool keyboard=true)const;
     int strokeCount(Rect)const;
     unsigned pickupRows(Rect)const;
 #ifdef _WIN32

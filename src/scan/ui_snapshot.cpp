@@ -3,6 +3,7 @@
 #include "scan_samples.h"
 #include "ui_ocr.h"
 #include "label_ink.h"
+#include "madodra_text_rules.h"
 
 namespace md {
 UiSnapshot::Samples UiSnapshot::sample(const Frame& f,Rect r,int halfX,int halfY) {
@@ -144,7 +145,7 @@ void UiObserver::begin(const Frame& f, const Frame::Hash& hash, const Blocks& fo
     next.sourceView=view;
     next.front = foreground(f, view);
     next.panel = next.front.close || gachaMenu(f,view) ? Rect{} : f.speechPanel(view);
-    next.enemyPanel=next.front.close && std::ranges::find(found,L"敵情報",&Block::ja)!=found.end();
+    next.enemyPanel=next.front.close && std::ranges::find(found,textRules::enemyInfo,&Block::ja)!=found.end();
     std::optional<MapHud> scratch;
     next.map=FrameAnalysis::mapFor(f,view,scratch);
     next.strip=guideLayout(f,view);
@@ -166,8 +167,8 @@ void UiObserver::begin(const Frame& f, const Frame::Hash& hash, const Blocks& fo
         previous->baseline.strip==next.strip && previous->baseline.front.close==next.front.close && previous->baseline.isBanner()==next.isBanner() &&
         previous->baseline.front.reward==next.front.reward && (!next.banner || !previous->baseline.banner->headingChanged(*next.banner));
     content.seed(f,view,found,next.front.close && next.guideOnly,next.banner.has_value(),equivalent?&previous->content:nullptr);
-    next.exchangeGrid=std::ranges::any_of(found,[](const Block& row){return row.ja==L"交換所";}) &&
-                 std::ranges::any_of(found,[](const Block& row){return row.ja==L"まとめて交換";});
+    next.exchangeGrid=std::ranges::any_of(found,[](const Block& row){return row.ja==textRules::exchange;}) &&
+                 std::ranges::any_of(found,[](const Block& row){return row.ja==textRules::bulkExchange;});
     if(std::ranges::any_of(found,[&](const Block& b){return rankDescription(b,view);})){
         auto heading=std::ranges::find_if(found,[&](const Block& b){return rankHeading(b,view);});
         if(heading!=found.end()){
@@ -177,15 +178,15 @@ void UiObserver::begin(const Frame& f, const Frame::Hash& hash, const Blocks& fo
     }
     // The selected party may be English-only and omitted from translated boxes.
     for (const auto& b : found) {
-        if(next.strip==GuideLayout::Home && b.ja==L"受取"){
+        if(next.strip==GuideLayout::Home && b.ja==textRules::collection){
             next.collection=b.box;
             next.collectionInk=sample(f,b.box);
         }
-        if (!b.ja.contains(L"編成") && !b.ja.contains(L"パーテ") && !b.ja.contains(L"Party")) continue;
+        if (!textRules::containsAny(b.ja,textRules::partyFragments)) continue;
         auto r = b.box;
-        if (r.y >= view.y + view.h * .40 && r.y < view.y + view.h * .46)
+        if (hud::partyLeftRow(r.y,view))
             next.party = hud::partyIconLeft.pixels(view);
-        if (r.y >= view.y + view.h * .50 && r.y < view.y + view.h * .56)
+        if (hud::partyRightRow(r.y,view))
             next.party = hud::partyIconRight.pixels(view);
     }
     if(next.strip!=GuideLayout::Home)lastCollection.reset();
@@ -246,14 +247,12 @@ void UiObserver::begin(const Frame& f, const Frame::Hash& hash, const Blocks& fo
     // tooltip cards or late-sliding gacha nameplates trigger a smooth refresh.
     if (!next.banner && !next.panel.w && !next.front.close && next.strip != GuideLayout::Home && next.strip != GuideLayout::Corridor &&
         !battleStrip(next.strip) && supportedView(view.w, view.h)) {
-        constexpr int cols = 6, rows = 4;
-        int x0 = view.x + view.w * 2 / 100, y0 = view.y + view.h * 10 / 100;
-        int tw = view.w * 96 / (100 * cols), th = view.h * 82 / (100 * rows);
-        for (int r = 0; r < rows; ++r) for (int c = 0; c < cols; ++c) {
+        auto [x0,y0,tw,th]=hud::hoverCell(view);
+        for (int r = 0; r < hud::hoverRows; ++r) for (int c = 0; c < hud::hoverCols; ++c) {
             Rect tile{x0 + c * tw, y0 + r * th, tw, th};
             // The Exchange mascot occupies the left third. Only watch
             // unused space on the actual item grid for hover cards.
-            if(next.exchangeGrid && tile.x<view.x+view.w*2/5)continue;
+            if(next.exchangeGrid && tile.x<hud::exchangeStart(view))continue;
             bool overlaps = std::ranges::any_of(next.boxes, [&](const Box& b) {
                 return b.region.x < tile.right() && tile.x < b.region.right() &&
                        b.region.y < tile.bottom() && tile.y < b.region.bottom();
@@ -403,8 +402,8 @@ static void readBanner(const Frame& frame,Rect view,BannerPage& page){
     if(!supportedView(view.w,view.h))return;
     // Sample both partially covered edge columns. The gold core can be
     // narrower than one physical pixel, split almost evenly across two.
-    int x0=view.x+int(view.w*.898),x1=view.x+int(std::ceil(view.w*.901));
-    int top=view.y+scaledInt(view.h,271,1000),bottom=view.y+scaledInt(view.h,345,1000);
+    auto rail=hud::bannerRail(view);
+    int x0=rail.x,x1=rail.right(),top=rail.y,bottom=rail.bottom();
     page.bins=std::min(bottom-top,int(page.scroll.size()));
     int blend=std::clamp(600-view.w,0,300);
     auto warmth=[](uint32_t p){return int(p>>16&255)-int(p>>8&255);};
@@ -602,7 +601,7 @@ void UiSnapshot::stabilizeExchangeHeading(const Frame& f,Rect view,Blocks& rows)
     for(const auto& box:boxes){
         if(box.index>=visible.size() || !inside(box.region,heading))continue;
         const auto& old=visible[box.index];
-        if(!old.ja.ends_with(L"交換所") || old.ja.size()<6)continue;
+        if(!old.ja.ends_with(textRules::exchange) || old.ja.size()<6)continue;
         auto fresh=sample(f,box.region);
         int ink=0,changes=0;
         for(size_t i=0;i<fresh.size();++i){
@@ -611,7 +610,7 @@ void UiSnapshot::stabilizeExchangeHeading(const Frame& f,Rect view,Blocks& rows)
         }
         if(ink<12 || changes>1)continue;
         for(auto& row:rows){
-            if(!inside(row.box,heading) || !row.ja.ends_with(L"交換所") || !inside(row.box,old.box))continue;
+            if(!inside(row.box,heading) || !row.ja.ends_with(textRules::exchange) || !inside(row.box,old.box))continue;
             if(abs(int(row.ja.size())-int(old.ja.size()))<=1)row=old;
         }
     }
@@ -828,8 +827,8 @@ bool UiObserver::compare(const Frame& f,const Frame::Hash& hash,UiPhase phase,bo
         if((!cut || baseline.front.close) && (((phase==UiPhase::displayed || phase==UiPhase::autoRequest) && !baseline.front.toast && !battle) ||
            (baseline.exchangeGrid && inside(box.region,hud::exchangeGrid.pixels(view))))){
             auto y=scaledInt(box.region.y+box.region.h/2-view.y,2160,view.h);
-            bool product=baseline.exchangeGrid && box.region.x>=view.x+view.w*2/5 &&
-                         std::ranges::any_of(hud::productRows,[&](int row){return abs(y-row)<=16;});
+            bool product=baseline.exchangeGrid && box.region.x>=hud::exchangeStart(view) &&
+                         std::ranges::any_of(hud::productRows,[&](int row){return abs(y-row)<=hud::productTolerance;});
             if(!ink.lost() && stableProductInk(box.samples,current,baseline.front.close,product))continue;
         }
         dirty=true;

@@ -1,9 +1,10 @@
 #include "translation_plan.h"
 #include "ui_ocr.h"
+#include "madodra_text_rules.h"
 
 namespace md {
 namespace {
-constexpr std::wstring_view speakerSpaces=L" \t\r\n　\u00a0\u202f";
+using textRules::speakerSpaces;
 bool speakerEcho(std::wstring_view label,std::wstring_view prefix,std::wstring_view translated){
     if(label.empty() || prefix.empty() || (prefix.back()!=L'：' && prefix.back()!=L':'))return false;
     prefix.remove_suffix(1);
@@ -18,9 +19,7 @@ bool speakerEcho(std::wstring_view label,std::wstring_view prefix,std::wstring_v
     auto key=compact(label),source=compact(prefix);
     if(!key.empty() && (key==source || key==compact(translated) ||
                         key==compact(glossaryLabel(canonical))))return true;
-    // Legacy model spellings observed on the two event nameplates.
-    return (source==L"凪星そらな" && key==L"굴성지나") ||
-           (source==L"エリュー・アリアドネ・ミクニ" && key.ends_with(L"아리아드네미쿠니"));
+    return textRules::legacySpeaker(source,key);
 }
 }
 Str stripSpeaker(Str s,std::wstring_view prefix,std::wstring_view body,std::wstring_view translatedName){

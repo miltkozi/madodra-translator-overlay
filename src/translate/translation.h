@@ -66,44 +66,80 @@ public:
     void reset();
     void check()const;
 };
-class Server{
-    friend struct ServerTestAccess;
-    friend struct WorkerTestAccess;
+namespace translation_detail {
+// Private bases keep the existing test seams for substituting a loopback
+// connection and sampling child liveness. Neither owner can escape Server.
+class HttpTransport {
+protected:
+    HttpTransport()=default;
+    HttpTransport(const HttpTransport&)=delete;
+    ~HttpTransport(){disconnect();}
     HINTERNET session{},connection{};
     Endpoint endpoint;
-    TranslationKeys keys;
-    TranslationGate gate;
-    void setSecureProtocols();
     TranslateProvider provider=TranslateProvider::Local;
-    Str model,azureRegion,encryptedKey,configurationError;
+    Str azureRegion,encryptedKey,configurationError;
     SecretString headers()const;
     void disconnect();
+    void connect();
+    std::string send(const TranslationGate&,const protocol::Request&,const Cancel&,bool*,Clock::time_point);
+};
+
+class ProviderConnection : protected HttpTransport {
+protected:
+    TranslationKeys keys;
+    TranslationGate gate;
+    Str model;
+    explicit ProviderConnection(TranslationGate::Now now=Clock::now):gate(std::move(now)){}
+    void configureProvider(const Config&);
+    void retryInitialization();
+    bool isConfiguredReady()const{return connection!=nullptr;}
+    std::string request(const protocol::Request& spec,const Cancel& stop,bool* missing=nullptr,
+                        Clock::time_point limit=Clock::time_point::max()){
+        return send(gate,spec,stop,missing,limit);
+    }
+    Str testConnection(Cancel,Clock::time_point limit=Clock::time_point::max());
+    bool healthy(Cancel);
+};
+
+class ManagedServerProcess {
+protected:
+    ManagedServerProcess()=default;
+    ManagedServerProcess(const ManagedServerProcess&)=delete;
+    ~ManagedServerProcess(){shutdown();}
     winrt::handle job,launcher;
     std::optional<SetupBackend> launched;
     std::optional<TranslationKeys> launchedKeys;
     std::function<bool()> childActive;
     void recordLaunch(const Config&,std::function<bool()>);
     Path launchedGlossary;
-    std::string request(const protocol::Request&,const Cancel&,bool* missing=nullptr,
-                        Clock::time_point limit=Clock::time_point::max());
-public:
-    explicit Server(const Str&);
-    explicit Server(const Config& cfg,TranslationGate::Now now=Clock::now):gate(std::move(now)){configure(cfg);}
-    void configure(const Config&);
-    void retryInitialization();
-    bool isConfiguredReady()const{return connection!=nullptr;}
-    const TranslationKeys& cacheKeys()const{return launchedKeys && ownsJob()?*launchedKeys:keys;}
-    FailureState failure()const{return gate.snapshot();}
-    void reportFailure(const TranslationFailure& error){gate.failed(error);}
-    Str testConnection(Cancel stop=[]{return false;},Clock::time_point limit=Clock::time_point::max());
-    Server(const Server&)=delete;
-    ~Server();
-    std::atomic_int speed=0;
-    bool healthy(Cancel stop=[]{return false;});
-    void launchAfterFailedProbe(const Config&,Cancel);
+    void launch(const Config&,const Cancel&);
     std::optional<SetupBackend> refreshManagedChild();
     void shutdown();
     bool ownsJob()const{return childActive && childActive();}
+};
+}
+
+class Server : private translation_detail::ProviderConnection, private translation_detail::ManagedServerProcess {
+    friend struct ServerTestAccess;
+    friend struct WorkerTestAccess;
+public:
+    explicit Server(const Str&);
+    explicit Server(const Config& cfg,TranslationGate::Now now=Clock::now):ProviderConnection(std::move(now)){configure(cfg);}
+    void configure(const Config&);
+    void retryInitialization(){ProviderConnection::retryInitialization();}
+    bool isConfiguredReady()const{return ProviderConnection::isConfiguredReady();}
+    const TranslationKeys& cacheKeys()const{return launchedKeys && ownsJob()?*launchedKeys:keys;}
+    FailureState failure()const{return gate.snapshot();}
+    void reportFailure(const TranslationFailure& error){gate.failed(error);}
+    Str testConnection(Cancel stop=[]{return false;},Clock::time_point limit=Clock::time_point::max()){return ProviderConnection::testConnection(std::move(stop),limit);}
+    Server(const Server&)=delete;
+    ~Server()=default;
+    std::atomic_int speed=0;
+    bool healthy(Cancel stop=[]{return false;}){return ProviderConnection::healthy(std::move(stop));}
+    void launchAfterFailedProbe(const Config&,Cancel);
+    std::optional<SetupBackend> refreshManagedChild(){return ManagedServerProcess::refreshManagedChild();}
+    void shutdown(){ManagedServerProcess::shutdown();}
+    bool ownsJob()const{return ManagedServerProcess::ownsJob();}
     std::optional<SetupBackend> activeBackend()const{return ownsJob()?launched:std::nullopt;}
     const Path& activeGlossary()const{return launchedGlossary;}
     Str beginBatch(const Blocks&);

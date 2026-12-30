@@ -160,48 +160,48 @@ struct Desktop {
         }
     }
 
-    void command(int id) {
-        if (modal) {
-            if (id == options) deferredSettings = true;
-            return;
+private:
+    void showUpdater() {
+        disarm();
+        if(setupWindow.handle()){notice(L"설치 창을 닫은 후 업데이트를 확인하세요.");return;}
+        updateWindow.show(instance);
+    }
+
+    void showExternalSettings() {
+        disarm();
+        if(auto shown=attempt([&]{
+            externalWindow.show(instance,settings.window,cfg,[this](const Config& update){
+                Config next=cfg;
+                next.copyTranslation(update);
+                next.save(root/L"config.json");
+                cfg=std::move(next);
+                manual=false;
+                sync(true);
+                notice(L"번역 서버 설정을 저장하고 적용했습니다.");
+            });
+        });!shown)notice(shown.error().message);
+    }
+
+    void showSetup() {
+        if(updateWindow.handle()){notice(L"업데이트 창을 닫은 후 설치하세요.");return;}
+        disarm();
+        if (auto shown = attempt([&] {
+            setupWindow.show(instance, settings.window, [this](InstalledServer selected) {
+                applySetup(root,cfg,selected);
+                logConfig();
+                setConfiguredGlossary(configuredGlossaryPath(root,cfg));
+                manual = false;
+                sync(true);
+                notice(L"설치 완료 · 다음 서버 시작부터 적용됩니다.");
+            });
+        }); !shown) {
+            diag::error(L"setup",L"Setup window or probe failed: {}",diag::detail(shown.error().message));
+            notice(shown.error().message);
         }
+    }
+
+    void windowCommand(int id) {
         switch (id) {
-        case openUpdate:
-            disarm();
-            if(setupWindow.handle()){notice(L"설치 창을 닫은 후 업데이트를 확인하세요.");return;}
-            updateWindow.show(instance);
-            return;
-        case openExternal:
-            disarm();
-            if(auto shown=attempt([&]{
-                externalWindow.show(instance,settings.window,cfg,[this](const Config& update){
-                    Config next=cfg;
-                    next.copyTranslation(update);
-                    next.save(root/L"config.json");
-                    cfg=std::move(next);
-                    manual=false;
-                    sync(true);
-                    notice(L"번역 서버 설정을 저장하고 적용했습니다.");
-                });
-            });!shown)notice(shown.error().message);
-            return;
-        case openSetup:
-            if(updateWindow.handle()){notice(L"업데이트 창을 닫은 후 설치하세요.");return;}
-            disarm();
-            if (auto shown = attempt([&] {
-                setupWindow.show(instance, settings.window, [this](InstalledServer selected) {
-                    applySetup(root,cfg,selected);
-                    logConfig();
-                    setConfiguredGlossary(configuredGlossaryPath(root,cfg));
-                    manual = false;
-                    sync(true);
-                    notice(L"설치 완료 · 다음 서버 시작부터 적용됩니다.");
-                });
-            }); !shown) {
-                diag::error(L"setup",L"Setup window or probe failed: {}",diag::detail(shown.error().message));
-                notice(shown.error().message);
-            }
-            return;
         case quit:
             DestroyWindow(pill);
             return;
@@ -210,113 +210,119 @@ struct Desktop {
             settings.show(instance);
             track();
             return;
-        case terms: {
-            modal = true;
-            track();
-            // DialogBox disables only its owner. The modeless windows have
-            // separate owners and their timers can still run in the modal loop.
-            std::array windows{settings.window,setupWindow.handle(),externalWindow.handle(),updateWindow.handle()};
-            for(auto& h:windows){
-                if(h && IsWindowEnabled(h))EnableWindow(h,FALSE);
-                else h=nullptr;
-            }
-            auto result=DialogBoxParamW(instance,MAKEINTRESOURCEW(101),pill,glossaryDialog,
-                                        reinterpret_cast<LPARAM>(info.glossaryNotice(cfg)));
-            for(auto h:windows)if(h && IsWindow(h))EnableWindow(h,TRUE);
-            modal = false;
-            track();
-            if (std::exchange(deferredSettings, false)) command(options);
-            if (result < 0) notice(L"용어 추가 창의 캡처 제외 설정에 실패했습니다.");
-            return;
-        }
-        case addTerm: {
-            if (composing(settings.src) || composing(settings.dst)) {
-                notice(L"입력 중인 글자를 확정한 뒤 추가하세요.");
-                return;
-            }
-            auto saved =
-                attempt([&] { return appendTerm(glossaryFile(), fieldText(settings.src), fieldText(settings.dst)); });
-            if (!saved || !*saved)
-                notice(saved ? L"이미 등록된 원문입니다." : saved.error().message);
-            else {
-                SetWindowTextW(settings.src, L"");
-                SetWindowTextW(settings.dst, L"");
-                notice(Str(L"용어 추가 완료. ")+info.glossaryNotice(cfg));
-            }
-            return;
-        }
-        case captureShot: {
-            if (!game.window || game.client.w <= 0 || game.client.h <= 0) {
-                notice(L"연결된 게임 창이 없습니다.");
-                return;
-            }
-            FrameAnalysis captureAnalysis;
-            auto captured = captureAnalysis.capture(game.client);
-            if (!captured) {
-                notice(L"화면 캡처에 실패했습니다.");
-                return;
-            }
-            auto shot = captured->clone();
-            // The compositor also normalizes capture alpha if the overlay resized.
-            if (!info.hidden && IsWindowVisible(overlay.handle())) compositeDisplayOver(shot);
-            else for (auto& px : shot.data) px |= 0xff000000u;
-            SYSTEMTIME st{};
-            GetLocalTime(&st);
-            wchar_t fileName[64]{};
-            swprintf_s(fileName, L"Madodra_%04u%02u%02u_%02u%02u%02u_%03u.png",
-                       st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond, st.wMilliseconds);
-            auto saved = attempt([&] {
-                auto dir = root / L"screenshots";
-                fs::create_directories(dir);
-                shot.save(dir / fileName);
-            });
-            if (!saved) {
-                diag::warn(L"capture", L"Screenshot save failed: {}", diag::detail(saved.error().message));
-                notice(L"캡처 저장 실패: " + saved.error().message);
-            } else {
-                diag::info(L"capture", L"Saved screenshot ({}x{})", shot.w, shot.h);
-                notice(Str(L"캡처 저장됨 · screenshots\\") + fileName);
-            }
-            return;
-        }
         case openLogs:
             if (!diag::openFolder(pill)) notice(L"로그 폴더를 열 수 없습니다.");
             return;
-        case openTerms: {
-            auto file = glossaryFile();
-            fs::create_directories(file.parent_path());
-            Str arg = L"\"" + file.wstring() + L"\"";
-            SHELLEXECUTEINFOW op{};
-            op.cbSize = sizeof(op);
-            op.fMask = SEE_MASK_FLAG_NO_UI;
-            op.lpVerb = L"open";
-            op.lpFile = L"notepad.exe";
-            op.lpParameters = arg.c_str();
-            op.nShow = SW_SHOWNORMAL;
-            if (!ShellExecuteExW(&op)) notice(L"용어집을 열 수 없습니다.");
-            return;
-        }
         case clearCache:
             app.clearCache();
             manual = false;
             sync(true);
             return;
+        }
+    }
+
+    void showGlossaryDialog() {
+        modal = true;
+        track();
+        // DialogBox disables only its owner. The modeless windows have
+        // separate owners and their timers can still run in the modal loop.
+        std::array windows{settings.window,setupWindow.handle(),externalWindow.handle(),updateWindow.handle()};
+        for(auto& h:windows){
+            if(h && IsWindowEnabled(h))EnableWindow(h,FALSE);
+            else h=nullptr;
+        }
+        auto result=DialogBoxParamW(instance,MAKEINTRESOURCEW(101),pill,glossaryDialog,
+                                    reinterpret_cast<LPARAM>(info.glossaryNotice(cfg)));
+        for(auto h:windows)if(h && IsWindow(h))EnableWindow(h,TRUE);
+        modal = false;
+        track();
+        if (std::exchange(deferredSettings, false)) command(options);
+        if (result < 0) notice(L"용어 추가 창의 캡처 제외 설정에 실패했습니다.");
+    }
+
+    void saveTerm() {
+        if (composing(settings.src) || composing(settings.dst)) {
+            notice(L"입력 중인 글자를 확정한 뒤 추가하세요.");
+            return;
+        }
+        auto saved =
+            attempt([&] { return appendTerm(glossaryFile(), fieldText(settings.src), fieldText(settings.dst)); });
+        if (!saved || !*saved)
+            notice(saved ? L"이미 등록된 원문입니다." : saved.error().message);
+        else {
+            SetWindowTextW(settings.src, L"");
+            SetWindowTextW(settings.dst, L"");
+            notice(Str(L"용어 추가 완료. ")+info.glossaryNotice(cfg));
+        }
+    }
+
+    void openGlossaryFile() {
+        auto file = glossaryFile();
+        fs::create_directories(file.parent_path());
+        Str arg = L"\"" + file.wstring() + L"\"";
+        SHELLEXECUTEINFOW op{};
+        op.cbSize = sizeof(op);
+        op.fMask = SEE_MASK_FLAG_NO_UI;
+        op.lpVerb = L"open";
+        op.lpFile = L"notepad.exe";
+        op.lpParameters = arg.c_str();
+        op.nShow = SW_SHOWNORMAL;
+        if (!ShellExecuteExW(&op)) notice(L"용어집을 열 수 없습니다.");
+    }
+
+    void saveScreenshot() {
+        if (!game.window || game.client.w <= 0 || game.client.h <= 0) {
+            notice(L"연결된 게임 창이 없습니다.");
+            return;
+        }
+        FrameAnalysis captureAnalysis;
+        auto captured = captureAnalysis.capture(game.client);
+        if (!captured) {
+            notice(L"화면 캡처에 실패했습니다.");
+            return;
+        }
+        auto shot = captured->clone();
+        // The compositor also normalizes capture alpha if the overlay resized.
+        if (!info.hidden && IsWindowVisible(overlay.handle())) compositeDisplayOver(shot);
+        else for (auto& px : shot.data) px |= 0xff000000u;
+        SYSTEMTIME st{};
+        GetLocalTime(&st);
+        wchar_t fileName[64]{};
+        swprintf_s(fileName, L"Madodra_%04u%02u%02u_%02u%02u%02u_%03u.png",
+                   st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond, st.wMilliseconds);
+        auto saved = attempt([&] {
+            auto dir = root / L"screenshots";
+            fs::create_directories(dir);
+            shot.save(dir / fileName);
+        });
+        if (!saved) {
+            diag::warn(L"capture", L"Screenshot save failed: {}", diag::detail(saved.error().message));
+            notice(L"캡처 저장 실패: " + saved.error().message);
+        } else {
+            diag::info(L"capture", L"Saved screenshot ({}x{})", shot.w, shot.h);
+            notice(Str(L"캡처 저장됨 · screenshots\\") + fileName);
+        }
+    }
+
+    void toggleServer() {
+        if (app.busy()) return;
+        if (!managedEndpoint(cfg) || (app.online && !app.activeServer.load()))
+            notice(L"외부 서버에 연결 중입니다. 앱에서 중지하지 않습니다.");
+        else {
+            app.toggleServer();
+            manual = false;
+            sync(true);
+        }
+    }
+
+    void overlayCommand(int id) {
+        switch (id) {
         case cycleRegion:
             if (!focused()) {
                 disarm();
                 return;
             }
             if (overlay.editing) overlay.cycle();
-            return;
-        case serverToggle:
-            if (app.busy()) return;
-            if (!managedEndpoint(cfg) || (app.online && !app.activeServer.load()))
-                notice(L"외부 서버에 연결 중입니다. 앱에서 중지하지 않습니다.");
-            else {
-                app.toggleServer();
-                manual = false;
-                sync(true);
-            }
             return;
         case escape:
             if (!escapeArmed || !focused()) {
@@ -379,6 +385,35 @@ struct Desktop {
                 notice(r.error().message);
             }
             return;
+        }
+    }
+
+    void restoreDefaults() {
+        Config restored;
+        restored.savedEndpoint = cfg.savedEndpoint;
+        restored.savedPort = cfg.savedPort;
+        restored.serverSlots = cfg.serverSlots;
+        restored.serverCtx = cfg.serverCtx;
+        restored.installed = cfg.installed;
+        restored.copyTranslation(cfg);
+        restored.localOverride=cfg.localOverride;
+        restored.keys = cfg.keys;
+        restored.host = cfg.host;
+        restored.managedPort = cfg.managedPort;
+        restored.cache = cfg.cache;
+        restored.windowClass = cfg.windowClass;
+        restored.titles = cfg.titles;
+        if (!cfg.sameOcr(restored)) {
+            info.ocrTier.clear();
+            info.ocrStatus.clear();
+        }
+        cfg = restored;
+        info.hidden = false;
+        notice(L"화면과 번역 설정을 기본값으로 복원했습니다.");
+    }
+
+    void modeCommand(int id) {
+        switch (id) {
         case story:
             cfg.story = !cfg.story;
             break;
@@ -441,30 +476,9 @@ struct Desktop {
         case bgRefreshNext:
             cfg.bgRefresh = (cfg.bgRefresh + (id == bgRefreshNext ? 1 : 2)) % 3;
             break;
-        case defaults: {
-            Config restored;
-            restored.savedEndpoint = cfg.savedEndpoint;
-            restored.savedPort = cfg.savedPort;
-            restored.serverSlots = cfg.serverSlots;
-            restored.serverCtx = cfg.serverCtx;
-            restored.installed = cfg.installed;
-            restored.copyTranslation(cfg);
-            restored.localOverride=cfg.localOverride;
-            restored.keys = cfg.keys;
-            restored.host = cfg.host;
-            restored.managedPort = cfg.managedPort;
-            restored.cache = cfg.cache;
-            restored.windowClass = cfg.windowClass;
-            restored.titles = cfg.titles;
-            if (!cfg.sameOcr(restored)) {
-                info.ocrTier.clear();
-                info.ocrStatus.clear();
-            }
-            cfg = restored;
-            info.hidden = false;
-            notice(L"화면과 번역 설정을 기본값으로 복원했습니다.");
+        case defaults:
+            restoreDefaults();
             break;
-        }
         default:
             return;
         }
@@ -473,6 +487,29 @@ struct Desktop {
         sync();
     }
 
+    void command(int id) {
+        if (modal) {
+            if (id == options) deferredSettings = true;
+            return;
+        }
+        switch (id) {
+        case openUpdate: return showUpdater();
+        case openExternal: return showExternalSettings();
+        case openSetup: return showSetup();
+        case quit: case options: case openLogs: case clearCache:
+            return windowCommand(id);
+        case terms: return showGlossaryDialog();
+        case addTerm: return saveTerm();
+        case openTerms: return openGlossaryFile();
+        case captureShot: return saveScreenshot();
+        case serverToggle: return toggleServer();
+        case cycleRegion: case escape: case enter: case edit: case scan:
+            return overlayCommand(id);
+        default: return modeCommand(id);
+        }
+    }
+
+public:
     void receive() {
         Str msg;
         auto reply = app.take(msg, info.ocrTier, info.ocrStatus);

@@ -175,6 +175,8 @@ bool SkillWatch::needsConfirmation(Blocks& rows,Rect v,Clock::time_point now){
     return ultimate.needsConfirmation(rows,v,now,true) || wait;
 }
 
+// Replay-only seam used by tests_scene to exercise both banner recoveries.
+// Live scans restore each band separately inside SkillBanner::needsConfirmation.
 void SkillWatch::restore(Blocks& found, Rect v, Clock::time_point now) {
     banner.restore(found, v, now);
     ultimate.restore(found, v, now, true);

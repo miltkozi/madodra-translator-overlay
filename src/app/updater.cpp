@@ -1,5 +1,5 @@
 #include "updater.h"
-#include "core/http_state.h"
+#include "core/winhttp_util.h"
 #include "core/log.h"
 #include <bcrypt.h>
 #include <set>
@@ -143,17 +143,12 @@ Str parseSha256Sums(View text,View filename){
 }
 
 namespace {
-struct CloseHttp{void operator()(HINTERNET value)const{WinHttpCloseHandle(value);}};
-using Http=std::unique_ptr<void,CloseHttp>;
+using Http=http::Handle;
 Http session(){
     Http handle(WinHttpOpen((L"MadodraOverlay/"+Str(appVersion)).c_str(),WINHTTP_ACCESS_TYPE_NO_PROXY,
                             nullptr,nullptr,WINHTTP_FLAG_ASYNC));
     winrt::check_pointer(handle.get());
-    DWORD protocols=WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2|WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_3;
-    if(!WinHttpSetOption(handle.get(),WINHTTP_OPTION_SECURE_PROTOCOLS,&protocols,sizeof(protocols))){
-        protocols=WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2;
-        winrt::check_bool(WinHttpSetOption(handle.get(),WINHTTP_OPTION_SECURE_PROTOCOLS,&protocols,sizeof(protocols)));
-    }
+    http::secureProtocols(handle.get());
     winrt::check_bool(WinHttpSetTimeouts(handle.get(),8000,8000,8000,8000));
     return handle;
 }
@@ -168,10 +163,9 @@ Str receiveResponse(HINTERNET req,const Cancel& stop,bool metadata,const Receive
     };
     auto accept=metadata?L"Accept: application/vnd.github+json\r\n":L"Accept: application/octet-stream\r\n";
     auto state=HttpState::startGet(req,accept,wait);
-    DWORD code{},bytes=sizeof(code);
-    winrt::check_bool(WinHttpQueryHeaders(req,WINHTTP_QUERY_STATUS_CODE|WINHTTP_QUERY_FLAG_NUMBER,nullptr,&code,&bytes,nullptr));
+    auto code=http::status(req);
     if(!metadata && (code==301 || code==302 || code==303 || code==307 || code==308)){
-        Str location(16385,0);bytes=DWORD(location.size()*sizeof(wchar_t));
+        Str location(16385,0);DWORD bytes=DWORD(location.size()*sizeof(wchar_t));
         winrt::check_bool(WinHttpQueryHeaders(req,WINHTTP_QUERY_LOCATION,nullptr,location.data(),&bytes,nullptr));
         location.resize(bytes/sizeof(wchar_t));
         require(!location.empty(),"리디렉션 주소 오류");

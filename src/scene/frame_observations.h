@@ -47,6 +47,12 @@ public:
     Slot<Rect> speech,dual,subtitlePill;
     Slot<Foreground> front;
     Slot<CommandSelection> command;
+    // A replay can evaluate several profiles on the same borrowed pixels.
+    // Only facts that consume keycaps (directly or transitively) need two slots.
+    Slot<bool> filmNoKeys,cinemaNoKeys,gachaNoKeys;
+    Slot<Rect> speechNoKeys,dualNoKeys,subtitlePillNoKeys;
+    Slot<Foreground> frontNoKeys;
+    Slot<CommandSelection> commandNoKeys;
     Slot<unsigned> pickups;
     Slot<SceneKind> hud;
 

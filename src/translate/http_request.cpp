@@ -1,23 +1,27 @@
 #include "translation.h"
 #include "portable/translation_protocol.h"
-#include "core/http_state.h"
+#include "core/winhttp_util.h"
 #include "core/log.h"
 
-namespace md {
-namespace {
-struct ActiveRequest{
-    std::atomic<HINTERNET> value;
-    void close(){if(auto r=value.exchange(nullptr))WinHttpCloseHandle(r);}
-    ~ActiveRequest(){close();}
-};
+namespace md::translation_detail {
+void HttpTransport::disconnect(){
+    if(connection)WinHttpCloseHandle(std::exchange(connection,nullptr));
+    if(session)WinHttpCloseHandle(std::exchange(session,nullptr));
 }
-void Server::setSecureProtocols(){
-    DWORD protocols=WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2|WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_3;
-    if(!WinHttpSetOption(session,WINHTTP_OPTION_SECURE_PROTOCOLS,&protocols,sizeof(protocols))){
-        protocols=WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2;
-        winrt::check_bool(WinHttpSetOption(session,WINHTTP_OPTION_SECURE_PROTOCOLS,&protocols,sizeof(protocols)));
-    }
+SecretString HttpTransport::headers()const{
+    if(encryptedKey.empty())return SecretString{};
+    auto key=unprotectApiKey(encryptedKey,provider,endpoint.origin);
+    if(!key)throw std::runtime_error(utf(key.error().message));
+    return authorization(provider,key->view(),azureRegion);
 }
+void HttpTransport::connect(){
+    session=WinHttpOpen(L"MadodraOverlay/1.0",WINHTTP_ACCESS_TYPE_NO_PROXY,nullptr,nullptr,WINHTTP_FLAG_ASYNC);
+    require(session!=nullptr,"WinHTTP 초기화 실패");
+    if(endpoint.secure)http::secureProtocols(session);
+    connection=WinHttpConnect(session,endpoint.host.c_str(),endpoint.port,0);
+    require(connection!=nullptr,"서버 연결 초기화 실패");
+}
+
 static TranslationFailure httpError(TranslateProvider provider,int code,bool openRouter,std::string_view data){
     auto kind=protocol::classify(provider,code,data);
     switch(kind){
@@ -36,10 +40,11 @@ static TranslationFailure httpError(TranslateProvider provider,int code,bool ope
     default:return {kind,code>=500 && code<600?"외부 서버 오류":"서버 요청 실패"};
     }
 }
-std::string Server::request(const protocol::Request& spec,const Cancel& stop,bool* missing,Clock::time_point until){
+std::string HttpTransport::send(const TranslationGate& gate,const protocol::Request& spec,
+                                const Cancel& stop,bool* missing,Clock::time_point until){
     const auto& route=spec.route;
     const auto& body=spec.body;
-    if(!isConfiguredReady())throw std::runtime_error(utf(configurationError));
+    if(!connection)throw std::runtime_error(utf(configurationError));
     const bool external=provider!=TranslateProvider::Local;
     auto start=Clock::now();
     auto deadline=std::min(until,start+(external?(body.empty()?6s:18s):(body.empty()?2s:12s)));
@@ -53,7 +58,7 @@ std::string Server::request(const protocol::Request& spec,const Cancel& stop,boo
         require(!stop(),"Request cancelled");
         auto r=WinHttpOpenRequest(connection,wide(spec.method()).c_str(),route.c_str(),nullptr,nullptr,nullptr,endpoint.secure?WINHTTP_FLAG_SECURE:0);
         if(!r)winrt::throw_last_error();
-        ActiveRequest owner{r};
+        http::Handle owner{r};
         auto pending=std::make_unique<HttpState>();
         auto state=pending.get();
         winrt::check_bool(bool(state->event));
@@ -63,14 +68,9 @@ std::string Server::request(const protocol::Request& spec,const Cancel& stop,boo
         winrt::check_bool(external?WinHttpSetTimeouts(r,3000,5000,5000,15000):WinHttpSetTimeouts(r,500,500,1000,10000));
         DWORD disabled=WINHTTP_DISABLE_COOKIES|WINHTTP_DISABLE_AUTHENTICATION;
         winrt::check_bool(WinHttpSetOption(r,WINHTTP_OPTION_DISABLE_FEATURE,&disabled,sizeof(disabled)));
-        auto context=reinterpret_cast<DWORD_PTR>(state);
-        winrt::check_bool(WinHttpSetOption(r,WINHTTP_OPTION_CONTEXT_VALUE,&context,sizeof(context)));
-        constexpr DWORD flags=WINHTTP_CALLBACK_FLAG_HANDLES|WINHTTP_CALLBACK_FLAG_SENDREQUEST_COMPLETE|
-            WINHTTP_CALLBACK_FLAG_HEADERS_AVAILABLE|WINHTTP_CALLBACK_FLAG_READ_COMPLETE|WINHTTP_CALLBACK_FLAG_REQUEST_ERROR;
-        if(WinHttpSetStatusCallback(r,HttpState::callback,flags,0)==WINHTTP_INVALID_STATUS_CALLBACK)winrt::throw_last_error();
-        pending.release();
-        auto wait=[&](DWORD stage){
-            state->wait(stage,stop,deadline);
+        auto context=HttpState::attach(r,std::move(pending));
+        auto wait=[&](HttpState& pendingState,DWORD stage){
+            pendingState.wait(stage,stop,deadline);
             if(Clock::now()>=deadline)winrt::throw_hresult(HRESULT_FROM_WIN32(ERROR_WINHTTP_TIMEOUT));
         };
         if(!body.empty()){
@@ -85,21 +85,17 @@ std::string Server::request(const protocol::Request& spec,const Cancel& stop,boo
             body.empty()?nullptr:state->post.data(),DWORD(body.size()),DWORD(body.size()),context);
         auth.clear();
         winrt::check_bool(sent);
-        wait(WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE);
+        wait(*state,WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE);
         winrt::check_bool(WinHttpReceiveResponse(r,nullptr));
-        wait(WINHTTP_CALLBACK_STATUS_HEADERS_AVAILABLE);
-        DWORD code=0,n=sizeof(code);
-        winrt::check_bool(WinHttpQueryHeaders(r,WINHTTP_QUERY_STATUS_CODE|WINHTTP_QUERY_FLAG_NUMBER,nullptr,&code,&n,nullptr));
+        wait(*state,WINHTTP_CALLBACK_STATUS_HEADERS_AVAILABLE);
+        auto code=http::status(r);
         std::string data;
         auto readBounded=[&](size_t cap){
             for(;;){
-                auto size=std::min(state->buffer.size(),cap-data.size()+1);
-                winrt::check_bool(WinHttpReadData(r,state->buffer.data(),DWORD(size),nullptr));
-                wait(WINHTTP_CALLBACK_STATUS_READ_COMPLETE);
-                DWORD got=state->count;
-                if(!got)return true;
-                if(got>cap-data.size())return false;
-                data.append(state->buffer.data(),got);
+                auto chunk=state->read(r,wait,cap-data.size()+1);
+                if(chunk.empty())return true;
+                if(chunk.size()>cap-data.size())return false;
+                data.append(state->buffer.data(),chunk.size());
             }
         };
         if(code<200 || code>=300){

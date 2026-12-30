@@ -2,24 +2,18 @@
 #include "core/log.h"
 
 namespace md {
-void AppController::Worker::resetScan(bool sameWindow) {
+void AppController::ScanServices::resetScan(bool sameWindow) {
     engine.clearTitle();
     refreshLayer.clear();
     s.reset(sameWindow);
     combat={};
 }
 
-bool AppController::Worker::retireHeading(const Frame& frame, Clock::time_point time) {
-    if (!s.dialogue.display.retireTitle(frame,time)) return false;
-    engine.clearTitle();
-    return true;
-}
-
-int AppController::Worker::pollMs() const {
+int AppController::ScanServices::pollMs() const {
     return cfgNow.pollMs(task.active && task.target.window == GetForegroundWindow());
 }
 
-bool AppController::Worker::pauseFrame(bool paused, const Frame& frame) {
+bool AppController::ScanServices::pauseFrame(bool paused, const Frame& frame) {
     auto time=Clock::now();
     bool entered=false;
     if (!s.flash.suppress(paused,[&] {
@@ -28,17 +22,11 @@ bool AppController::Worker::pauseFrame(bool paused, const Frame& frame) {
         router.reset();
         resetScan();
     })) return false;
-    // Suppress OCR throughout a transition, but keep visible keyboard
-    // prompts translated until the source strip itself disappears.
-    bool changed=s.dialogue.refreshGuides(frame,frameContext.view,cfgNow.story && !task.manual && !frame.film(frameContext.view),cache,time,server.cacheKeys());
-    if (entered || changed) {
-        if (s.dialogue.guides.empty()) clear(task.manual);
-        else publishStory(frame,{});
-    }
+    StoryPipeline{*this}.refreshPaused(frame,time,entered);
     return true;
 }
 
-void AppController::Worker::clear(bool dismiss) {
+void AppController::ScanServices::clear(bool dismiss) {
     engine.clearTitle();
     refreshLayer.clear();
     if (s.anchors.showingUi && isSkills()) s.anchors.skills.detached(Clock::now());
@@ -64,63 +52,15 @@ bool AppController::Worker::classifyFrame(const Frame& frame) {
     if(!film)frameContext.layout=storyLayout(cfgNow,frame,frameContext.view);
     if (s.dialogue.expireStoryLayout(frameContext.layout.subtitles, frameContext.cinema, frameContext.now)) clear();
     frameContext.screen = frame.hash(frame.rect(), false);
-    if(combat.active && !isBattle()){
-        combat={};
-        clear();
-    }
-    if(isAutoUi() && isBattle() && !task.skipUi && (combat.active || battleStrip(guideLayout(frame,frameContext.view)))){
-        if(!combat.active){
-            clear();
-            combat.active=true;
-        }
-        s.initialized=true;
-        s.anchors.screen=frameContext.screen;
-        return true;
-    }
-    frameContext.panel = (isBattle() && !task.skipUi) || gachaMenu(frame, frameContext.view) ? Rect{} : frame.speechPanel(frameContext.view);
-    bool panelChange = s.anchors.observePanel(frame, frameContext.panel);
-    bool visual = s.observeUi(frame, frameContext.view, frameContext.screen, frameContext.now, panelChange, task.skipUi);
-    bool interrupted = switched || (s.anchors.showingUi && s.discontinuity(frame, frameContext.screen, false));
-    bool modalRefresh = s.anchors.showingUi && s.route == ScanRoute::Full && s.anchors.ui.snapshot().newModal(frame);
-    if(!interrupted && retireUiLabels(frame))s.scheduler.rearm();
-    bool sceneChange = !s.initialized || interrupted || visual || modalRefresh;
-    if(!isStoryMode() && hadDialogue)clear();
-    if(isStoryMode()){
-        s.scheduler.automatic.cancel();
-        if(interrupted && s.anchors.showingUi)clear();
-    }
-    if (sceneChange && !isStoryMode()) {
-        if (modalRefresh || (!interrupted && (s.anchors.interiorRefresh || (s.anchors.showingUi && s.anchors.ui.snapshot().isBanner()))))
-            s.scheduler.rearm();
-        bool popup=!interrupted && s.anchors.showingUi && s.route==ScanRoute::Full &&
-                   (s.anchors.changes.popupAppeared || s.popupPending());
-        if(s.anchors.showingUi && s.anchors.changes.speechReady)s.scheduler.rearm();
-        if (task.manual && s.scheduler.manualStarted() && !popup) {
-            if (!interrupted && s.anchors.showingUi && ((panelChange && frameContext.panel.w) || s.anchors.changes.growth)) {
-                // Delay OCR, not capture. A speaker change must still clear the old panel.
-                s.scheduler.scheduleManual(frameContext.now+400ms);
-                return false;
-            }
-            clear(true);
-            return false;
-        }
-        if (s.scheduleRefresh(frameContext.now, interrupted, modalRefresh || s.anchors.front.toast)) clear();
-    }
-    s.anchors.screen = frameContext.screen;
-    if (isStoryMode()) {
-        bool updateGuides=s.dialogue.refreshGuides(frame,frameContext.view,cfgNow.story,cache,frameContext.now,server.cacheKeys());
-        bool retired = retireLine(frame, frameContext.now);
-        if (!retired && (retireHeading(frame,frameContext.now) || updateGuides)) publishStory(frame, s.dialogue.display.layer);
-        const auto observation=s.dialogue.observeFrame(frame,frameContext.view,frameContext.layout,frameContext.now,!s.initialized || switched || retired,
-                                                       s.dialogue.emptyLower(),router.provisional(),s.routing.subtitleBar);
-        if(observation.emptyBar && !retired)publishStory(frame,{});
-    }
+    if (BattlePipeline{*this}.observeFrame(frame)) return true;
+    if (!UiPipeline{*this}.observeFrame(frame,switched,hadDialogue)) return false;
+    if (isStoryMode()) StoryPipeline{*this}.observeFrame(frame,switched);
     s.initialized = true;
 
     return true;
 }
 
-Result<Blocks> AppController::Worker::recognize(const Frame& source, const RecognitionConfig& config, bool ui, NarrationScan mode) {
+Result<Blocks> AppController::ScanServices::recognize(const Frame& source, const RecognitionConfig& config, bool ui, NarrationScan mode) {
     auto result = engine.scan(source, frameContext.view, config, ui, ui && isSkills(), mode);
     if (!engine.notice.empty()) app.reportOcr(engine, seen);
     if (!result) throw std::runtime_error(utf(result.error().message));
@@ -135,7 +75,7 @@ Result<Blocks> AppController::Worker::recognize(const Frame& source, const Recog
     return result;
 }
 
-std::shared_ptr<const OwnedFrame> AppController::Worker::render(const Frame& frame, const Blocks& boxes, RefreshLayer* cached,
+std::shared_ptr<const OwnedFrame> AppController::ScanServices::render(const Frame& frame, const Blocks& boxes, RefreshLayer* cached,
                                                           std::span<const Block> obstacles) {
     if (cached) {
         require(drawCached(*cached, frame, boxes, frameContext.layout, frameContext.view, obstacles), "일부 글자를 표시할 공간이 부족합니다");
@@ -147,7 +87,7 @@ std::shared_ptr<const OwnedFrame> AppController::Worker::render(const Frame& fra
 }
 
 // The coordinator reuses its fresh DIB whenever possible. Paint wakes never run OCR.
-void AppController::Worker::refreshVisible(const Frame* captured,Clock::time_point started,Clock::time_point limit){
+void AppController::ScanServices::refreshVisible(const Frame* captured,Clock::time_point started,Clock::time_point limit){
     if(cfgNow.bgRefresh<=0 || !refreshLayer.due(started) || stop())return;
     auto interval=refreshInterval(cfgNow.bgRefresh);
     std::optional<BorrowedFrame> extra;
@@ -172,7 +112,7 @@ void AppController::Worker::tick(Clock::time_point started,CaptureCadence::Pass 
     if(pass.analyze)frameContext.now=Clock::now();
     const bool scan=pass.analyze && classifyFrame(*grab);
     if(scan && combat.active){
-        processBattle(*grab);
+        BattlePipeline{*this}.process(*grab);
         return;
     }
     // A paused frame may still own translated guides. Refresh before
@@ -188,8 +128,8 @@ void AppController::Worker::tick(Clock::time_point started,CaptureCadence::Pass 
             return;
         }
     }
-    if(isStoryMode())processStory(*grab);
-    else processUi(*grab);
+    if(isStoryMode())StoryPipeline{*this}.process(*grab);
+    else UiPipeline{*this}.process(*grab);
 }
 
 void AppController::Worker::drainClear(){

@@ -121,9 +121,9 @@ bool Frame::movie(Rect v)const{
                strokeCount(hud::movieSkip.pixels(v))>=12;
     });
 }
-bool Frame::film(Rect v)const{
-    return FrameAnalysis::get(*this,v,&FrameAnalysis::film,[&]() -> bool {
-        if(movie(v))return true;
+bool Frame::film(Rect v,bool keyboard)const{
+    return FrameAnalysis::get(*this,v,keyboard?&FrameAnalysis::film:&FrameAnalysis::filmNoKeys,[&]() -> bool {
+        if(keyboard && movie(v))return true;
         if(v.h<100 || v.w<200)return false;
         // The video player has two deep, black letterbox bars. Require a non-black image between them.
         int black=0,lit=0;
@@ -138,9 +138,9 @@ bool Frame::film(Rect v)const{
         return black>=68 && lit>=3;
     });
 }
-Rect Frame::dualBubble(Rect view)const{
-    return FrameAnalysis::get(*this,view,&FrameAnalysis::dual,[&]() -> Rect {
-        if(view.h<180 || foreground(*this,view).close)return {};
+Rect Frame::dualBubble(Rect view,bool keyboard)const{
+    return FrameAnalysis::get(*this,view,keyboard?&FrameAnalysis::dual:&FrameAnalysis::dualNoKeys,[&]() -> Rect {
+        if(view.h<180 || foreground(*this,view,keyboard).close)return {};
         // Require both a cream panel and the opposite dimmed surface.
         auto color=[&](int x,int y){
             auto p=pixels()[size_t(view.y+view.h*y/1000)*w+view.x+view.w*x/1000];
@@ -169,13 +169,13 @@ Rect Frame::dualBubble(Rect view)const{
         return Roi{start/1000.,.125,(end-start)/1000.,.142}.pixels(view);
     });
 }
-Rect Frame::speechPanel(Rect view)const{
-    return FrameAnalysis::get(*this,view,&FrameAnalysis::speech,[&]() -> Rect {
-        if(view.h<180 || foreground(*this,view).close)return {};
+Rect Frame::speechPanel(Rect view,bool keyboard)const{
+    return FrameAnalysis::get(*this,view,keyboard?&FrameAnalysis::speech:&FrameAnalysis::speechNoKeys,[&]() -> Rect {
+        if(view.h<180 || foreground(*this,view,keyboard).close)return {};
         // Pale bedroom walls also match the cream fill. A full dialogue
         // keyboard strip cannot belong to a floating map bubble.
-        if(guideLayout(*this,view)==GuideLayout::Story)return {};
-        if(auto active=dualBubble(view);active.w)return active;
+        if(keyboard && guideLayout(*this,view)==GuideLayout::Story)return {};
+        if(auto active=dualBubble(view,keyboard);active.w)return active;
         // Floating dialogue has a nearly uniform cream surface, with the portrait
         // at the outer edge. Inspect the text area even if OCR found no words yet.
         for(auto area:{hud::rightHeading,hud::leftHeading,hud::partyHeading}){
@@ -261,8 +261,8 @@ int Frame::strokeCount(Rect r)const{
     }
     return count;
 }
-bool Frame::cinema(Rect v)const{
-    return FrameAnalysis::get(*this,v,&FrameAnalysis::cinema,[&]() -> bool {
+bool Frame::cinema(Rect v,bool keyboard)const{
+    return FrameAnalysis::get(*this,v,keyboard?&FrameAnalysis::cinema:&FrameAnalysis::cinemaNoKeys,[&]() -> bool {
         // The PC cinematic has a black footer at 92%, above the keyboard guide.
         int y=v.y+int(v.h*cinemaSampleY),dark=0;
         if(y<0 || y>=h)return false;
@@ -280,11 +280,11 @@ bool Frame::cinema(Rect v)const{
         if(!supportedView(v.w,v.h))return true;
         // Dialogue can look like a second plate directly below the shifted
         // one. Resolve ambiguous rows with the independent shortcut strip.
-        auto keyboard=storyKeyboard(*this,v);
-        if(keyboard==GuideLayout::ShortStory)return true;
+        auto strip=keyboard?storyKeyboard(*this,v):GuideLayout::None;
+        if(strip==GuideLayout::ShortStory)return true;
         auto band=LayoutConfig{}.regions[0];
         bool normal=plateInterior(v,band.pixels(v)).w!=0;
-        if(normal && keyboard==GuideLayout::Story)return false;
+        if(normal && strip==GuideLayout::Story)return false;
         band.y-=cinemaShift;
         bool shifted=plateInterior(v,band.pixels(v)).w!=0;
         return shifted || !normal;

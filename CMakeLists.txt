@@ -101,12 +101,16 @@ add_library(MadodraCore STATIC
     src/scan/scan_worker.cpp
     src/scan/story_worker.cpp
     src/scan/ui_worker.cpp
+    src/scan/battle_worker.cpp
     src/scan/worker_services.cpp
     src/translate/secret_store.cpp
     src/translate/protocol.cpp
     src/translate/http_request.cpp
     src/translate/model.cpp
     src/translate/plamo.cpp
+    src/translate/connection_probe.cpp
+    src/translate/translation_gate.cpp
+    src/translate/server_process.cpp
     src/translate/translation_executor.cpp
     src/translate/story_translation.cpp
     src/translate/ui_translation.cpp

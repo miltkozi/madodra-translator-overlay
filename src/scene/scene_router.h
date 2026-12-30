@@ -3,7 +3,7 @@
 namespace md {
 enum class SceneKind { Story, BattleCommand, BattleAction, MapExplore, MenuPopup, Transition, Unknown };
 enum class CommandSelection { None, Attack, Skill };
-CommandSelection commandSelection(const Frame&, Rect);
+CommandSelection commandSelection(const Frame&, Rect,bool keyboard=true);
 CommandSelection underlinedCommand(const Frame&,Rect);
 bool compactCommands(const Frame&,Rect);
 enum class ScanRoute { Pause, Dialogue, Commands, Skills, Map, Full };
@@ -43,11 +43,11 @@ struct Foreground {
                (toast && bounds!=other.bounds);
     }
 };
-Foreground foreground(const Frame&,Rect);
+Foreground foreground(const Frame&,Rect,bool keyboard=true);
 bool pairedModal(const Frame&,Rect);
 bool transition(const Frame&,Rect);
 bool rewardToast(const Frame&, Rect);
-bool gachaMenu(const Frame&, Rect);
+bool gachaMenu(const Frame&, Rect,bool keyboard=true);
 bool storyKeys(const Frame&, Rect);
 enum class PathChoice { None, Single, Pair };
 struct MapHud {
@@ -69,22 +69,49 @@ struct SceneModel {
     virtual Prediction predict(const Frame&,Rect)=0;
     virtual std::pair<int,int> inputSize()const=0;
 };
+// Input capabilities are independent of the host OS. A hybrid recording
+// can supply a masked movie seam even on a desktop replay. Strong player
+// controls and transitions always precede these ordered, weaker anchors.
+struct LayoutProfile {
+    bool keyboard=true, touch=true, controller=true, hybridMask=true, movie=true;
+    enum class Detector {
+        GuideStrip, ForegroundPanel, Navigation, Combat, Map, Footer,
+        PairedModal, MovieSeam, Advance, Film, TouchDialogue, StoryKeys, ControllerDialogue
+    };
+    std::array<Detector,13> priority{
+        Detector::GuideStrip, Detector::ForegroundPanel, Detector::Navigation, Detector::Combat,
+        Detector::Map, Detector::Footer, Detector::PairedModal, Detector::MovieSeam,
+        Detector::Advance, Detector::Film, Detector::TouchDialogue, Detector::StoryKeys,
+        Detector::ControllerDialogue
+    };
+    constexpr bool operator==(const LayoutProfile&)const=default;
+    static constexpr LayoutProfile mixed(){return {};}
+    static constexpr LayoutProfile keyboardOnly(){return {true,false,false,false};}
+    static constexpr LayoutProfile touchOnly(){return {false,true,false,false};}
+    static constexpr LayoutProfile controllerOnly(){return {false,false,true,false};}
+    static constexpr LayoutProfile hybrid(){return {false,true,false,true};}
+};
+
 class SceneRouter {
+    LayoutProfile profile;
     std::unique_ptr<SceneModel> model;
     bool uncertain=false;
     void fallback();
     SceneKind previous=SceneKind::Unknown;
 public:
-    explicit SceneRouter(std::unique_ptr<SceneModel> backend=nullptr):model(std::move(backend)){}
+    explicit SceneRouter(std::unique_ptr<SceneModel> backend=nullptr,LayoutProfile layout={})
+        :profile(layout),model(std::move(backend)){}
+    explicit SceneRouter(LayoutProfile layout):SceneRouter(nullptr,layout){}
     Str diagnostic;
     std::pair<int,int> inputSize()const;
     bool provisional()const{return uncertain;}
 #ifdef _WIN32
+    // Supplied by the desktop model adapter.
     bool open(const std::filesystem::path& dir);
 #endif
     std::optional<Prediction> infer(const Frame&,Rect);
     void reset(){uncertain=false;previous=SceneKind::Unknown;}
-    static SceneKind anchors(const Frame&,Rect);
+    static SceneKind anchors(const Frame&,Rect,const LayoutProfile& = LayoutProfile::mixed());
     SceneKind combine(SceneKind hud,std::optional<Prediction>);
     SceneKind classify(const Frame&,Rect);
 };

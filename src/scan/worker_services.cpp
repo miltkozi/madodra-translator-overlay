@@ -2,47 +2,6 @@
 #include "core/log.h"
 
 namespace md {
-// Each probe owns its session. It never reads the scan worker or posts a
-// result into a window that might have gone away while WinHTTP was waiting.
-void ConnectionProbe::testServer(const Config& config,Cancel stop,Clock::time_point deadline){
-    Apartment apartment;
-    Server client(config);
-    client.testConnection(std::move(stop),deadline);
-}
-void ConnectionProbe::start(const Config& config,unsigned generation,unsigned launch,
-                            std::function<void()> wake,Clock::time_point limit){
-    dispatch(config.provider,generation,launch,std::move(wake),limit,[config,check=connect](Cancel stop,Clock::time_point deadline){
-        check(config,std::move(stop),deadline);
-    });
-}
-void ConnectionProbe::dispatch(TranslateProvider provider,unsigned generation,unsigned launch,
-                               std::function<void()> wake,Clock::time_point limit,Check check){
-    const bool local=provider==TranslateProvider::Local;
-    require((local || provider==TranslateProvider::RemotePlamo) && !running(),"Invalid connection probe");
-    result={generation,launch};
-    complete=false;
-    auto deadline=std::min(limit,Clock::now()+(local?2000ms:2500ms));
-    thread=std::jthread([this,check=std::move(check),deadline,wake=std::move(wake)](std::stop_token stop){
-        try{
-            check([&]{return stop.stop_requested();},deadline);
-            result.online=true;
-        }catch(const TranslationFailure& error){result.failure=error;}
-        catch(...){result.online=false;}
-        complete=true;
-        if(wake)wake();
-    });
-}
-void ConnectionProbe::cancel(){
-    if(thread.joinable()){thread.request_stop();thread.join();}
-    complete=false;
-}
-std::optional<ConnectionProbe::Outcome> ConnectionProbe::take(unsigned generation,unsigned launch){
-    if(!complete.exchange(false))return {};
-    thread.join();
-    if(result.generation!=generation || result.launch!=launch)return {};
-    return result;
-}
-
 void AppController::Worker::serviceServer() {
     if(probe || app.generation!=seen)return;
     if(task.translationGeneration!=translationGeneration){

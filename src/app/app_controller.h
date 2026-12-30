@@ -38,6 +38,10 @@ private:
 };
 class AppController{
     friend struct WorkerTestAccess;
+    struct ScanServices;
+    struct StoryPipeline;
+    struct UiPipeline;
+    struct BattlePipeline;
     struct Worker;
     HWND receiver{};
     std::mutex lock;

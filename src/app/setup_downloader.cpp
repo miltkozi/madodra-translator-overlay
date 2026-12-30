@@ -1,6 +1,6 @@
 #include "setup_downloader.h"
 #include "core/log.h"
-#include "core/http_state.h"
+#include "core/winhttp_util.h"
 #include <bcrypt.h>
 #include <dxgi.h>
 #include <bit>
@@ -265,8 +265,7 @@ uint64_t exactSize(const JsonObject& object,uint64_t limit){
     require(value>0 && value<=double(limit) && std::floor(value)==value,"배포 파일 크기 오류");
     return uint64_t(value);
 }
-struct HttpCloser {void operator()(HINTERNET h)const{WinHttpCloseHandle(h);}};
-using Http=std::unique_ptr<void,HttpCloser>;
+using Http=http::Handle;
 struct Response {Http connection,request;AsyncRead read;};
 Str header(HINTERNET response,DWORD key){
     Str buffer(16385,0);DWORD bytes=DWORD(buffer.size()*sizeof(wchar_t));
@@ -288,9 +287,7 @@ Response get(HINTERNET session,Str url,const std::atomic_bool& stop,bool model=f
                                           WINHTTP_FLAG_SECURE|WINHTTP_FLAG_ESCAPE_DISABLE));
         auto req=winrt::check_pointer(r.request.get());
         r.read=startDownload(req,stop);
-        DWORD code{},bytes=sizeof(code);
-        winrt::check_bool(WinHttpQueryHeaders(req,WINHTTP_QUERY_STATUS_CODE|WINHTTP_QUERY_FLAG_NUMBER,
-                                             nullptr,&code,&bytes,nullptr));
+        auto code=http::status(req);
         diag::info(L"download",L"host={} HTTP {} hop={}",u->host,code,hop);
         if(code==200)return r;
         if(code!=301 && code!=302 && code!=303 && code!=307 && code!=308)

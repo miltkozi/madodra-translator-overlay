@@ -44,6 +44,92 @@ constexpr bool matches(View text,const auto& labels){
     return false;
 }
 
+
+// Shared OCR and snapshot vocabulary. Keep full-width spaces and digits
+// distinct from the ASCII-only fields on the quest and bonus screens.
+inline constexpr View partyFragments[]{L"編成",L"パーテ",L"Party"};
+inline constexpr View arrowNoise=L"らつうっコユりち", numberSigns=L"+-＋－−×", numberSuffixes=L"%％(（";
+inline constexpr View stats[]{L"攻撃力",L"防御力",L"クリティカル率",L"クリティカルダメージ",L"スピード"};
+constexpr bool partyPrefix(View prefix){return prefix.ends_with(L"Party") || prefix.ends_with(L"パーティ");}
+constexpr bool bonusIcon(View s){return s.starts_with(L"回ボーナス") || s.starts_with(L"Eボーナス");}
+constexpr wchar_t missingTail(View s){return s.ends_with(L"強化す")?L'る':s.ends_with(L"ナマエのセンタ")?L'ク':0;}
+constexpr bool powerValue(View s){
+    return s.starts_with(L"推奨") && s.find_first_of(L"0123456789")!=View::npos &&
+           s.find_first_not_of(L" 　0123456789,～~",2)==View::npos;
+}
+constexpr bool pickupRate(View s){
+    return s.starts_with(L"PU率") && s.size()>=5 && s.size()<=7 &&
+               (s.ends_with(L'%') || s.ends_with(L'％')) &&
+               s.find_first_not_of(L"0123456789",3)==s.size()-1;
+}
+constexpr bool remainingCount(View text){
+    if(!text.starts_with(L"残り") || !text.ends_with(L'回'))return false;
+    auto number=text.substr(2,text.size()-3);
+    return number.find_first_of(digits)!=number.npos &&
+           number.find_first_not_of(L" 　0123456789０１２３４５６７８９")==number.npos;
+}
+constexpr bool standalone(View s){
+    return s==memoryTitle || bookCaption(s) ||
+           remainingCount(s) || s==L"必殺技" || s.ends_with(L"付与") ||
+           s.starts_with(L"条件パーティ") || s==L"スキップ" || s==L"ボーナス一覧" ||
+           s==L"挑戦" || s==L"1回引く" || s==L"10回引く" || s.contains(L"確定") ||
+           s==L"SPが足りません" || s==L"通常攻撃" ||
+           s.ends_with(L"獲得まで") || (s.starts_with(L"あと") && (s.ends_with(L"時間") || s.ends_with(L"日") || s.ends_with(L"周")));
+}
+
+inline constexpr std::wstring_view speakerSpaces=L" \t\r\n　\u00a0\u202f";
+constexpr bool legacySpeaker(View source,View key){
+    // Legacy model spellings observed on the two event nameplates.
+    return (source==L"凪星そらな" && key==L"굴성지나") ||
+           (source==L"エリュー・アリアドネ・ミクニ" && key.ends_with(L"아리아드네미쿠니"));
+}
+
+inline constexpr wchar_t exchange[]=L"交換所";
+inline constexpr wchar_t bulkExchange[]=L"まとめて交換";
+inline constexpr wchar_t enemyInfo[]=L"敵情報";
+inline constexpr wchar_t collection[]=L"受取";
+inline constexpr wchar_t party[]=L"パーティ";
+inline constexpr wchar_t partyKo[]=L"파티";
+inline constexpr wchar_t formation[]=L"編成";
+inline constexpr wchar_t challenge[]=L"挑戦";
+inline constexpr wchar_t recommended[]=L"推奨";
+inline constexpr wchar_t attribute[]=L"推奨属性";
+inline constexpr wchar_t condition[]=L"条件";
+inline constexpr wchar_t partyCondition[]=L"条件パーティ";
+inline constexpr wchar_t questRank[]=L"クエストRank";
+inline constexpr wchar_t mainQuest[]=L"メインクエスト";
+inline constexpr wchar_t drops[]=L"ドロップ報酬";
+inline constexpr wchar_t firstReward[]=L"初回報酬";
+inline constexpr wchar_t masterPower[]=L"マスター最高戦力";
+inline constexpr wchar_t unionPower[]=L"ユニオン総戦力";
+inline constexpr wchar_t unionSearch[]=L"ユニオンを探す";
+inline constexpr wchar_t raid[]=L"リンクレイド";
+inline constexpr wchar_t raidEvent[]=L"討伐祭";
+inline constexpr wchar_t achievement[]=L"達成率";
+inline constexpr wchar_t achievementNoise[]=L"逢成率";
+inline constexpr wchar_t remaining[]=L"あと";
+inline constexpr wchar_t acquired[]=L"入手順";
+inline constexpr wchar_t mission[]=L"ミッション";
+inline constexpr wchar_t chapterPrefix[]=L"3章スタ";
+inline constexpr wchar_t chapterStart[]=L"3章スタート";
+inline constexpr wchar_t memory[]=L"キオク";
+inline constexpr wchar_t memorySuffix[]=L"のキオク";
+inline constexpr wchar_t featureHead[]=L"フィー";
+inline constexpr wchar_t shortFeatureHead[]=L"フィ";
+inline constexpr wchar_t featureTail[]=L"チャーガチャ";
+inline constexpr wchar_t bonusTail[]=L"スガチャは封入する";
+inline constexpr wchar_t bonusPrefix[]=L"ボーナ";
+inline constexpr wchar_t bonus[]=L"ボーナス";
+inline constexpr wchar_t softTail[]=L"優し";
+inline constexpr wchar_t attackOverlap[]=L"ま攻撃力";
+inline constexpr wchar_t duty[]=L"戦う使命";
+inline constexpr wchar_t level[]=L"Lv.";
+inline constexpr wchar_t up[]=L"UP";
+inline constexpr wchar_t down[]=L"DOWN";
+inline constexpr wchar_t partyNumberKo[]=L"파티 ";
+inline constexpr wchar_t attributeKo[]=L"추천 속성";
+inline constexpr wchar_t pickupKo[]=L"픽업 ";
+
 inline constexpr Correction honorifics[]{
     {L"凪星寸ん",L"凪星さん"},{L"凪星丈ん",L"凪星さん"}
 };

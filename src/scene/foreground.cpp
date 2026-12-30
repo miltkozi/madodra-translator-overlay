@@ -3,8 +3,8 @@
 
 namespace md {
 using hud_detail::Hud;
-Foreground foreground(const Frame& f,Rect v){
-    return FrameAnalysis::get(f,v,&FrameAnalysis::front,[&]() -> Foreground {
+Foreground foreground(const Frame& f,Rect v,bool keyboard){
+    return FrameAnalysis::get(f,v,keyboard?&FrameAnalysis::front:&FrameAnalysis::frontNoKeys,[&]() -> Foreground {
         if(v.w<320 || v.h<180)return {};
         bool stone=rewardToast(f,v);
         Hud h{f,v};
@@ -13,14 +13,14 @@ Foreground foreground(const Frame& f,Rect v){
             return {hud::notice.pixels(v),true,false};
         // No close button on these rewards. The title rail and the lower rail
         // remain at distinct heights even over a blurred, still-visible Result.
-        auto layout=guideLayout(f,v);
+        auto layout=keyboard?guideLayout(f,v):GuideLayout::None;
         Foreground toast{stoneBand.pixels(v),true,false};
         if(layout==GuideLayout::Corridor)return stone?toast:Foreground{};
         // Subpixel caps and rails blend with their surroundings on small
         // clients. Scale the contrast floor, retaining independent evidence
         // from the upper rail, lower rail, dark half and advance label.
         int scale=std::clamp(v.h,180,600);
-        int capHits=h.keyLight(hud::rewardKey,170+scale/12);
+        int capHits=keyboard?h.keyLight(hud::rewardKey,170+scale/12):0;
         int captionHits=h.bright(1844,1030,60,30,115+scale*3/40);
         bool advanceKey=capHits>=std::clamp(scale/14,18,30);
         bool next=advanceKey && captionHits>3;
@@ -57,7 +57,7 @@ Foreground foreground(const Frame& f,Rect v){
             return {hudBox(v,840,2*y-100,3000,2*y+100),false,false,RewardPanel::Opening,y};
         // Promotional footage can briefly draw two dark rails behind the
         // fixed gacha controls. A real dialog still has its own close button.
-        if(!close && gachaMenu(f,v))return {};
+        if(!close && gachaMenu(f,v,keyboard))return {};
         int rails=0;
         for(int y=172;y<890;y+=30){
             int a=h.lum(262,y),b=h.lum(1656,y);

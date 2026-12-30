@@ -612,6 +612,116 @@ void frameOwnership(){
         return reinterpret_cast<const uint8_t*>(p)==input.data.data();
     }),"scratch, job and latest native storage recycled across job cancellation");
 }
+// Paint keycaps on a copy of the same HUD, without changing the other
+// anchors. Each test checks the keyboard interpretation as a positive control.
+void addKeycaps(OwnedFrame& image,std::span<const int> keys){
+    auto view=image.rect();
+    for(int x:keys){
+        int left=x*view.w/1920,right=(x+hud::key::width)*view.w/1920;
+        int top=hud::key::top*view.h/1080,bottom=(hud::key::top+hud::key::height)*view.h/1080;
+        for(int y=top;y<bottom;++y)std::fill_n(image.data.data()+y*view.w+left,right-left,0xffeeeeeeu);
+    }
+}
+
+void layoutProfiles(){
+    using enum SceneKind;
+    constexpr auto keyboard=LayoutProfile::keyboardOnly(),touch=LayoutProfile::touchOnly();
+    constexpr auto hybrid=LayoutProfile::hybrid(),controller=LayoutProfile::controllerOnly();
+    const Rect v{0,0,960,540};
+    OwnedFrame image(v.w,v.h);
+    FrameAnalysis facts;
+    auto paint=[&](Rect r,uint32_t color){
+        for(int y=r.y;y<r.bottom();++y)std::fill_n(image.data.data()+y*v.w+r.x,r.w,color);
+    };
+    paint(v,0xff404040);
+    for(int x:{957,1237,1400,1611,1745,420})paint({x/2,515,13,16},0xffeeeeee);
+    auto keys=facts.borrow(image);
+    SceneRouter implicit,mixed(LayoutProfile::mixed()),desktop(keyboard),phone(touch);
+    check(implicit.classify(keys,v)==BattleCommand && mixed.classify(keys,v)==BattleCommand &&
+          desktop.classify(keys,v)==BattleCommand,"keyboard command strip in mixed and keyboard profiles");
+    check(phone.classify(keys,v)==MenuPopup && phone.provisional() &&
+          SceneRouter::anchors(keys,v,hybrid)==Unknown && SceneRouter::anchors(keys,v)==BattleCommand,
+          "touch fallback cannot reuse or replace a mixed HUD cache entry");
+    // Check both orders on the same observation cache. In particular a
+    // cached command underline must remain conditional on a real Tab strip.
+    auto isolated=[&](SceneKind expected,const char* label){
+        auto frame=facts.borrow(image);
+        for(auto profile:{touch,controller,hybrid})check(SceneRouter::anchors(frame,v,profile)==expected,label);
+    };
+    auto injected=[&](SceneKind standard,SceneKind expected,const char* label){
+        auto frame=facts.borrow(image);
+        check(SceneRouter::anchors(frame,v)==standard,label);
+        for(auto profile:{touch,controller,hybrid})check(SceneRouter::anchors(frame,v,profile)==expected,label);
+        check(SceneRouter::anchors(frame,v,keyboard)==standard,label);
+    };
+    paint(v,0xff404040);
+    paint({311,223,15,16},0xffeeeeee);
+    paint({337,223,15,16},0xffeeeeee);
+    isolated(Unknown,"path glyphs without keyboard controls");
+    addKeycaps(image,hud::key::path);
+    injected(MapExplore,Unknown,"D-branch keycaps cannot establish a touch path");
+
+    paint(v,0xff404040);
+    for(int y:{150,222,294})paint({18,(y-24)/2,39,26},0xffeeeeee);
+    for(int x:{195,411,627})paint({x/2,482,40,1},0xff00dd00);
+    paint({756,381,71,1},0xffeeeeee);
+    isolated(BattleAction,"queue and formation with an unconfirmed underline");
+    constexpr int tabKeys[]{957,1237,1400,1611,1745,420};
+    addKeycaps(image,tabKeys);
+    auto combat=facts.borrow(image);
+    check(commandSelection(combat,v)==CommandSelection::Attack &&
+          commandSelection(combat,v,false)==CommandSelection::None,"Tab underline cache respects keyboard capability");
+    injected(BattleCommand,BattleAction,"Tab keycaps cannot promote a non-keyboard battle");
+
+    for(int accelerator:{hud::key::gacha,hud::key::quickMenu}){
+        paint(v,0xff404040);
+        for(int x:{86,108})for(int y:{929,949,969})paint({x/2,y/2,1,1},0xffeeeeee);
+        isolated(Unknown,"gacha dots alone do not identify a menu");
+        addKeycaps(image,std::array{accelerator});
+        injected(MenuPopup,Unknown,"gacha accelerator is keyboard-only evidence");
+        paint({870,6,75,37},0xffeeeeee);
+        injected(MenuPopup,MenuPopup,"gacha art remains independent of keyboard controls");
+    }
+
+    auto noMovie=LayoutProfile::touchOnly();
+    noMovie.movie=false;
+    for(bool fade:{false,true}){
+        paint(v,fade?0xff000000:0xff404040);
+        paint({380,470,200,36},0xff202020);
+        for(int x=400;x<560;x+=4)paint({x,479,2,18},0xffeeeeee);
+        check(SceneRouter::anchors(image,v,touch)==Story,"unobstructed subtitle pill");
+        addKeycaps(image,hud::key::home);
+        auto pill=facts.borrow(image);
+        check(guideLayout(pill,v)==GuideLayout::Home && !mobileSubtitlePill(pill,v).w &&
+              SceneRouter::anchors(pill,v)==(fade?Transition:MenuPopup),"mixed Home strip vetoes the pill");
+        check(SceneRouter::anchors(pill,v,touch)==Story && SceneRouter::anchors(pill,v,hybrid)==Story &&
+              mobileSubtitlePill(pill,v,false).w && !mobileSubtitlePill(pill,v).w,
+              "Home keys cannot hide touch subtitles, including during a fade");
+        check(SceneRouter::anchors(pill,v,noMovie)==(fade?Transition:Unknown),
+              "disabled movie ignores subtitle pill and retains transition gating");
+    }
+    paint(v,0xff000000);
+    paint({0,72,960,396},0xff606060);
+    check(SceneRouter::anchors(image,v,touch)==Story && SceneRouter::anchors(image,v,noMovie)==Unknown,
+          "disabled movie ignores letterbox seams");
+
+    paint(v,0xff404040);
+    paint({403,401,155,21},0xffeeeeee);
+    paint({303,435,355,52},0xffeeeeee);
+    paint({35,300,890,67},0xffeeeeee);
+    auto pad=facts.borrow(image);
+    check(SceneRouter::anchors(pad,v,controller)==Story && SceneRouter::anchors(pad,v,keyboard)==Unknown &&
+          SceneRouter::anchors(pad,v)==Story,"controller-only dialogue and keyboard isolation");
+    paint(v,0xff000000);
+    for(auto profile:{LayoutProfile::mixed(),keyboard,touch,controller,hybrid}){
+        SceneRouter router(profile);
+        check(router.classify(image,v)==Transition && routeFor(Transition,true)==ScanRoute::Pause &&
+              routeFor(BattleAction,true)==ScanRoute::Full,"transition gates manual full in every profile");
+        Prediction story{Story,.80f};
+        check(router.combine(Unknown,story)==MenuPopup && router.provisional() &&
+              router.combine(Unknown,story)==Story && !router.provisional(),"profile preserves two .80 predictions");
+    }
+}
 void autoRoute(){
     Capture story,menu;
     auto paint=[](Capture& f,Rect r,uint8_t level){
@@ -927,6 +1037,11 @@ void movieRegressions(){
         check(!letterboxMovie(desktop,v),"opaque desktop black matches BI_RGB behavior");
         desktop.hybridSubtitleMask={80,54,800,75};
         check(letterboxMovie(desktop,v),"explicit mask admits supplemental picture evidence");
+        FrameAnalysis facts;
+        auto masked=facts.borrow(desktop);
+        check(SceneRouter::anchors(masked,v,LayoutProfile::touchOnly())==SceneKind::Unknown &&
+              SceneRouter::anchors(masked,v,LayoutProfile::hybrid())==SceneKind::Story &&
+              SceneRouter::anchors(masked,v)==SceneKind::Story,"hybrid alone adds masked movie evidence to touch");
         std::fill_n(desktop.data.data()+130*v.w,180*v.w,0xff000000u);
         check(!letterboxMovie(desktop,v),"declared mask alone cannot establish a movie");
         rejects([&]{MobileEngine live({DisplayMode::AutoRoute,{},0,4,desktop.hybridSubtitleMask});},
@@ -943,6 +1058,11 @@ void movieRegressions(){
         auto f=c.view.copy();
         check(letterboxMovie(f,v) && SceneRouter::anchors(f,v)==(home?SceneKind::MenuPopup:SceneKind::BattleCommand),
               "confirmed HUD wins over movie seams");
+        auto movieFirst=LayoutProfile::mixed();
+        using enum LayoutProfile::Detector;
+        std::ranges::iter_swap(std::ranges::find(movieFirst.priority,MovieSeam),
+                               std::ranges::find(movieFirst.priority,Navigation));
+        check(SceneRouter::anchors(f,v,movieFirst)==SceneKind::Story,"explicit movie priority overrides keyboard strip");
     }
     paint(v,0);
     const auto empty=c.view.copy().narrationHash(v);
@@ -1841,6 +1961,21 @@ void touchDialogue(){
             check(!image.hasAdvanceDiamond(view,false) && touchStory(image,view) &&
                   !mobileSubtitlePill(image,view).w && router.classify(image,view)==SceneKind::Story &&
                   !router.provisional(),"16:9 ASA without diamond has a definite story anchor");
+            check(SceneRouter::anchors(image,view,LayoutProfile::touchOnly())==SceneKind::Story &&
+                  SceneRouter::anchors(image,view,LayoutProfile::hybrid())==SceneKind::Story &&
+                  SceneRouter::anchors(image,view,LayoutProfile::keyboardOnly())==SceneKind::Unknown,
+                  "touch plate without diamond is isolated from keyboard-only detection");
+            addKeycaps(image,hud::key::home);
+            FrameAnalysis facts;
+            auto home=facts.borrow(image);
+            auto noMovie=LayoutProfile::touchOnly();
+            noMovie.movie=false;
+            check(guideLayout(home,view)==GuideLayout::Home && !touchStory(home,view) &&
+                  SceneRouter::anchors(home,view)==SceneKind::MenuPopup,"mixed Home strip still vetoes ASA");
+            check(SceneRouter::anchors(home,view,LayoutProfile::touchOnly())==SceneKind::Story &&
+                  SceneRouter::anchors(home,view,LayoutProfile::hybrid())==SceneKind::Story &&
+                  SceneRouter::anchors(home,view,noMovie)==SceneKind::Story,
+                  "ASA dialogue survives Home keycaps independently of movie support");
             previousMovie.ingestFrame(centered,t+100ms);
             auto story=previousMovie.ingestFrame(centered,t+600ms);
             check(story.scene==SceneKind::Story && !story.ui && story.ticket && !story.ocrRegion.w &&
@@ -2202,7 +2337,7 @@ int main(int argc,char** argv){
         }
         frameOwnership();copyParity();eraseParity();projectionParity();motionParity();hashParity();
         translationProtocol();unicode();glossaryBoundaries();images();routing();endpoints();atejiRuby();story();cinemaDialogue();cancellation();overlay();autoRoute();
-        gameplay(nullptr);titleLogo();movieRegressions();touchDialogue();resultFade();platformParity();vacancyGrowth();
+        layoutProfiles();gameplay(nullptr);titleLogo();movieRegressions();touchDialogue();resultFade();platformParity();vacancyGrowth();
         if(argc==2)gameplay(argv[1]);
         opening(540);opening(720);
         fullHeightMovie(540);fullHeightMovie(720);

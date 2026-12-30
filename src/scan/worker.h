@@ -70,19 +70,11 @@ struct BattleHud {
 
 // Only the worker thread owns these resources. Its lifetime is nested in
 // the COM apartment, and all UI messages carry the current generation.
-struct AppController::Worker {
+struct AppController::ScanServices {
     AppController& app;
-    bool probe;
     Server server;
     TranslationExecutor translations;
-    std::function<void(const Config&,Cancel)> launchLocal=[this](const Config& cfg,Cancel stopLaunch){
-        server.launchAfterFailedProbe(cfg,std::move(stopLaunch));
-    };
-    ConnectionProbe connectionProbe;
-    LocalStartup local;
-    unsigned translationGeneration=1,launchGeneration=0;
-    bool remoteOnline=false;
-    Str reportedFailure;
+    unsigned translationGeneration=1;
     Cache cache;
     Ocr engine;
     History history;
@@ -93,11 +85,9 @@ struct AppController::Worker {
     Config& cfgNow = task.config;
     ScanState s;
     BattleHud combat;
-    void processBattle(const Frame&);
     bool commitBattle(BattleHud::Plate&,const Block&,const PendingWrites&,const std::function<bool()>& validate);
     bool commitUi(const PendingWrites&,const std::function<bool()>& validate);
     bool commitStory(const PendingWrites&,const Blocks&,const TranslationKeys&,History&&);
-    Clock::time_point nextHealth = Clock::now();
     Rect region{};
     // Analysis facts only. A subsequent capture can reuse the DIB.
     struct FrameContext {
@@ -112,17 +102,16 @@ struct AppController::Worker {
     bool isAutoUi()const{return cfgNow.autoUi && !task.manual;}
     bool isStoryMode()const{return s.route==ScanRoute::Dialogue && (cfgNow.story || isAutoUi());}
     RefreshLayer refreshLayer;
-    IdleRelease idle;
     uint64_t revision=0;
     bool publishLayer(std::shared_ptr<const OwnedFrame> frame, RefreshLayer& cacheEntry, bool ui){
         // Issue in publication order, including nested retirement during revalidation.
         return app.publish({seen,region,std::move(frame),false,ui,cacheEntry.publication(++revision)});
     }
 
-    Worker(AppController& owner, const Config& config, bool probing)
-        : app(owner), probe(probing), server(config),
+    ScanServices(AppController& owner, const Config& config, bool probing)
+        : app(owner), server(config),
           cache(root / config.cache, 20000, probing) {
-        if (probe) return;
+        if (probing) return;
         router.open(root / L"ocr_gpu");
         if (!cache.writable)
             app.warn(L"캐시를 안전하게 읽지 못했습니다. 이번 실행에서는 디스크에 저장하지 않습니다.");
@@ -133,31 +122,70 @@ struct AppController::Worker {
     bool stop() const { return app.closing || app.generation != seen || app.clearRequested || app.busy(); }
 
     void resetScan(bool sameWindow=true);
-    bool retireHeading(const Frame& frame, Clock::time_point time);
     int pollMs() const;
     void clear(bool dismiss=false);
     std::shared_ptr<const OwnedFrame> render(const Frame&,const Blocks&,RefreshLayer* cached=nullptr,
                                         std::span<const Block> obstacles={});
-    void serviceServer();
-    bool prepareOcr();
     bool pauseFrame(bool paused, const Frame& frame);
     bool flash(const Frame& source) { return pauseFrame(transition(source,frameContext.view),source); }
+    Result<Blocks> recognize(const Frame& source, const RecognitionConfig& config, bool ui, NarrationScan mode=NarrationScan::Auto);
+    void refreshVisible(const Frame* captured,Clock::time_point started,Clock::time_point limit=Clock::time_point::max());
+};
+
+// Short-lived views over one scan thread's resources. No pipeline holds
+// a DIB across a capture or owns a second copy of route state.
+struct AppController::StoryPipeline {
+    ScanServices& scan;
+    void observeFrame(const Frame&,bool switched);
+    void refreshPaused(const Frame&,Clock::time_point,bool entered);
+    void process(const Frame&);
+private:
+    bool retireHeading(const Frame& frame, Clock::time_point time);
     bool modalInterrupted(SceneKind hud);
     bool storyLayoutChanged(const Frame& fresh);
     bool publishStory(const Frame& frame, const Blocks& text);
     bool retireLine(const Frame& frame, Clock::time_point time);
-    bool retireUiLabels(const Frame& frame);
-    bool classifyFrame(const Frame& frame);
-    Result<Blocks> recognize(const Frame& source, const RecognitionConfig& config, bool ui, NarrationScan mode=NarrationScan::Auto);
-    std::optional<BorrowedFrame> uiCurrent(UiObserver& observer, bool& interrupted);
-    void retryUi(bool interrupted,const ScanTicket&);
     std::optional<BorrowedFrame> storyCurrent(const PendingTitles& source, Blocks& proposed, bool centered);
     bool publishVerified(const PendingTitles& titles,Blocks& rows,bool centered);
-    void processStory(const Frame& frame);
+};
+
+struct AppController::UiPipeline {
+    ScanServices& scan;
+    bool observeFrame(const Frame&,bool switched,bool hadDialogue);
+    void process(const Frame&);
+private:
     using Trigger=ScanState::ManualTrigger;
+    bool retireUiLabels(const Frame& frame);
+    std::optional<BorrowedFrame> uiCurrent(UiObserver& observer, bool& interrupted);
+    void retryUi(bool interrupted,const ScanTicket&);
     Trigger beginUiScan(const Frame& frame);
-    void processUi(const Frame& frame);
-    void refreshVisible(const Frame* captured,Clock::time_point started,Clock::time_point limit=Clock::time_point::max());
+};
+
+struct AppController::BattlePipeline {
+    ScanServices& scan;
+    bool observeFrame(const Frame&);
+    void process(const Frame&);
+};
+
+// Generation changes, service lifetimes and the capture clock stay here.
+struct AppController::Worker : ScanServices {
+    bool probe;
+    std::function<void(const Config&,Cancel)> launchLocal=[this](const Config& cfg,Cancel stopLaunch){
+        server.launchAfterFailedProbe(cfg,std::move(stopLaunch));
+    };
+    ConnectionProbe connectionProbe;
+    LocalStartup local;
+    unsigned launchGeneration=0;
+    bool remoteOnline=false;
+    Str reportedFailure;
+    Clock::time_point nextHealth = Clock::now();
+    IdleRelease idle;
+    Worker(AppController& owner,const Config& config,bool probing)
+        : ScanServices(owner,config,probing),probe(probing) {}
+
+    void serviceServer();
+    bool prepareOcr();
+    bool classifyFrame(const Frame& frame);
     void tick(Clock::time_point started,CaptureCadence::Pass);
     void drainClear();
     void finishServices();

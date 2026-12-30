@@ -7,11 +7,11 @@
 
 namespace md {
 inline constexpr bool supportedView(int width,int height){return width>=320 && height>=180;}
-bool letterboxMovie(const Frame&,Rect);
-bool touchStory(const Frame&,Rect);
+bool letterboxMovie(const Frame&,Rect,bool allowHybridMask=true);
+bool touchStory(const Frame&,Rect,bool keyboard=true);
 Rect storyBaselineInk(const Frame&,Rect band);
 bool homeSpeechVisible(const Frame&,Rect);
-Rect mobileSubtitlePill(const Frame&,Rect);
+Rect mobileSubtitlePill(const Frame&,Rect,bool keyboard=true);
 LayoutConfig storyLayout(const LayoutConfig&,const Frame&,Rect);
 // Keep the caller's recognition and presentation settings around the adjusted regions.
 template<class T> requires std::derived_from<T,LayoutConfig>

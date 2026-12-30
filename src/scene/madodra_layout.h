@@ -163,6 +163,45 @@ inline constexpr Roi topRightCrop{.68,.125,.20,.142};
 inline constexpr Roi mobileName{.1,.51,.8,.06};
 inline constexpr Roi mobileDialogue{.06,.57,.88,.14};
 
+
+// Menu artwork uses the UHD grid. Keep integer division on party labels
+// and the asymmetric edge rounding on the scrolling banner rail.
+inline constexpr int partyLeft=468,partyRight=714;
+inline constexpr int bonusLeft=240,bonusColumns[]{608,1544,2480,3416},bonusTolerance=115;
+inline constexpr Point returnHollow{145,98};
+inline constexpr int returnRule=228,returnPadding=21,arrowEnd=192;
+inline constexpr int statTextLeft=414,statTextRight=2474,statOverlap=2400;
+inline constexpr int powerOffset=104,questRule=2726,conditionWidth=624,powerWidth=726;
+inline constexpr int recommendationWidth=156,questLabelWidth=642,unionLabel=1604;
+inline constexpr int bannerCenter=1395; // 1920 x 1080
+inline constexpr int productTolerance=16;
+inline int exchangeStart(Rect view){return view.x+view.w*2/5;}
+inline bool partyLeftRow(int y,Rect v){return y>=v.y+v.h*.40 && y<v.y+v.h*.46;}
+inline bool partyRightRow(int y,Rect v){return y>=v.y+v.h*.50 && y<v.y+v.h*.56;}
+inline bool missionSidebar(Rect r,Rect v){
+    return r.x<v.x+v.w*45/1000 && r.right()>v.x+v.w*8/100 &&
+           r.y>=v.y+v.h*12/100 && r.bottom()<=v.y+v.h*86/100;
+}
+inline Rect bannerRail(Rect view){
+    int left=int(view.w*.898),right=int(std::ceil(view.w*.901));
+    int top=scaledInt(view.h,271,1000),bottom=scaledInt(view.h,345,1000);
+    return {view.x+left,view.y+top,right-left,bottom-top};
+}
+inline constexpr int hoverCols=6,hoverRows=4;
+inline Rect hoverCell(Rect view){
+    return {view.x+view.w*2/100,view.y+view.h*10/100,view.w*96/(100*hoverCols),view.h*82/(100*hoverRows)};
+}
+inline constexpr Roi questRuleSearch=box(1758,850,1806,1210);
+inline constexpr Roi rankPanel=box(1430,230,2420,455);
+inline constexpr Roi upperRule=box(1758,886,1806,953);
+inline constexpr Roi lowerRule=box(1758,1097,1806,1160);
+inline constexpr Roi questParty=box(1490,850,2200,1210);
+inline constexpr Roi carouselRewards=box(970,275,2850,1250);
+inline constexpr Roi carouselStats=box(1080,740,2120,1210);
+inline constexpr Roi unionCards=box(1150,420,3050,2010);
+inline constexpr Roi raidCard=box(310,1440,1090,1960);
+inline constexpr Roi raidRate=box(463,1550,659,1628);
+
 // WinRT recovery crops.
 namespace detail {
 inline constexpr Roi fastForward{.718,.947,.055,.05};

@@ -4,17 +4,19 @@
 
 namespace md {
 using hud_detail::Hud;
+static bool detectTransition(const Frame& f,Rect v,const LayoutProfile& profile){
+    if((profile.keyboard && storyKeys(f,v)) || (profile.movie && profile.keyboard && f.movie(v)))return false;
+    if(f.whiteout(v))return !(profile.movie && profile.touch && mobileSubtitlePill(f,v,profile.keyboard).w) &&
+        !rewardToast(f,v) && !(profile.keyboard && actionStrip(guideLayout(f,v)));
+    if(v.w<=0 || v.h<=0)return false;
+    Hud h{f,v};int lit=0;
+    for(int y=0;y<40;++y)for(int x=0;x<64;++x)
+        if(h.lum(15+x*30,13+y*27)>13 && ++lit>204)return false;
+    // OCR, revalidation and routing must agree on subtitles over a fade.
+    return !profile.movie || (!letterboxMovie(f,v,profile.hybridMask) && !(profile.touch && mobileSubtitlePill(f,v,profile.keyboard).w));
+}
 bool transition(const Frame& f,Rect v){
-    return FrameAnalysis::get(f,v,&FrameAnalysis::transition,[&]() -> bool {
-        if(storyKeys(f,v) || f.movie(v))return false;
-        if(f.whiteout(v))return !mobileSubtitlePill(f,v).w && !rewardToast(f,v) && !actionStrip(guideLayout(f,v));
-        if(v.w<=0 || v.h<=0)return false;
-        Hud h{f,v};int lit=0;
-        for(int y=0;y<40;++y)for(int x=0;x<64;++x)
-            if(h.lum(15+x*30,13+y*27)>13 && ++lit>204)return false;
-        // OCR, revalidation and routing must agree on subtitles over a fade.
-        return !letterboxMovie(f,v) && !mobileSubtitlePill(f,v).w;
-    });
+    return FrameAnalysis::get(f,v,&FrameAnalysis::transition,[&]{return detectTransition(f,v,LayoutProfile::mixed());});
 }
 // Touch layouts can put the close glyph outside the centered 16:9 view.
 // Two separate light action buttons on a dim panel are not story text, even
@@ -36,60 +38,107 @@ bool pairedModal(const Frame& f,Rect v){
     return edges>=5;
 }
 
-SceneKind SceneRouter::anchors(const Frame& f,Rect v){
-    return FrameAnalysis::get(f,v,&FrameAnalysis::hud,[&]() -> SceneKind {
-        using enum SceneKind;
-        namespace key=hud::key;
-        if(f.movie(v))return Story;
-        if(transition(f,v))return Transition;
-        auto layout=guideLayout(f,v);
-        if(layout==GuideLayout::Corridor)return Hud{f,v}.notice()?MenuPopup:MapExplore;
-        if(layout==GuideLayout::Cinema || layout==GuideLayout::PauseOnly)return BattleAction;
-        auto modal=foreground(f,v);
-        if(modal.close || modal.bounds.w || gachaMenu(f,v))return MenuPopup;
-        Hud h{f,v};
-        // I/V/B/N + Space on the hub and W/S + I + R on the map overlap
-        // combat's right-hand keys. Check the complete strips first.
-        switch(layout){
-        case GuideLayout::Home:return MenuPopup;
-        case GuideLayout::Tab:case GuideLayout::SingleTab:return BattleCommand;
-        case GuideLayout::SingleTarget:case GuideLayout::Target:return BattleCommand;
-        default:break;
+namespace {
+namespace key=hud::key;
+SceneKind combatAnchor(const Hud& h,const LayoutProfile& profile){
+    using enum SceneKind;
+    bool battleKeys=profile.keyboard && h.key(key::battle) && h.key(key::pause);
+    // Tab moves when Q/E disappears. Space and I stay during targeting.
+    bool controls=profile.keyboard && h.key(key::details) && h.key(key::enemy) &&
+                  (h.key(key::tab) || h.key(key::singleTab) || h.key(key::target));
+    bool keyboard=battleKeys && h.key(key::speed) && !h.key(key::autoPlay);
+    if(keyboard && controls)return BattleCommand;
+    if((battleKeys || h.queue()) && h.formation())
+        return controls || commandSelection(h.f,h.v,profile.keyboard)!=CommandSelection::None ? BattleCommand : BattleAction;
+    return keyboard?BattleAction:Unknown;
+}
+
+SceneKind detectAnchors(const Frame& f,Rect v,const LayoutProfile& profile,bool mixed){
+    using enum SceneKind;
+    using enum LayoutProfile::Detector;
+    if(profile.movie && profile.keyboard && f.movie(v))return Story;
+    if(mixed?transition(f,v):detectTransition(f,v,profile))return Transition;
+    auto layout=profile.keyboard?guideLayout(f,v):GuideLayout::None;
+    Hud h{f,v};
+    std::optional<MapHud> scratch;
+    std::optional<bool> letterbox;
+    auto cinema=[&]{
+        if(!letterbox)letterbox=f.cinema(v,profile.keyboard);
+        return *letterbox;
+    };
+    for(auto detector:profile.priority){
+        switch(detector){
+        case GuideStrip:
+            if(layout==GuideLayout::Corridor)return h.notice()?MenuPopup:MapExplore;
+            if(layout==GuideLayout::Cinema || layout==GuideLayout::PauseOnly)return BattleAction;
+            break;
+        case ForegroundPanel:{
+            auto modal=foreground(f,v,profile.keyboard);
+            if(modal.close || modal.bounds.w || gachaMenu(f,v,profile.keyboard))return MenuPopup;
+            break;
         }
-        std::optional<MapHud> scratch;
-        if(FrameAnalysis::mapFor(f,v,scratch).path==PathChoice::Single)return MapExplore;
-        // An open quest party panel adds W/Up and Q/E to the underlying
-        // map shortcuts. A visible D branch takes precedence above.
-        if(h.keys(key::quest))return MenuPopup;
-        bool battleKeys=h.key(key::battle) && h.key(key::pause);
-        // Tab moves from x=410 to 716 when Q/E disappears. Space and I
-        // stay put, including during ultimate targeting (Q/E without Tab).
-        bool controls=h.key(key::details) && h.key(key::enemy) && (h.key(key::tab) || h.key(key::singleTab) || h.key(key::target));
-        // The keyboard strip is already opaque while HP bars are fading in.
-        bool keyboard=battleKeys && h.key(key::speed) && !h.key(key::autoPlay);
-        if(keyboard && controls)return BattleCommand;
-        if((battleKeys || h.queue()) && h.formation()){
-            return controls || commandSelection(f,v)!=CommandSelection::None ? BattleCommand : BattleAction;
+        case Navigation:
+            // Complete hub and map strips beat the overlapping combat keys.
+            if(layout==GuideLayout::Home)return MenuPopup;
+            if(layout==GuideLayout::Tab || layout==GuideLayout::SingleTab ||
+               layout==GuideLayout::SingleTarget || layout==GuideLayout::Target)return BattleCommand;
+            // Single paths require the D-branch keycaps. The rest of
+            // MapHud is used by the keyboard strip observer outside routing.
+            if(profile.keyboard && FrameAnalysis::mapFor(f,v,scratch).path==PathChoice::Single)return MapExplore;
+            if(profile.keyboard && h.keys(key::quest))return MenuPopup;
+            break;
+        case Combat:
+            if(auto scene=combatAnchor(h,profile);scene!=Unknown)return scene;
+            break;
+        case Map:
+            if(f.speechPanel(v,profile.keyboard).w)return MapExplore;
+            if(profile.keyboard && ((h.key(key::map) && h.key(key::details) && h.key(key::pause) && h.bright(20,8,695,210,125)>=2) ||
+               (h.key(key::mapLeft) && h.key(key::mapRight) && h.key(key::mapUp) && h.key(key::mapDown) && !h.key(key::autoPlay))))
+                return h.episodeDrawer()?MenuPopup:MapExplore;
+            break;
+        case Footer:
+            // A bright footer button can contain a diamond-like glint.
+            if(profile.keyboard && !cinema() && h.key(key::pause) && !h.key(key::autoPlay) &&
+               h.key(key::footerLeft) && h.key(key::footerRight))return MenuPopup;
+            break;
+        case PairedModal:
+            if(profile.touch && !(profile.keyboard && storyKeys(f,v)) && pairedModal(f,v))return MenuPopup;
+            break;
+        case MovieSeam:
+            if(profile.movie && (letterboxMovie(f,v,profile.hybridMask) || (profile.touch && mobileSubtitlePill(f,v,profile.keyboard).w)))return Story;
+            break;
+        case Advance:
+            if(f.hasAdvanceDiamond(v,cinema()))return Story;
+            break;
+        case Film:
+            if(profile.movie && f.film(v,profile.keyboard))return Story;
+            break;
+        case TouchDialogue:
+            if(profile.touch && touchStory(f,v,profile.keyboard))return Story;
+            break;
+        case StoryKeys:
+            if(profile.keyboard && h.key(key::autoPlay) && h.key(key::fastForward) &&
+               ((h.key(key::space) && h.key(key::log)) || cinema()))return Story;
+            break;
+        case ControllerDialogue:{
+            if(!profile.controller)break;
+            int y=cinema()?748:820;
+            if(h.bright(805,y-18,310,42)>1 && h.bright(605,y+50,710,105)>1 &&
+               h.bright(70,y-14,425,135,96)<5 && h.bright(1425,y-14,425,135,96)<5 &&
+               (cinema() || h.bright(70,y-220,1780,135,96)>20))return Story;
+            break;
         }
-        if(keyboard)return BattleAction;
-        if(f.speechPanel(v).w)return MapExplore;
-        if((h.key(key::map) && h.key(key::details) && h.key(key::pause) && h.bright(20,8,695,210,125)>=2) ||
-           (h.key(key::mapLeft) && h.key(key::mapRight) && h.key(key::mapUp) && h.key(key::mapDown) && !h.key(key::autoPlay)))
-            return h.episodeDrawer()?MenuPopup:MapExplore;
-        bool cinema=f.cinema(v);
-        // A bright footer button can contain an isolated diamond-like glint.
-        if(!cinema && h.key(key::pause) && !h.key(key::autoPlay) && h.key(key::footerLeft) && h.key(key::footerRight))return MenuPopup;
-        if(!storyKeys(f,v) && pairedModal(f,v))return MenuPopup;
-        if(letterboxMovie(f,v) || mobileSubtitlePill(f,v).w || f.hasAdvanceDiamond(v,cinema) || f.film(v))return Story;
-        if(touchStory(f,v))return Story;
-        if(h.key(key::autoPlay) && h.key(key::fastForward) && ((h.key(key::space) && h.key(key::log)) || cinema))return Story;
-        // In a controller layout the keyboard strip can be hidden.
-        int y=cinema?748:820;
-        if(h.bright(805,y-18,310,42)>1 && h.bright(605,y+50,710,105)>1 &&
-           h.bright(70,y-14,425,135,96)<5 && h.bright(1425,y-14,425,135,96)<5 &&
-           (cinema || h.bright(70,y-220,1780,135,96)>20))return Story;
-        return Unknown;
-    });
+        }
+    }
+    return Unknown;
+}
+}
+
+SceneKind SceneRouter::anchors(const Frame& f,Rect v,const LayoutProfile& profile){
+    // The frame cache is keyed only by viewport and capture epoch. Share
+    // profile-independent facts, but reserve the final HUD slot for mixed.
+    if(profile!=LayoutProfile::mixed())return detectAnchors(f,v,profile,false);
+    return FrameAnalysis::get(f,v,&FrameAnalysis::hud,[&]{return detectAnchors(f,v,profile,true);});
 }
 SceneKind SceneRouter::combine(SceneKind hud,std::optional<Prediction> p){
     using enum SceneKind;
@@ -125,7 +174,7 @@ std::optional<Prediction> SceneRouter::infer(const Frame& f, Rect view) {
 }
 
 SceneKind SceneRouter::classify(const Frame& f, Rect view) {
-    auto hud = anchors(f, view);
+    auto hud = anchors(f, view, profile);
     return combine(hud, hud == SceneKind::Unknown ? infer(f, view) : std::nullopt);
 }
 }
