@@ -2,8 +2,8 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20x64-0078D6.svg)](https://github.com/miltkozi/madodra-translator-overlay/releases/latest)
-[![Android](https://img.shields.io/badge/Android-12%2B-3DDC84.svg)](https://github.com/miltkozi/madodra-translator-overlay/blob/v8.2.0/android/README.md)
-[![Release](https://img.shields.io/badge/Release-v8.2.0-2ea44f.svg)](https://github.com/miltkozi/madodra-translator-overlay/releases/latest)
+[![Android](https://img.shields.io/badge/Android-12%2B-3DDC84.svg)](https://github.com/miltkozi/madodra-translator-overlay/blob/v8.2.1/android/README.md)
+[![Release](https://img.shields.io/badge/Release-v8.2.1-2ea44f.svg)](https://github.com/miltkozi/madodra-translator-overlay/releases/latest)
 [![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-Support-FFDD00?logo=buy-me-a-coffee&logoColor=black)](https://buymeacoffee.com/miltkozir)
 
 마기아 엑세드라의 일본어 대사와 메뉴를 한국어로 표시하는 Windows x64 및 Android 앱입니다. Windows 10 버전 2004 이상에서는 기본 OCR 엔진으로 PP-OCR을 사용합니다. Windows OCR을 사용하려면 일본어 OCR 언어 팩을 설치하세요.
@@ -34,13 +34,13 @@
 
 ## Android Companion App
 
-[GitHub Releases](https://github.com/miltkozi/madodra-translator-overlay/releases/latest)에서 **`MadodraOverlay-v8.2.0-android.apk`**를 설치하세요. 다른 앱 위에 표시를 허용하고 번역 서비스를 선택한 뒤 화면 공유를 시작합니다. 일본어 OCR은 기기에서 실행하며 번역할 문장과 관련 용어·문맥은 선택한 서버로 보냅니다.
+[GitHub Releases](https://github.com/miltkozi/madodra-translator-overlay/releases/latest)에서 **`MadodraOverlay-v8.2.1-android.apk`**를 설치하세요. 다른 앱 위에 표시를 허용하고 번역 서비스를 선택한 뒤 화면 공유를 시작합니다. 일본어 OCR은 기기에서 실행하며 번역할 문장과 관련 용어·문맥은 선택한 서버로 보냅니다.
 
 - **Android 12 이상(API 31+) · 하이브리드** — 스토리 대사는 자동 자막으로 읽고 메뉴와 전투 화면은 **UI 스캔**을 눌러 번역합니다.
 - **Android 14 QPR2 이상 · 실시간 자동 모드** — **실시간 원본 치환**을 켜고 게임 한 개만 공유하세요. 오버레이 제외 검사에 통과하면 대사와 UI를 장면에 맞춰 자동으로 번역합니다. 전체 화면 공유 또는 검사 실패 시 하이브리드로 동작합니다.
 - **GitHub 원클릭 업데이트** — **업데이트 확인** 후 **업데이트 다운로드 및 설치**를 누르세요. 앱이 APK의 크기와 SHA-256, 앱 ID, 버전을 확인하면 Android 설치 화면에서 승인합니다.
 
-권한 설정과 번역 서버 연결 방법은 [Android 사용 안내](https://github.com/miltkozi/madodra-translator-overlay/blob/v8.2.0/android/README.md)를 참고하세요.
+권한 설정과 번역 서버 연결 방법은 [Android 사용 안내](https://github.com/miltkozi/madodra-translator-overlay/blob/v8.2.1/android/README.md)를 참고하세요.
 
 ## Windows 시스템 요구 사양 (추정)
 
@@ -74,7 +74,7 @@
 
 ## 모델·런타임 원클릭 설치
 
-GitHub Releases에서 `MadodraOverlay-v8.2.0-win64.zip`을 받아 쓰기 가능한 폴더에 **전체 압축을 풀고** `MadodraOverlay.exe`를 실행하세요. Fast는 경로에 `%`가 있으면 시작하지 않습니다. 배포본에는 OCR 모델, 용어집, Fast 엔진과 전용 Python이 포함됩니다. 시스템 Python이나 pip는 필요 없습니다.
+GitHub Releases에서 `MadodraOverlay-v8.2.1-win64.zip`을 받아 쓰기 가능한 폴더에 **전체 압축을 풀고** `MadodraOverlay.exe`를 실행하세요. Fast는 경로에 `%`가 있으면 시작하지 않습니다. 배포본에는 OCR 모델, 용어집, Fast 엔진과 전용 Python이 포함됩니다. 시스템 Python이나 pip는 필요 없습니다.
 
 | 제어 및 설정 화면 | 모델·런타임 원클릭 설치 화면 |
 | --- | --- |
@@ -235,8 +235,8 @@ OpenRouter는 먼저 [API 키를 확인](https://openrouter.ai/docs/api_referenc
 Windows x64 PowerShell 7에서 검증된 빌드와 별도 Fast 폴더를 준비하세요. `scripts/release-inputs.sha256`에는 배포할 로컬 파일과 해시가 고정되어 있습니다. 새 빌드나 모델로 교체할 때는 검증 후 해당 행을 갱신하세요. `-CrtDir`에는 VS 2022의 `VC/Redist/MSVC/14.44.35112/x64/Microsoft.VC143.CRT`를 지정할 수 있습니다. 첫 실행은 Python 및 휠을 `build/release-cache/`에 내려받습니다.
 
 ```powershell
-./scripts/package-release.ps1 -Version v8.2.0 -FastDir $env:FAST_DIR -ApkPath android/app/build/outputs/apk/release/app-release.apk
-./scripts/verify-release.ps1 -ZipPath dist/MadodraOverlay-v8.2.0-win64.zip -ApkPath dist/MadodraOverlay-v8.2.0-android.apk -ModelPath $env:MODEL_PATH -CudaBin $env:CUDA_BIN
+./scripts/package-release.ps1 -Version v8.2.1 -FastDir $env:FAST_DIR -ApkPath android/app/build/outputs/apk/release/app-release.apk
+./scripts/verify-release.ps1 -ZipPath dist/MadodraOverlay-v8.2.1-win64.zip -ApkPath dist/MadodraOverlay-v8.2.1-android.apk -ModelPath $env:MODEL_PATH -CudaBin $env:CUDA_BIN
 ```
 
 예시의 `FAST_DIR`, `MODEL_PATH`, `CUDA_BIN`에는 각각 Fast 폴더, 0.8B GGUF 파일, CUDA 13 DLL 폴더 경로를 설정합니다. 패키징은 `build/MadodraOverlay.exe`와 서명한 APK를 사용합니다. 검증하려면 같은 버전의 ZIP과 APK, `SHA256SUMS.txt`가 같은 폴더에 있어야 합니다. Android Build Tools 35.0.1의 `apksigner`, `aapt2`, `zipalign`으로 서명 인증서와 앱 정보, 정렬을 확인합니다. 체크섬은 ZIP, APK 순서로 BOM 없는 UTF-8과 LF 줄바꿈으로 기록합니다. `dist/`의 세 파일을 함께 배포하세요.

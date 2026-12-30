@@ -80,11 +80,10 @@ class CaptureService : Service() {
             if (!diagnostic || probeDiagnostic) {
                 overlay = OverlayController(session.visualContext, session.wm) { next ->
                     if (!diagnostic && state.exclusion != ExclusionState.PROBING) {
-                        if (next != state.mode) {
-                            state.choose(next)
+                        state.onModeTap(next) {
                             announcedAuto = next == Mode.AUTO
                             restart()
-                        }
+                        }?.let { Toast.makeText(this, it, Toast.LENGTH_SHORT).show() }
                     }
                 }
             }

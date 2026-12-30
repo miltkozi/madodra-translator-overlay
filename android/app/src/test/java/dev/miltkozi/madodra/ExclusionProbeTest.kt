@@ -58,7 +58,7 @@ class ExclusionProbeTest {
     @Test fun delayedPresentationVetoesEarlyCleanFrame() {
         val clean = inspectMarker(marker, 640, 360) { _, _ -> 0x404040 }
         for (second in listOf(captured, ProbeResult(ProbeReason.PARTIAL_MARKER, 160, 2),
-            ProbeResult(ProbeReason.MARKER_HIDDEN), ProbeResult(ProbeReason.DARK_FRAME))) {
+            ProbeResult(ProbeReason.MARKER_HIDDEN))) {
             val samples = ProbeFrames(6000)
             assertNull(samples.accept(clean, 200, 100_000_000))
             assertEquals(second, samples.accept(second, 220, 120_000_000))
@@ -110,19 +110,53 @@ class ExclusionProbeTest {
         assertEquals(ProbeReason.PARTIAL_MARKER, dimPartial.reason)
     }
 
-    @Test fun blackFrameVetoesTheProbeEvenIfTheGameLaterLightsUp() {
+    @Test fun loadingFrameAllowsTwoFreshCleanFramesBeforeDeadline() {
         val samples = ProbeFrames(6000)
-        val state = CaptureState()
-        state.beginSession(37, true, 640, 360)
         val black = inspectMarker(marker, 640, 360) { _, _ -> 0 }
-        state.finishProbe(requireNotNull(samples.accept(black, 36, 0)))
-        assertTrue(samples.taken)
-        assertEquals(ExclusionState.FALLBACK_HYBRID, state.exclusion)
+        assertNull(samples.accept(black, 36, 0))
+        assertFalse(samples.taken)
         val lit = inspectMarker(marker, 640, 360) { _, _ -> 0x303030 }
         assertNull(samples.accept(lit, 250, 250_000_000))
-        assertFalse(state.live)
-        assertNull(samples.accept(lit, 314, 314_000_000))
-        assertFalse(state.live)
+        assertEquals(ProbeReason.OK, samples.accept(lit, 314, 314_000_000)?.reason)
+        assertTrue(samples.taken)
+        assertNull(samples.timeoutOutcome())
+    }
+
+    @Test fun darkFrameBreaksCleanPairAndRestartsBothClocks() {
+        val samples = ProbeFrames(6000)
+        val clean = ProbeResult(ProbeReason.CLEAN, lit = 3)
+        assertNull(samples.accept(clean, 100, 100_000_000))
+        assertNull(samples.accept(ProbeResult(ProbeReason.DARK_FRAME), 180, 180_000_000))
+        assertNull(samples.accept(clean, 300, 300_000_000))
+        assertNull(samples.accept(clean, 364, 363_000_000))
+        assertEquals(ProbeReason.OK, samples.accept(clean, 365, 365_000_000)?.reason)
+    }
+
+    @Test fun persistentDarkReportsLastSampleFromFrameOrTimer() {
+        val dark = ProbeResult(ProbeReason.DARK_FRAME, lit = 2)
+        for (timer in listOf(false, true)) {
+            val samples = ProbeFrames(6000)
+            assertNull(samples.accept(dark.copy(lit = 0), 50, 0))
+            assertNull(samples.accept(dark, 5999, 5_999_000_000))
+            val result = if (timer) samples.timeoutOutcome() else samples.accept(dark, 6000, 6_000_000_000)
+            assertEquals(dark, result)
+            assertEquals(ExclusionState.FALLBACK_HYBRID, result?.state)
+            assertTrue(samples.taken)
+            assertNull(samples.timeoutOutcome())
+        }
+        assertEquals(timeoutProbe, ProbeFrames(6000).timeoutOutcome())
+    }
+
+    @Test fun darkFrameCannotMaskMarkerOrOtherTerminalFailure() {
+        for (reason in listOf(ProbeReason.CAPTURED, ProbeReason.PARTIAL_MARKER, ProbeReason.MARKER_HIDDEN,
+            ProbeReason.SIZE, ProbeReason.BOUNDS, ProbeReason.ERROR, ProbeReason.OK)) {
+            val samples = ProbeFrames(6000)
+            assertNull(samples.accept(ProbeResult(ProbeReason.DARK_FRAME), 100, 0))
+            val expected = if (reason == ProbeReason.OK) ProbeReason.ERROR else reason
+            assertEquals(expected, samples.accept(ProbeResult(reason), 101, 1)?.reason)
+            assertTrue(samples.taken)
+            assertNull(samples.timeoutOutcome())
+        }
     }
 
     @Test fun darkFramesCannotExtendDeadlineOrHideAStrongMarker() {

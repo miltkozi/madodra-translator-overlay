@@ -38,17 +38,33 @@ internal val unknownProbe = ProbeResult(ProbeReason.ERROR)
 internal val timeoutProbe = ProbeResult(ProbeReason.TIMEOUT)
 
 // The main thread validates the environment and view for each observation.
-// Only counts and capture timestamps cross threads. Any dark sample vetoes.
-internal class ProbeFrames(private val deadline: Long) {
+// A loading frame breaks the clean pair without extending the shared deadline.
+internal class ProbeFrames(val deadline: Long) {
     private var firstAt: Long? = null
     private var firstStamp = 0L
+    private var lastDark: ProbeResult? = null
     var taken = false
         private set
 
+    // A geometry change invalidates clean samples, but the timeout diagnostic
+    // covers the entire probe. Stale callbacks cannot mutate the new generation.
+    fun nextGeneration() = ProbeFrames(deadline).also { it.lastDark = lastDark }
+
+    fun timeoutOutcome(): ProbeResult? {
+        if (taken) return null
+        taken = true
+        return lastDark ?: timeoutProbe
+    }
+
     fun accept(result: ProbeResult, now: Long, timestampNs: Long): ProbeResult? {
         if (taken) return null
+        if (now >= deadline) return timeoutOutcome()
         val outcome = when {
-            now >= deadline -> timeoutProbe
+            result.reason == ProbeReason.DARK_FRAME -> {
+                firstAt = null
+                lastDark = result
+                return null
+            }
             result.reason == ProbeReason.CLEAN && result.lit >= 3 && result.best == 0 -> {
                 val start = firstAt
                 if (start == null) {

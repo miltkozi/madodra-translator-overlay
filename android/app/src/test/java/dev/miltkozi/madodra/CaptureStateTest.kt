@@ -4,6 +4,90 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class CaptureStateTest {
+    @Test fun offscreenTapsPreserveAutoUntilFreshProbeSucceeds() {
+        val state = CaptureState()
+        state.beginSession(37, true, 2316, 1080)
+        state.finishProbe(ProbeResult(ProbeReason.OK))
+        assertEquals(Mode.AUTO, state.active)
+        assertTrue(state.visibilityChanged(false))
+        assertEquals(Mode.HIDDEN, state.active)
+        for (tap in listOf(Mode.STORY, scanTap())) {
+            assertEquals("공유 중인 앱이 화면에 없습니다", state.onModeTap(tap) { fail() })
+            assertEquals(Mode.AUTO, state.mode)
+        }
+        assertTrue(state.visibilityChanged(true))
+        assertEquals(ExclusionState.PROBING, state.exclusion)
+        assertFalse(state.live)
+        state.finishProbe(ProbeResult(ProbeReason.OK))
+        assertEquals(Mode.AUTO, state.active)
+        assertTrue(state.live)
+        var changes = 0
+        assertEquals("스토리 자동 번역 대기 중", state.onModeTap(Mode.STORY) { changes++ })
+        assertEquals(Mode.STORY, state.active)
+        assertNull(state.onModeTap(scanTap()) { changes++ })
+        assertEquals(Mode.SCAN_PENDING, state.active)
+        assertEquals(2, changes)
+    }
+
+    @Test fun parkingMatchesCaptureSizeAndRebindsBeforeClosingOldSink() {
+        val events = mutableListOf<String>()
+        class Reader(val name: String) : AutoCloseable {
+            override fun close() { events.add("close $name") }
+        }
+        val outputs = ProjectionOutputs(
+            { w, h -> Reader("${w}x$h") }, { events.add("bind ${it?.name}") }, { events.add("release") })
+        outputs.ensureParked(1544, 720) { events.add("create ${it.name}") }
+        outputs.attach(Reader("probe"))
+        outputs.detach()
+        assertNull(outputs.reader)
+        outputs.detach()
+        outputs.ensureParked(1544, 720) { fail() }
+        outputs.ensureParked(720, 1544) { fail() }
+        outputs.attach(Reader("rotated"))
+        outputs.detach()
+        outputs.attach(Reader("resumed"))
+        outputs.closeDisplay()
+        assertNull(outputs.reader)
+        assertEquals(listOf("create 1544x720", "bind probe", "bind 1544x720", "close probe",
+            "bind 720x1544", "close 1544x720", "bind rotated", "bind 720x1544", "close rotated",
+            "bind resumed", "bind null", "release", "close resumed", "close 720x1544"), events)
+    }
+
+    @Test fun parkedFramesAreClosedEvenWhenCallbacksOutliveTheReader() {
+        var closed = 0
+        repeat(3) { drainParkedFrame { AutoCloseable { closed++ } } }
+        drainParkedFrame { null }
+        drainParkedFrame { error("reader closed") }
+        drainParkedFrame { AutoCloseable { error("image already closed") } }
+        assertEquals(3, closed)
+    }
+
+    @Test fun failedParkingSwapKeepsPreviousSinkUntilRelease() {
+        val closed = mutableListOf<Int>()
+        val outputs = ProjectionOutputs({ w, _ -> AutoCloseable { closed.add(w) } },
+            { error("revoked") }, { error("already released") })
+        outputs.ensureParked(1544, 720) {}
+        assertThrows(IllegalStateException::class.java) { outputs.ensureParked(720, 1544) { fail() } }
+        assertEquals(listOf(720), closed)
+        outputs.ensureParked(1544, 720) { fail() }
+        outputs.closeDisplay()
+        assertEquals(listOf(720, 1544), closed)
+    }
+
+    @Test fun failedSurfaceOperationsStillReleaseReadersAndDisplay() {
+        var closed = 0
+        var released = false
+        val outputs = ProjectionOutputs({ _, _ -> AutoCloseable { closed++ } }, { error("revoked") }, { released = true })
+        assertThrows(IllegalStateException::class.java) { outputs.ensureParked(640, 360) { error("creation") } }
+        assertEquals(1, closed)
+        outputs.ensureParked(640, 360) {}
+        assertThrows(IllegalStateException::class.java) { outputs.attach(AutoCloseable { closed++ }) }
+        assertNull(outputs.reader)
+        outputs.closeDisplay()
+        assertTrue(released)
+        assertEquals(3, closed)
+    }
+
     @Test fun revokedLiveLayerMustCommitBothClearsBeforeHybridCapture() {
         val state = CaptureState()
         state.beginSession(35, true, 2316, 1080)
@@ -207,6 +291,44 @@ class CaptureStateTest {
         state.finishProbe(ProbeResult(ProbeReason.OK))
         state.choose(Mode.AUTO)
         assertEquals(Mode.AUTO, state.active)
+    }
+
+    @Test fun resizeCarriesDarkDiagnosticButNotCleanSamplesToSharedDeadline() {
+        val state = CaptureState()
+        state.beginSession(37, true, 2316, 1080)
+        val first = state.beginProbe(0)
+        val dark = ProbeResult(ProbeReason.DARK_FRAME, lit = 2)
+        val clean = ProbeResult(ProbeReason.CLEAN, lit = 160)
+        assertNull(first.samples.accept(dark, 5700, 5_700_000_000))
+        assertNull(first.samples.accept(clean, 5800, 5_800_000_000))
+        assertTrue(state.resize(1080, 2316))
+        val resized = state.beginProbe(5900)
+        assertEquals(6000L, resized.deadline)
+        assertNull(resized.samples.accept(clean, 5999, 5_999_000_000))
+        assertEquals(ProbeStep.TIMEOUT, resized.sample(6000, 1080, 2316, 1080, 2316))
+        val outcome = requireNotNull(resized.samples.timeoutOutcome())
+        assertEquals(dark, outcome)
+        state.finishProbe(outcome)
+        assertEquals(ExclusionState.FALLBACK_HYBRID, state.exclusion)
+        assertTrue(state.resize(2316, 1080))
+        val fresh = state.beginProbe(6100)
+        assertEquals(12100L, fresh.deadline)
+        assertEquals(timeoutProbe, fresh.samples.timeoutOutcome())
+    }
+
+    @Test fun visibilityLossAndNewSessionClearPendingDarkEvidence() {
+        for (newSession in listOf(false, true)) {
+            val state = CaptureState()
+            state.beginSession(37, true)
+            assertNull(state.beginProbe(0).samples.accept(ProbeResult(ProbeReason.DARK_FRAME), 100, 0))
+            if (newSession) state.beginSession(37, true) else {
+                assertTrue(state.visibilityChanged(false))
+                assertTrue(state.visibilityChanged(true))
+            }
+            val fresh = state.beginProbe(200)
+            assertEquals(6200L, fresh.deadline)
+            assertEquals(timeoutProbe, fresh.samples.timeoutOutcome())
+        }
     }
 
     @Test fun unsettledOrientationAndMissingFrameShareOneBoundedDeadline() {

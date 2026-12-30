@@ -27,6 +27,67 @@ internal class DisplayCreation {
     }
 }
 
+// A callback already queued when a parked reader is replaced may find it closed.
+internal inline fun drainParkedFrame(acquire: () -> AutoCloseable?) {
+    runCatching { acquire()?.close() }
+}
+
+// Projection thread only. A null surface turns the display off on One UI,
+// preventing the visibility callback that would otherwise resume capture.
+internal class ProjectionOutputs<R : AutoCloseable>(
+    private val createParked: (Int, Int) -> R,
+    private val bind: (R?) -> Unit,
+    private val releaseDisplay: () -> Unit
+) {
+    private var parkedReader: R? = null
+    private var parkedWidth = 0
+    private var parkedHeight = 0
+    var reader: R? = null
+        private set
+
+    // ContentRecorder can keep the initial surface transform across non-null
+    // swaps. Bind the target-sized sink before issuing a display resize.
+    fun ensureParked(w: Int, h: Int, createDisplay: (R) -> Unit) {
+        check(reader == null)
+        val previous = parkedReader
+        if (previous != null && parkedWidth == w && parkedHeight == h) return
+        val next = createParked(w, h)
+        try {
+            if (previous == null) createDisplay(next) else bind(next)
+        } catch (failure: Throwable) {
+            releaseAll(next::close)
+            throw failure
+        }
+        parkedReader = next
+        parkedWidth = w
+        parkedHeight = h
+        previous?.close()
+    }
+
+    fun attach(output: R) {
+        try {
+            check(reader == null)
+            bind(output)
+            reader = output
+        } finally {
+            if (reader !== output) output.close()
+        }
+    }
+
+    fun detach() {
+        val current = reader ?: return
+        bind(checkNotNull(parkedReader))
+        reader = null
+        current.close()
+    }
+
+    fun closeDisplay() {
+        releaseAll({ bind(null) }, releaseDisplay, { reader?.close() }, { parkedReader?.close() })
+        reader = null
+        parkedReader = null
+    }
+}
+
 /** Retain an owned plane for debounce on static screens, never an ImageReader image. */
 internal class Plane(val w: Int, val h: Int, val row: Int, val pixel: Int, val excluded: Box? = null) {
     val bytes: ByteBuffer
@@ -274,7 +335,11 @@ internal class ProjectionSession(
     // Only the projection thread owns the display, reader and scratch buffer.
     private var display: VirtualDisplay? = null
     private val displayCreation = DisplayCreation()
-    private var reader: ImageReader? = null
+    private val outputs = ProjectionOutputs(
+        ::parkingReader,
+        { display?.surface = it?.surface },
+        { display?.release() }
+    )
     private val retained = RetainedPlane()
     val plane get() = retained.current
     var frameTimestampNs = 0L
@@ -319,35 +384,45 @@ internal class ProjectionSession(
             runCatching { surface.setFrameRate(CAPTURE_HZ, Surface.FRAME_RATE_COMPATIBILITY_DEFAULT) }
         }
 
+    private fun parkingReader(w: Int, h: Int): ImageReader {
+        val output = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 2)
+        try {
+            output.setOnImageAvailableListener({ source ->
+                drainParkedFrame { source.acquireLatestImage() }
+            }, frames)
+            return output
+        } catch (failure: Throwable) {
+            releaseAll(output::close)
+            throw failure
+        }
+    }
+
     // MediaProjection tokens are single-use. Rotate/resize by replacing the surface,
     // never by asking the same projection for a second display.
-    private fun ensureDisplay(w: Int, h: Int): VirtualDisplay {
+    private fun ensureDisplay(w: Int, h: Int) {
         val dpi = context.resources.displayMetrics.densityDpi
         val current = display
-        if (current == null) {
-            try {
+        try {
+            outputs.ensureParked(w, h) { parked ->
                 display = displayCreation.create {
                     requireNotNull(projection).createVirtualDisplay("Madodra", w, h, dpi,
-                        DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, null, null, frames)
+                        DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, parked.surface, null, frames)
                 }
-            } catch (failure: Exception) {
-                // Consent belongs to the session, even if the generation changed.
-                main.post { if (!stopping()) finishWith("화면 공유 생성 실패 · 공유를 다시 허용하세요") }
-                throw failure
             }
-        } else if (displayWidth != w || displayHeight != h) {
+        } catch (failure: Exception) {
+            // Consent belongs to the session, even if the generation changed.
+            if (current == null) main.post { if (!stopping()) finishWith("화면 공유 생성 실패 · 공유를 다시 허용하세요") }
+            throw failure
+        }
+        if (current != null && (displayWidth != w || displayHeight != h)) {
             current.resize(w, h, dpi)
         }
         displayWidth = w
         displayHeight = h
-        return requireNotNull(display)
     }
 
     // All methods below run on frames, except unregister on the main thread.
-    fun detach() {
-        try { display?.surface = null } finally { reader?.close() }
-        reader = null
-    }
+    fun detach() = outputs.detach()
 
     fun resetReader() {
         detach()
@@ -360,13 +435,13 @@ internal class ProjectionSession(
     }
 
     fun attach(w: Int, h: Int, available: (() -> Unit)? = null) {
+        ensureDisplay(w, h)
         val output = captureReader(w, h)
-        reader = output
+        outputs.attach(output)
         if (available != null) output.setOnImageAvailableListener({ available() }, frames)
-        ensureDisplay(w, h).surface = output.surface
     }
 
-    fun <T> readLatest(read: (Image) -> T): T? = reader?.acquireLatestImage()?.use(read)
+    fun <T> readLatest(read: (Image) -> T): T? = outputs.reader?.acquireLatestImage()?.use(read)
 
     fun copyLatest(excluded: Box?, compareRgb: Boolean): Plane? = readLatest { image ->
         frameTimestampNs = image.timestamp
@@ -399,6 +474,6 @@ internal class ProjectionSession(
     )
 
     fun closeDisplay() = releaseAll(
-        { display?.release() }, { reader?.close() }, retained::discard, { projection?.stop() }
+        outputs::closeDisplay, { display = null }, retained::discard, { projection?.stop() }
     )
 }

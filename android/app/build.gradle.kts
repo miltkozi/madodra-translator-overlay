@@ -12,8 +12,8 @@ android {
         applicationId = "dev.miltkozi.madodra"
         minSdk = 31
         targetSdk = 35
-        versionCode = 80200
-        versionName = "8.2.0"
+        versionCode = 80201
+        versionName = "8.2.1"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
         externalNativeBuild.cmake {

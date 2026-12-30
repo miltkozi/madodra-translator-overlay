@@ -19,7 +19,8 @@ internal enum class ProbeStep { WAIT, READY, TIMEOUT }
 
 // Window rotation and task resizing may arrive in either order. A generation
 // needs two aligned readings, but all generations of the same probe share a deadline.
-internal class ProbeSettlement(val deadline: Long) {
+internal class ProbeSettlement(val samples: ProbeFrames) {
+    val deadline get() = samples.deadline
     private var alignedSince: Long? = null
 
     fun sample(now: Long, sw: Int, sh: Int, w: Int, h: Int): ProbeStep {
@@ -50,7 +51,7 @@ internal class CaptureState {
     private var hasContentCallbacks = false
     private var enabled = false
     private var preferredLiveMode = Mode.AUTO
-    private var probeDeadline: Long? = null
+    private var probeFrames: ProbeFrames? = null
     private var revokedLayerPending = false
     var exclusion = ExclusionState.FALLBACK_HYBRID
         private set
@@ -70,26 +71,28 @@ internal class CaptureState {
         hasContentCallbacks = api >= 34
         enabled = hasContentCallbacks && requested
         preferredLiveMode = Mode.AUTO
-        probeDeadline = null
+        probeFrames = null
         recheck()
     }
 
     // A pill choice changes the pipeline, never the empirical probe epoch.
     private fun recheck() {
         proofEpoch++
-        if (exclusion != ExclusionState.PROBING || !visible) probeDeadline = null
+        if (exclusion != ExclusionState.PROBING || !visible) probeFrames = null
         exclusion = if (enabled && visible) ExclusionState.PROBING else ExclusionState.FALLBACK_HYBRID
     }
 
     fun beginProbe(now: Long): ProbeSettlement {
         check(exclusion == ExclusionState.PROBING)
         proofEpoch++
-        val deadline = probeDeadline ?: (now + PROBE_TIMEOUT_MS).also { probeDeadline = it }
-        return ProbeSettlement(deadline)
+        val samples = probeFrames?.nextGeneration() ?: ProbeFrames(now + PROBE_TIMEOUT_MS)
+        probeFrames = samples
+        return ProbeSettlement(samples)
     }
 
     fun finishProbe(result: ProbeResult) {
         if (!enabled || !visible || exclusion != ExclusionState.PROBING) return
+        probeFrames = null
         exclusion = if (result.state == ExclusionState.VERIFIED_EXCLUDED && !result.inconclusive)
             ExclusionState.VERIFIED_EXCLUDED else ExclusionState.FALLBACK_HYBRID
         if (mode == Mode.STORY || mode == Mode.AUTO) mode = if (live) preferredLiveMode else Mode.STORY

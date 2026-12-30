@@ -75,10 +75,10 @@ void metadataTests(TestSuite& suite){
     for(auto bad:{Str(),line+line,digest+L"  "+zip+L".bak",digest.substr(1)+L"  "+zip,Str(64,'g')+L" *"+zip})
         suite.test(!attempt([&]{return parseSha256Sums(bad,zip);}),L"Reject ambiguous or invalid checksum");
 
-    tag=L"v8.2.0";
+    tag=L"v8.2.1";
     prefix=Str(releasePage)+L"download/"+tag+L"/";
-    zip=L"MadodraOverlay-v8.2.0-win64.zip";
-    Str apk=L"MadodraOverlay-v8.2.0-android.apk";
+    zip=L"MadodraOverlay-v8.2.1-win64.zip";
+    Str apk=L"MadodraOverlay-v8.2.1-android.apk";
     auto dual=release();
     JsonObject android;put(android,L"name",apk);num(android,L"size",256);
     put(android,L"browser_download_url",prefix+apk);dual.GetNamedArray(L"assets").Append(android);

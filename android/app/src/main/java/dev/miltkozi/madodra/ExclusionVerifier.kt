@@ -92,7 +92,7 @@ internal class ExclusionVerifier(
     fun startProbe(id: CaptureGeneration, windows: OverlayController, w: Int, h: Int,
                    probeDiagnostic: Boolean, completed: () -> Unit) {
         val settlement = state.beginProbe(SystemClock.uptimeMillis())
-        val samples = ProbeFrames(settlement.deadline)
+        val samples = settlement.samples
         // Every callback must still own this generation. No poll/ingest/translation is
         // scheduled until the marker has been removed and a new generation starts.
         fun finish(result: ProbeResult) {
@@ -119,6 +119,7 @@ internal class ExclusionVerifier(
                 if (owns(id)) finishWith("검사 마커를 지우지 못해 화면 공유를 중지했습니다")
             }, 3000)
         }
+        fun timeout() { samples.timeoutOutcome()?.let(::finish) }
         // Observe current bounds even while waiting for a draw or a stationary game's
         // first frame. The overlay context can rotate before the service callback.
         var drawing = false
@@ -129,7 +130,7 @@ internal class ExclusionVerifier(
             val sh = bounds.height()
             val step = settlement.sample(SystemClock.uptimeMillis(), sw, sh, w, h)
             if (step == ProbeStep.TIMEOUT) {
-                finish(timeoutProbe)
+                timeout()
                 return
             }
             if (state.configurationChanged(sw, sh, session.rotation)) {
@@ -147,11 +148,12 @@ internal class ExclusionVerifier(
                 if (marker == null || !canObserveMarker()) finish(ProbeResult(ProbeReason.MARKER_HIDDEN))
                 else readProbe(id, w, h, marker.fit(sw, sh, w, h)) { result, received, stamp ->
                     val current = wm.currentWindowMetrics.bounds
-                    if (state.configurationChanged(current.width(), current.height(), session.rotation)) {
+                    if (SystemClock.uptimeMillis() >= settlement.deadline) {
+                        timeout()
+                    } else if (state.configurationChanged(current.width(), current.height(), session.rotation)) {
                         restart()
                     } else {
                         val reason = when {
-                            SystemClock.uptimeMillis() >= settlement.deadline -> ProbeReason.TIMEOUT
                             current.width() != sw || current.height() != sh -> ProbeReason.SIZE
                             !canObserveMarker() ||
                                 windows.visibleMarkerOnScreen(sw, sh) != marker -> ProbeReason.MARKER_HIDDEN
@@ -162,7 +164,7 @@ internal class ExclusionVerifier(
                 }
             }
         }
-        main.postAtTime({ finish(timeoutProbe) }, settlement.deadline)
+        main.postAtTime(::timeout, settlement.deadline)
         frames.post {
             if (!id.active) return@post
             try {

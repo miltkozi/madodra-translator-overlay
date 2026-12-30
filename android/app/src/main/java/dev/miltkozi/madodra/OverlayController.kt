@@ -14,7 +14,6 @@ import android.view.WindowManager.LayoutParams
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
-import android.widget.Toast
 import org.json.JSONArray
 import java.io.Closeable
 import android.view.ViewConfiguration
@@ -207,6 +206,16 @@ internal class PillBlanking(private val params: LayoutParams, private val update
     override fun close() = restore()
 }
 
+internal fun CaptureState.onModeTap(next: Mode, changed: () -> Unit): String? {
+    if (!visible && (next == Mode.STORY || next == Mode.SCAN_PENDING))
+        return "공유 중인 앱이 화면에 없습니다"
+    if (next != mode) {
+        choose(next)
+        changed()
+    }
+    return if (next == Mode.STORY) "스토리 자동 번역 대기 중" else null
+}
+
 /** All window mutations run on the main looper. Only the pill receives touches. */
 internal class OverlayController(private val context: Context, private val wm: WindowManager,
                         private val change: (Mode) -> Unit) : Closeable {
@@ -314,10 +323,7 @@ internal class OverlayController(private val context: Context, private val wm: W
         auto = chip("자동") {
             if (verified) change(Mode.AUTO)
         }.apply { visibility = View.GONE; contentDescription = "스토리와 UI 자동 번역" }
-        story = chip("스토리") {
-            change(Mode.STORY)
-            Toast.makeText(context, "스토리 자동 번역 대기 중", Toast.LENGTH_SHORT).show()
-        }
+        story = chip("스토리") { change(Mode.STORY) }
         scan = chip(SCAN_LABEL) { change(scanTap()) }
         clear = chip("✕") { change(if (mode == Mode.STORY) Mode.HIDDEN else Mode.UI_IDLE) }.apply {
             contentDescription = "지우기"

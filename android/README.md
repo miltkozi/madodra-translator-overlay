@@ -1,6 +1,6 @@
 # 마도라 번역 모바일
 
-Android 12(API 31) 이상에서 실행하는 일본어 → 한국어 번역 오버레이입니다. [GitHub Releases](https://github.com/miltkozi/madodra-translator-overlay/releases/latest)에서 `MadodraOverlay-v8.2.0-android.apk`를 설치하세요. 앱 ID는 `dev.miltkozi.madodra`입니다. 소스는 상위 저장소의 CMake 대상을 직접 사용하므로 저장소 전체를 체크아웃해야 합니다.
+Android 12(API 31) 이상에서 실행하는 일본어 → 한국어 번역 오버레이입니다. [GitHub Releases](https://github.com/miltkozi/madodra-translator-overlay/releases/latest)에서 `MadodraOverlay-v8.2.1-android.apk`를 설치하세요. 앱 ID는 `dev.miltkozi.madodra`입니다. 소스는 상위 저장소의 CMake 대상을 직접 사용하므로 저장소 전체를 체크아웃해야 합니다.
 
 ## 빌드와 테스트
 
@@ -77,7 +77,7 @@ API 키는 Android Keystore의 AES-256-GCM 키로 암호화하고 제공자와 �
 
 ## 릴리스 서명과 패키징
 
-v8.2.0은 `versionName = "8.2.0"`, `versionCode = 80200`입니다. 릴리스 APK와 앱 번들을 만들려면 빌드 프로세스의 환경 변수 `MADODRA_KEYSTORE_PATH`, `MADODRA_KEYSTORE_PASSWORD`, `MADODRA_KEY_ALIAS`, `MADODRA_KEY_PASSWORD`를 모두 설정하세요. 하나라도 비어 있거나 키스토어 파일이 없으면 패키징이 중단됩니다. 서명 없는 릴리스는 생성하지 않습니다. 디버그 빌드와 단위 테스트, lint는 서명 정보 없이 실행할 수 있습니다. 기존 앱과 같은 키를 사용하고 서명 정보는 저장소에 넣지 마세요.
+v8.2.1은 `versionName = "8.2.1"`, `versionCode = 80201`입니다. 릴리스 APK와 앱 번들을 만들려면 빌드 프로세스의 환경 변수 `MADODRA_KEYSTORE_PATH`, `MADODRA_KEYSTORE_PASSWORD`, `MADODRA_KEY_ALIAS`, `MADODRA_KEY_PASSWORD`를 모두 설정하세요. 하나라도 비어 있거나 키스토어 파일이 없으면 패키징이 중단됩니다. 서명 없는 릴리스는 생성하지 않습니다. 디버그 빌드와 단위 테스트, lint는 서명 정보 없이 실행할 수 있습니다. 기존 앱과 같은 키를 사용하고 서명 정보는 저장소에 넣지 마세요.
 
 ```powershell
 .\gradlew.bat --no-daemon testDebugUnitTest testReleaseUnitTest lintDebug lintRelease compileDebugAndroidTestKotlin assembleRelease
@@ -89,9 +89,9 @@ v8.2.0은 `versionName = "8.2.0"`, `versionCode = 80200`입니다. 릴리스 APK
 
 기기 진단에서 **단일 앱 오버레이 제외 실증 검사**를 누르면 화면 방향이 맞을 때까지 기다린 뒤 자홍색과 청록색 격자를 표시합니다. 화면이 켜져 있고 잠금이 풀렸으며 다른 앱 위에 표시할 권한이 있어야 합니다. 그리기 제출 후 화면 갱신을 두 번 기다립니다. 매번 마커 뷰가 창에 연결되어 있고 전체 영역이 잘리지 않으며 뷰의 불투명도가 99% 이상인지 확인합니다. 창 자체의 합성 불투명도는 79%입니다.
 
-격자의 실제 화면 좌표를 기준으로 64개 칸의 중심을 ±2픽셀 범위에서 검사합니다. 화면 중앙 80%의 16×10개 표본 중 3개 이상에서 RGB 채널 하나라도 8 이상이면 화면 신호로 봅니다. 밝기가 충분한 두 프레임의 생성 시간과 수신 시간이 각각 64ms 이상 차이 나고 일치 점수가 모두 0일 때만 실시간 모드를 허용합니다. 점수 1~35는 판정 보류, 36 이상은 마커 포함으로 처리합니다. 어두운 프레임, 표시 조건 불충족, 판정 보류 또는 6초 이내 표본 부족 시 안전 모드로 전환합니다. 검사 도중 OCR과 번역을 시작하지 않습니다.
+격자의 실제 화면 좌표를 기준으로 64개 칸의 중심을 ±2픽셀 범위에서 검사합니다. 화면 중앙 80%의 16×10개 표본 중 3개 이상에서 RGB 채널 하나라도 8 이상이면 화면 신호로 봅니다. 밝기가 충분한 두 프레임의 생성 시간과 수신 시간이 각각 64ms 이상 차이 나고 일치 점수가 모두 0일 때만 실시간 모드를 허용합니다. 점수 1~35는 판정 보류, 36 이상은 마커 포함으로 처리합니다. 어두운 프레임을 받으면 기존 표본을 버리고 처음부터 두 프레임을 다시 확인합니다. 검사 시작 후 6초 안에 확인하지 못하거나 표시 조건 불충족, 판정 보류 또는 마커 포함으로 판정되면 안전 모드로 전환합니다. 검사 도중 OCR과 번역을 시작하지 않습니다.
 
-진단 결과에 판정 사유가 표시됩니다. `MadodraProbe` 로그 한 줄에는 판정 상태와 사유, 검출률, 캡처 및 화면 크기, 밝은 지점 수와 일치 점수만 기록합니다. `dark`는 어두운 프레임을 수신한 경우, `timeout`은 제한 시간 내 판정하지 못한 경우, `marker_hidden`은 격자 표시나 위치를 확인하지 못한 경우입니다.
+진단 결과에 판정 사유가 표시됩니다. `MadodraProbe` 로그 한 줄에는 판정 상태와 사유, 검출률, 캡처 및 화면 크기, 밝은 지점 수와 일치 점수만 기록합니다. 제한 시간 안에 판정하지 못하면 어두운 프레임을 받은 경우에는 `dark`, 그 외에는 `timeout`으로 표시합니다. `marker_hidden`은 격자 표시나 위치를 확인하지 못한 경우입니다.
 
 `VERIFIED_EXCLUDED`는 두 프레임에서 마커가 검출되지 않았다는 실측 결과입니다. Android 공개 API로는 마커가 실제로 표시된 시점이나 시스템 알림 등이 마커를 가렸는지 확인할 수 없습니다. 공유 범위와 이후 모든 프레임의 제외 여부를 보장할 수 없습니다.
 

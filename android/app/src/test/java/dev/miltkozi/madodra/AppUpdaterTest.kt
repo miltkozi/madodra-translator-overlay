@@ -103,10 +103,10 @@ class AppUpdaterTest {
     }
 
     @Test fun dualPlatformReleaseSelectsAndroidChecksum() {
-        val zipName = "MadodraOverlay-v8.2.0-win64.zip"
-        val apkName = "MadodraOverlay-v8.2.0-android.apk"
+        val zipName = "MadodraOverlay-v8.2.1-win64.zip"
+        val apkName = "MadodraOverlay-v8.2.1-android.apk"
         val manifest = "a".repeat(64) + "  $zipName\n" + "b".repeat(64) + "  $apkName\n"
-        val version = "v8.2.0"
+        val version = "v8.2.1"
         val json = release(asset(zipName, tag = version), asset(apkName, tag = version),
             asset("SHA256SUMS.txt", manifest.length, version), tag = version)
         val update = parseRelease(json, "8.1.0")!!
