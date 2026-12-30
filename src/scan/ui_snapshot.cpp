@@ -58,8 +58,8 @@ void UiSnapshot::seedCollection(const Frame& f,Rect view){
         int x=std::max(view.x,r.x-dx),y=std::max(view.y,r.y-dy);
         add({x,y,std::min(view.right(),r.right()+dx)-x,std::min(view.bottom(),r.bottom()+dy)-y});
     }
-    add(Roi{.123,.507,.033,.039}.pixels(view));
-    add(Roi{.939,.519,.040,.034}.pixels(view));
+    add(hud::leftAnchor.pixels(view));
+    add(hud::rightAnchor.pixels(view));
 }
 
 bool UiSnapshot::collectionAppeared(const Frame& f,Rect view){
@@ -187,9 +187,9 @@ void UiSnapshot::begin(const Frame& f, const Frame::Hash& hash, const Blocks& fo
         if (!b.ja.contains(L"編成") && !b.ja.contains(L"パーテ") && !b.ja.contains(L"Party")) continue;
         auto r = b.box;
         if (r.y >= view.y + view.h * .40 && r.y < view.y + view.h * .46)
-            party = Roi{.508,.421,.032,.030}.pixels(view);
+            party = hud::partyIconLeft.pixels(view);
         if (r.y >= view.y + view.h * .50 && r.y < view.y + view.h * .56)
-            party = Roi{.753,.518,.032,.032}.pixels(view);
+            party = hud::partyIconRight.pixels(view);
     }
     if(strip!=GuideLayout::Home)lastCollection.reset();
     else if(collection)lastCollection=Roi::ratio(*collection,view);
@@ -227,8 +227,8 @@ void UiSnapshot::begin(const Frame& f, const Frame::Hash& hash, const Blocks& fo
                         Rect tile{x, y, std::min(h, end - x), std::min(h, bottom - y)};
                         if (tile.w < h / 2 || tile.h < h / 2) continue;
                         if(front.close){
-                            auto interior=front.bounds.w?front.bounds:Roi{.08,.08,.84,.84}.pixels(view);
-                            if(enemyPanel)interior=Roi{.55,.09,.43,.84}.pixels(view);
+                            auto interior=front.bounds.w?front.bounds:hud::modalInterior.pixels(view);
+                            if(enemyPanel)interior=hud::enemyPanel.pixels(view);
                             if(!inside(tile,interior))continue;
                         }
                         int edges=f.strokeCount(tile);
@@ -335,12 +335,10 @@ bool UiSnapshot::grew(const Frame& f) {
             int cur = f.strokeCount(tile.region);
             int added = cur - tile.edges;
             if(front.close){
-                bool text=added>=23 && popupDetail(f,tile.region).first>=24;
-                auto mask=text?spatialInk(f,tile.region):0;
-                int density=std::popcount(mask);
-                bool stable=text && density>=3 && density<=61 && tile.pending && std::popcount(mask^tile.lastInk)<=4;
+                auto mask=added>=23?growthInk(f,tile.region):0;
+                bool stable=mask && tile.pending && std::popcount(mask^tile.lastInk)<=4;
                 tile.lastInk=mask;
-                tile.pending=text;
+                tile.pending=mask!=0;
                 if(!stable)continue;
             }
             bool sustained = std::exchange(tile.pending, added >= 23);
@@ -585,7 +583,7 @@ static bool stableProductInk(const auto& before,const auto& after,bool modal=fal
 
 void UiSnapshot::stabilizeExchangeHeading(const Frame& f,Rect view,Blocks& rows)const{
     if(!exchangeGrid || visible.empty())return;
-    auto heading=hudBox(view,1500,240,3800,420);
+    auto heading=hud::exchangeHeading.pixels(view);
     for(const auto& box:boxes){
         if(box.index>=visible.size() || !inside(box.region,heading))continue;
         const auto& old=visible[box.index];
@@ -682,7 +680,7 @@ bool UiSnapshot::stale(const Frame& f,const Frame::Hash& hash,UiPhase phase,bool
         int previousShift=std::exchange(lastScrollShift,shift);
         if(abs(shift)>2 || (shift && previousShift==shift) ||
            (phase==UiPhase::displayed && banner->contentChanged(next)))return true;
-        auto controls = Roi{.48,.54,.51,.24}.pixels(view);
+        auto controls = hud::panelControls.pixels(view);
         for (const auto& box : boxes) {
             if (!inside(box.region,controls)) continue;
             // A flare can push the translucent fill above 218. Count only
@@ -770,10 +768,10 @@ bool UiSnapshot::stale(const Frame& f,const Frame::Hash& hash,UiPhase phase,bool
         if(!ink.lost() && !strokesChanged(box.samples,current))continue;
         if(!battle && !exchangeGrid && retainedInk(box,f,current))continue;
         if((!cut || front.close) && (((phase==UiPhase::displayed || phase==UiPhase::autoRequest) && !front.toast && !battle) ||
-           (exchangeGrid && inside(box.region,hudBox(view,1600,396,3840,1890))))){
+           (exchangeGrid && inside(box.region,hud::exchangeGrid.pixels(view))))){
             auto y=scaledInt(box.region.y+box.region.h/2-view.y,2160,view.h);
             bool product=exchangeGrid && box.region.x>=view.x+view.w*2/5 &&
-                         (abs(y-596)<=16 || abs(y-1500)<=16);
+                         std::ranges::any_of(hud::productRows,[&](int row){return abs(y-row)<=16;});
             if(!ink.lost() && stableProductInk(box.samples,current,front.close,product))continue;
         }
         dirty=true;

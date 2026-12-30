@@ -1,6 +1,9 @@
 #include "frame.h"
 #include "config.h"
 #include "hud_geometry.h"
+#include "portable/simd.h"
+#include <bit>
+#include <cstring>
 
 namespace md {
 void validateSize(int w,int h){
@@ -22,10 +25,18 @@ Frame FrameView::copy(std::optional<Rect> crop)const{
     Frame result(r.w,r.h);
     const int red=format==PixelFormat::RGBA8888?0:2;
     for(int y=0;y<r.h;++y){
-        auto row=bytes.data()+size_t(r.y+y)*rowStride;
+        auto row=bytes.data()+size_t(r.y+y)*rowStride+size_t(r.x)*pixelStride;
         auto dst=result.data.data()+size_t(y)*r.w;
-        for(int x=0;x<r.w;++x){
-            auto p=row+size_t(r.x+x)*pixelStride;
+        int x=0;
+        if(pixelStride==4 && std::endian::native==std::endian::little){
+            if(format==PixelFormat::PBGRA8888){
+                std::memcpy(dst,row,size_t(r.w)*4);
+                continue;
+            }
+            x=simd::premultiply(row,dst,r.w,red==0);
+        }
+        for(;x<r.w;++x){
+            auto p=row+size_t(x)*pixelStride;
             const uint32_t a=p[3];
             auto channel=[&](uint32_t c){return a==255 || format==PixelFormat::PBGRA8888?c:(a*c+127)/255;};
             dst[x]=(a<<24)|(channel(p[red])<<16)|(channel(p[1])<<8)|channel(p[2-red]);

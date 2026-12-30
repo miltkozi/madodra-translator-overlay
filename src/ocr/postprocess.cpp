@@ -1,6 +1,7 @@
 #include "ui_text_detail.h"
 #include "japanese_char.h"
 #include "config.h"
+#include "madodra_text_rules.h"
 
 namespace md {
 void appendDetection(const Frame& frame,Blocks& lines,Rect r,Str s,float confidence,bool ui,bool battle){
@@ -37,6 +38,49 @@ void joinStory(Block& a,const Block& b){
     a.box=united(a.box,r);
     a.ruby.append_range(b.ruby);
 }
+static std::vector<Rect> mergedRuby(std::initializer_list<const Block*> rows){
+    std::vector<Rect> result;
+    for(auto row:rows)for(auto r:row->ruby)
+        if(std::ranges::find(result,r)==result.end())result.push_back(r);
+    return result;
+}
+
+bool recoverSplitDialogue(Block& left,const Block& right,Blocks& wider){
+    auto line=united(left.box,right.box);
+    // A wider detection may miss a reading while recovering the full
+    // baseline. Do not count parenthetical kana as extra base characters.
+    auto first=rubyBaseline(left.ja),second=rubyBaseline(right.ja);
+    auto cells=scalarCount(first)+scalarCount(second);
+    for(auto& row:wider){
+        if(!inside(row.box,line) || row.box.w<line.w*9/10)continue;
+        auto retry=rubyBaseline(row.ja);
+        if(scalarCount(retry)<cells)continue;
+        // Without any retry reading, require the same complete baseline.
+        if(row.ruby.empty() && retry!=(left.box.x<=right.box.x?first+second:second+first))continue;
+        row.ja=restoreRuby(row.ja,{left.ja,right.ja});
+        row.ruby=mergedRuby({&left,&right,&row});
+        left=std::move(row);
+        return true;
+    }
+    return false;
+}
+
+bool completeDialogueTail(Block& body,const Block& row){
+    auto last=body.ja.rfind(L'\n');
+    if(last==Str::npos || body.lines.empty() || !inside(row.box,body.lines.back()))return false;
+    auto original=std::wstring_view(body.ja).substr(last+1);
+    auto tail=rubyBaseline(original);
+    auto retry=rubyBaseline(row.ja);
+    if(scalarCount(retry)<=scalarCount(tail) || !retry.starts_with(scalarPrefix(tail,5)))return false;
+    auto complete=body.ja.substr(0,last+1)+restoreRuby(row.ja,{original});
+    if(unclosedDialogue(complete))return false;
+    body.ja=std::move(complete);
+    body.lines.back()=united(body.lines.back(),row.box);
+    body.box=united(body.box,row.box);
+    body.ruby=mergedRuby({&body,&row});
+    return true;
+}
+
 static void replaceOnce(Str& s,std::wstring_view from,std::wstring_view to){
     auto i=s.find(from);
     if(i!=s.npos)s.replace(i,from.size(),to);
@@ -53,9 +97,9 @@ int fittedGlyphWidth(std::wstring_view text,int pitch,int percent,int available)
 void normalizeLabel(Block& line,Rect view){
     auto& s=line.ja;
     // Only remove leading accelerator glyphs when followed by a Japanese control.
-    for(std::wstring_view key:{L"BSIESC M",L"BSIESC",L"BS ESC",L"Enter",L"Tab",L"QE",L"T",L"M",L"*",L"9"}){
+    for(auto key:textRules::accelerators){
         if(!s.starts_with(key))continue;
-        if(key==L"9" && s!=L"9スキップ")continue;
+        if(key==L"9" && s!=textRules::skipAccelerator)continue;
         auto rest=trim(s.substr(key.size()));
         if(rest.empty() || !jp(scalarAt(rest,0)))continue;
         // The final small kana of the footer prompt can be lost at the frame edge.
@@ -67,8 +111,7 @@ void normalizeLabel(Block& line,Rect view){
         s=rest;break;
     }
     // Common CTC omissions in fixed system prompts and mixed-script labels.
-    replaceOnce(s,L"タップて次へ",L"タップして次へ");
-    replaceOnce(s,L"盛リ",L"盛り");
+    for(auto [from,to]:textRules::prompts)replaceOnce(s,from,to);
     if(s.ends_with(L"RankUP") || s.ends_with(L"Rank UP")){
         s=trim(s.substr(0,s.rfind(L"Rank")))+L" Rank UP";
     }
@@ -98,7 +141,7 @@ bool selectStory(const Frame& f,Rect view,const Config& cfg,Rect speaker,Blocks&
         }
         if(!inside(r,dialogue) || !japanese(s))continue;
         if(cfg.subtitles && !subtitleCandidate(f,view,row))continue;
-        if(floorLabel(s,r,view) || s==L"次へ" || s==L"閉じる")return false;
+        if(floorLabel(s,r,view) || textRules::matches(s,textRules::nonDialogue))return false;
         if(!cfg.subtitles && r.y>dialogue.bottom()-r.h-1 && r.h<view.h/40)continue;
         std::replace(s.begin(),s.end(),L'~',L'〜');
         if(body)joinStory(*body,row);
@@ -136,7 +179,7 @@ void finishOcr(const Frame& f,Rect view,const Config& cfg,bool ui,bool skills,bo
     }
     if(!ui && !cfg.subtitles && std::ranges::any_of(rows,[](const Block& b){return b.kind==1;}) &&
        aqPlate(f,view)){
-        auto r=hudBox(view,1840,1484,2000,1560);
+        auto r=hud::aqSpeaker.pixels(view);
         std::erase_if(rows,[](const Block& b){return b.kind==0;});
         rows.insert(rows.begin(),Block{0,r,L"A-Q",{}, {r}});
     }
@@ -157,9 +200,9 @@ void finishOcr(const Frame& f,Rect view,const Config& cfg,bool ui,bool skills,bo
             b.lines={b.box};
         }
         b.box = safeCaption(b.box,b.kind,view,reward);
-        if (reward && b.ja.starts_with(L"マギカストーン×")) {
+        if (reward && b.ja.starts_with(textRules::stoneCount)) {
             auto quantity = b.ja.substr(b.ja.find(L'×')+1);
-            auto label = glossaryLabel(L"マギカストーン");
+            auto label = glossaryLabel(textRules::stone);
             if (!label.empty() && !quantity.empty() && quantity.find_first_not_of(L"0123456789")==Str::npos)
                 b.ko = label+L" × "+quantity;
         }

@@ -1,12 +1,18 @@
 #include "portable/mobile_engine.h"
+#include "portable/simd.h"
+#include "frame_observations.h"
 #include "erase.h"
 #include "japanese_char.h"
 #include "scan_state.h"
+#include "scan_samples.h"
 #include "ui_ocr.h"
 #include "translation_plan.h"
 #include <cstdio>
 #include <thread>
 #include <fstream>
+#include <sstream>
+#include "reviewedGlossary.h"
+#include "glossaryCases.h"
 
 namespace {
 using namespace md;
@@ -52,6 +58,273 @@ void unicode(){
     cache.clear();
     check(cache.size()==0,"in-memory clear");
 }
+void glossaryBoundaries(){
+    auto decode=[](const auto& bytes){
+        return utf8ToStr({reinterpret_cast<const char*>(bytes),std::size(bytes)});
+    };
+    auto raw=decode(reviewedGlossary);
+    auto glossary=std::make_shared<const GlossaryMatcher>(raw);
+    GlossaryScope scope(glossary);
+    GlossaryMatcher reverseNames(L"まさら => M\nさな => S\n");
+    GlossaryMatcher forwardNames(L"さな => S\nまさら => M\n");
+    for(auto phrase:{L"まさらとさな",L"さなとまさら"})
+        check(reverseNames.translationTerms(phrase).size()==2 && forwardNames.translationTerms(phrase).size()==2,
+              "particle boundary independent of glossary order");
+    std::wistringstream cases(decode(glossaryCases));
+    for(Str line;std::getline(cases,line);){
+        auto split=line.find(L'|');
+        require(split!=Str::npos,"bad glossary case");
+        std::wistringstream expected(trim(line.substr(split+1)));
+        std::vector<Str> keys,hits;
+        for(Str key;std::getline(expected,key,L',');)keys.push_back(key);
+        for(auto& match:glossary->translationTerms(line.substr(0,split)))hits.push_back(match.first);
+        std::ranges::sort(keys);
+        std::ranges::sort(hits);
+        check(keys==hits,strToUtf8(line).c_str());
+    }
+    auto all=glossary->translationTerms(raw);
+    check(all.size()==869 && glossaryLabel(L"★4以上キオクが1体確定")==L"★4 이상 기억 1체 확정",
+          "all bundled terms and gacha label");
+    for(auto& entry:all){
+        auto terms=glossary->translationTerms(entry.first);
+        check(terms.size()==1 && terms.front()==entry,"standalone glossary entry");
+    }
+    GlossaryMatcher kanaNames(L"さな => S\nまさら => M\nリズ => R\nいろは => I\nやちよ => Y\nもみじ => J\n"
+                          L"キオク => K\nマギカストーン => G\n");
+    for(auto text:{L"小さな光",L"いまさら",L"強さなの？",L"さなぎ",L"さなえ",L"さながら",L"あいろは",L"やちよる",
+                   L"もみじゅ",L"リズム",L"プリズ",L"リズー",L"リズァ",L"ーリズ",L"キオクレンタル",L"超マギカストーンズ"})
+        check(kanaNames.translationTerms(text).empty(),"embedded kana term");
+    for(auto text:{L"さな",L"二葉さな",L"さなちゃん",L"さなさん",L"さなの",L"さなは",L"さなが",L"さなを",
+                   L"さなに",L"さなと",L"さなも",L"さなで",L"さな、",L"さな！",L"さな？",L"「さな」",
+                   L"小さな光、さなは",L"まさらさん",L"いろはちゃん",L"やちよは",L"もみじの",
+                   L"リズ・ホークウッド",L"リズは",L"リズさん",L"リズム、リズ",L"キオクを集めて",L"マギカストーン×100"})
+        check(kanaNames.translationTerms(text).size()==1,"standalone kana term");
+    check(glossary->translationTerms(L"小さな光とリズム、いまさら").empty() &&
+          glossaryLabel(L"リズム").empty(),"bundled false positives");
+    GlossaryMatcher givenNames(L"さな => S\nまどか => M\nうい => U\n");
+    check(givenNames.translationTerms(L"もういやだ！").empty() &&
+          givenNames.translationTerms(L"もういかない").empty() &&
+          givenNames.translationTerms(L"私もういちゃん…")==givenNames.translationTerms(L"うい"),
+          "distinguish もう from particle も followed by うい");
+    check(givenNames.translationTerms(L"私はさなちゃんを待っている")==givenNames.translationTerms(L"さな") &&
+          givenNames.translationTerms(L"まどかだよ")==givenNames.translationTerms(L"まどか") &&
+          givenNames.translationTerms(L"強さなの？").empty(),"particles and copulas around given names");
+    for(auto full:{L"二葉さな",L"リズ・ホークウッド",L"加賀見まさら"}){
+        auto terms=glossary->translationTerms(full);
+        check(terms.size()==1 && terms.front().first==full,"full cast name wins over kana alias");
+    }
+}
+void copyParity(){
+    for(size_t stride:{4u,7u})for(int w:{1,3,4,15,16,17,257}){
+        constexpr int h=258;
+        size_t pitch=(w+2)*stride+9;
+        std::vector<uint8_t> bytes((h-1)*pitch+(w+1)*stride+4,0xcd);
+        for(int y=0;y<h;++y)for(int x=0;x<w+2;++x){
+            auto p=bytes.data()+y*pitch+x*stride;
+            p[0]=uint8_t(x);p[1]=uint8_t(255-x);p[2]=uint8_t(x*73+11);p[3]=uint8_t(y);
+            if(y==h-1)p[3]=uint8_t(x*61);
+        }
+        for(auto format:{PixelFormat::RGBA8888,PixelFormat::BGRA8888,PixelFormat::PBGRA8888}){
+            FrameView src{bytes,w+2,h,pitch,stride,format};
+            for(Rect r:{Rect{2,0,w,h},Rect{1,1,w,h-1}}){
+                auto out=src.copy(r);
+                Frame ref(r.w,r.h);
+                for(int y=0;y<r.h;++y)for(int x=0;x<r.w;++x){
+                    auto p=bytes.data()+(r.y+y)*pitch+(r.x+x)*stride;
+                    auto c=[&](int k){return format==PixelFormat::PBGRA8888?p[k]:(p[3]*p[k]+127)/255;};
+                    int red=format==PixelFormat::RGBA8888?0:2;
+                    ref.data[y*r.w+x]=(uint32_t(p[3])<<24)|(c(red)<<16)|(c(1)<<8)|c(2-red);
+                }
+                check(ref.data==out.data,"frame copy scalar parity");
+            }
+        }
+    }
+}
+
+// Independent tight-mask reference. These fixtures have dark donors, so
+// every BFS pixel has a usable predecessor, including on the image border.
+void eraseReference(Frame& dst,const Frame& src,double opacity){
+    const int w=src.w,h=src.h,n=w*h,radius=std::clamp(h/12,2,7)+2;
+    auto colors=src.data;
+    std::vector<int> dist(n,w+h),wave;
+    std::vector<bool> known(n);
+    auto neighbours=[&](int i,auto visit){
+        if(i%w)visit(i-1);
+        if(i%w<w-1)visit(i+1);
+        if(i>=w)visit(i-w);
+        if(i<n-w)visit(i+w);
+    };
+    for(int i=0;i<n;++i)if(luminance(colors[i])>=199)
+        for(int j=0;j<n;++j)dist[j]=std::min(dist[j],std::abs(i%w-j%w)+std::abs(i/w-j/w));
+    for(int i=0;i<n;++i)if(dist[i]>radius){
+        known[i]=true;
+        bool boundary=false;
+        neighbours(i,[&](int j){boundary|=dist[j]<=radius;});
+        if(boundary)wave.push_back(i);
+    }
+    auto update=[&](int i){
+        int weight=0,sums[3]{};
+        neighbours(i,[&](int j){
+            if(!known[j] || luminance(colors[j])>183)return;
+            int wt=std::abs(i-j)==1?3:2;
+            weight+=wt;
+            for(int k=0;k<3;++k)sums[k]+=wt*int(colors[j]>>(8*k)&255);
+        });
+        require(weight!=0,"reference donor");
+        known[i]=true;
+        colors[i]=0;
+        for(int k=0;k<3;++k)colors[i]|=uint32_t((sums[k]+weight/2)/weight)<<(8*k);
+    };
+    const size_t first=wave.size();
+    for(size_t i=0;i<wave.size();++i)neighbours(wave[i],[&](int j){
+        if(!known[j]){update(j);wave.push_back(j);}
+    });
+    require(first && first<wave.size(),"nonempty reference mask");
+    for(int pass=0;pass<4;++pass){
+        for(size_t i=first;i<wave.size();++i)update(wave[i]);
+        std::reverse(wave.begin()+first,wave.end());
+    }
+    for(size_t i=first;i<wave.size();++i){
+        int j=wave[i],a=int(255*opacity*(dist[j]==radius?.5:1.));
+        uint32_t out=0;
+        for(int k:{0,8,16,24}){
+            int s=k==24?255:int(colors[j]>>k&255),d=int(dst.data[j]>>k&255);
+            out|=uint32_t((s*a+d*(255-a)+127)/255)<<k;
+        }
+        dst.data[j]=out;
+    }
+}
+
+void eraseParity(){
+    for(int width:{29,53})for(int density:{2,5,9})for(double opacity:{.0,.49,.86,1.}){
+        Frame src(width,23),dst(width,23);
+        for(int y=0;y<src.h;++y)for(int x=0;x<width;++x){
+            int i=y*width+x;
+            // With no exterior samples the top-left pixel supplies the backdrop.
+            bool ink=(x<density && y>0 && y<=density) || (std::abs(x-width/2)<density && y%5<2);
+            src.data[i]=ink?0xffffffffu:0xff000000u|((i*74831u)&0x7f7f7f);
+            dst.data[i]=0x80000000u|(0x007f7f7fu&uint32_t(i*1664525u));
+        }
+        Frame ref=dst;
+        eraseReference(ref,src,opacity);
+        Blocks rows{{3,src.rect(),L"表示",L"표시"}};
+        rows[0].clipped=true;
+        Config config;
+        config.opacity=opacity;
+        CaptionInk ink;
+        EraseEnv env{src.h,false,{},0,src.rect()};
+        check(eraseBlock(dst,src,rows[0],rows,config,env,ink) && dst.data==ref.data,"BFS raster parity");
+    }
+}
+
+void projectionParity(){
+    FrameAnalysis analysis;
+    PlateProjection projection;
+    for(int width:{317,960,1544,3840}){
+        Frame f(width+6,width*9/16+4);
+        uint32_t seed=5;
+        for(auto& p:f.data)p=seed=seed*1664525u+1013904223u;
+        Rect view{3,2,width,f.h-4};
+        int mid=view.x+width/2,cy=f.h/2;
+        int h=scaledInt(30,view.h,2160);
+        auto dx=[&](int d){return scaledInt(d,width,3840);};
+        int radius=std::max(dx(1000),dx(880)+dx(115)+1)+2;
+        projection.measure(f,view,cy);
+        for(int sign:{-1,1})for(int d=-radius-1;d<=radius;++d){
+            int offset=std::clamp(d,-radius,radius-1);
+            int x=sign>0?mid+offset:mid-1-offset;
+            int peak=0;
+            for(int y=cy-h;y<=cy+h;++y)peak=std::max(peak,luminance(f.data[y*f.w+x]));
+            check(projection.peak(sign,d)==peak,"scalar mirrored projection");
+        }
+        Rect band{mid-width/6,cy-8,width/3,16};
+        for(int epoch=0;epoch<2;++epoch){
+            auto frame=analysis.borrow(f);
+            auto expected=f.plateInterior(view,band);
+            check(frame.plateInterior(view,band)==expected && frame.plateInterior(view,band)==expected,"plate epoch cache");
+            std::ranges::fill(f.data,0u);
+        }
+    }
+}
+
+void motionParity(){
+    std::array<uint8_t,19> a{},b{};
+    for(int i=0;i<256;++i)for(int j=0;j<256;++j){
+        a.fill(uint8_t(i));b.fill(uint8_t(j));
+        int delta=std::abs(i-j);
+        check(simd::differences<36>(a.data(),b.data(),19)==19*(delta>36) &&
+              simd::differences<45>(a.data(),b.data(),19)==19*(delta>45) &&
+              simd::differences<45,5>(a.data(),b.data(),19)==5*(delta>45),"byte thresholds");
+    }
+    Frame::Hash first{},second{};
+    auto compare=[&]{
+        int cells=0,bands=0,text=0;
+        for(int i=0;i<2304;++i){
+            int delta=std::abs(first[i]-second[i]);
+            cells+=delta>36;
+            bands+=delta>36 && (i<288 || i>=2016);
+            text+=delta>45;
+        }
+        check(Frame::changed(first,second,true)==(text>=5) &&
+              Frame::interiorChanged(first,second)==(bands<=28 && cells*100>2304*45) &&
+              Frame::changed(first,second,false)==(bands>60 || (cells>275 && bands>40) ||
+                                                    (bands>28 && cells*100>2304*45)) &&
+              Frame::sceneCut(first,second,12)==(bands>28 && cells*100>2304*12 &&
+                                                 (bands>48 || cells*100>2304*45)),"motion decision limits");
+    };
+    compare();
+    for(int index:{0,287,288,2015,2016,2303}){second[index]=46;compare();}
+    for(int bands:{28,29,40,41,48,49,60,61})for(int cells:{275,276,277,1036,1037})
+        for(bool bottom:{false,true}){
+            second.fill(36);
+            std::fill_n(second.begin()+(bottom?2016:288-bands),bands,uint8_t{37});
+            std::fill_n(second.begin()+(bottom?2016-(cells-bands):288),cells-bands,uint8_t{37});
+            compare();
+        }
+}
+
+Frame::Hash scalarHash(const Frame& f,Rect r,bool text,bool outline,bool color,bool pill,bool letterbox){
+    Frame::Hash result{};
+    int radius=std::max(1,std::min(f.w/640,f.h/360));
+    for(int j=0;j<24;++j)for(int i=0;i<96;++i){
+        int value=0;
+        for(int dy:{1,3})for(int dx:{1,3}){
+            int x=r.x+(4*i+dx)*r.w/384,y=r.y+(4*j+dy)*r.h/96;
+            auto p=f.data.data()+y*f.w+x;
+            int lum=luminance(*p);
+            if(!text)value+=lum/4;
+            else if(!outline)value+=lum>175?60:0;
+            else{
+                int sx=std::min({radius,x,f.w-1-x}),sy=std::min({radius,y,f.h-1-y})*f.w;
+                int low=255,dark=0;
+                for(int d:{-sx,sx,-sy,sy}){
+                    low=std::min(low,luminance(p[d]));
+                    dark+=luminance(p[d])<135;
+                }
+                if(pill && (lum<=172 || dark<2))continue;
+                int ink=std::clamp(lum-172,0,16)*(14+std::clamp(lum-low,0,46))/16;
+                if((letterbox && lum>100) || (color && coloredInk(*p))){
+                    if((letterbox && low<48 && lum>100) || (low<92 && lum>low+22 && coloredInk(*p)))ink=60;
+                }
+                value+=ink;
+            }
+        }
+        result[j*96+i]=uint8_t(value);
+    }
+    return result;
+}
+
+void hashParity(){
+    Frame frame(1545,721);
+    uint32_t seed=9;
+    for(auto& p:frame.data)p=seed=seed*1664525u+1013904223u;
+    for(Rect r:{frame.rect(),Rect{0,0,1,1},Rect{1542,719,3,2},Rect{1,0,1544,57},Rect{0,610,577,111}})
+        for(int flags=0;flags<32;++flags){
+            auto ref=scalarHash(frame,r,flags&1,flags&2,flags&4,flags&8,flags&16);
+            check(ref==frame.hash(r,flags&1,flags&2,flags&4,flags&8,flags&16),"all signature bytes");
+        }
+}
+
 void images(){
     check(viewport(2560,1080)==Rect{320,0,1920,1080},"desktop viewport");
     check(viewport(1920,1200)==Rect{0,60,1920,1080},"desktop letterbox");
@@ -291,6 +564,140 @@ void gameplay(const char* raw){
         check(tick.ui && tick.needsOcr()==(i==2),"animated menu settles after 400ms");
     }
 }
+void vacancyGrowth(){
+    Frame blank(960,540);
+    std::ranges::fill(blank.data,0xff3c3c3cu);
+    UiSnapshot ui;
+    const Rect view=blank.rect(),probe{148,78,24,24};
+    // The first empty tile ends at x=172. The adjacent label's leftmost
+    // probes see the vacant texture after the rejected popup is gone.
+    ui.begin(blank,blank.hash(view,false),{{3,{172,78,82,24},L"項目",L"항목"}});
+    auto sample=[](UiSnapshot& state,const Frame& f){
+        return state.stale(f,f.hash(f.rect(),false),UiPhase::displayed);
+    };
+    Frame card=blank;
+    for(int y=62;y<152;++y)for(int x=26;x<96;++x)
+        if((x/7+y/6)%3==0)card.data[y*card.w+x]=0xfff4f4f4u;
+    sample(ui,card);
+    check(sample(ui,card) && ui.hasArrival() && ui.retryArrivals(UINT64_MAX) &&
+          !ui.retryArrivals(UINT64_MAX) && ui.hasRejectedCard(),"neighbor popup rejected");
+    for(bool twoAxes:{false,true}){
+        auto state=ui;
+        Frame f=blank;
+        for(int y=0;y<24;++y)for(int x=0;x<24;++x)
+            if((x/2+(twoAxes?y/2:0))%2)f.data[(probe.y+y)*f.w+probe.x+x]=0xffbebebeu;
+        check(spatialInk(f,probe) && (twoAxes?growthInk(f,probe)!=0:
+              popupDetail(f,probe).first==0 && f.strokeCount(probe)==132),"stripe probe geometry");
+        check(!sample(state,f) && sample(state,f)==twoAxes && state.growth==twoAxes &&
+              !state.hasRejectedCard(),"vacancy rebases bright stripes but retains two-axis ink");
+        auto delayed=ui;
+        check(!sample(delayed,blank) && delayed.hasRejectedCard() &&
+              !sample(delayed,f) && !delayed.hasRejectedCard() &&
+              sample(delayed,f)==twoAxes && delayed.growth==twoAxes,
+              "blank first vacancy rebases delayed stripes and preserves delayed lettering");
+    }
+}
+
+void platformParity(){
+    Capture sample;
+    const Rect view{0,0,960,540};
+    auto paint=[&](Rect r,uint8_t level){
+        for(int y=r.y;y<r.bottom();++y)for(int x=r.x;x<r.right();++x)
+            std::fill_n(sample.data.data()+size_t(y*960+x)*4,3,level);
+    };
+    MobileEngine mobile({DisplayMode::AutoRoute});
+    auto desktop=std::make_unique<ScanState>();
+    SceneRouter router;
+    auto step=[&](Clock::duration elapsed,ScanRoute expected){
+        auto frame=sample.view.copy();
+        const auto now=sample.t+elapsed;
+        auto scene=router.classify(frame,view);
+        desktop->selectRoute(scene,router.provisional(),false,&frame,now);
+        desktop->initialized=!desktop->routing.movieGap && desktop->route!=ScanRoute::Pause;
+        auto decision=mobile.ingestFrame(sample.view,now);
+        check(desktop->route==expected && routeFor(decision.scene)==expected &&
+              decision.ui==(expected!=ScanRoute::Dialogue && expected!=ScanRoute::Pause),
+              "desktop/mobile route parity");
+        return decision;
+    };
+    for(int x:{645,902,1137,1360})paint({x/2,515,13,16},245);
+    step(0ms,ScanRoute::Dialogue);
+    auto line=step(300ms,ScanRoute::Dialogue);
+    const MobileBox boxes[]={{"魔法少女です。",{269,443,422,27}}};
+    auto request=mobile.ingestOcr(line.ticket,boxes);
+    check(request.requests.size()==1,"parity dialogue sent");
+    MobileEngine subtitle({DisplayMode::StorySubtitle});
+    subtitle.ingestFrame(sample.view,sample.t);
+    auto first=subtitle.ingestFrame(sample.view,sample.t+300ms);
+    check(first.scene==SceneKind::Story && first.ticket && subtitle.ingestOcr(first.ticket,boxes).requests.size()==1,
+          "story-only first anchored dialogue sent");
+    paint(view,64);
+    auto retained=subtitle.ingestFrame(sample.view,sample.t+325ms);
+    check(retained.scene==first.scene && !retained.ui && !retained.clear && !retained.ticket &&
+          subtitle.complete(first.ticket,std::array{std::string("번역")}).replace,
+          "story-only provisional menu retains first dialogue ticket");
+    auto published=subtitle.ingestFrame(sample.view,sample.t+350ms);
+    check(published.scene==first.scene && !published.ui && !published.clear && !published.ticket,
+          "story-only identical provisional frame retains published dialogue");
+    auto waiting=mobile.ingestFrame(sample.view,sample.t+325ms);
+    check(waiting.scene==SceneKind::Story && !waiting.ui && !waiting.clear && !waiting.ticket &&
+          mobile.complete(line.ticket,std::array{std::string("번역")}).replace,
+          "provisional menu retains first dialogue translation before publication");
+    desktop->dialogue.display.publish({{1,{269,443,422,27},L"魔法少女です。",L"번역"}},false,false,sample.t+300ms);
+    paint(view,64);
+    auto held=step(350ms,ScanRoute::Dialogue);
+    check(router.provisional() && !held.clear && !held.ticket,"provisional frame keeps visible dialogue");
+    for(int x:{395,650,842,1059,1687})paint({x/2,515,13,16},245);
+    check(step(400ms,ScanRoute::Full).clear,"confirmed menu ends dialogue");
+    desktop->dialogue.display.commit({},sample.t+400ms);
+    paint(view,0);
+    check(step(500ms,ScanRoute::Pause).clear,"transition clears menu");
+    paint({0,72,960,396},90);
+    auto frame=sample.view.copy();
+    auto start=step(600ms,ScanRoute::Dialogue);
+    auto empty=desktop->dialogue.observeFrame(frame,view,storyLayout({},frame,view),sample.t+600ms,
+                                             true,false,false,desktop->routing.subtitleBar);
+    check(empty.emptyBar && !desktop->dialogue.storyPending && !start.ticket &&
+          !step(850ms,ScanRoute::Dialogue).ticket,"blank movie gutter suppresses OCR on both platforms");
+    desktop->dialogue.display.publish({{1,{269,443,422,27},L"残像",L"잔상"}},true,false,sample.t+850ms);
+    desktop->initialized=false; // a newer layer failed verification
+    paint(view,64);
+    auto gap=step(1s,ScanRoute::Dialogue);
+    check(desktop->routing.enteredMovieGap && desktop->dialogue.display.layer.empty() &&
+          !desktop->dialogue.display.inStory() && gap.clear && !gap.ticket,"movie gap retires stale layer after failed publication");
+    check(!step(2199ms,ScanRoute::Dialogue).ticket && desktop->routing.movieGap &&
+          !desktop->routing.enteredMovieGap,"hold through 1349ms without clearing twice");
+    check(!step(2200ms,ScanRoute::Full).ticket && !desktop->routing.movieGap,"hold expires exactly at 1350ms");
+    check(!step(2599ms,ScanRoute::Full).ticket && step(2600ms,ScanRoute::Full).ticket,"mobile quiet floor");
+    paint({0,0,960,540},0);
+    paint({0,72,960,396},90);
+    step(3s,ScanRoute::Dialogue);
+    for(int x:{957,1237,1400,1611,1745,420})paint({x/2,515,13,16},245);
+    check(step(3100ms,ScanRoute::Commands).clear,"battle HUD preempts movie hold");
+
+    // An uncertain exit needs two empty reads. Run the desktop read path
+    // explicitly and compare it with actual mobile ticket publication.
+    paint(view,64);
+    for(int x:{645,902,1137,1360})paint({x/2,515,13,16},245);
+    step(4s,ScanRoute::Dialogue);
+    line=step(4300ms,ScanRoute::Dialogue);
+    check(mobile.ingestOcr(line.ticket,boxes).replace,"cached dialogue republished");
+    desktop->dialogue.display.publish({{1,{269,443,422,27},L"魔法少女です。",L"번역"}},false,false,sample.t+4300ms);
+    paint(view,64);
+    step(4400ms,ScanRoute::Dialogue);
+    auto blank=sample.view.copy();
+    for(auto elapsed:{4700ms,4800ms}){
+        auto retry=step(elapsed,ScanRoute::Dialogue);
+        check(retry.ticket!=0,"provisional recheck issued");
+        auto result=mobile.ingestOcr(retry.ticket,{});
+        auto accepted=desktop->dialogue.confirmRead({},false,NarrationScan::Skip,blank,view,false,false,sample.t+elapsed);
+        check(accepted==(elapsed==4800ms) && accepted==result.replace && result.captions.empty(),
+              "two-read story exit parity");
+        if(accepted)desktop->dialogue.display.commit({},sample.t+elapsed);
+    }
+    step(4900ms,ScanRoute::Full);
+}
+
 void movieRegressions(){
     Capture c;
     auto paint=[&](Rect r,uint8_t level){
@@ -826,6 +1233,152 @@ void uiGeometry(){
     for(Rect r:caption.ruby)
         check(united(caption.erase,r)==caption.erase,"dirty bounds enclose detached UI ruby");
 }
+void atejiRuby(){
+    const Rect box{100,78,64,18};
+    auto verify=[&](Str base,Str ruby,Str expected,float score=.95f,int kind=1,RubyMode mode=RubyMode::Story){
+        Blocks rows{{kind,box,ruby,{}},{kind,{100,100,int(scalarCount(base))*32,40},base,{}}};
+        rows[0].confidence=score;
+        removeRuby(rows,mode);
+        auto label=strToUtf8(L"ruby text and erase rect / "+base+L" / "+ruby);
+        check(rows.size()==1 && rows[0].ja==expected && rows[0].ruby==std::vector{box},label.c_str());
+    };
+    verify(L"冗長性",L"じょうちょうせい",L"冗長性");
+    verify(L"天柱は超流動体の遠心力と",L"スカイポール",L"天柱(スカイポール)は超流動体の遠心力と");
+    verify(L"天柱計画",L"スカイポール",L"天柱(スカイポール)計画");
+    {
+        Rect second{164,78,64,18};
+        Blocks adjacent{{1,second,L"プラン",{}},{1,box,L"スカイポール",{}},
+                        {1,{100,100,128,40},L"天柱計画",{}}};
+        adjacent[0].confidence=adjacent[1].confidence=.95f;
+        removeRuby(adjacent);
+        check(adjacent.size()==1 && adjacent[0].ja==L"天柱(スカイポール)計画(プラン)" &&
+              adjacent[0].ruby.size()==2,"adjacent kanji readings retain distinct offsets");
+        Block body{1,{100,50,150,90},L"「台詞\n天柱計画です",{},{{100,50,100,40},{100,100,150,40}}};
+        body.ruby={box};
+        Block wide{1,{100,100,180,40},L"天柱計画(プラン)です」",{}};
+        wide.ruby={box,second,second};
+        check(completeDialogueTail(body,wide) && body.ruby==std::vector{box,second} &&
+              body.ja==L"「台詞\n天柱計画(プラン)です」" && body.lines.back()==wide.box && body.box.w==180,
+              "wide dialogue retry merges unique erase rectangles");
+        body.ja=L"「台詞\n𠮷野(ヨシノ)計画です";
+        wide.ja=L"𠮷野計画が完了」";
+        check(!completeDialogueTail(body,wide),"supplementary prefix compares the fifth scalar");
+        wide.ja=L"𠮷野計画です」";
+        check(completeDialogueTail(body,wide) && body.ja==L"「台詞\n𠮷野(ヨシノ)計画です」",
+              "wide retry restores a missing reading after supplementary kanji");
+        Block narrow{1,{100,50,150,90},L"「台詞\n天柱(スカイ)",{},{{100,50,100,40},{100,100,150,40}}};
+        narrow.ruby={box};
+        Block expanded{1,{100,100,180,40},L"天柱はスカイ」",{}};
+        check(completeDialogueTail(narrow,expanded) && narrow.ja==L"「台詞\n天柱はスカイ」" &&
+              narrow.ruby==std::vector{box},"wide retry keeps the erase rectangle without repeating spoken kana");
+        check(restoreRuby(L"天柱(タワー)計画です」",{L"天柱(スカイ)計画(プラン)です"})==
+              L"天柱(タワー)計画(プラン)です」","retry reading wins at an occupied position");
+        check(restoreRuby(L"天柱計画です」",{L"天柱計画(プラン)でさ"})==L"天柱計画(プラン)です」",
+              "tail correction after a verified reading preserves it");
+        check(restoreRuby(L"計算です」",{L"計画(プラン)です"})==L"計算です」" &&
+              restoreRuby(L"計画と計画",{L"計画(プラン)"})==L"計画と計画",
+              "changed or ambiguous glyphs do not inherit a reading");
+        Block left{1,{100,100,64,40},L"天柱(タワー)",{}};
+        Block right{1,{164,100,64,40},L"計画(プラン)",{}};
+        left.ruby={box};
+        right.ruby={second};
+        Blocks wider{{1,{100,100,128,40},L"天柱(タワー)計画",{}}};
+        wider[0].ruby={box};
+        auto originalLeft=left;
+        check(recoverSplitDialogue(left,right,wider) && left.ruby==std::vector{box,second} &&
+              left.ja==L"天柱(タワー)計画(プラン)","split retry preserves both readings and erase rectangles");
+        Blocks bare{{1,{100,100,128,40},L"天柱計画",{}}};
+        check(recoverSplitDialogue(originalLeft,right,bare) && originalLeft.ja==left.ja &&
+              originalLeft.ruby==left.ruby,"matching split retry restores both omitted readings");
+        for(auto mode:{RubyMode::Story,RubyMode::WinrtStory,RubyMode::EraseOnly}){
+            Blocks plate{{1,box,L"フタバ",{}},{1,{100,100,128,40},L"二葉さな",{}}};
+            plate.front().confidence=.97f;
+            removeRuby(plate,mode,{80,98,180,44});
+            check(plate.size()==1 && plate.front().ja==L"二葉さな" && plate.front().ruby==std::vector{box},
+                  "speaker plate stays erase-only");
+        }
+        for(auto mode:{RubyMode::Story,RubyMode::Speaker}){
+            Rect reading{411,396,40,11},base{411,408,138,19};
+            Blocks name{{1,reading,L"ミキ",{}},{1,base,L"美樹さやか",{}}};
+            if(mode==RubyMode::Story)name.front().confidence=.97f;
+            removeRuby(name,mode,mode==RubyMode::Story?base:Rect{});
+            check(name.size()==1 && name[0].ja==L"美樹さやか" && name[0].ruby==std::vector{reading},
+                  "padded two-kana surname removed before speaker selection");
+        }
+    }
+    verify(L"天柱",L"スカイポール",L"天柱(スカイポール)",0,1,RubyMode::WinrtStory);
+    verify(L"天柱",L"ス",L"天柱");
+    verify(L"天柱",L"スー・",L"天柱");
+    verify(L"天柱",L"ス・・カ",L"天柱");
+    verify(L"天柱",L"スカい",L"天柱");
+    verify(L"天柱",L"スカイ",L"天柱",.55f);
+    verify(L"天柱",L"スカイ",L"天柱",0);
+    verify(L"条件パーティ",L"ボーナス",L"条件パーティ",.99f,3);
+    verify(L"条件パーティ",L"ボーナス",L"条件パーティ",.99f,1,RubyMode::EraseOnly);
+    verify(L"天柱(スカイ)",L"スカイ",L"天柱(スカイ)");
+    verify(L"天柱はスカイ",L"スカイ",L"天柱はスカイ");
+    verify(L"ABCDの光",L"エー・ビー",L"ABCD(エー・ビー)の光");
+    Blocks rows{{1,{264,78,60,18},L"タワー",{}},{1,{164,78,50,18},L"ソラ",{}},
+                {1,{100,100,256,40},L"あの𠮷野に天柱が",{}}};
+    rows[0].confidence=rows[1].confidence=.98f;
+    removeRuby(rows);
+    check(rows.size()==1 && rows[0].ja==L"あの𠮷野(ソラ)に天柱(タワー)が" && rows[0].ruby.size()==2,
+          "mid-line ruby uses original scalar offsets for multiple spans");
+    Blocks padded{{1,{100,72,64,24},L"ソラ",{}},{1,{100,100,160,40},L"天柱がある",{}}};
+    padded[0].confidence=.97f;
+    removeRuby(padded);
+    check(padded.size()==1 && padded[0].ja==L"天柱(ソラ)がある","padded two-katakana reading");
+    Blocks shifted{{1,{72,78,64,18},L"タワー",{}},{1,{100,100,256,40},L"天柱がある",{}}};
+    shifted[0].confidence=.95f;
+    removeRuby(shifted);
+    check(shifted.size()==1 && shifted[0].ja==L"天柱がある" && shifted[0].ruby.size()==1,
+          "poorly aligned reading is erased only");
+    Frame frame(640,240);
+    Blocks retry{{1,{100,100,256,40},L"天柱(タワー)！～ん！",{}}};
+    retry[0].ruby={box};
+    recoverRubyKana(frame,frame.rect(),retry,[](const Frame&,Rect region){
+        return Blocks{{1,region,L"天柱！どど～ん！",{}}};
+    });
+    check(retry[0].ja==L"天柱(タワー)！どど～ん！" && retry[0].ruby==std::vector{box},
+          "baseline recovery preserves ateji");
+    Capture f;
+    MobileEngine engine;
+    engine.ingestFrame(f.view,f.t);
+    auto id=engine.ingestFrame(f.view,f.t+250ms).ticket;
+    std::array<MobileBox,2> boxes{{{"天柱は超流動体の遠心力と",{250,445,312,26},.99f},
+                                  {"スカイポール",{250,431,62,12},.93f}}};
+    auto request=engine.ingestOcr(id,boxes);
+    check(request.requests.size()==1 && request.requests[0].input=="天柱(スカイポール)は超流動体の遠心力と",
+          "story ticket includes ateji");
+    auto out=engine.complete(id,std::array{std::string("천주(스카이폴)")});
+    check(out.captions.size()==1 && out.captions[0].text.source==request.requests[0].input &&
+          out.captions[0].ruby==std::vector{Rect{250,431,62,12}},"story caption retains ateji erase rect");
+    MobileEngine named;
+    named.loadGlossary("二葉さな => 후타바 사나");
+    named.ingestFrame(f.view,f.t);
+    auto ticket=named.ingestFrame(f.view,f.t+250ms).ticket;
+    std::array<MobileBox,3> detections{{{"二葉さな",{411,399,138,22},.99f},
+                                       {"フタバ",{411,388,68,10},.97f},
+                                       {"魔法少女です。",{269,443,422,27},.99f}}};
+    auto prompt=named.ingestOcr(ticket,detections);
+    check(prompt.requests.size()==1 && prompt.requests.front().input=="二葉さな：魔法少女です。" &&
+          prompt.requests.front().terms.size()==1,"mobile speaker glossary key survives katakana ruby");
+    auto published=named.complete(ticket,std::array{std::string("후타바 사나：마법소녀예요.")});
+    check(published.captions.size()==2 && published.captions.front().ruby==std::vector{Rect{411,388,68,10}},
+          "mobile speaker retains ruby erase geometry");
+    MobileEngine miki;
+    miki.loadGlossary("美樹さやか => 미키 사야카");
+    miki.ingestFrame(f.view,f.t);
+    auto first=miki.ingestFrame(f.view,f.t+250ms).ticket;
+    detections[0]={"美樹さやか",{411,408,138,19},.99f};
+    detections[1]={"ミキ",{411,396,40,11},.97f};
+    auto dialogue=miki.ingestOcr(first,detections);
+    check(dialogue.requests.size()==1 && dialogue.requests[0].input=="美樹さやか：魔法少女です。" &&
+          dialogue.requests[0].terms.size()==1,"960x540 padded speaker ruby cannot replace the name");
+    auto result=miki.complete(first,std::array{std::string("미키 사야카：마법소녀예요.")});
+    check(result.captions.size()==2 && result.captions[0].ruby==std::vector{Rect{411,396,40,11}},
+          "960x540 retains padded speaker reading erase area");
+}
 void story(){
     Capture f;
     MobileEngine engine;
@@ -929,8 +1482,9 @@ int main(int argc,char** argv){
                                 "--opening 540.rgba 720.rgba | --play2 540.rgba 720.rgba]\n");
             return 2;
         }
-        unicode();images();routing();endpoints();story();cancellation();overlay();autoRoute();
-        gameplay(nullptr);movieRegressions();
+        copyParity();eraseParity();projectionParity();motionParity();hashParity();
+        unicode();glossaryBoundaries();images();routing();endpoints();atejiRuby();story();cancellation();overlay();autoRoute();
+        gameplay(nullptr);movieRegressions();platformParity();vacancyGrowth();
         if(argc==2)gameplay(argv[1]);
         opening(540);opening(720);
         fullHeightMovie(540);fullHeightMovie(720);

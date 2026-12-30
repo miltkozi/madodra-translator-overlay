@@ -10,7 +10,7 @@ bool has(const Blocks& rows,std::wstring_view word){
 // During the return to Result the outgoing plaque overlaps the book.
 // Isolate the bright incoming line and recover the actual episode number.
 void recoverBook(const Frame& f,Rect v,Blocks& rows,const ReadRegion& read){
-    auto area=hudBox(v,1060,732,2120,864);
+    auto area=hud::bookEpisode.pixels(v);
     auto hit=std::ranges::find_if(rows,[&](const Block& b){
         return inside(b.box,area) && b.ja.contains(L"Episode") && !numberedEpisode(b.ja);
     });
@@ -41,8 +41,8 @@ void recoverBook(const Frame& f,Rect v,Blocks& rows,const ReadRegion& read){
 // and the black text of the last visible card share a detection band.
 void recoverFormation(const Frame& f,Rect v,Blocks& rows,const ReadRegion& read){
     if(!has(rows,L"編成プリセット") || !has(rows,L"自動編成"))return;
-    auto left=hudBox(v,2260,1050,2890,1152);
-    auto right=hudBox(v,2890,1070,3212,1165);
+    auto left=hud::formationLeft.pixels(v);
+    auto right=hud::formationRight.pixels(v);
     auto crosses=[&](const Block& b){
         return b.box.x<left.right()-v.w/32 && b.box.right()>right.x+v.w/32 &&
                inside(b.box,united(left,right));
@@ -67,7 +67,7 @@ void recoverFormation(const Frame& f,Rect v,Blocks& rows,const ReadRegion& read)
 // compensates for the thin blue border blending into the white center.
 std::vector<Rect> barrierSlots(const Frame& f,Rect v){
     if(!supportedView(v.w,v.h))return {};
-    auto search=hudBox(v,80,1080,2900,1780);
+    auto search=hud::barrierSearch.pixels(v);
     auto dx=[&](int x){return scaledInt(x,v.w,3840);};
     auto dy=[&](int y){return scaledInt(y,v.h,2160);};
     const int sx=std::max(1,dx(4)),sy=std::max(1,dy(4));
@@ -155,7 +155,7 @@ void recoverBattle(const Frame& f,Rect v,Blocks& rows,const ReadRegion& read){
     if(guideLayout(f,v)!=GuideLayout::Battle)return;
     // The strip below party HP consists of square blue buff icons.
     // Full-page detection sometimes returns them as a row of ideographs.
-    auto icons=hudBox(v,245,1970,2550,2050);
+    auto icons=hud::battleIcons.pixels(v);
     std::erase_if(rows,[&](const Block& b){
         if(!inside(b.box,icons) || b.ja.size()>4)return false;
         int blue=0;
@@ -166,7 +166,7 @@ void recoverBattle(const Frame& f,Rect v,Blocks& rows,const ReadRegion& read){
         }
         return blue>=12;
     });
-    auto skill=hudBox(v,3480,1240,3710,1350);
+    auto skill=hud::barrierSkill.pixels(v);
     if(std::ranges::any_of(rows,[&](const Block& b){return b.ja==L"バリア" && inside(b.box,skill);})){
         for(auto& row:read(f,skill)){
             if(row.ja!=L"バリア")continue;
@@ -215,7 +215,7 @@ void recoverBattle(const Frame& f,Rect v,Blocks& rows,const ReadRegion& read){
     replaceBarriers(rows,recovered);
     // Exclude the numbered keycap from the ultimate baseline.
     for(auto& b:rows){
-        if(!inside(b.box,hudBox(v,500,1080,2800,1780)))continue;
+        if(!inside(b.box,hud::barrierRows.pixels(v)))continue;
         // Only remove a numeric key prefix, never a longer action name.
         if(b.ja!=L"必殺技"){
             auto label=b.ja.find_first_not_of(L"0123456789０１２３４５６７８９ 　");
@@ -279,7 +279,7 @@ void recoverUiRegions(const Frame& f,Rect v,Blocks& rows,const ReadRegion& read,
     if(!supportedView(v.w,v.h))return;
     // A selected Mission tab is gold on a moving gold highlight. Give the
     // native detector just the lettering, excluding the star and red dot.
-    auto area=hudBox(v,192,850,590,997);
+    auto area=hud::challengeTab.pixels(v);
     auto challenge=[&](const Block& b){
         if(!inside(b.box,area))return false;
         auto label=clean(b.ja);

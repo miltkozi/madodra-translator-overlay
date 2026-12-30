@@ -29,6 +29,46 @@ bool bmpOnly(std::wstring_view text){
 bool kanji(wchar_t c) {
     return c >= 0x3400 && c <= 0x9fff;
 }
+bool katakana(wchar_t c){
+    // Include small kana and length marks. The middle dot separates names.
+    return (c>=0x30a1 && c<=0x30ff && c!=L'・') || (c>=0x31f0 && c<=0x31ff) ||
+           (c>=0xff66 && c<=0xff9f);
+}
+bool hiragana(wchar_t c){
+    return (c>=0x3041 && c<=0x3096) || (c>=0x309d && c<=0x309f);
+}
+bool kanaBoundary(std::wstring_view text,size_t pos,std::wstring_view word){
+    auto before=pos?text[pos-1]:L'\0';
+    auto tail=text.substr(pos+word.size());
+    if(katakana(word.front()) && std::ranges::all_of(word,[](wchar_t c){return katakana(c) || c==L'・';}))
+        return !katakana(before) && (tail.empty() || !katakana(tail.front()));
+    if(word.size()>3 || !std::ranges::all_of(word,hiragana))return true;
+
+    // A topic or case particle can introduce another name. Decide from
+    // the sentence alone, independently of longest-first alias coverage.
+    constexpr std::wstring_view particles=L"のはがをにともでへや";
+    auto prefix=text.substr(0,pos);
+    if(hiragana(before) && !particles.contains(before) && !prefix.ends_with(L"から"))return false;
+    // In もういや / もういか… the も belongs to the adverb もう.
+    // A real particle needs a preceding word, as in 私もういちゃん.
+    if(word==L"うい" && before==L'も'){
+        auto prior=pos>=2?text[pos-2]:L'\0';
+        if(!(kanji(prior) || hiragana(prior) || katakana(prior)) ||
+           tail.starts_with(L"や") || tail.starts_with(L"か"))return false;
+    }
+    if(word==L"さな"){
+        if(before==L'小' || tail.starts_with(L"がら"))return false;
+        // 強さ + なの / なんだ is a nominalized adjective, unlike 二葉さなの.
+        if(kanji(before) && !prefix.ends_with(L"二葉") &&
+           (tail.starts_with(L"の") || tail.starts_with(L"ん")))return false;
+    }
+    if(tail.empty() || !hiragana(tail.front()))return true;
+    if(particles.contains(tail.front()) || std::wstring_view(L"かだよね").contains(tail.front()))return true;
+    for(auto suffix:{L"ちゃん",L"さん",L"さま",L"くん",L"せんぱい",L"って",L"まで",
+                     L"なの",L"なん",L"なら",L"じゃ"})
+        if(tail.starts_with(suffix))return true;
+    return false;
+}
 }
 
 GlossaryMatcher::GlossaryMatcher(const Str& text) {
@@ -84,14 +124,14 @@ GlossaryMatcher::GlossaryMatcher(const Str& text) {
 }
 
 std::vector<std::pair<Str,Str>> GlossaryMatcher::translationTerms(const Str& context)const{
-    // Match Fast's select_glossary: suppress a short alias only if every
-    // occurrence is covered by longer terms. Emit the original file order.
+    // Only valid occurrences cover shorter aliases. Emit the original file order.
     std::vector<uint8_t> covered(context.size());
     std::vector<size_t> selected;
     for(auto i:longestFirst){
         auto& source=translations[i].first;
         bool matched=false;
         for(size_t pos=context.find(source);pos!=Str::npos;pos=context.find(source,pos+1)){
+            if(!kanaBoundary(context,pos,source))continue;
             for(size_t j=pos;j<pos+source.size();++j){
                 if(!covered[j])matched=true;
                 covered[j]=1;

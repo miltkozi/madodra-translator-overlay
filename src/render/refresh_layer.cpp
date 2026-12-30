@@ -171,23 +171,33 @@ static void protectText(Frame& dst,const Frame& src,RefreshLayer::Patch& patch,d
     }
 }
 
+}
+
 void compositeOverRect(Frame& dst,RasterView over,Rect r){
     int x0=std::max(0,r.x),y0=std::max(0,r.y);
     int x1=std::min({dst.w,over.w,r.right()}),y1=std::min({dst.h,over.h,r.bottom()});
+    if(x1<=x0 || y1<=y0)return;
     auto pixels=over.pixels();
     for(int y=y0;y<y1;++y){
         auto* dRow=dst.data.data()+size_t(y)*dst.w;
         const auto* sRow=pixels.data()+size_t(y)*over.w;
-        for(int x=x0;x<x1;++x){
+        int x=x0;
 #ifdef MADODRA_SSE2
-            if(x+4<=x1){
-                auto group=_mm_loadu_si128(reinterpret_cast<const __m128i*>(sRow+x));
-                if(_mm_movemask_epi8(_mm_cmpeq_epi32(_mm_srli_epi32(group,24),_mm_setzero_si128()))==0xffff){
-                    x+=3;
-                    continue;
-                }
+        for(;x<=x1-4;x+=4){
+            auto src=simd::load(sRow+x);
+            auto alpha=_mm_srli_epi32(src,24);
+            auto clear=_mm_cmpeq_epi32(alpha,_mm_setzero_si128());
+            if(_mm_movemask_epi8(clear)==0xffff)continue;
+            auto inv=_mm_sub_epi32(_mm_set1_epi32(255),alpha);
+            if(_mm_movemask_epi8(_mm_cmpeq_epi32(inv,_mm_setzero_si128()))!=0xffff){
+                // Even noncanonical transparent pixels must leave dst untouched.
+                auto under=simd::scalePixels(simd::load(dRow+x),inv);
+                src=_mm_adds_epu8(_mm_andnot_si128(clear,src),under);
             }
+            simd::store(dRow+x,src);
+        }
 #endif
+        for(;x<x1;++x){
             UINT32 s=sRow[x];
             UINT32 sa=s>>24;
             if(!sa)continue;
@@ -203,7 +213,6 @@ void compositeOverRect(Frame& dst,RasterView over,Rect r){
             dRow[x]=out;
         }
     }
-}
 }
 
 Frame RefreshLayer::copyText()const{

@@ -1,6 +1,9 @@
 #include "ui_ocr.h"
 #include "scene_router.h"
 #include "japanese_char.h"
+#include "madodra_text_rules.h"
+#include <map>
+#include <ranges>
 
 namespace md {
 bool japanese(std::wstring_view s){
@@ -37,6 +40,69 @@ bool uiLabel(std::wstring_view s){
     if(significant==1)return glyph==L'戻' || glyph==L'次' || glyph==L'前';
     return significant<=3;
 }
+namespace {
+bool katakanaReading(std::wstring_view text,size_t minimum){
+    size_t letters=0;
+    for(size_t i=0;i<text.size();++i){
+        auto c=text[i];
+        if(c>=L'ァ' && c<=L'ヺ')++letters;
+        else if(!i || text[i-1]==L'・' || (c!=L'ー' && c!=L'・'))return false;
+    }
+    return !text.empty() && letters>=minimum && text.back()!=L'・';
+}
+// Compare recognizer passes on the base glyphs. Keep literal parentheticals
+// unless they have the same katakana syntax as an inserted reading.
+using Readings=std::map<size_t,std::wstring_view>;
+Str parseRuby(std::wstring_view text,Readings* readings){
+    Str result;
+    while(!text.empty()){
+        auto open=text.find(L'(');
+        if(open==text.npos)break;
+        auto close=text.find(L')',open+1);
+        if(close==text.npos)break;
+        if(katakanaReading(text.substr(open+1,close-open-1),2)){
+            result+=text.substr(0,open);
+            if(readings)readings->emplace(result.size(),text.substr(open,close-open+1));
+            text.remove_prefix(close+1);
+        }else{
+            result+=text.substr(0,open+1);
+            text.remove_prefix(open+1);
+        }
+    }
+    result+=text;
+    return result;
+}
+}
+
+Str rubyBaseline(std::wstring_view text){return parseRuby(text,nullptr);}
+
+Str restoreRuby(std::wstring_view retry,std::initializer_list<std::wstring_view> originals){
+    Readings readings;
+    auto baseline=parseRuby(retry,&readings);
+    for(auto original:originals){
+        Readings prior;
+        auto base=parseRuby(original,&prior);
+        if(prior.empty() || base.empty())continue;
+        // Anchor the original fragment on the unannotated retry. A repeated
+        // fragment is ambiguous. Never move its reading to a different word.
+        auto start=baseline.find(base);
+        if(start!=Str::npos && baseline.find(base,start+1)!=Str::npos)continue;
+        for(auto [offset,reading]:prior){
+            // Like removeRuby, suppress kana already present anywhere in the
+            // wider text. parseRuby retains the surrounding parentheses.
+            if(retry.contains(reading.substr(1,reading.size()-2)))continue;
+            if(start!=Str::npos)readings.try_emplace(start+offset,reading);
+            // A tail retry can correct later characters. Its start is
+            // anchored by completeDialogueTail's verified prefix.
+            else if(originals.size()==1 && baseline.starts_with(std::wstring_view(base).substr(0,offset)))
+                readings.try_emplace(offset,reading);
+        }
+    }
+    // All offsets refer to the same native string, including surrogate pairs.
+    for(auto [offset,reading]:std::views::reverse(readings))baseline.insert(offset,reading);
+    return baseline;
+}
+
 void recoverRubyKana(const Frame& f,Rect band,Blocks& rows,const ReadRegion& read){
     // Wide tracking after punctuation can swallow repeated kana in a
     // single box. Retry just that baseline, keeping its original ruby.
@@ -51,16 +117,72 @@ void recoverRubyKana(const Frame& f,Rect band,Blocks& rows,const ReadRegion& rea
         auto& text=retry.front().ja;
         std::erase(text,L'　');
         std::erase(text,L' ');
-        auto original=std::wstring_view(row.ja);
-        if(text.size()<=original.size() || text.size()>original.size()+4 ||
-           !text.starts_with(original.substr(0,at+1)) || !text.ends_with(original.substr(at+1)))continue;
-        auto added=std::wstring_view(text).substr(at+1,text.size()-original.size());
+        // The baseline-only crop cannot see the parenthetical reading. Match
+        // the unannotated prefix, then insert only the recovered kana.
+        auto prefix=row.ja.substr(0,at+1);
+        if(!text.starts_with(prefix))prefix=rubyBaseline(prefix);
+        auto suffix=std::wstring_view(row.ja).substr(at+1);
+        auto size=prefix.size()+suffix.size();
+        if(text.size()<=size || text.size()>size+4 || !text.starts_with(prefix) || !text.ends_with(suffix))continue;
+        auto added=std::wstring_view(text).substr(prefix.size(),text.size()-size);
         if(std::ranges::all_of(added,[](wchar_t c){return c>=L'ぁ' && c<=L'ヺ';}))
-            row.ja=std::move(text);
+            row.ja.insert(at+1,added);
     }
 }
 
-void removeRuby(Blocks& lines){
+namespace {
+// Work in scalar cells for geometry, retaining native string offsets for insertion.
+// Use the most overlapped word and break ties at the projected right edge.
+size_t rubyEnd(std::wstring_view text,Rect base,Rect ruby){
+    auto rest=text;
+    const auto cells=int64_t(scalarCount(text));
+    const auto left=int64_t(ruby.x-base.x)*cells,right=int64_t(ruby.right()-base.x)*cells;
+    auto script=[](uint32_t c){
+        if((c>=0x3400 && c<=0x9fff) || c==0x3005 || supplementaryKanji(c))return 1;
+        if((c>='A' && c<='Z') || (c>='a' && c<='z') || (c>='0' && c<='9'))return 2;
+        return 0;
+    };
+    size_t end=Str::npos;
+    int64_t x=0,best=0,distance=0;
+    while(!rest.empty()){
+        auto start=x;
+        int kind=script(takeScalar(rest));
+        x+=base.w;
+        if(!kind)continue;
+        size_t insertion=text.size()-rest.size();
+        while(!rest.empty() && script(scalarAt(rest,0))==kind){
+            takeScalar(rest);
+            x+=base.w;
+            // Adjacent kanji words share a run. Stop at the last glyph
+            // whose center is under the reading. Latin tokens stay whole.
+            if(kind!=1 || right>=x-base.w/2)insertion=text.size()-rest.size();
+        }
+        auto overlap=std::min(right,x)-std::max(left,start);
+        if(overlap>best || (overlap==best && std::abs(right-x)<distance)){
+            end=insertion;
+            best=overlap;
+            distance=std::abs(right-x);
+        }
+    }
+    return end;
+}
+
+bool katakanaRuby(const Block& reading,const Block& base,RubyMode mode,bool plate,int gap,int overlap){
+    auto r=reading.box,b=base.box;
+    if(r.h<=0 || r.w<=r.h || b.w<=b.h || 4*overlap<3*r.w ||
+       gap< -b.h/8 || gap>b.h/3 || r.h*5<b.h)return false;
+    // A tightly aligned two-kana surname reading is erase-only even on
+    // providers without confidence. Padded readings still need kanji below.
+    if(plate)return katakanaReading(reading.ja,2);
+    if(mode==RubyMode::EraseOnly || base.kind!=1)return false;
+    // Windows.Media.Ocr supplies no score. Require a longer, closely fitted
+    // reading on that path only. Never treat a missing GPU/ML Kit score as high.
+    if(mode==RubyMode::WinrtStory)return gap<=b.h/5 && overlap==r.w && katakanaReading(reading.ja,3);
+    return reading.confidence>=.80f && katakanaReading(reading.ja,2);
+}
+}
+
+void removeRuby(Blocks& lines,RubyMode mode,Rect speaker){
     auto isHiraganaOnly=[](std::wstring_view text){
         return !text.empty() && std::ranges::all_of(text,[](wchar_t ch){
             return (ch>=0x3041 && ch<=0x3096) || ch==0x309d || ch==0x309e || ch==0x30fc;
@@ -71,6 +193,8 @@ void removeRuby(Blocks& lines){
             return (ch>=0x3041 && ch<=0x3096) || ch==0x309d || ch==0x309e || (ch>=0x30a0 && ch<=0x30ff);
         });
     };
+    struct Annotation{Block* base;size_t offset;const Str* reading;};
+    std::vector<Annotation> annotations;
     std::vector<bool> skip(lines.size());
     for(size_t i=0;i<lines.size();++i){
         auto ruby=lines[i].box;
@@ -79,23 +203,39 @@ void removeRuby(Blocks& lines){
             auto b=base.box;
             int dy=b.y-ruby.bottom();
             if(dy< -b.h/6 || dy>b.h/2)continue;
+            int overlap=std::min(b.right(),ruby.right())-std::max(b.x,ruby.x);
+            if(overlap*2<ruby.w)continue;
+            // Mixed story crops contain both dialogue and speaker names.
+            // Keep the plate's exact glossary key and its erase geometry.
+            bool plate=mode==RubyMode::Speaker || inside(b,speaker);
+            bool recognized=katakanaRuby(lines[i],base,mode,plate,dy,overlap);
             // The medium detector pads the phonetic line more than 5S.
-            // Relax the height ratio for a close pure-kana reading (hiragana or katakana).
+            // Keep the original three-kana minimum except for verified ateji.
             if(100*ruby.h>=55*b.h){
-                if(3*ruby.h>2*b.h || dy>b.h/5 || !kanaReading(lines[i].ja) || !hasRubyBase(base.ja,b,ruby))continue;
+                if(3*ruby.h>2*b.h || dy>b.h/5 || (!recognized && !kanaReading(lines[i].ja)) ||
+                   !hasRubyBase(base.ja,b,ruby))continue;
             }else if(hiragana && !hasRubyBase(base.ja,b,ruby)){
                 continue;
             }
-            int overlap=std::min(b.right(),ruby.right())-std::max(b.x,ruby.x);
-            if(overlap*2>=ruby.w){base.ruby.push_back(ruby);skip[i]=true;break;}
+            base.ruby.push_back(ruby);
+            skip[i]=true;
+            if(recognized && !plate){
+                auto offset=rubyEnd(base.ja,b,ruby);
+                if(offset!=Str::npos)annotations.push_back({&base,offset,&lines[i].ja});
+            }
+            break;
         }
     }
+    // Compute every position on the original line before inserting right to left.
+    std::ranges::stable_sort(annotations,std::greater{},&Annotation::offset);
+    for(auto [base,offset,reading]:annotations)
+        if(!base->ja.contains(*reading))base->ja.insert(offset,L"("+*reading+L")");
     size_t n=0;
     std::erase_if(lines,[&](const Block&){return bool(skip[n++]);});
 }
 namespace {
 using View=std::wstring_view;
-struct Correction { View from,to; };
+using textRules::Correction;
 void substitute(Str& text,std::span<const Correction> rules){
     for(auto [from,to]:rules)
         for(size_t i=0;(i=text.find(from,i))!=Str::npos;i+=to.size())
@@ -103,10 +243,7 @@ void substitute(Str& text,std::span<const Correction> rules){
 }
 }
 static void normalizeSorana(Str& s){
-    static constexpr Correction honorifics[]{
-        {L"凪星寸ん",L"凪星さん"},{L"凪星丈ん",L"凪星さん"}
-    };
-    substitute(s,honorifics);
+    substitute(s,textRules::honorifics);
     // A full phonetic reading with one confused kana is still unambiguous.
     constexpr View reading=L"ナギボシソラナ";
     for(size_t i=0;i+reading.size()<=s.size();++i){
@@ -256,22 +393,7 @@ void repairDialogue(Str& s){
         auto end=pos+diving.size();
         if((!pos || !katakana(s[pos-1])) && (end==s.size() || !katakana(s[end])))s[pos+3]=L'ン';
     }
-    static constexpr Correction common[]{
-        {L"名ブけて…",L"名づけて…"},{L"ロブけ",L"口づけ"},{L"ロづけ",L"口づけ"},
-        {L"～っ！？",L"〜っ!?"},{L"～っ!？",L"〜っ!?"},{L"～っ!?",L"〜っ!?"},{L"～っ！?",L"〜っ!?"},
-        {L"シーカーß",L"シーカーβ"},{L"無慈悲1に",L"無慈悲に"},
-        {L"それが起まるのなら",L"それが起きるのなら"},{L"新しくでき方、",L"新しくできた、"},
-        {L"魚方ちが",L"魚たちが"},{L"面の皮の厚すを",L"面の皮の厚さを"},
-        {L"願Ｕの形を知っ方",L"願いの形を知った"},{L"素敵な人になれた５",L"素敵な人になれたら"},
-        {L"取り柄もなしし",L"取り柄もないし"},{L"まとか\nマミさん",L"まどか\nマミさん"},
-        {L"マミすん",L"マミさん"},{L"魔法少女が生する世界",L"魔法少女が生きる世界"},
-        {L"だかラマミさん",L"だからマミさん"},{L"しちゃしそう",L"しちゃいそう"},
-        {L"どんくすいし",L"どんくさいし"},{L"生みだす大寺な喜び",L"生みだす大きな喜び"},
-        {L"マミマん",L"マミさん"},{L"はっきりすせて",L"はっきりさせて"},
-        {L"美樹すやか",L"美樹さやか"},{L"ここですやかと",L"ここでさやかと"},
-        {L"すやかちゃん",L"さやかちゃん"},{L"すやかさん",L"さやかさん"}
-    };
-    substitute(s,common);
+    substitute(s,textRules::common);
     // The advance marker can be recognized as an unmatched right bracket.
     if(s.ends_with(L"おきなさい）") && s.find_first_of(L"（(")==Str::npos)s.pop_back();
     if(s==L"記憶の光が\nだいぶ集まってまたみたいだね" || s==L"だいぶ集まってまたみたいだね")
@@ -290,13 +412,13 @@ static size_t episodeNumber(View text){
 bool numberedEpisode(View text){
     auto start=episodeNumber(text);
     if(start==text.npos)return false;
-    auto end=text.find_first_not_of(L"0123456789０１２３４５６７８９",start);
+    auto end=text.find_first_not_of(textRules::digits,start);
     return end==text.npos || (end>start && View(L" \t　.…。").contains(text[end]));
 }
 void repairEpisode(Str& s){
     // The narrow heading pass sometimes drops the i before a number.
     if(auto typo=s.find(L"Epsode");typo!=Str::npos && typo+6<s.size() &&
-       View(L"0123456789０１２３４５６７８９").contains(s[typo+6]))s.insert(typo+2,L"i");
+       View(textRules::digits).contains(s[typo+6]))s.insert(typo+2,L"i");
     auto pos=episodeNumber(s);
     if(pos==s.npos)return;
     auto end=s.find_first_not_of(L"0123456789lI",pos);
@@ -319,7 +441,7 @@ void repairEpisode(Str& s){
 }
 void repairSkillCost(Str& s){
     if(!s.starts_with(L"Lv."))return;
-    constexpr View digits=L"0123456789０１２３４５６７８９";
+    constexpr View digits=textRules::digits;
     auto first=s.find_first_not_of(L" 　",3);
     if(first==s.npos || !digits.contains(s[first]))return;
     auto end=s.find_first_not_of(digits,first);
@@ -342,7 +464,7 @@ void repairLabel(Str& s){
     repairEpisode(s);
     if(s.ends_with(L"記憶<月"))s+=L'>';
     if((s.ends_with(L"回引<") || s.ends_with(L"回引＜")) && s.size()>3 &&
-       s.find_first_not_of(L"0123456789０１２３４５６７８９")==s.size()-3)s.back()=L'く';
+       s.find_first_not_of(textRules::digits)==s.size()-3)s.back()=L'く';
     // A rarity marker often disappears beside a price or at a badge edge.
     // Never insert a star inside a multi-digit price, rate or existing ★5.
     for(size_t i=0;i<s.size();++i){
@@ -367,78 +489,14 @@ void repairLabel(Str& s){
         if((mid.front()==L'足' || mid.front()==L'常') && mid.find_first_not_of(L"足常女りか")==View::npos)
             s=L"SPが足りません";
     }
-    static constexpr Correction words[]{
-        {L"通常攻事",L"通常攻撃"},
-        {L"エハンスグロウ",L"エンハンスグロウ"},
-        {L"防御カアップ",L"防御力アップ"},{L"防御カダウン",L"防御力ダウン"},
-        {L"タワイ開催中",L"タワー開催中"},
-        {L"クェストRankは",L"クエストRankは"},{L"クェエストRankは",L"クエストRankは"},
-        {L"覚えてまたのかな？",L"覚えてきたのかな？"},
-        {L"ガ\"チャ",L"ガチャ"},{L"攻擊力",L"攻撃力"},
-        {L"攻撃カアップ",L"攻撃力アップ"},{L"効果アップ°",L"効果アップ"},
-        {L"%の確率",L"％の確率"},
-        {L"プレイャーLv.",L"プレイヤーLv."},{L"マギカ」Man",L"マギカ」Main"},
-        {L"単体攻擊",L"単体攻撃"},{L"全体攻擊",L"全体攻撃"},{L"通常攻擊",L"通常攻撃"},
-        {L"ダ\"メージ",L"ダメージ"},{L"メインクェスト",L"メインクエスト"},
-        {L"画面をタッ・プして次へ",L"画面をタップして次へ"},{L"推獎",L"推奨"}
-    };
-    static constexpr Correction exactLabels[]{
-        {L"プリズムオープ",L"プリズムオーブ"},{L"ディリー",L"デイリー"},
-        {L"無料ガチ",L"無料ガチャ"},{L"プレイヤーマッ",L"プレイヤーマッチ"},
-        {L"キラ盛りビ下ム",L"キラ盛りビーム"},{L"キラ盛りビトム",L"キラ盛りビーム"},
-        {L"タップレて次へ",L"タップして次へ"},
-        {L"10Ptとに継続！",L"10ptごとに継続！"},{L"次ヘ",L"次へ"},
-        {L"ィベントの切替",L"イベントの切替"},{L"ィべントの切替",L"イベントの切替"},
-        {L"ストーリーイベントi",L"ストーリーイベント"},
-        {L"ジストーリーイベント",L"ストーリーイベント"},{L"ボーナスー覧",L"ボーナス一覧"},
-        {L"防御カ",L"防御力"},{L"ショッフ。",L"ショップ"},
-        {L"ャンセル",L"キャンセル"},{L"瓜殺技",L"必殺技"},{L"キル切替",L"スキル切替"},
-        {L"ćパーテ",L"パーティ"},{L"ćパーティ",L"パーティ"},{L"ムパーテ",L"パーティ"},
-        {L"パーテ",L"パーティ"},{L"ーティ",L"パーティ"},
-        {L"タワ",L"タワー"},{L"がチャ",L"ガチャ"},{L"マギアガチ",L"マギアガチャ"},
-        {L"わか５ない…",L"わからない…"},
-        {L"ヘルプ°",L"ヘルプ"},{L"わか与ない…",L"わからない…"},{L"わか与ない",L"わからない"},
-        {L"バフノデバフ",L"バフ / デバフ"},
-        {L"AreaBossポイントにフいて",L"AreaBossポイントについて"},
-        {L"ヒ戦",L"挑戦"},{L"ーゲット変更",L"ターゲット変更"},{L"ッション",L"ミッション"}
-    };
-    substitute(s,words);
-    for(auto [from,to]:exactLabels)if(s==from){s=to;break;}
+    substitute(s,textRules::words);
+    for(auto [from,to]:textRules::exactLabels)if(s==from){s=to;break;}
 }
 void repair(Str& s,bool ui){
-    static constexpr Correction shared[]{
-        {L"中て逢",L"中で逢"},{L"..…",L"…"},{L"・・・",L"…"},
-        {L"~フ!",L"〜っ!"},{L"ラ~ん",L"う〜ん"},{L"に硤",L"には"},
-        {L"そラ",L"そう"},{L"茯ん",L"なん"},{L"んサY",L"だけど"},
-        {L"! ?",L"!?"},{L"…•",L"… "},{L"的硤",L"的には"},
-        {L"プわあ",L"うわぁ"},{L"よ刻フ",L"よかっ"},{L"っ方わ",L"ったわ"},
-        {L"記檍",L"記憶"},{L"記億",L"記憶"},{L"み方い",L"みたい"},
-        {L"たいんね",L"たいだね"},{L"まフて",L"まって"},{L"まフ方",L"まった"},
-        {L"て守方",L"てきた"},{L"んいぶ",L"だいぶ"},{L"ん凵ぶ",L"だいぶ"},
-    };
-    static constexpr Correction menu[]{
-        {L"インビジプル",L"インビジブル"},{L"盛リ",L"盛り"},{L"ルべー",L"ルベー"},
-        {L"、ツション",L"ミッション"},{L"、ンヨン",L"ション"},{L"ノヾーティ",L"パーティ"},
-        {L"ごツション",L"ミッション"},{L".…..",L"…"},{L"/ヾーティ",L"パーティ"},
-        {L"キャンべーン",L"キャンペーン"},{L"キャンペーン-",L"キャンペーン"},
-        {L"お、ノレプ",L"ヘルプ"},{L"、ンヨップ",L"ショップ"},{L"プロフィ-ノレ",L"プロフィール"},
-        {L"0ホーム",L"ホーム"},{L"プレイクゲージ",L"ブレイクゲージ"},{L"確率て",L"確率で"},
-        {L"通リ",L"通り"},{L"タメージ",L"ダメージ"},
-        {L"被タメ",L"被ダメ"},{L"ス十ル",L"スキル"},{L"アレイヤー",L"プレイヤー"},
-        {L"後からても",L"後からでも"},{L"ソウル・サルペ",L"ソウル・サルベ"},{L"鉱夢",L"夢"},
-        {L"自動て",L"自動で"},{L"タップて",L"タップで"},{L"となリ",L"となり"},
-        {L"オートて",L"オートで"},{L"八トル",L"バトル"},{L"FU LL",L"FULL"},
-        {L"SEMー",L"SEMI"},{L"てす。",L"です。"},
-        {L"あリます",L"あります"},{L"になリ",L"になり"},
-        {L"によリ",L"により"},{L"キャンセノレ",L"キャンセル"},{L"マギアポックス",L"マギアボックス"},
-        {L"薔薇園の魔文",L"薔薇園の魔女"},{L"薔薇園の度女",L"薔薇園の魔女"},{L"鹿目まY・カ",L"鹿目まどか"},
-        {L"ゆ記憶",L"の記憶"},{L"ディリー",L"デイリー"},{L"べージ",L"ページ"},
-        {L"AーQ",L"A-Q"},{L"何刻言",L"何か言"},{L"言フ方",L"言った"},
-    };
-    substitute(s,shared);
+    substitute(s,textRules::shared);
     repairDialogue(s);
     if(!ui)return;
-    substitute(s,menu);
+    substitute(s,textRules::menu);
     repairLabel(s);
     if(s.ends_with(L"ション・"))s.pop_back();
     if(s.ends_with(L"メニ"))s+=L"ュー";
@@ -448,9 +506,9 @@ void repair(Str& s,bool ui){
 bool floorLabel(const Str& text,Rect r,Rect v){
     if(r.y+r.h/2<v.y+v.h*85/100 || std::abs(2*(r.x-v.x)+r.w-v.w)>v.w/5)return false;
     auto s=std::wstring_view(text);
-    if(s.starts_with(L"第"))s.remove_prefix(1);
-    if(!s.ends_with(L"階層"))return false;
-    s.remove_suffix(2);
-    return !s.empty() && s.find_first_not_of(L"0123456789０１２３４５６７８９")==s.npos;
+    if(s.starts_with(textRules::floorPrefix))s.remove_prefix(textRules::floorPrefix.size());
+    if(!s.ends_with(textRules::floorSuffix))return false;
+    s.remove_suffix(textRules::floorSuffix.size());
+    return !s.empty() && s.find_first_not_of(textRules::digits)==s.npos;
 }
 }

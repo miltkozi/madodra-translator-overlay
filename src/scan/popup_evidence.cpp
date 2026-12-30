@@ -333,6 +333,18 @@ void UiSnapshot::observeTiles(const Frame& f,bool pan){
                     t.priorQuiet=t.quiet;
                     t.priorLum=t.meanLum;
                     t.rejection=CardRejection::Rearmed;
+                    // A neighboring label can have a growth probe across
+                    // this same tile. The first vacancy can be blank, with
+                    // the exposed texture arriving only on confirmation.
+                    for(auto& box:boxes)for(auto& probe:box.neighbors){
+                        auto r=probe.region;
+                        if(r.right()<=t.region.x || r.x>=t.region.right() ||
+                           r.bottom()<=t.region.y || r.y>=t.region.bottom())continue;
+                        // Keep independent bright lettering eligible for growth.
+                        if(growthInk(f,r))continue;
+                        probe.edges=f.strokeCount(r);
+                        probe.pending=false;
+                    }
                 }
                 t.arrivalEdges=t.vacantPolls=0;
                 t.quiet=t.current;

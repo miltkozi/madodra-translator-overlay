@@ -197,13 +197,13 @@ void auditMenuTransitions(TestSuite& suite,const auto& load,const auto& scan){
              L"V6 exchange confirmation immediately clears old layer on entry and exit");
     }
 }
-void auditModels(TestSuite& suite,TimedOcr& engine,const auto& load,const auto& scan){
+void auditModels(TestSuite& suite,const auto& load,const auto& scanWith){
     using enum ScanRoute;
     const auto& dir=suite.dir;
-    auto backend=engine.requested,model=engine.requestedModel;
     ReplayFrames replay(L"V6",904);
     for(Str tier:{L"5s",L"v6m"}){
-        engine.prepare(backend,root/L"ocr_gpu",tier);
+        auto& engine=suite.preparedOcr(replayGpu(),tier);
+        auto scan=[&](const Frame& f,const Str& key,ScanRoute route){return scanWith(engine,f,key,route);};
         suite.soak(engine,tier,replay);
         auto fOwner=load(L"f5663");
         const auto& f=*fOwner;
@@ -261,7 +261,6 @@ void auditModels(TestSuite& suite,TimedOcr& engine,const auto& load,const auto& 
         }else suite.recordSkip(L"V6 sequential frames / tools/extract_v6_fixtures.ps1");
     }
     suite.logLine(replay.report());
-    engine.prepare(backend,root/L"ocr_gpu",model);
 }
 }
 bool TestSuite::video6(TimedOcr& engine){
@@ -274,13 +273,13 @@ bool TestSuite::video6(TimedOcr& engine){
                fs::exists(dir/L"1498.png") && fs::exists(dir/L"1507.png") && fs::exists(dir/L"4392.png");
     if(!extra)recordSkip(L"V6 additional boundary frames / tools/extract_v6_fixtures.ps1");
     auto load=[&](Str key){return load6(base,key);};
-    auto scan=[&](const Frame& f,Str key,ScanRoute expected){
+    auto scanWith=[&](TimedOcr& active,const Frame& f,const Str& key,ScanRoute expected){
         auto v=f.rect();
         router.reset();
         auto route=routeFor(router.classify(f,v));
         test(route==expected,L"V6 automatic route "+key);
         if(route==ScanRoute::Pause)return Blocks{};
-        auto rows=engine.scan(f,v,storyLayout(cfg,f,v),route!=ScanRoute::Dialogue,route==ScanRoute::Skills).value();
+        auto rows=active.scan(f,v,storyLayout(cfg,f,v),route!=ScanRoute::Dialogue,route==ScanRoute::Skills).value();
         Str log=key+L" route="+std::to_wstring(int(route));
         for(auto& b:rows)log+=L" | "+std::to_wstring(b.kind)+L" "+b.ja+L" "+std::to_wstring(b.box.x)+L" "+std::to_wstring(b.box.w);
         for(auto& b:rows)for(auto r:b.lines)
@@ -290,6 +289,7 @@ bool TestSuite::video6(TimedOcr& engine){
         saveFile(scratch/(L"v6-"+key+L".txt"),log);
         return rows;
     };
+    auto scan=[&](const Frame& f,const Str& key,ScanRoute route){return scanWith(engine,f,key,route);};
     using enum ScanRoute;
     for(auto [key,translation]:std::initializer_list<std::pair<Str,Str>>{
         {L"a00480",L"A-Q와 얘기하면\n불안하지 않아도 돼"},
@@ -617,7 +617,7 @@ bool TestSuite::video6(TimedOcr& engine){
         }
         test(dark,L"V6 dark pickup retains a dark backing");
     }
-    auditModels(*this,engine,load,scan);
+    auditModels(*this,load,scanWith);
     return true; // auditModels calls soak once per tier, including its own fixture guards
 }
 }

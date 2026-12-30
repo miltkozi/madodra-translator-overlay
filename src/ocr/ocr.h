@@ -20,6 +20,7 @@ struct OcrFailures{
     }
 };
 class Ocr{
+    void clearSequence();
     std::array<OcrFailures,2> failures{};
     bool lastUi=false;
     Result<Blocks> scanRaw(const Frame&,Rect,const Config&,bool,bool skills=false,NarrationScan narrationMode=NarrationScan::Auto);
@@ -32,11 +33,13 @@ class Ocr{
     Blocks title;
     TitleInk cachedInk;
     void appendHeading(const Frame&,Rect,bool,Blocks&,const std::function<Blocks()>&);
-    Blocks read(const Frame&,Rect,bool,bool,double forcedScale=0);
+    Blocks read(const Frame&,Rect,bool,bool,double forcedScale=0,RubyMode mode=RubyMode::EraseOnly);
     void refineLabels(const Frame&,Rect,Blocks&);
 public:
     Ocr();
     ~Ocr();
+    // Start an independent sequence while keeping the prepared backend.
+    void resetState();
     void clearTitle();
     Str requested,requestedModel,adapter,notice,tier;
     double inferenceMs=0;

@@ -1,5 +1,7 @@
 package dev.miltkozi.madodra
 
+import kotlin.math.ceil
+import kotlin.math.floor
 import kotlin.math.roundToInt
 
 internal const val CAPTURE_HZ = 8f
@@ -47,6 +49,43 @@ data class Box(val x: Int, val y: Int, val w: Int, val h: Int) {
         fun sy(n: Int) = (n.toDouble() * h / sh).roundToInt()
         return Box(sx(x), sy(y), sx(right) - sx(x), sy(bottom) - sy(y))
     }
+}
+
+// The layer draws in local pixels. Translate its actual bar to screen space
+// before fitting the display into the (possibly letterboxed) capture.
+internal fun Box.onScreen(layer: Box) = copy(x = x + layer.x, y = y + layer.y)
+
+// Main-looper only. Each resize needs a new pre-draw at the display dimensions.
+// A mask change invalidates both the retained plane and the native viewport.
+internal class SubtitleLayout(private val sw: Int, private val sh: Int) {
+    private var bar: Box? = null
+    private var changed: (() -> Unit)? = null
+
+    fun preDraw(layer: Box, localBar: Box): Boolean {
+        val next = if (layer.w == sw && layer.h == sh) localBar.onScreen(layer) else null
+        if (next == bar) return true
+        bar = next
+        val refresh = changed ?: return true
+        changed = null
+        refresh()
+        return false // Defer drawing a relocated caption until the old capture stops.
+    }
+
+    fun watch(width: Int, height: Int, refresh: () -> Unit): Box? {
+        if (width != sw || height != sh) return null
+        return bar?.also { changed = refresh }
+    }
+}
+
+internal fun Box.fitMask(sw: Int, sh: Int, w: Int, h: Int): Box {
+    val scale = minOf(w.toDouble() / sw, h.toDouble() / sh)
+    val dx = (w - sw * scale) / 2
+    val dy = (h - sh * scale) / 2
+    val left = floor(dx + x * scale).toInt().coerceIn(0, w)
+    val top = floor(dy + y * scale).toInt().coerceIn(0, h)
+    val end = ceil(dx + right * scale).toInt().coerceIn(left, w)
+    val bottomEdge = ceil(dy + bottom * scale).toInt().coerceIn(top, h)
+    return Box(left, top, end - left, bottomEdge - top)
 }
 
 fun pollingMs(thermal: Int) = when {

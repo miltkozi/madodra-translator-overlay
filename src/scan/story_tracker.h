@@ -106,6 +106,15 @@ struct StoryDisplay {
         displayed = std::move(next);
     }
 
+    void publish(const Blocks& rows,bool film,bool cinema,Clock::time_point now){
+        commit(identity(rows),now);
+        centered=isCentered(rows);
+        setLayer(rows,film,cinema);
+    }
+    static bool isCentered(const Blocks& rows){
+        return std::ranges::any_of(rows,[](const Block& b){return b.kind==1 && b.narration;});
+    }
+
     void setLayer(const Blocks& shown, bool film, bool cinema) {
         layer = shown;
         if(film){
@@ -154,7 +163,11 @@ public:
     }
     void retryTranslation(bool centered,Clock::time_point now);
     void acceptVerified(const Signature&,NarrationScan);
-    void observeStory(const Signature&, Clock::time_point, bool force);
+    struct Observation { bool invalidated, emptyBar; };
+    Observation observeFrame(const Frame&,Rect,const Config&,Clock::time_point,bool force,
+                             bool watchCenter,bool provisional,bool subtitleBar);
+    bool confirmRead(const Blocks&,bool centered,NarrationScan,const Frame&,Rect,bool film,bool cinema,Clock::time_point);
+    bool observeStory(const Signature&, Clock::time_point, bool force, bool watchCenter=true);
     std::optional<NarrationScan> storyPass(Clock::time_point, int debounce, bool diamond, bool subtitles = false) const;
     std::optional<NarrationScan> storyPass(const Frame&,Rect,const Config&,bool cinema,Clock::time_point) const;
     bool acceptStoryRead(const Blocks&,bool centered,NarrationScan,Clock::time_point);

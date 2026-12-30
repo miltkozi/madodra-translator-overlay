@@ -34,7 +34,10 @@ class MobileCore : Closeable {
             hybridMask?.x ?: 0, hybridMask?.y ?: 0, hybridMask?.w ?: 0, hybridMask?.h ?: 0)
 
     @Synchronized fun ingest(buffer: ByteBuffer, w: Int, h: Int, rowStride: Int, pixelStride: Int): Decision {
-        val d = nativeIngestFrameRgba(open(), buffer.slice(), w, h, rowStride, pixelStride)
+        // JNI reads the direct buffer's address and capacity. The retained plane
+        // already spans the entire buffer, including on repeated debounce polls.
+        val input = if (buffer.remaining() == buffer.capacity()) buffer else buffer.slice()
+        val d = nativeIngestFrameRgba(open(), input, w, h, rowStride, pixelStride)
         val crop = if (d[9] > 0) Box(d[7].toInt(), d[8].toInt(), d[9].toInt(), d[10].toInt()) else null
         return Decision(d[0], d[1] != 0L, List(4) { d[it + 2].toInt() }, d[6] != 0L, crop, d[11] != 0L)
     }

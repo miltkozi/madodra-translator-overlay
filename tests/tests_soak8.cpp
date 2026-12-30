@@ -598,9 +598,11 @@ void TestSuite::soak8(){
     reconcileCases(*this);
     if(!hasFixture(root/L"build/qa/v8-soak/header-35284.png"))return;
     refreshCases(*this);
-    TimedOcr engine;
-    engine.prepare(L"auto",root/L"ocr_gpu",L"v6m");
-    if(!engine.accelerated()){recordSkip(L"V8 source replay needs accelerated OCR");return;}
+    auto& engine=preparedOcr(replayGpu(),L"v6m");
+    logLine(L"V8 "+engine.adapter+L" / "+engine.tier);
+    const bool active=engine.accelerated() && engine.tier==L"v6M";
+    test(active,L"V8 soak replay requires active accelerated v6M");
+    if(!active)return;
     auditSoak8(*this,engine);
     roundTwoSoak8(*this);
     storyCases(*this,engine);

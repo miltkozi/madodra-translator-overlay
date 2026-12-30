@@ -49,8 +49,12 @@ bool AppController::Worker::classifyFrame(const Frame& frame) {
     // A replay seek or a new capture can reuse the same OCR engine.
     if (!s.initialized) engine.clearTitle();
     scene = router.classify(frame, view);
-    bool switched = s.selectRoute(scene, router.provisional(), task.manual,&frame);
+    bool switched = s.selectRoute(scene, router.provisional(), task.manual,&frame,now);
     if (pauseFrame(s.route==ScanRoute::Pause, frame)) return false;
+    if(s.routing.movieGap){
+        if(s.routing.enteredMovieGap)clear();
+        return false;
+    }
     skills = s.route == ScanRoute::Skills;
     battle = skills || s.route == ScanRoute::Commands;
     cinema = cfgNow.cinematic && frame.cinema(view);
@@ -99,10 +103,9 @@ bool AppController::Worker::classifyFrame(const Frame& frame) {
         bool updateGuides=s.dialogue.refreshGuides(frame,view,cfgNow.story,cache,now,server.cacheKeys());
         bool retired = retireLine(frame, now);
         if (!retired && (retireHeading(frame,now) || updateGuides)) publishStory(frame, s.dialogue.display.layer);
-        s.dialogue.observeStory(storyHashes(frame,view,layout),now,!s.initialized || switched || retired);
-        if (router.provisional() && !s.dialogue.storyPending) {
-            s.dialogue.dirtyStory(now);
-        }
+        const auto observation=s.dialogue.observeFrame(frame,view,layout,now,!s.initialized || switched || retired,
+                                                       s.dialogue.lowerEmpty,router.provisional(),s.routing.subtitleBar);
+        if(observation.emptyBar && !retired)publishStory(frame,{});
     }
     s.initialized = true;
 

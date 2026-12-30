@@ -268,9 +268,15 @@ with tempfile.TemporaryDirectory() as tmp:
     assert plamo3_server.load_glossary(terms) == [
         {'source': 'cat', 'target': 'first'}, {'source': 'dog', 'target': 'second'}]
 # Test-ReleaseTree has verified this glossary against release-inputs.sha256.
-print(len(plamo3_server.load_glossary(base / 'glossaries' / 'madoka_exedra.txt')))
+entries = plamo3_server.load_glossary(base / 'glossaries' / 'madoka_exedra.txt')
+for line in pathlib.Path(sys.argv[1]).read_text(encoding='utf-8').splitlines():
+    phrase, expected = line.split('|')
+    for ordered in (entries, entries[::-1]):
+        hits = plamo3_server.select_glossary(ordered, [{'role': 'user', 'content': phrase}])
+        assert sorted(e['source'] for e in hits) == sorted(filter(None, expected.split(','))), (phrase, hits)
+print(len(entries))
 '@
-    $expectedTerms = [int](Invoke-Smoke $python @('-s','-c',$code))
+    $expectedTerms = [int](Invoke-Smoke $python @('-s','-c',$code,"$repo/tests/glossary_cases.txt"))
     if ($expectedTerms -lt 1) { throw 'Empty release glossary' }
     Write-Host 'Embedded Python isolated imports OK'
     [void][IO.Directory]::CreateDirectory("$root\models")

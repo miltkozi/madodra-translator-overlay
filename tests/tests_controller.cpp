@@ -484,7 +484,8 @@ void TestSuite::snapshots() {
             const auto& first = *aFrame, &second = *bFrame, &third = *cFrame;
             auto a = first.hash(first.rect(), false), b = second.hash(second.rect(), false),
                  d = third.hash(third.rect(), false);
-            Ocr engine;
+            // The camera-motion expectations use Windows OCR's label bounds.
+            auto& engine=preparedOcr(L"winrt");
             UiSnapshot snapshot;
             auto commands = engine.scan(first, first.rect(), cfg, true);
             auto hud = engine.scan(second, second.rect(), cfg, true);

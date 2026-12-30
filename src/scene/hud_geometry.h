@@ -1,25 +1,15 @@
 #pragma once
 #include "frame.h"
+#include "madodra_layout.h"
 #include "block.h"
 
 namespace md {
 struct Config;
 inline constexpr bool supportedView(int width,int height){return width>=320 && height>=180;}
-inline constexpr double cinemaShift = .061, cinemaSampleY = .911;
-inline constexpr Roi narrationBand{.14,.26,.72,.48};
-inline constexpr Roi movieBand{.14,.75,.72,.15};
-inline constexpr Roi letterboxBand{.04,.87,.92,.11};
 bool letterboxMovie(const Frame&,Rect);
 Rect mobileSubtitlePill(const Frame&,Rect);
 Config storyLayout(const Config&,const Frame&,Rect);
 void splitResultLabels(const Frame&,Rect,Blocks&);
-inline constexpr Roi pickupBand{.044,.103,.238,.224};
-inline constexpr Roi pathBubble{.33,.632,.405,.086};
-inline constexpr Roi stoneBand{0,.088,.28,.10};
-inline constexpr Roi bannerHeading{.59,.145,.27,.105};
-inline constexpr Roi bannerBody{.55,.26,.35,.155};
-inline constexpr Roi bannerCards{.40,.835,.38,.08};
-inline constexpr int guideStart = 935, dialogueLimit = 938, guideInkTop = 951, guideInkEnd = 993; // per mille
 
 inline bool guideRow(Rect r, Rect v) {
     return r.y >= v.y + v.h * guideStart / 1000 && r.y < v.bottom();
@@ -34,7 +24,6 @@ inline Rect bubbleGuide(Rect v) {
 inline Rect hudBox(Rect view,int x,int y,int right,int bottom) {
     return Roi{x/3840.,y/2160.,(right-x)/3840.,(bottom-y)/2160.}.pixels(view);
 }
-inline constexpr std::array<Roi, 2> skillAreas{{{.28, .12, .44, .12}, {.60, .78, .38, .14}}};
 
 inline bool inside(Rect box, Rect bounds) {
     auto x = box.x + box.w / 2, y = box.y + box.h / 2;
@@ -51,11 +40,7 @@ inline Rect speakerCrop(const Frame& f,Rect view,Rect band){
     return band;
 }
 inline bool actionBanner(Rect r,Rect view) {
-    return inside(r,hudBox(view,2900,1240,3800,1540)) && r.h<=view.h/16;
-}
-inline bool bookCaption(std::wstring_view text) {
-    return text.starts_with(L"もう何も恐くない") || text.starts_with(L"記憶の光（") ||
-           text.starts_with(L"記憶の光(");
+    return inside(r,hud::actionBanner.pixels(view)) && r.h<=view.h/16;
 }
 // Apply the same bounds to the detected ink, its erasure mask and text.
 inline Rect safeCaption(Rect r, int kind, Rect view, bool reward) {

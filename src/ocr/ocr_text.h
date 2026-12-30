@@ -9,7 +9,8 @@ bool floorLabel(const Str&,Rect,Rect);
 Str clean(Str);
 bool japanese(std::wstring_view);
 bool uiLabel(std::wstring_view);
-void removeRuby(Blocks&);
+enum class RubyMode { EraseOnly, Story, WinrtStory, Speaker };
+void removeRuby(Blocks&,RubyMode mode=RubyMode::Story,Rect speaker={});
 // A title's original stroke-to-gap contrast is stable even when the
 // background itself has a large number of gold edges.
 class TitleInk {

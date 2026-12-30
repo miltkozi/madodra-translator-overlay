@@ -46,7 +46,8 @@ internal class SubtitleCrop(val source: Box, val dark: Boolean) {
             var left = strip.w
             var right = -1
             var dark = 0
-            for (i in pixels.indices) {
+            val count = strip.w * strip.h
+            for (i in 0 until count) {
                 val c = pixels[i]
                 val light = (2 * (c ushr 16 and 255) + (c ushr 8 and 255) + (c and 255)) / 4
                 if (light < 40) dark++
@@ -55,7 +56,7 @@ internal class SubtitleCrop(val source: Box, val dark: Boolean) {
                     right = maxOf(right, i % strip.w)
                 }
             }
-            if (dark < pixels.size * .9 || right < left) return SubtitleCrop(strip, false)
+            if (dark < count * .9 || right < left) return SubtitleCrop(strip, false)
             val margin = maxOf(24, strip.h / 2)
             left = maxOf(0, left - margin)
             right = minOf(strip.w, right + 1 + margin)
@@ -118,14 +119,18 @@ internal fun chooseSubtitle(dark: Boolean, view: Box, valid: () -> Boolean,
 }
 
 internal fun OcrEngine.recognizeSubtitle(bitmap: Bitmap, strip: Box, view: Box, pill: Boolean = false,
+                                         scratch: PixelScratch = PixelScratch(), scaled: ImagePool<Bitmap>? = null,
                                          valid: () -> Boolean): SubtitlePass {
-    val pixels = IntArray(strip.w * strip.h)
-    bitmap.getPixels(pixels, 0, strip.w, 0, 0, strip.w, strip.h)
-    val crop = SubtitleCrop.measure(strip, pixels, pill)
-    val input = Bitmap.createBitmap(crop.width, crop.height, Bitmap.Config.ARGB_8888)
+    val crop = if (pill) SubtitleCrop(strip, true) else {
+        val pixels = scratch.get(strip.w * strip.h)
+        bitmap.getPixels(pixels, 0, strip.w, 0, 0, strip.w, strip.h)
+        SubtitleCrop.measure(strip, pixels)
+    }
     val x = crop.source.x - strip.x
     val src = Rect(x, 0, x + crop.source.w, strip.h)
     val dest = Rect(0, crop.top, crop.width, crop.top + strip.h * 2)
+    val input = scaled?.acquire(crop.width, crop.height)
+        ?: Bitmap.createBitmap(crop.width, crop.height, Bitmap.Config.ARGB_8888)
     fun pass(invert: Boolean): List<Line> {
         input.eraseColor(if (invert) Color.WHITE else Color.BLACK)
         val paint = Paint(Paint.FILTER_BITMAP_FLAG)
@@ -145,7 +150,7 @@ internal fun OcrEngine.recognizeSubtitle(bitmap: Bitmap, strip: Box, view: Box, 
         return chooseSubtitle(crop.dark, view, valid, ::pass)
     } finally {
         // Tasks.await can time out while ML Kit still owns its input.
-        whenIdle { input.recycle() }
+        if (scaled != null) scaled.releaseWhenIdle(input, this) else whenIdle { input.recycle() }
     }
 }
 

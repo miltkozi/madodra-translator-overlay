@@ -10,6 +10,10 @@ inline bool allowNarration(NarrationScan mode,const Frame& frame,Rect view) {
 }
 void appendDetection(const Frame&,Blocks&,Rect,Str,float,bool ui,bool battle);
 void joinStory(Block&,const Block&);
+Str rubyBaseline(std::wstring_view);
+Str restoreRuby(std::wstring_view retry,std::initializer_list<std::wstring_view> originals);
+bool completeDialogueTail(Block&,const Block&);
+bool recoverSplitDialogue(Block& left,const Block& right,Blocks& wider);
 int fittedGlyphWidth(std::wstring_view,int pitch,int percent,int available);
 void normalizeLabel(Block&,Rect view);
 void finishOcr(const Frame&,Rect,const Config&,bool ui,bool skills,bool winOcr,Blocks&);

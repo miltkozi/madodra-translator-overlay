@@ -1,6 +1,6 @@
 #pragma once
 #include <type_traits>
-#include "story_tracker.h"
+#include "route_policy.h"
 #include "scan_scheduler.h"
 #include "ui_anchor_observer.h"
 
@@ -22,6 +22,7 @@ class ScanState {
     PopupLifecycle popup;
 public:
     using ManualTrigger=md::ManualTrigger;
+    RoutePolicy routing;
     ScanRoute route=ScanRoute::Full;
     bool initialized=false;
     FlashGate flash;
@@ -32,7 +33,8 @@ public:
     bool rejectMixedMenu(const Blocks&,Rect,Clock::time_point);
     bool canScanUi(const Frame&,Rect,Clock::time_point) const;
     void filterFadingNotice(Blocks&,Rect,Clock::time_point) const;
-    bool selectRoute(SceneKind, bool provisional, bool manual,const Frame* live=nullptr);
+    bool selectRoute(SceneKind, bool provisional, bool manual,const Frame* live=nullptr,
+                     Clock::time_point now=Clock::now());
     bool observeUi(const Frame&, Rect, const Frame::Hash&, Clock::time_point, bool panelChange, bool& skipUi);
     bool scheduleRefresh(Clock::time_point, bool interrupted, bool retryNow = false);
     bool discontinuity(const Frame&, const Frame::Hash&, bool switched, UiPhase phase = UiPhase::displayed,

@@ -10,7 +10,7 @@ Foreground foreground(const Frame& f,Rect v){
         Hud h{f,v};
         // Unlock notices have a pair of long, fine rules across the dim mask.
         if(!stone && h.notice())
-            return {hudBox(v,634,869,3206,1231),true,false};
+            return {hud::notice.pixels(v),true,false};
         // No close button on these rewards. The title rail and the lower rail
         // remain at distinct heights even over a blurred, still-visible Result.
         auto layout=guideLayout(f,v);
@@ -20,13 +20,13 @@ Foreground foreground(const Frame& f,Rect v){
         // clients. Scale the contrast floor, retaining independent evidence
         // from the upper rail, lower rail, dark half and advance label.
         int scale=std::clamp(v.h,180,600);
-        int capHits=h.bright(1790,1030,24,30,170+scale/12);
+        int capHits=h.keyLight(hud::rewardKey,170+scale/12);
         int captionHits=h.bright(1844,1030,60,30,115+scale*3/40);
         bool advanceKey=capHits>=std::clamp(scale/14,18,30);
         bool next=advanceKey && captionHits>3;
         const bool close=h.close();
         if(!close && h.rule(177,27) && h.rule(868,27))
-            return {hudBox(v,537,330,3303,2017),stone,false,RewardPanel::Limit,0,next};
+            return {hud::limitPanel.pixels(v),stone,false,RewardPanel::Limit,0,next};
         int contrast=std::max(8,scale/30);
         int minTop=std::min(21,12+scale/55);
         auto upperRail=[&](int minimum){
@@ -35,24 +35,24 @@ Foreground foreground(const Frame& f,Rect v){
         bool playerTop=h.rule(161,32) || (stone && h.rule(157,25)) || (next && upperRail(minTop));
         bool playerBottom=h.rule(888,32) || (next && h.playerRule(888,contrast*4/5,14+scale/300,true));
         if(!close && playerTop && playerBottom)
-            return {hudBox(v,537,308,3303,2017),stone,false,RewardPanel::Player,0,next};
+            return {hud::playerPanel.pixels(v),stone,false,RewardPanel::Player,0,next};
         // A subpixel shift can dilute either the keycap or the upper rule.
         // Accept one weak anchor only with a distinct advance caption and a
         // strong lower rule corroborated independently across its right half.
         if(!close && captionHits>=6 && capHits>=24 && h.playerRule(888,contrast*4/5,16,true) &&
            upperRail(advanceKey?minTop-3:minTop))
-            return {hudBox(v,537,308,3303,2017),stone,false,RewardPanel::Player,0,true};
+            return {hud::playerPanel.pixels(v),stone,false,RewardPanel::Player,0,true};
         // Completed stat/level-up plaques have symmetric rails and live advance
         // keys. Keep their full table, footer, and any concurrent dark gem toast.
         if(!close && next){
             if(h.rule(110,18) && h.rule(934,18))
-                return {hudBox(v,537,200,3303,2110),stone,false,RewardPanel::Stats,0,true};
+                return {hud::tallStats.pixels(v),stone,false,RewardPanel::Stats,0,true};
             if(h.rule(247,18) && (h.rule(796,18) || h.rule(800,18)))
-                return {hudBox(v,537,460,3303,2110),stone,false,RewardPanel::Stats,0,true};
+                return {hud::shortStats.pixels(v),stone,false,RewardPanel::Stats,0,true};
         }
         if(stone)return toast;
         if(!close && layout==GuideLayout::None && h.memoryResult())
-            return {hudBox(v,850,540,2995,2040),false,false,RewardPanel::Result,0,next};
+            return {hud::resultPanel.pixels(v),false,false,RewardPanel::Result,0,next};
         if(auto y=close || next?0:h.openingTitle())
             return {hudBox(v,840,2*y-100,3000,2*y+100),false,false,RewardPanel::Opening,y};
         // Promotional footage can briefly draw two dark rails behind the
@@ -64,19 +64,19 @@ Foreground foreground(const Frame& f,Rect v){
             rails+=a>=31 && a<=48 && abs(a-b)<=9 && b<=48;
         }
         if(rails>=22 && (close || h.bright(415,120,1070,780,90)>1))
-            return {Roi{.13,.08,.74,.82}.pixels(v),false,close};
+            return {hud::modalPanel.pixels(v),false,close};
         // Translucent results panel, with a luminous title and quiet outer gutters.
         int gutters=0;
         for(int y=200;y<875;y+=24)for(int x:{120,1790})gutters+=abs(h.lum(x,y)-64)<22;
         if(gutters>=52 && h.bright(824,82,270,94)>4 && h.bright(810,941,300,78)>0)
-            return {Roi{.20,.06,.60,.89}.pixels(v),false,close};
+            return {hud::translucentResult.pixels(v),false,close};
         // The defeat dialog uses a large red FAILED heading on black.
         int red=0;
         for(int y=123;y<226;y+=5)for(int x=712;x<1208;x+=8){
             auto p=h.at(x,y);red+=(p>>16&255)>170 && (p&255)+34<(p>>16&255);
         }
         if(red>58 && h.bright(0,0,1920,850,100)<5 && h.bright(475,870,1000,100,144)>12)
-            return {Roi{.105,.07,.79,.85}.pixels(v),false,close};
+            return {hud::defeat.pixels(v),false,close};
         return {{},false,close};
     });
 }

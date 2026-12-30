@@ -28,10 +28,11 @@ internal data class ScanBounds(val text: Box, val plate: Box?)
 
 // A clipped final kana can extend beyond the normal pad. Follow adjacent ink for
 // at most one glyph, stopping at a gap, a solid divider or the next label.
-internal fun trailingInk(box: Box, direction: Int, width: Int, height: Int, pixel: (Int, Int) -> Int): Int {
+internal fun trailingInk(box: Box, direction: Int, width: Int, height: Int, scratch: PixelScratch,
+                         pixel: (Int, Int) -> Int): Int {
     if (box.h !in 10..(height / 12)) return 0
     fun light(c: Int) = ((c ushr 16 and 255) + 2 * (c ushr 8 and 255) + (c and 255)) / 4
-    val background = light(perimeterColor(box, width, height, pixel))
+    val background = light(perimeterColor(box, width, height, scratch, pixel))
     var extent = 0
     val gap = (box.h / 7).coerceIn(2, 6)
     for (distance in 1..box.h) {
@@ -47,6 +48,7 @@ internal fun trailingInk(box: Box, direction: Int, width: Int, height: Int, pixe
 
 internal fun scanBounds(
     label: ScanLabel, all: List<ScanLabel>, width: Int, height: Int,
+    scratch: PixelScratch = PixelScratch(),
     pixel: ((Int, Int) -> Int)? = null
 ): ScanBounds {
     val source = label.source ?: return ScanBounds(label.placement, null)
@@ -57,8 +59,8 @@ internal fun scanBounds(
     var left = padded.x
     var right = padded.right
     if (pixel != null) {
-        left = (left - trailingInk(base, -1, width, height, pixel)).coerceAtLeast(0)
-        right = (right + trailingInk(base, 1, width, height, pixel)).coerceAtMost(width)
+        left = (left - trailingInk(base, -1, width, height, scratch, pixel)).coerceAtLeast(0)
+        right = (right + trailingInk(base, 1, width, height, scratch, pixel)).coerceAtMost(width)
     }
     var top = padded.y
     var bottom = padded.bottom
@@ -79,8 +81,11 @@ internal fun scanBounds(
 }
 
 // Equal weight for all four sides. Sample the middle third, avoiding corner ornaments.
-internal fun perimeterColor(r: Box, width: Int, height: Int, pixel: (Int, Int) -> Int): Int {
-    val samples = IntArray(4 * 3 * 9)
+internal fun perimeterColor(r: Box, width: Int, height: Int, scratch: PixelScratch = PixelScratch(),
+                            pixel: (Int, Int) -> Int): Int {
+    // Keep samples and one sortable channel side by side in the patch scratch.
+    val channel = 4 * 3 * 9
+    val samples = scratch.get(2 * channel)
     var n = 0
     fun sample(x: Int, y: Int) {
         if (x in 0 until width && y in 0 until height) samples[n++] = pixel(x, y)
@@ -94,11 +99,10 @@ internal fun perimeterColor(r: Box, width: Int, height: Int, pixel: (Int, Int) -
         sample(r.right + d - 1, y)
     }
     if (n == 0) return pixel(r.x, r.y)
-    val channel = IntArray(n)
     fun median(shift: Int): Int {
-        for (i in 0 until n) channel[i] = samples[i] ushr shift and 255
-        channel.sort()
-        return (channel[(n - 1) / 2] + channel[n / 2]) / 2
+        for (i in 0 until n) samples[channel + i] = samples[i] ushr shift and 255
+        samples.sort(channel, channel + n)
+        return (samples[channel + (n - 1) / 2] + samples[channel + n / 2]) / 2
     }
     return (255 shl 24) or (median(16) shl 16) or (median(8) shl 8) or median(0)
 }

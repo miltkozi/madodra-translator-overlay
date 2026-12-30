@@ -38,6 +38,7 @@ static bool pairedModal(const Hud& h){
 SceneKind SceneRouter::anchors(const Frame& f,Rect v){
     return FrameAnalysis::get(f,v,&FrameAnalysis::hud,[&]() -> SceneKind {
         using enum SceneKind;
+        namespace key=hud::key;
         if(f.movie(v))return Story;
         if(transition(f,v))return Transition;
         auto layout=guideLayout(f,v);
@@ -58,28 +59,28 @@ SceneKind SceneRouter::anchors(const Frame& f,Rect v){
         if(FrameAnalysis::mapFor(f,v,scratch).path==PathChoice::Single)return MapExplore;
         // An open quest party panel adds W/Up and Q/E to the underlying
         // map shortcuts. A visible D branch takes precedence above.
-        if(h.keys({100,160,403,700,875,910,1183,1730}))return MenuPopup;
-        bool battleKeys=h.key(1400) && h.key(1745);
+        if(h.keys(key::quest))return MenuPopup;
+        bool battleKeys=h.key(key::battle) && h.key(key::pause);
         // Tab moves from x=410 to 716 when Q/E disappears. Space and I
         // stay put, including during ultimate targeting (Q/E without Tab).
-        bool controls=h.key(957) && h.key(1237) && (h.key(420) || h.key(727) || h.key(650));
+        bool controls=h.key(key::details) && h.key(key::enemy) && (h.key(key::tab) || h.key(key::singleTab) || h.key(key::target));
         // The keyboard strip is already opaque while HP bars are fading in.
-        bool keyboard=battleKeys && h.key(1611) && !h.key(1137);
+        bool keyboard=battleKeys && h.key(key::speed) && !h.key(key::autoPlay);
         if(keyboard && controls)return BattleCommand;
         if((battleKeys || h.queue()) && h.formation()){
             return controls || commandSelection(f,v)!=CommandSelection::None ? BattleCommand : BattleAction;
         }
         if(keyboard)return BattleAction;
         if(f.speechPanel(v).w)return MapExplore;
-        if((h.key(378) && h.key(957) && h.key(1745) && h.bright(20,8,695,210,125)>=2) ||
-           (h.key(1340) && h.key(1420) && h.key(1720) && h.key(1800) && !h.key(1137)))
+        if((h.key(key::map) && h.key(key::details) && h.key(key::pause) && h.bright(20,8,695,210,125)>=2) ||
+           (h.key(key::mapLeft) && h.key(key::mapRight) && h.key(key::mapUp) && h.key(key::mapDown) && !h.key(key::autoPlay)))
             return h.episodeDrawer()?MenuPopup:MapExplore;
         bool cinema=f.cinema(v);
         // A bright footer button can contain an isolated diamond-like glint.
-        if(!cinema && h.key(1745) && !h.key(1137) && h.key(1500) && h.key(1580))return MenuPopup;
+        if(!cinema && h.key(key::pause) && !h.key(key::autoPlay) && h.key(key::footerLeft) && h.key(key::footerRight))return MenuPopup;
         if(!storyKeys(f,v) && pairedModal(h))return MenuPopup;
         if(letterboxMovie(f,v) || mobileSubtitlePill(f,v).w || f.hasAdvanceDiamond(v,cinema) || f.film(v))return Story;
-        if(h.key(1137) && h.key(1360) && ((h.key(645) && h.key(902)) || cinema))return Story;
+        if(h.key(key::autoPlay) && h.key(key::fastForward) && ((h.key(key::space) && h.key(key::log)) || cinema))return Story;
         // In a controller layout the keyboard strip can be hidden.
         int y=cinema?748:820;
         if(h.bright(805,y-18,310,42)>1 && h.bright(605,y+50,710,105)>1 &&

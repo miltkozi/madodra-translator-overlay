@@ -240,21 +240,17 @@ void TestSuite::pvp9(){
     auto folder=dir/L"v9-pvp";
     if(!fs::is_directory(folder))folder=root/L"build/qa/v9-pvp";
     if(!fs::is_directory(folder)){recordSkip(L"V9 PvP reference folder missing");return;}
-    TimedOcr engine;
-    engine.prepare(L"winrt");
-    playFrames(*this,engine,folder,true);
+    playFrames(*this,preparedOcr(L"winrt"),folder,true);
     const auto ocrDir=root/L"ocr_gpu";
     if(!fs::is_regular_file(ocrDir/L"madodra_ocr_gpu.dll")){
         recordSkip(L"V9 OCR runtime missing");return;
     }
-    wchar_t backend[128]{};
-    auto length=GetEnvironmentVariableW(L"MADODRA_TEST_OCR",backend,128);
-    Str gpu=length && length<128?backend:L"auto";
+    const auto gpu=replayGpu();
     for(Str model:{L"v6m",L"5s",L"v5"}){
         bool cpu=model==L"v5";
         Str expected=cpu?L"v5":model==L"5s"?L"5S":L"v6M";
         if(!cpu && ocrChoices().size()<=2){recordSkip(L"V9 missing GPU for "+expected);continue;}
-        engine.prepare(cpu?L"cpu":gpu,ocrDir,model);
+        auto& engine=preparedOcr(cpu?L"cpu":gpu,model);
         if(!engine.accelerated() || engine.tier!=expected){
             recordSkip(L"V9 failed to load "+expected);continue;
         }

@@ -223,17 +223,22 @@ static bool eraseLightInk(Frame& dst,const Frame& src,Rect b,uint32_t rgb,double
         }
         return average(j);
     };
-    for(int pass=0;pass<4;++pass){
-        for(size_t i=firstMasked;i<wave.size();++i){
-            int j=wave[i];colors[j]=smooth(j);known[j]=classify(colors[j]);
-        }
-        std::reverse(wave.begin()+firstMasked,wave.end());
+    // In-place smoothing depends on visit order. Two forward/backward
+    // pairs leave the original BFS order intact for reconstruction.
+    auto update=[&](int j){colors[j]=smooth(j);known[j]=classify(colors[j]);};
+    for(int pair=0;pair<2;++pair){
+        for(size_t i=firstMasked;i<wave.size();++i)update(wave[i]);
+        for(size_t i=wave.size();i>firstMasked;--i)update(wave[i-1]);
     }
+    // Every masked distance is at most radius. Only the outer ring is feathered.
+    const int interior=int(255*opacity),edge=int(255*opacity*.5);
     for(size_t i=firstMasked;i<wave.size();++i){
         int j=wave[i],x=j%w,y=j/w;
         auto color=colors[j];
-        int alpha=int(255*opacity*std::min(1.,(radius+1-dist[j])/2.));
-        auto& d=dst.data[(y+top)*src.w+x+left];uint32_t v=(alpha+((d>>24)*(255-alpha)+127)/255)<<24;
+        int alpha=dist[j]==radius?edge:interior;
+        auto& d=dst.data[(y+top)*src.w+x+left];
+        if(alpha==255){d=0xff000000u|color;continue;}
+        uint32_t v=(alpha+((d>>24)*(255-alpha)+127)/255)<<24;
         for(int c:{0,8,16})v|=((((color>>c)&255)*alpha+((d>>c)&255)*(255-alpha)+127)/255)<<c;
         d=v;
     }
@@ -356,7 +361,7 @@ void splitResultLabels(const Frame& f,Rect v,Blocks& rows){
         // The requirement is one OCR unit, but two independent captions.
         // Preserve both the crossed swords and the native power value.
         if(b.kind==3 && b.ja.starts_with(L"条件パーティ") && b.box.w>6*b.box.h &&
-           inside(b.box,hudBox(v,1800,1660,3840,1790))){
+           inside(b.box,hud::questCondition.pixels(v))){
             auto r=b.box;
             Rect party{r.x+scaledInt(194,v.w,3840),r.y,scaledInt(198,v.w,3840),r.h};
             if(party.right()<=r.right()){
@@ -394,7 +399,7 @@ void splitResultLabels(const Frame& f,Rect v,Blocks& rows){
         for(const auto& row:rows){
             auto r=row.box;
             if(row.kind!=3 || row.lines.size()>1 || r.h*100>v.h*6 ||
-               !inside(r,Roi{.59,.15,.34,.63}.pixels(v)))continue;
+               !inside(r,hud::bannerText.pixels(v)))continue;
             if(sampleLabel(f,r,luminance(backdrop(f,r))).color!=0xfff2e0a8)continue;
             for(auto other:titles){
                 int pitch=scaledInt(abs(r.y-other.y),1000,v.h);
@@ -413,7 +418,7 @@ void splitResultLabels(const Frame& f,Rect v,Blocks& rows){
     for(auto& row:rows){
         auto r=row.box;
         if(row.kind!=3 || row.lines.size()>1 || abs(r.x-*rosterX)>=v.w/50 ||
-           !inside(r,Roi{.59,.15,.34,.63}.pixels(v)) ||
+           !inside(r,hud::bannerText.pixels(v)) ||
            sampleLabel(f,r,luminance(backdrop(f,r))).color!=0xfff2e0a8)continue;
         row.leading=true;
         Block* closest=nullptr;

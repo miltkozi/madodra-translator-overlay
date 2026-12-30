@@ -1,5 +1,6 @@
 #include "scene_router.h"
 #include "ui_text_detail.h"
+#include "madodra_text_rules.h"
 
 namespace md {
 using namespace ui_detail;
@@ -14,7 +15,7 @@ void fitAction(Block& b,Rect view){
     if(abs(scaledInt(r.x+r.w/2-view.x,3840,view.w)-center)>138)return;
     if((b.ja==L"パリ" || b.ja==L"バリ") && y<1360){
         b.ja=L"バリア";
-        b.box=hudBox(view,3499,1272,3680,1344);
+        b.box=hud::skillText.pixels(view);
         b.lines={b.box};
     }
     // Ignore trailing sparkles before computing the width. A leading
@@ -55,7 +56,7 @@ void countdown(Block& b){
 // In a reward layout the left cell is an icon. Accept only a bounded
 // OCR prefix and strip repeated fragments after an episode number.
 void rewardText(Str& s){
-    for(std::wstring_view start:{L"もう何も恐くない",L"戦う使命を課された者たち",L"ふたりきりの病室で"}){
+    for(std::wstring_view start:textRules::rewardTitles){
         auto pos=s.find(start);
         if(pos>3 || s.find_first_not_of(L"目j田日密宙！!E空宅 ")<pos)continue;
         s.erase(0,pos);
@@ -80,7 +81,7 @@ void pickup(const Frame& f,Block& b,Rect v){
     }
     if(b.ja.starts_with(L"巴ェンハンスグロウ"))b.ja.replace(0,2,L"エ");
     if(b.ja.starts_with(L"ェンハンスグロウ"))b.ja.front()=L'エ';
-    for(std::wstring_view item:{L"A-Qチップ",L"エンハンスグロウ"}){
+    for(std::wstring_view item:textRules::pickupItems){
         auto pos=b.ja.find(item);
         if(pos==Str::npos)continue;
         auto digits=b.ja.substr(pos+item.size());
@@ -104,42 +105,37 @@ void pickup(const Frame& f,Block& b,Rect v){
     }
 }
 void homeCaptions(Blocks& rows,Rect v){
-    static constexpr std::wstring_view noise[]{
-        L"レイ",L"ヨッ",L"ョッフ",L"プレ",L"まどか人で力",L"まどか半力",L"まどがん半力",L"迎8",L"ガチ",
-        L"ほどかマキカ",L"ほどかマギカ",L"まどかマキカ"
-    };
-    auto logo=hudBox(v,2880,455,3560,686);
-    auto snsLogo=hudBox(v,130,250,960,450);
-    auto snsLink=hudBox(v,130,440,960,580);
+    auto logo=hud::homeLogo.pixels(v);
+    auto snsLogo=hud::snsLogo.pixels(v);
+    auto snsLink=hud::snsLink.pixels(v);
     bool hasSns=std::ranges::any_of(rows,[&](const Block& b){
         return inside(b.box,snsLink) && (b.ja.contains(L"公式SNS") || b.ja.contains(L"式サイト"));
     });
-    auto center=hudBox(v,620,858,3210,1230);
+    auto center=hud::homeNotice.pixels(v);
     std::erase_if(rows,[&](const Block& b){
-        if(inside(b.box,logo) || std::ranges::find(noise,b.ja)!=std::end(noise))return true;
+        if(inside(b.box,logo) || textRules::matches(b.ja,textRules::homeNoise))return true;
         if(inside(b.box,snsLogo) && hasSns && b.lines.size()<=1 && !b.ja.contains(L'\n') &&
            !b.ja.contains(L"SNS") && !b.ja.contains(L"サイト"))return true;
         // The unlock text can remain faintly detectable after its panel
         // is gone. A fresh Home pass must never resurrect it.
-        return inside(b.box,center) && (b.ja.contains(L"メインクエスト") || b.ja.contains(L"個目") ||
-               b.ja.contains(L"記憶の窓") || b.ja.contains(L"解放") || b.box.w>v.w/4);
+        return inside(b.box,center) && (textRules::containsAny(b.ja,textRules::homeNotice) || b.box.w>v.w/4);
     });
     for(auto& b:rows){
         countdown(b);
         if((b.ja==L"ころの器" || b.ja==L"こころの器") &&
-           inside(b.box,hudBox(v,3190,1400,3540,1550))){
+           inside(b.box,hud::homeButton.pixels(v))){
             b.ja=L"こころの器";
             b.ko=L"마음의 그릇";
-            b.box=hudBox(v,3242,1448,3480,1508);
+            b.box=hud::homeButtonText.pixels(v);
             b.lines={b.box};
             b.clipped=true;
         }
         if(b.ja==L"限定キオクピックアッ")b.ja+=L'プ';
-        if(b.ja.starts_with(L"3章スタ") && inside(b.box,hudBox(v,2770,670,3600,890))){
+        if(b.ja.starts_with(L"3章スタ") && inside(b.box,hud::chapterPromo.pixels(v))){
             b.ja=L"3章スタート";
             // OCR can stop at タ on the translucent chapter link.
-            if(inside(b.box,hudBox(v,2990,710,3440,810))){
-                auto link=hudBox(v,3020,724,3368,797);
+            if(inside(b.box,hud::chapterLink.pixels(v))){
+                auto link=hud::chapterLinkText.pixels(v);
                 b.box=united(b.box,link);
                 b.box.w=link.right()-b.box.x;
                 b.lines={b.box};
@@ -177,7 +173,7 @@ static bool trailingDots(const Frame& f,Rect r){
     return false;
 }
 void corridorCaptions(const Frame& f,Rect v,Blocks& rows){
-    auto counter=hudBox(v,0,0,966,182);
+    auto counter=hud::counter.pixels(v);
     std::erase_if(rows,[&](const Block& b){
         return inside(b.box,counter) && b.ja.contains(L'/') && iswdigit(b.ja.back());
     });
@@ -192,9 +188,9 @@ void corridorCaptions(const Frame& f,Rect v,Blocks& rows){
     }
 }
 void resultCaptions(const Frame& f,Rect v,Blocks& rows,RewardPanel panel){
-    auto column=hudBox(v,852,562,2880,1210);
+    auto column=hud::resultColumn.pixels(v);
     for(auto& b:rows){
-        if(b.ja.starts_with(L"記憶の光") && inside(b.box,column) && b.box.x<v.x+v.w*3/10){
+        if(b.ja.starts_with(textRules::memoryTitle) && inside(b.box,column) && b.box.x<v.x+v.w*3/10){
             inset(b,v.x+scaledInt(1008,v.w,3840));
             b.clipped=true;
         }
@@ -209,14 +205,13 @@ void resultCaptions(const Frame& f,Rect v,Blocks& rows,RewardPanel panel){
         if(panel==RewardPanel::Limit && inside(b.box,column)){
             if(b.ja.starts_with(L"もう何も恐くなEpisode"))b.ja.insert(7,L"い");
             auto suffix=b.ja.find(L"界突破Lv.");
-            if(suffix!=Str::npos && b.ja.starts_with(L"戦う使命を課された者たち"))b.ja.resize(suffix);
+            if(suffix!=Str::npos && b.ja.starts_with(textRules::rewardTitles[1]))b.ja.resize(suffix);
         }
-        bool memory=b.ja.contains(L"戦う使命") || b.ja.contains(L"もう何も恐くない") ||
-                    b.ja.contains(L"ふたりきりの病室で");
+        bool memory=textRules::containsAny(b.ja,textRules::memoryItems);
         if(memory && inside(b.box,pickupBand.pixels(v)))pickup(f,b,v);
         if(!inside(b.box,column))continue;
         if(panel!=RewardPanel::Result && !(memory && b.box.x<v.x+v.w*3/10))continue;
-        bool heading=b.ja.contains(L"記憶の光");
+        bool heading=b.ja.contains(textRules::memoryTitle);
         if(!heading)rewardText(b.ja);
         inset(b,v.x+scaledInt(heading?1008:1070,v.w,3840));
         b.clipped=true;
@@ -256,7 +251,7 @@ void battleCaptions(const Frame& f,Blocks& rows,Rect v,GuideLayout layout){
         underlinedCommand(f,v):CommandSelection::None;
     for(auto& b:rows){
         commandCaption(b,v,selected);
-        if(b.ja==L"戦闘ス" && inside(b.box,hudBox(v,3340,1540,3820,1850)))b.ja=L"戦闘スキル";
+        if(b.ja==L"戦闘ス" && inside(b.box,hud::battleSkill.pixels(v)))b.ja=L"戦闘スキル";
         fitAction(b,v);
     }
 }
@@ -265,20 +260,19 @@ void finishUi(const Frame& f,Rect v,Blocks& rows,bool skills){
     auto layout=guideLayout(f,v);
     if(!skills){
         auto front=foreground(f,v);
-        auto navBand=hudBox(v,80,1860,3780,2040);
+        auto navBand=hud::navigation.pixels(v);
         int navHits=0;
         bool shopEvidence=false;
         for(const auto& b:rows){
             if(inside(b.box,navBand)){
-                navHits+=b.ja==L"光の間" || b.ja==L"ユニオン" || b.ja==L"プレイヤーマッチ" ||
-                         b.ja==L"ショップ" || b.ja==L"ガチャ" || b.ja==L"パーティ" || b.ja==L"クエスト";
-                shopEvidence|=b.ja.contains(L"利用規約") || b.ja.contains(L"特商法") || b.ja.contains(L"資金決済法");
+                navHits+=textRules::matches(b.ja,textRules::homeLinks) || b.ja==L"ショップ" || b.ja==L"ガチャ";
+                shopEvidence|=textRules::containsAny(b.ja,textRules::legal);
             }
-            shopEvidence|=inside(b.box,hudBox(v,900,540,3140,1200)) &&
-                          (b.ja.contains(L"時間限定") || b.ja.contains(L"販売期間"));
+            shopEvidence|=inside(b.box,hud::shopOffer.pixels(v)) &&
+                          (textRules::containsAny(b.ja,textRules::offers));
         }
         bool homeNav=!front.bounds.w && !front.close && !shopEvidence && navHits>=2 &&
-                     std::ranges::any_of(rows,[&](const Block& b){return b.ja==L"光の間" && inside(b.box,navBand);});
+                     std::ranges::any_of(rows,[&](const Block& b){return b.ja==textRules::homeEntry && inside(b.box,navBand);});
         if((layout==GuideLayout::Home || homeNav) && !front.bounds.w && !shopEvidence)homeCaptions(rows,v);
         else if(layout==GuideLayout::Corridor && !front.toast)corridorCaptions(f,v,rows);
         else if(SceneRouter::anchors(f,v)==SceneKind::BattleCommand)battleCaptions(f,rows,v,layout);

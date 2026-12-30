@@ -1,5 +1,6 @@
 #include "scene_router.h"
 #include "ui_text_detail.h"
+#include "madodra_text_rules.h"
 
 namespace md {
 using namespace ui_detail;
@@ -44,7 +45,7 @@ void stripIcon(Block& b){
     for(V prefix:{L"目j",L"目",L"日",L"田",L"(",L"（",L")",L"）",L"図 ",L"() ",L"()",L"(）"}){
         if(!s.starts_with(prefix))continue;
         auto title=V(s).substr(prefix.size());
-        if(title.starts_with(L"もう何も恐くない") || title.starts_with(L"記憶の光"))count=prefix.size();
+        if(title.starts_with(textRules::bookTitle) || title.starts_with(textRules::memoryTitle))count=prefix.size();
     }
     if(!count)return;
     s.erase(0,count);
@@ -57,10 +58,10 @@ void stripIcon(Block& b){
 }
 }
 bool rankHeading(const Block& b,Rect v){
-    return b.ja.contains(L"Rank") && b.ja.contains(L"UP") && inside(b.box,hudBox(v,750,460,3100,1000));
+    return b.ja.contains(L"Rank") && b.ja.contains(L"UP") && inside(b.box,hud::rankHeading.pixels(v));
 }
 bool rankDescription(const Block& b,Rect v){
-    return inside(b.box,hudBox(v,500,1030,3400,1470)) &&
+    return inside(b.box,hud::rankBody.pixels(v)) &&
            (b.ja.contains(L"Rankは") || b.ja.contains(L"Rankの報酬") || b.ja.starts_with(L"トRa"));
 }
 bool cleanUiLine(Block& b,float confidence,Rect view,bool battle){
@@ -69,12 +70,12 @@ bool cleanUiLine(Block& b,float confidence,Rect view,bool battle){
     if(s==L"房法少女アふマギカ")return false;
     repairLabel(s);
     stripIcon(b);
-    if(s==L"パテ" && supportedView(view.w,view.h) && inside(b.box,hudBox(view,2780,1894,3168,2020)))s=L"パーティ";
+    if(s==L"パテ" && supportedView(view.w,view.h) && inside(b.box,hud::partyTile.pixels(view)))s=L"パーティ";
     if(s==L"体攻撃" || malformedRank(s) ||
        (s.starts_with(L"イヤー") && s.contains(L"Lv.") && s.ends_with(L"UP")))return false;
     if(s==L"1将写" || s==L"リア付与" || s==L"ア付与")return false;
     if((s==L"パリア" || s==L"宮バリア") && supportedView(view.w,view.h) &&
-       inside(b.box,hudBox(view,3460,1240,3720,1360)))s=L"バリア";
+       inside(b.box,hud::barrierLabel.pixels(view)))s=L"バリア";
     if(protectedCommand(s))return true;
     if(s.size()>=4 && s.front()>=0x3400 && s.front()<=0x9fff){
         auto end=s.find_first_not_of(s.front());
@@ -85,13 +86,13 @@ bool cleanUiLine(Block& b,float confidence,Rect view,bool battle){
     if(s.size()==3 && latin(s[0]) && phonetic(s[1]) && latin(s[2]))return false;
     if(s.size()<=5)for(size_t i=1;i+1<s.size();++i)
         if(latin(s[i]) && phonetic(s[i-1]) && phonetic(s[i+1]))return false;
-    if(battle && view.w && b.box.h*1000>view.h*65 && inside(b.box,Roi{0,.24,1.,.54}.pixels(view)))return false;
+    if(battle && view.w && b.box.h*1000>view.h*65 && inside(b.box,hud::battleStage.pixels(view)))return false;
     if(scalarCount(s)<=2 && confidence<.92f){
         auto r=b.box;
         bool square=r.h>0 && 100*r.w>=65*r.h && 100*r.w<=155*r.h;
         bool ideographs=std::ranges::all_of(s,[](auto c){return c>=0x3400 && c<=0x9fff;});
         if(square && ideographs)return false;
-        if(battle && view.w && confidence<.88f && inside(r,Roi{.12,.25,.57,.46}.pixels(view)))return false;
+        if(battle && view.w && confidence<.88f && inside(r,hud::battleNoise.pixels(view)))return false;
     }
     if(s.starts_with(L"路") && s.find_first_not_of(L"0123456789,",1)==s.npos)return false;
     if(s.contains(L'灶') || (confidence<.65f && s.size()<=6 && std::ranges::all_of(s,[](auto c){return c>=0x4e00 && c<=0x9fff;})))return false;
@@ -159,7 +160,7 @@ void filterForeground(const Frame& f,Rect view,Blocks& lines){
     // repeated left-aligned dialogue rows. Filter before paragraph joining.
     const auto modal=foreground(f,view);
     if(modal.close && supportedView(view.w,view.h)){
-        auto column=hudBox(view,422,215,570,2035);
+        auto column=hud::iconColumn.pixels(view);
         auto historyRow=[&](const Block& b){
             return b.box.x>=column.x && b.box.x<column.right() && b.box.h<=view.h/6;
         };
@@ -180,7 +181,7 @@ void filterForeground(const Frame& f,Rect view,Blocks& lines){
     // The event logo is embedded in the illustration. Keep ordinary
     // mentions of the series and the chapter link below it translatable,
     // and never erase the Mission screen's left sidebar tabs.
-    auto logo=Roi{.02,.35,.21,.15}.pixels(view);
+    auto logo=hud::sideLogo.pixels(view);
     bool missionHeader=std::ranges::any_of(lines,[&](const Block& b){
         return b.box.y<view.y+view.h*9/100 && b.box.x<view.x+view.w/4 && b.ja.ends_with(L"ミッション");
     });
@@ -201,11 +202,11 @@ void filterForeground(const Frame& f,Rect view,Blocks& lines){
     // During a carousel fade the header can disappear before the logo.
     // A giant title fragment inside the artwork has no text-sized baseline.
     if(!mainQuest)std::erase_if(lines,[&](const Block& b){
-        return inside(b.box,Roi{.24,.18,.52,.28}.pixels(view)) && b.box.h>view.h/10 &&
+        return inside(b.box,hud::centerLogo.pixels(view)) && b.box.h>view.h/10 &&
                b.ja.size()<=12 && (b.ja.contains(L"マ力") || b.ja.contains(L"マギ") || b.ja.contains(L"まどか"));
     });
     if(mainQuest){
-        auto centerLogo=Roi{.24,.18,.52,.28}.pixels(view);
+        auto centerLogo=hud::centerLogo.pixels(view);
         Str probe;
         for(const auto& b:lines){
             if(!inside(b.box,centerLogo))continue;
@@ -244,14 +245,14 @@ void filterForeground(const Frame& f,Rect view,Blocks& lines){
             return nullptr;
         };
         const wchar_t* koTitle=seriesTitle(probe);
-        auto ornament=Roi{.43,.47,.14,.14}.pixels(view);
-        auto carousel=Roi{0.,.18,1.,.28}.pixels(view);
+        auto ornament=hud::ornament.pixels(view);
+        auto carousel=hud::carousel.pixels(view);
         std::erase_if(lines,[&](const auto& b){
             return !b.noErase && (inside(b.box,carousel) ||
                    (!protectedCommand(b.ja) && inside(b.box,ornament) && b.ja.size()<=2));
         });
         if(koTitle && std::ranges::none_of(lines,&Block::noErase)){
-            auto sub=hudBox(view,1280,936,2560,1004);
+            auto sub=hud::titleBadge.pixels(view);
             Block badge{3,sub,koTitle,koTitle,{sub},true,false,true};
             badge.noErase=true;
             lines.push_back(std::move(badge));
@@ -265,7 +266,7 @@ void filterForeground(const Frame& f,Rect view,Blocks& lines){
         int divider=view.x+scaledInt(2890,view.w,3840);
         std::erase_if(lines,[&](const Block& b){
             return b.box.x<divider-view.w/32 && b.box.right()>divider+view.w/32 &&
-                   inside(b.box,hudBox(view,2000,200,3700,1510));
+                   inside(b.box,hud::formationMenu.pixels(view));
         });
     }
     if(!modal.toast && guideLayout(f,view)==GuideLayout::Corridor)return;
@@ -291,7 +292,7 @@ void filterForeground(const Frame& f,Rect view,Blocks& lines){
         return;
     }
     // Compare matching dialogue surfaces, never two arbitrary labels on a menu.
-    auto left=Roi{.112,.15,.16,.105}.pixels(view),right=Roi{.708,.15,.16,.105}.pixels(view);
+    auto left=hud::tabLeft.pixels(view),right=hud::tabRight.pixels(view);
     int a=mean(f,left),b=mean(f,right);
     if(std::max(a,b)<195 || std::min(a,b)*100>=std::max(a,b)*72 || !f.speechPanel(view).w)return;
     // An unreadable active side must not resurrect the inactive speaker.

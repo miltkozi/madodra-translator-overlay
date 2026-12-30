@@ -3,6 +3,7 @@
 #include "config.h"
 #include "scene_router.h"
 #include "plate_projection.h"
+#include "portable/simd.h"
 namespace md {
 // Locate the paired four-point stars by their cross and the dark gaps
 // between the arms. Search symmetrically so a kana cannot move one edge.
@@ -112,12 +113,12 @@ bool Frame::movie(Rect v)const{
                 lit+=luminance(pixels()[size_t(r.y+j*r.h/8)*w+r.x+i*r.w/8])>178;
             return lit>=23;
         };
-        if(!cap(2886) || !cap(3386) || !cap(3476) || cap(3080) || cap(2280))return false;
+        if(!std::ranges::all_of(hud::playerKeys,cap) || std::ranges::any_of(hud::otherKeys,cap))return false;
         int dark=0;
         for(int y:{20,80,920,934})for(int i=1;i<=24;++i)
             dark+=luminance(pixels()[size_t(v.y+v.h*y/1000)*w+v.x+v.w*i/25])<(y>900?32:14);
-        return dark>=93 && strokeCount(hudBox(v,2950,2060,3320,2135))>=12 &&
-               strokeCount(hudBox(v,3570,2060,3810,2135))>=12;
+        return dark>=93 && strokeCount(hud::moviePlay.pixels(v))>=12 &&
+               strokeCount(hud::movieSkip.pixels(v))>=12;
     });
 }
 bool Frame::film(Rect v)const{
@@ -177,7 +178,7 @@ Rect Frame::speechPanel(Rect view)const{
         if(auto active=dualBubble(view);active.w)return active;
         // Floating dialogue has a nearly uniform cream surface, with the portrait
         // at the outer edge. Inspect the text area even if OCR found no words yet.
-        for(auto area:{Roi{.611,.148,.258,.113},Roi{.133,.148,.144,.113},Roi{.708,.15,.156,.105}}){
+        for(auto area:{hud::rightHeading,hud::leftHeading,hud::partyHeading}){
             if(area.x>.7){
                 // The paired, shorter panels have dark space at the inner edge.
                 // A bright sky behind a story scene is not a bubble.
@@ -224,7 +225,7 @@ unsigned Frame::pickupRows(Rect v)const{
         // same dark square. Check each row separately while the stack scrolls.
         unsigned rows=0;
         for(int i=0;i<3;++i){
-            int y=300+i*155;
+            int y=hud::pickupY(i);
             auto icon=hudBox(v,74,y-35,161,y+36);
             int gold=0,dark=0,midtones=0;
             for(int j=0;j<16;++j)for(int k=0;k<20;++k){
@@ -292,9 +293,8 @@ bool Frame::cinema(Rect v)const{
 namespace {
 // Keep flat highlights below the stroke threshold even when the entire
 // backdrop is brighter than 175. Scale the shadow search to the viewport.
-int textSample(const uint32_t* p,int lum,int dx,int dy){
+int textSample(int lum,int low){
     if(lum<=172)return 0;
-    int low=std::min({luminance(p[-dx]),luminance(p[dx]),luminance(p[-dy]),luminance(p[dy])});
     // Grade both brightness and edge strength. A one-level change near
     // the old 48-point cutoff must not switch an entire glyph on or off.
     int light=std::min(16,lum-172);
@@ -322,47 +322,54 @@ Frame::Hash Frame::hash(Rect r,bool text,bool outline,bool color,bool pill,bool 
     Hash result{};int n=0;
     const auto dataView=pixels();
     const int radius=std::max(1,std::min(w/640,h/360));
-    for(int j=0;j<24;++j)for(int i=0;i<96;++i){
-        int value=0;
-        for(int dy:{1,3})for(int dx:{1,3}){
-            int x=r.x+(4*i+dx)*r.w/384,y=r.y+(4*j+dy)*r.h/96;
-            auto p=dataView.data()+size_t(y)*w+x;
-            int lum=luminance(*p);
-            if(!text)value+=lum/4;
-            else if(!outline)value+=lum>175?60:0;
-            else{
-                int sx=std::min({radius,x,w-1-x}),sy=std::min({radius,y,h-1-y})*w;
-                // A bright subtitle stroke is surrounded by the dark pill.
-                // Sparkles outside it can have edges but no dark surround.
-                if(pill && (lum<=172 ||
-                   (luminance(p[-sx])<135)+(luminance(p[sx])<135)+
-                   (luminance(p[-sy])<135)+(luminance(p[sy])<135)<2))continue;
-                int ink=textSample(p,lum,sx,sy);
-                // In a black letterbox, low-saturation pink and antialiased
-                // gray strokes can be both too dim for textSample and too
-                // neutral for coloredInk. Require a local black edge.
-                if((letterbox && lum>100) || (color && coloredInk(*p))){
-                    int low=std::min({luminance(p[-sx]),luminance(p[sx]),luminance(p[-sy]),luminance(p[sy])});
-                    if((letterbox && low<48 && lum>100) || (low<92 && lum>low+22 && coloredInk(*p)))ink=60;
-                }
-                value+=ink;
+    struct Column {int x,sx;};
+    std::array<Column,192> columns;
+    for(int i=0;i<192;++i){
+        int x=r.x+(2*i+1)*r.w/384;
+        columns[i]={x,std::min({radius,x,w-1-x})};
+    }
+    for(int j=0;j<24;++j){
+        struct Row {const uint32_t* start;int sy;};
+        auto row=[&](int dy){
+            int y=r.y+(4*j+dy)*r.h/96;
+            return Row{dataView.data()+size_t(y)*w,std::min({radius,y,h-1-y})*w};
+        };
+        const Row rows[]{row(1),row(3)};
+        for(int i=0;i<192;i+=2){
+            int value=0;
+            for(auto [start,sy]:rows)for(int k=i;k<i+2;++k){
+                auto [x,sx]=columns[k];
+                auto p=start+x;
+                int lum=luminance(*p);
+                if(!text){value+=lum/4;continue;}
+                if(!outline){value+=lum>175?60:0;continue;}
+                if(pill && lum<=172)continue;
+                // Letterbox ink can be dim or neutral. It needs a local black edge.
+                bool film=letterbox && lum>100;
+                bool colored=(color || film) && coloredInk(*p);
+                if(lum<=172 && !film && !colored)continue;
+                int l=luminance(p[-sx]),right=luminance(p[sx]);
+                int up=luminance(p[-sy]),down=luminance(p[sy]);
+                if(pill && (l<135)+(right<135)+(up<135)+(down<135)<2)continue;
+                int low=std::min({l,right,up,down});
+                if((film && low<48) || (colored && low<92 && lum>low+22))value+=60;
+                else value+=textSample(lum,low);
             }
+            result[n++]=uint8_t(value);
         }
-        result[n++]=uint8_t(value);
     }
     return result;
 }
 namespace {
 struct Motion {int cells=0,bands=0;};
 Motion motion(const Frame::Hash& a,const Frame::Hash& b){
-    Motion m;
-    for(size_t i=0;i<a.size();++i){
-        if(std::abs(a[i]-b[i])<=36)continue;
-        ++m.cells;
-        // Top and bottom eighths contain the persistent HUD, not the 3D stage.
-        if(i<a.size()/8 || i>=a.size()*7/8)++m.bands;
-    }
-    return m;
+    // Keep both HUD eighths separate from the stage, even at block boundaries.
+    const size_t band=a.size()/8,end=a.size()-band;
+    auto count=[&](size_t start,size_t length){
+        return simd::differences<36>(a.data()+start,b.data()+start,length);
+    };
+    int bands=count(0,band)+count(end,band);
+    return {bands+count(band,end-band),bands};
 }
 }
 bool Frame::interiorChanged(const Hash& a,const Hash& b){
@@ -431,9 +438,7 @@ bool Frame::changed(const Hash& a,const Hash& b,bool text){
         auto m=motion(a,b);
         return m.bands>60 || (m.cells>275 && m.bands>40) || (m.bands>28 && m.cells*100>int(a.size())*45);
     }
-    int changes=0;
-    for(size_t i=0;i<a.size();++i)if(std::abs(a[i]-b[i])>45 && ++changes>4)return true;
-    return false;
+    return simd::differences<45,5>(a.data(),b.data(),a.size())==5;
 }
 bool Frame::whiteout(Rect v)const{
     if(v.w<1 || v.h<1)return false;

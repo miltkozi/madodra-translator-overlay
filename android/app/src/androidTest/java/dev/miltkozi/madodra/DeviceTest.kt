@@ -7,6 +7,9 @@ import android.graphics.Paint
 import android.os.Bundle
 import android.app.ForegroundServiceStartNotAllowedException
 import com.google.android.gms.tasks.TaskCompletionSource
+import java.util.concurrent.Executors
+import java.util.concurrent.Semaphore
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 import android.os.SystemClock
 import androidx.test.core.app.ActivityScenario
@@ -40,7 +43,7 @@ class DeviceTest {
 
     @Test fun bundledSelfTest() = MobileCore().use { core ->
         core.load(glossary)
-        assertEquals(868, core.selfTest(glossary))
+        assertEquals(869, core.selfTest(glossary))
     }
 
     @Test fun directBufferBoundsAndLifecycle() {
@@ -192,6 +195,72 @@ class DeviceTest {
         signal.setResult(Unit)
         assertTrue(bitmap.isRecycled)
         assertTrue(closed)
+    }
+
+    @Test fun delayedSubtitleTaskKeepsBothPooledBitmapsAliveAfterWorkerShutdown() {
+        val signal = TaskCompletionSource<List<Line>>()
+        val completion = OcrCompletion(20)
+        val capturePool = bitmapPool()
+        val scaledPool = bitmapPool()
+        val slot = Semaphore(1)
+        val worker = Executors.newSingleThreadExecutor()
+        val id = CaptureGeneration().apply { select(7) }
+        val frame = Plane(64, 32, 272, 4)
+        val strip = Box(8, 16, 48, 12)
+        lateinit var scaled: Bitmap
+        var closed = false
+        val recognizer = object : OcrEngine {
+            override fun recognize(bitmap: Bitmap): List<Line> {
+                scaled = bitmap
+                return completion.await(signal.task)
+            }
+            override fun whenIdle(action: () -> Unit) = completion.whenIdle(action)
+            override fun close() = whenIdle { closed = true }
+        }
+        try {
+            val capture = frame.bitmap(strip, capturePool)
+            capturePool.release(capture)
+            assertSame(capture, frame.bitmap(strip, capturePool))
+            slot.acquire()
+            val timedOut = worker.submit {
+                try {
+                    assertThrows(TimeoutException::class.java) {
+                        recognizer.recognizeSubtitle(capture, strip, Box(0, 0, 64, 32),
+                            pill = true, scaled = scaledPool) { id.valid(7) }
+                    }
+                } finally {
+                    capturePool.releaseWhenIdle(capture, recognizer, slot::release)
+                }
+            }
+            timedOut.get(5, TimeUnit.SECONDS)
+            id.invalidate()
+            capturePool.discard()
+            worker.drainWorker {
+                scaledPool.discard()
+                recognizer.close()
+            }
+            assertTrue(worker.awaitTermination(5, TimeUnit.SECONDS))
+            assertFalse(capture.isRecycled)
+            assertFalse(scaled.isRecycled)
+            assertFalse(closed)
+            assertFalse(slot.tryAcquire())
+            assertThrows(IllegalStateException::class.java) { frame.bitmap(null, capturePool) }
+            assertThrows(IllegalStateException::class.java) { scaledPool.acquire(120, 256) }
+            signal.setResult(emptyList())
+            assertTrue(capture.isRecycled)
+            assertTrue(scaled.isRecycled)
+            assertTrue(closed)
+            assertEquals(1, slot.availablePermits())
+            val resized = frame.bitmap(null, capturePool)
+            assertEquals(64, resized.width)
+            assertNotSame(capture, resized)
+            capturePool.release(resized)
+        } finally {
+            signal.trySetResult(emptyList())
+            worker.shutdownNow()
+            capturePool.discard()
+            scaledPool.discard()
+        }
     }
 
     @Test fun terminalStatusSurvivesRotationAndDetaches() {

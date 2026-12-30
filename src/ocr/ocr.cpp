@@ -1,29 +1,43 @@
 #include "ocr.h"
+#include "ocr_preprocess.h"
+#include <MemoryBuffer.h>
 #include "ui_ocr.h"
 #include "config.h"
 #include "core/log.h"
 #include "scene_router.h"
+#include "madodra_text_rules.h"
+
 namespace md {
 using namespace winrt::Windows::Graphics::Imaging;
 using namespace winrt::Windows::Media::Ocr;
-static SoftwareBitmap preprocess(const Frame& f,Rect r,double scale,bool contrast){
+namespace ocr_detail {
+struct Dimensions {int w,h;};
+static std::optional<Dimensions> dimensions(const Frame& f,Rect r,double scale){
+    // Check the borrowed plane as well as its declared extent. Subtractions
+    // avoid overflow even for corrupt coordinates at the signed limit.
+    if(f.w<=0 || f.h<=0 || f.w>16384 || f.h>16384 || size_t(f.w)*f.h>f.pixels().size() ||
+       r.x<0 || r.y<0 || r.w<=0 || r.h<=0 || r.x>f.w-r.w || r.y>f.h-r.h ||
+       !std::isfinite(scale) || scale<=0)return {};
+    double width=r.w*scale,height=r.h*scale;
+    if(width<1 || height<1 || width>16384 || height>16384)return {};
+    return Dimensions{int(width),int(height)};
+}
+
+static void render(const Frame& f,Rect r,double scale,bool contrast,UINT32* pixels,size_t stride){
     int w=int(r.w*scale),h=int(r.h*scale);
-    winrt::Windows::Storage::Streams::Buffer buf(w*h*4);
-    buf.Length(buf.Capacity());
-    auto pixels=std::span(reinterpret_cast<UINT32*>(buf.data()),size_t(w)*h);
     const auto source=f.pixels();
     if(scale==.5 && !contrast){
         // A 2x2 box filter. Four destination pixels per SSE2 iteration on x64.
         for(int y=0;y<h;++y){
             auto top=source.data()+(r.y+2*y)*f.w+r.x;
-            halfRow(top, top + f.w, pixels.subspan(size_t(y)*w, w));
+            halfRow(top, top + f.w, {pixels+size_t(y)*stride,size_t(w)});
         }
-        return SoftwareBitmap::CreateCopyFromBuffer(buf,BitmapPixelFormat::Bgra8,w,h,BitmapAlphaMode::Ignore);
+        return;
     }
     if(scale==1.){
         for(int y=0;y<h;++y){
             auto from=source.data()+(r.y+y)*f.w+r.x;
-            auto to=pixels.data()+y*w;
+            auto to=pixels+size_t(y)*stride;
             if(!contrast)std::copy_n(from,w,to);
             else for(int x=0;x<w;++x){
                 auto p=from[x];
@@ -31,7 +45,7 @@ static SoftwareBitmap preprocess(const Frame& f,Rect r,double scale,bool contras
                 to[x]=0xff000000u|UINT32(std::clamp((l-115)*17/10+115,0,255))*0x010101u;
             }
         }
-        return SoftwareBitmap::CreateCopyFromBuffer(buf,BitmapPixelFormat::Bgra8,w,h,BitmapAlphaMode::Ignore);
+        return;
     }
     auto at=[&](int x,int y){return source[(r.y+y)*f.w+r.x+x];};
     for(int y=0;y<h;++y){
@@ -48,10 +62,56 @@ static SoftwareBitmap preprocess(const Frame& f,Rect r,double scale,bool contras
                 if(contrast)ch=std::clamp((ch-115)*17/10+115,0,255);
                 out|=ch<<shift;
             }
-            pixels[y*w+x]=out;
+            pixels[size_t(y)*stride+x]=out;
         }
     }
+}
+
+bool writePlane(const Frame& f,Rect r,double scale,bool contrast,std::span<uint8_t> bytes,BitmapPlaneDescription plane){
+    auto size=dimensions(f,r,scale);
+    if(!size)return false;
+    auto [w,h]=*size;
+    if(plane.Width!=w || plane.Height!=h || plane.StartIndex<0 ||
+       plane.Stride<=0 || plane.Stride%4 || size_t(plane.Stride)<size_t(w)*4)return false;
+    // Last row may end without stride padding. Validate before pointer arithmetic.
+    uint64_t end=uint64_t(plane.StartIndex)+uint64_t(h-1)*plane.Stride+uint64_t(w)*4;
+    if(end>bytes.size())return false;
+    auto start=bytes.data()+plane.StartIndex;
+    if(reinterpret_cast<uintptr_t>(start)%alignof(UINT32))return false;
+    render(f,r,scale,contrast,reinterpret_cast<UINT32*>(start),size_t(plane.Stride)/4);
+    return true;
+}
+
+SoftwareBitmap tryDirect(const Frame& f,Rect r,double scale,bool contrast){
+    auto size=dimensions(f,r,scale);
+    if(!size)return nullptr;
+    try{
+        SoftwareBitmap bitmap(BitmapPixelFormat::Bgra8,size->w,size->h,BitmapAlphaMode::Ignore);
+        auto buffer=bitmap.LockBuffer(BitmapBufferAccessMode::Write);
+        auto reference=buffer.CreateReference();
+        auto access=reference.try_as<::Windows::Foundation::IMemoryBufferByteAccess>();
+        BYTE* data=nullptr;
+        UINT32 capacity=0;
+        bool written=access && SUCCEEDED(access->GetBuffer(&data,&capacity)) && data &&
+                     writePlane(f,r,scale,contrast,{data,capacity},buffer.GetPlaneDescription(0));
+        reference.Close();
+        buffer.Close();
+        if(written)return bitmap;
+    }catch(const winrt::hresult_error&){
+        // Older bitmap providers can reject writable locks or byte access.
+    }
+    return nullptr;
+}
+
+SoftwareBitmap copied(const Frame& f,Rect r,double scale,bool contrast){
+    auto size=dimensions(f,r,scale);
+    require(size.has_value(),"Invalid OCR source or scale");
+    auto [w,h]=*size;
+    winrt::Windows::Storage::Streams::Buffer buf(w*h*4);
+    buf.Length(buf.Capacity());
+    render(f,r,scale,contrast,reinterpret_cast<UINT32*>(buf.data()),w);
     return SoftwareBitmap::CreateCopyFromBuffer(buf,BitmapPixelFormat::Bgra8,w,h,BitmapAlphaMode::Ignore);
+}
 }
 // Contextual corrections for the thin game font. Keep ordinary Japanese
 // and English intact (in particular, never replace a single kana globally).
@@ -125,7 +185,7 @@ void Ocr::refineLabels(const Frame& f,Rect view,Blocks& lines){
         }
     }
 }
-Blocks Ocr::read(const Frame& f,Rect region,bool full,bool contrast,double forcedScale){
+Blocks Ocr::read(const Frame& f,Rect region,bool full,bool contrast,double forcedScale,RubyMode mode){
     if(!engine){
         engine=OcrEngine::TryCreateFromLanguage(winrt::Windows::Globalization::Language(L"ja"));
         if(!engine){
@@ -138,14 +198,16 @@ Blocks Ocr::read(const Frame& f,Rect region,bool full,bool contrast,double force
     if(forcedScale>0)desired=forcedScale;
     const auto scale=std::min(desired,double(OcrEngine::MaxImageDimension())/std::max(region.w,region.h));
     require(region.w*scale>=1 && region.h*scale>=1,"OCR region too small");
-    auto bmp=preprocess(f,region,scale,contrast);
+    auto bmp=ocr_detail::tryDirect(f,region,scale,contrast);
+    if(!bmp)bmp=ocr_detail::copied(f,region,scale,contrast);
     auto result=engine.RecognizeAsync(bmp).get();bmp.Close();
     Blocks lines;
     for(auto line:result.Lines()){
         Rect bounds{};Str text;
         auto emit=[&]{
             auto z=clean(text);
-            if(!z.empty() && bounds.h>=5 && bounds.w>=3)lines.push_back({3,bounds,z,L"",{bounds}});
+            if(!z.empty() && bounds.h>=5 && bounds.w>=3)lines.push_back(
+                {mode==RubyMode::WinrtStory?1:3,bounds,z,L"",{bounds}});
             bounds={};text.clear();
         };
         for(auto word:line.Words()){
@@ -168,7 +230,7 @@ Blocks Ocr::read(const Frame& f,Rect region,bool full,bool contrast,double force
         emit();
     }
     std::sort(lines.begin(),lines.end(),[](auto& a,auto& b){return a.box.y<b.box.y;});
-    removeRuby(lines);
+    removeRuby(lines,mode);
     if(!full)return lines;
     joinFragments(lines);
     if(region==f.rect()){
@@ -287,7 +349,8 @@ Result<Blocks> Ocr::scanRaw(const Frame& f,Rect view,const Config& cfg,bool ui,b
     try {
 
     // Native-size, high contrast masks for the gold title and video subtitles.
-    auto masked=[&](Rect r,bool gold,int threshold=200,double scale=1.,bool compact=false,bool darkText=false){
+    auto masked=[&](Rect r,bool gold,int threshold=200,double scale=1.,bool compact=false,bool darkText=false,
+                    RubyMode rubyMode=RubyMode::EraseOnly){
         Frame mask(r.w,r.h);
         for(int y=0;y<r.h;++y)for(int x=0;x<r.w;++x){
             auto v=f.pixels()[(r.y+y)*f.w+r.x+x];
@@ -311,7 +374,7 @@ Result<Blocks> Ocr::scanRaw(const Frame& f,Rect view,const Config& cfg,bool ui,b
             }
             for(int y=0;y<r.h;++y)std::fill(mask.data.begin()+y*r.w+sourceX.size(),mask.data.begin()+(y+1)*r.w,0xffffffff);
         }
-        auto rows=read(mask,mask.rect(),false,false,(darkText || view.w>=2304)?scale:2.);
+        auto rows=read(mask,mask.rect(),false,false,(darkText || view.w>=2304)?scale:2.,rubyMode);
         for(auto& row:rows){
             auto& a=row.box;
             if(!sourceX.empty()){
@@ -437,35 +500,35 @@ Result<Blocks> Ocr::scanRaw(const Frame& f,Rect view,const Config& cfg,bool ui,b
         if(panel.w){
             // The tilted map can skew WinRT's full-frame word coordinates.
             Str floorText;
-            for(auto& b:uiBlocks)if(b.ja.starts_with(L"第") && b.ja.ends_with(L"階層"))floorText=b.ja;
+            for(auto& b:uiBlocks)if(b.ja.starts_with(L"第") && b.ja.ends_with(textRules::floorSuffix))floorText=b.ja;
             std::erase_if(uiBlocks,[&](auto& b){return b.box.y>view.y+.84*view.h &&
-                (b.ja.contains(L"階層") || (b.ja.contains(L"早送り") && b.box.y<view.y+.94*view.h));});
-            detail({.422,.85,.156,.08},0,1.,{L"階層"});
-            if(!floorText.empty())for(auto& b:uiBlocks)if(b.ja.ends_with(L"階層"))b.ja=floorText;
-            detail({.718,.947,.055,.05},0,1.,{L"早送り"});
+                (b.ja.contains(textRules::floorSuffix) || (b.ja.contains(L"早送り") && b.box.y<view.y+.94*view.h));});
+            detail(hud::floorBand,0,1.,{textRules::floorSuffix});
+            if(!floorText.empty())for(auto& b:uiBlocks)if(b.ja.ends_with(textRules::floorSuffix))b.ja=floorText;
+            detail(hud::detail::fastForward,0,1.,{L"早送り"});
         }
         if(view.w>=3000 && (has(L"一時停止") || has(L"スキル詳細") || has(L"倍速")) && !has(L"スキップ")){
-            detail({.36,.15,.28,.065},142,1.25,{L"ダメ",L"攻撃",L"アップ",L"ダウン",L"防御",L"回復"});
-            detail({.775,.876,.093,.05},200,1.,{L"通常攻撃"});
-            detail({.893,.761,.067,.048},180,1.,{L"戦闘スキル"});
+            detail(hud::detail::actionEffects,142,1.25,{L"ダメ",L"攻撃",L"アップ",L"ダウン",L"防御",L"回復"});
+            detail(hud::detail::normalAttack,200,1.,{L"通常攻撃"});
+            detail(hud::detail::battleSkill,180,1.,{L"戦闘スキル"});
             if(has(L"スキル詳細") && !has(L"通常攻撃")){
-                detail({.775,.63,.165,.055},180,1.,{L"ダメ",L"攻撃",L"回復"});
-                detail({.812,.84,.072,.054},180,1.5,{L"必殺技"});
+                detail(hud::detail::actionSummary,180,1.,{L"ダメ",L"攻撃",L"回復"});
+                detail(hud::detail::ultimate,180,1.5,{L"必殺技"});
             }
             if(!has(L"スキル詳細")){
-                if(!has(L"通常攻撃"))detail({.79,.84,.08,.058},180,1.,{L"通常攻撃"});
-                detail({.265,.376,.46,.1},180,1.5,{L"裂傷",L"毒",L"火傷",L"拘束",L"呪い",L"暗闇",L"回復"});
-                detail({.405,.58,.145,.074},142,1.5,{L"必殺技"});
+                if(!has(L"通常攻撃"))detail(hud::detail::compactAttack,180,1.,{L"通常攻撃"});
+                detail(hud::detail::statusEffects,180,1.5,{L"裂傷",L"毒",L"火傷",L"拘束",L"呪い",L"暗闇",L"回復"});
+                detail(hud::detail::ultimateTitle,142,1.5,{L"必殺技"});
             }
         }
-        if(view.w>=3000 && has(L"消費SP") && has(L"ゲージ"))detail({.64,.174,.211,.06},180,1.,{},true);
+        if(view.w>=3000 && has(L"消費SP") && has(L"ゲージ"))detail(hud::detail::gauge,180,1.,{},true);
         if(view.w>=3000 && has(L"オプション") && has(L"ゲーム終了")){
-            detail({.30,.11,.075,.054},180,1.,{L"メニュー"},true);
-            detail({.30,.614,.09,.075},180,1.,{L"サポート"});
-            detail({.28,.879,.15,.054},142,1.,{L"ユニオン"});
-            detail({.73,.879,.09,.054},180,1.5,{L"パーティ"});
+            detail(hud::detail::menu,180,1.,{L"メニュー"},true);
+            detail(hud::detail::support,180,1.,{L"サポート"});
+            detail(hud::detail::unionLink,142,1.,{L"ユニオン"});
+            detail(hud::detail::party,180,1.5,{L"パーティ"});
         }
-        if(uiBlocks.empty() && view.w>=3000)detail({.62,.22,.31,.11},0,1.,{L"経験値",L"報酬"});
+        if(uiBlocks.empty() && view.w>=3000)detail(hud::detail::rewards,0,1.,{L"経験値",L"報酬"});
         return uiBlocks;
     }
     if(panel.w)return Blocks{};
@@ -482,7 +545,8 @@ Result<Blocks> Ocr::scanRaw(const Frame& f,Rect view,const Config& cfg,bool ui,b
         if(i==0 && (blocks.empty() || cfg.subtitles))continue;
         Rect r=cfg.regions[i].pixels(view);
         if(i==0)r=speakerCrop(f,view,r);
-        auto lines=cfg.subtitles?masked(r,false):read(f,r,false,cfg.contrast);
+        auto rubyMode=i==1?RubyMode::WinrtStory:RubyMode::Speaker;
+        auto lines=cfg.subtitles?masked(r,false,200,1.,false,false,rubyMode):read(f,r,false,cfg.contrast,0,rubyMode);
         if(i==0 && r.w>=view.w/10){
             // Decorative diamonds at both ends confuse a short Latin name.
             int width=std::min(r.w,view.w*48/1000);
@@ -498,7 +562,7 @@ Result<Blocks> Ocr::scanRaw(const Frame& f,Rect view,const Config& cfg,bool ui,b
         if(i==1 && r.w>view.w*(cfg.subtitles?.44:.42) && (lines.empty() || lines.front().box.y>r.y+r.h/2)){
             int width=int(std::round(view.w*(cfg.subtitles?.44:.42)));
             Rect tight{r.x+(r.w-width)/2,r.y,width,r.h};
-            auto center=cfg.subtitles?masked(tight,false):read(f,tight,false,false);
+            auto center=cfg.subtitles?masked(tight,false,200,1.,false,false,rubyMode):read(f,tight,false,false,0,rubyMode);
             for(auto& row:center)if(row.box.y<r.y+r.h/2 &&
                 (lines.empty() || row.box.bottom()<=lines.front().box.y))lines.insert(lines.begin(),row);
         }
@@ -527,7 +591,7 @@ Result<Blocks> Ocr::scanRaw(const Frame& f,Rect view,const Config& cfg,bool ui,b
         if(!b.ja.empty())blocks.insert(blocks.begin(),b);
     }
     if(blocks.empty() && !cfg.subtitles && allowNarration(mode,f,view))
-        blocks=readNarration(f,view,[&](const Frame& frame,Rect r){return read(frame,r,false,false);});
+        blocks=readNarration(f,view,[&](const Frame& frame,Rect r){return read(frame,r,false,false,0,RubyMode::WinrtStory);});
     // The map footer sometimes arrives as two broken OCR lines or as the
     // last entry of the episode list followed by a centered floor number.
     if(!blocks.empty() && !cfg.subtitles && !blocks.back().narration){
@@ -536,7 +600,7 @@ Result<Blocks> Ocr::scanRaw(const Frame& f,Rect view,const Config& cfg,bool ui,b
         auto tail=dialogue.ja.substr(dialogue.ja.rfind(L'\n')+1);
         bool bottom=last.y+last.h/2>view.y+view.h*85/100;
         bool centered=std::abs(2*(last.x-view.x)+last.w-view.w)<view.w/5;
-        bool floor=tail.contains(L"階層") || (tail.find_first_of(L"第弟")!=Str::npos &&
+        bool floor=tail.contains(textRules::floorSuffix) || (tail.find_first_of(L"第弟")!=Str::npos &&
             tail.find_first_of(L"0123456789０１２３４５６７８９")!=Str::npos);
         if(bottom && centered && tail.size()<=10 && (floor || (blocks.size()==1 && !storyKeys(f,view) && last.w<view.w/6 &&
             tail.find_first_of(L"。、！？」…!?")==Str::npos && dialogue.box.y>view.y+view.h*84/100)))return Blocks{};

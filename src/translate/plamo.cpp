@@ -468,6 +468,8 @@ Str Server::translate(const Str& ja,const History& h,Cancel cancel,bool ui,std::
     else if(provider==OpenAiCompat)body=utf(openAiPayload(ja,h,ui,model).Stringify());
     else if(provider==DeepL)body=utf(deepLPayload(ja,h,ui).Stringify());
     else{
+        // Managed Fast selects from its own glossary in the packaged server.
+        // Both matchers share tests/glossary_cases.txt, including kana boundaries.
         auto terms=provider==RemotePlamo || activeBackend()==SetupBackend::LlamaCppVulkan?currentGlossary():nullptr;
         auto json=payload(ja,h,ui,terms.get());
         if(provider==RemotePlamo && !model.empty())put(json,L"model",model);

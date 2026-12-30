@@ -1,6 +1,7 @@
 #include "translation.h"
 #include "tests.h"
 #include "caption_detail.h"
+#include "ocr_preprocess.h"
 #include "frame_observations.h"
 #include "scan_state.h"
 #include "presentation.h"
@@ -8,6 +9,92 @@
 
 namespace md {
 namespace {
+uint32_t scalarOcrPixel(const Frame& f,Rect r,double scale,bool contrast,int x,int y){
+    auto at=[&](int u,int v){return f.data[(r.y+v)*f.w+r.x+u];};
+    if(scale==1.){
+        auto p=at(x,y);
+        if(!contrast)return p;
+        return 0xff000000u|uint32_t(std::clamp((luminance(p)-115)*17/10+115,0,255))*0x010101u;
+    }
+    const double sx=std::max(0.,(x+.5)/scale-.5),sy=std::max(0.,(y+.5)/scale-.5);
+    int l=int(sx),t=int(sy),u=int((sx-l)*256),v=int((sy-t)*256);
+    int right=std::min(l+1,r.w-1),bottom=std::min(t+1,r.h-1);
+    bool box=scale==.5 && !contrast;
+    uint32_t result=box?0:0xff000000u;
+    for(int k=0;k<(box?32:24);k+=8){
+        auto get=[&](int a,int b){return int(at(a,b)>>k&255);};
+        auto row=[&](int j){return (256-u)*get(l,j)+u*get(right,j);};
+        int c=((256-v)*row(t)+v*row(bottom)+32768)/65536;
+        if(contrast)c=std::clamp((c-115)*17/10+115,0,255);
+        result|=uint32_t(c)<<k;
+    }
+    return result;
+}
+
+bool exactOcrPlane(double scale,bool contrast){
+    using namespace winrt::Windows::Graphics::Imaging;
+    Frame f(267,39);
+    uint32_t seed=1;
+    for(auto& p:f.data)p=seed=seed*1664525u+1013904223u;
+    Rect r{4,2,263,37};
+    int w=int(r.w*scale),h=int(r.h*scale);
+    BitmapPlaneDescription plane{12,w,h,4*w+20};
+    std::vector<uint8_t> bytes(plane.StartIndex+plane.Stride*(h-1)+4*w,0xcd);
+    auto expected=bytes;
+    for(int y=0;y<h;++y)for(int x=0;x<w;++x){
+        auto value=scalarOcrPixel(f,r,scale,contrast,x,y);
+        std::memcpy(expected.data()+plane.StartIndex+y*plane.Stride+4*x,&value,4);
+    }
+    if(ocr_detail::writePlane(f,r,scale,contrast,{bytes.data(),bytes.size()-1},plane) ||
+       ocr_detail::writePlane(f,r,scale,contrast,bytes,{-1,w,h,4*w}) ||
+       ocr_detail::writePlane(f,r,scale,contrast,bytes,{0,w,h,4*w-4}) ||
+       ocr_detail::writePlane(f,r,scale,contrast,bytes,{1,w,h,4*w}) ||
+       !ocr_detail::writePlane(f,r,scale,contrast,bytes,plane) || bytes!=expected)return false;
+    for(auto make:{ocr_detail::tryDirect,ocr_detail::copied}){
+        auto bitmap=make(f,r,scale,contrast);
+        if(!bitmap || bitmap.BitmapPixelFormat()!=BitmapPixelFormat::Bgra8 ||
+           bitmap.BitmapAlphaMode()!=BitmapAlphaMode::Ignore || bitmap.PixelWidth()!=w || bitmap.PixelHeight()!=h)return false;
+        winrt::Windows::Storage::Streams::Buffer readback(w*h*4);
+        readback.Length(readback.Capacity());
+        bitmap.CopyToBuffer(readback);
+        for(int y=0;y<h;++y)
+            if(std::memcmp(readback.data()+4*w*y,expected.data()+plane.StartIndex+y*plane.Stride,4*w))return false;
+        bitmap.Close();
+    }
+    return true;
+}
+
+bool invalidOcrSources(){
+    Frame f(8,2);
+    std::array<uint8_t,64> bytes{};
+    auto rejected=[&](Rect r,double scale){
+        int w=scale==.5?4:8,h=scale==.5?1:2;
+        return !ocr_detail::writePlane(f,r,scale,false,bytes,{0,w,h,4*w}) &&
+               !ocr_detail::tryDirect(f,r,scale,false) &&
+               !attempt([&]{ocr_detail::copied(f,r,scale,false);});
+    };
+    for(double scale:{.5,1.})for(Rect r:{Rect{1,0,8,2},Rect{0,1,8,2},Rect{-1,0,8,2},
+                                        Rect{0,-1,8,2},Rect{INT_MAX,0,8,2},Rect{0,0,0,2}})
+        if(!rejected(r,scale))return false;
+    for(double scale:{0.,-1.,1e300,double(NAN),double(INFINITY)})
+        if(!rejected(f.rect(),scale))return false;
+    f.data.pop_back();
+    return rejected(f.rect(),.5) && rejected(f.rect(),1.) && std::ranges::all_of(bytes,[](auto b){return !b;});
+}
+
+bool exactWinrtRecognition(){
+    Frame f(3840,2160);
+    std::ranges::fill(f.data,0xff303040);
+    Canvas canvas(f);
+    canvas.text({700,300,900,128},L"魔法少女の記憶",L"Yu Gothic UI",76,0xfff6f7fb);
+    canvas.finish();
+    auto engine=winrt::Windows::Media::Ocr::OcrEngine::TryCreateFromLanguage(winrt::Windows::Globalization::Language(L"ja"));
+    auto direct=ocr_detail::tryDirect(f,f.rect(),.5,false);
+    auto copied=ocr_detail::copied(f,f.rect(),.5,false);
+    if(!engine || !direct)return false;
+    auto text=engine.RecognizeAsync(direct).get().Text();
+    return !text.empty() && text==engine.RecognizeAsync(copied).get().Text();
+}
 static_assert(!std::is_copy_constructible_v<TextRaster> && !std::is_copy_assignable_v<TextRaster>);
 static_assert(std::is_nothrow_move_constructible_v<TextRaster> && std::is_nothrow_move_assignable_v<TextRaster>);
 static_assert(std::is_same_v<decltype(std::declval<const RefreshLayer&>().text()),RasterView>);
@@ -455,6 +542,10 @@ bool homeRetryBlank(bool lowContrast){
 }
 
 void TestSuite::refactor(){
+    test(invalidOcrSources(),L"WinRT rejects invalid crop, scale and truncated source before rendering");
+    for(double scale:{.5,1.,1.5,2.})for(bool contrast:{false,true})
+        test(exactOcrPlane(scale,contrast),std::format(L"WinRT scalar, padded, direct and copied BGRA scale {} contrast {}",scale,contrast));
+    test(exactWinrtRecognition(),L"WinRT 4K direct and copied half-scale recognition agree");
     {
         Frame original(640,360),live(640,360);
         FrameAnalysis analysis;

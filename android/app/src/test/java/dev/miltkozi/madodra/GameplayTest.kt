@@ -2,6 +2,8 @@ package dev.miltkozi.madodra
 
 import org.junit.Assert.*
 import org.junit.Test
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import kotlin.math.roundToInt
 
 class GameplayTest {
@@ -114,6 +116,40 @@ class GameplayTest {
         assertEquals(original, game.scaled(1544, 720, 2316, 1080))
     }
 
+    @Test fun hybridMaskCoversActualBarOutwardIncludingLayerOriginAndLetterboxing() {
+        val bar = SafeArea(left = 94).subtitle(2316, 1080)
+        assertEquals(Box(279, 108, 1851, 151), bar)
+        val mask = bar.onScreen(Box(0, 0, 2316, 1080)).fitMask(2316, 1080, 1544, 720)
+        assertEquals(Box(186, 72, 1234, 101), mask)
+        assertEquals(173, mask.bottom)
+        val shifted = bar.onScreen(Box(1, 2, 2316, 1080)).fitMask(2316, 1080, 1544, 740)
+        assertEquals(Box(186, 83, 1235, 101), shifted)
+    }
+
+    @Test fun portraitLayoutCannotArmLandscapeMaskAndLaterOffsetForcesRefresh() {
+        val layout = SubtitleLayout(2316, 1080)
+        val safe = SafeArea(left = 94)
+        var restarts = 0
+        fun watch() = layout.watch(2316, 1080) { restarts++ }?.fitMask(2316, 1080, 1544, 720)
+        assertNull(watch())
+        val portrait = Box(0, 0, 1080, 2316)
+        assertTrue(layout.preDraw(portrait, safe.subtitle(portrait.w, portrait.h)))
+        assertNull(watch())
+        val landscape = Box(0, 0, 2316, 1080)
+        val bar = safe.subtitle(landscape.w, landscape.h)
+        assertTrue(layout.preDraw(landscape, bar))
+        assertNull(layout.watch(1080, 2316) { fail() })
+        assertEquals(Box(186, 72, 1234, 101), watch())
+        assertTrue(layout.preDraw(landscape, bar))
+        assertEquals(0, restarts)
+        assertFalse(layout.preDraw(landscape.copy(x = 3, y = 6), bar))
+        assertEquals(1, restarts)
+        assertEquals(Box(188, 76, 1234, 101), watch())
+        assertFalse(layout.preDraw(portrait, safe.subtitle(portrait.w, portrait.h)))
+        assertNull(watch())
+        assertEquals(2, restarts)
+    }
+
     @Test fun motionExtendsSettleChecksAndStoryImmediatelyResumes() {
         val cadence = LiveCadence(Mode.AUTO)
         val change = Decision(0, true, emptyList(), ui = true)
@@ -128,5 +164,152 @@ class GameplayTest {
         cadence.observe(change, 2500)
         cadence.observe(change.copy(ui = false), 2600)
         assertEquals(160L, cadence.delay(0, 2600))
+    }
+
+    @Test fun idleMenusRampDownAndPublicationMotionAndRetryResetDelay() {
+        val cadence = LiveCadence(Mode.AUTO)
+        val menu = Decision(0, false, emptyList(), ui = true)
+        cadence.observe(menu, 0)
+        assertEquals(300L, cadence.delay(0, 999))
+        assertEquals(350L, cadence.delay(0, 1000))
+        assertEquals(400L, cadence.delay(0, 2000))
+        assertEquals(425L, cadence.delay(1, 2000))
+        assertEquals(500L, cadence.delay(2, 2000))
+        assertEquals(1000L, cadence.delay(3, 2000))
+        cadence.published()
+        assertEquals(300L, cadence.delay(0, 2010))
+        repeat(2) { assertTrue(cadence.shouldIngest(false, 1, false)) }
+        assertFalse(cadence.shouldIngest(false, 1, false))
+        cadence.observe(menu, 2100)
+        assertTrue(cadence.shouldIngest(false, 1, true))
+        assertEquals(300L, cadence.delay(0, 4500))
+        cadence.observe(menu.copy(clear = true), 4600)
+        assertEquals(200L, cadence.delay(0, 4600))
+        assertEquals(250L, cadence.delay(1, 4600))
+        cadence.observe(menu.copy(clear = true), 4700, darkFrame = true)
+        cadence.observe(menu.copy(clear = true), 6700, darkFrame = true)
+        assertEquals(400L, cadence.delay(0, 6700))
+        cadence.observe(menu.copy(clear = true), 7100)
+        assertEquals(200L, cadence.delay(0, 7100))
+    }
+
+    @Test fun identicalProducerFramesBackOffAndPopupRestoresCadenceBeforeNativeClear() {
+        val cadence = LiveCadence(Mode.AUTO)
+        val menu = Decision(0, false, emptyList(), ui = true)
+        val frame = Plane(384, 192, 2320, 6)
+        val source = ByteBuffer.allocate(frame.h * frame.row)
+        fun poll(now: Long) {
+            frame.copy(source)
+            assertTrue(cadence.shouldIngest(true, 1, false, frame))
+            cadence.observe(menu, now)
+        }
+        for (now in 0L..2400L step 300L) {
+            source.put(frame.row - 1, (now / 300).toByte())
+            source.put(frame.row + frame.pixel + 3, (now / 300).toByte())
+            poll(now)
+        }
+        assertEquals(400L, cadence.delay(0, 2400))
+        for (y in 58..84) for (x in 206..270)
+            source.putInt(y * frame.row + x * frame.pixel, 0x2288bbff)
+        poll(2800)
+        assertEquals(300L, cadence.delay(0, 2800))
+        assertTrue(cadence.shouldIngest(false, 1, false, frame))
+    }
+
+    @Test fun twoPixelPopupBorderRestoresNormalCadenceOnFullSizeFrame() {
+        val cadence = LiveCadence(Mode.AUTO)
+        val menu = Decision(0, false, emptyList(), ui = true)
+        val frame = Plane(1544, 720, 1544 * 4, 4)
+        val source = ByteBuffer.allocateDirect(frame.h * frame.row)
+        fun poll(now: Long) {
+            frame.copy(source)
+            assertTrue(cadence.shouldIngest(true, 1, false, frame))
+            cadence.observe(menu, now)
+        }
+        for (now in 0L..2400L step 300L) poll(now)
+        assertFalse(frame.rgbChanged)
+        assertEquals(400L, cadence.delay(0, 2400))
+        var count = 0
+        for (y in 210..349) for (x in 400..719) {
+            if (x in 402..717 && y in 212..347) continue
+            source.putInt(y * frame.row + x * 4, 0x12345600)
+            count++
+        }
+        assertEquals(1824, count)
+        poll(2800)
+        assertTrue(frame.rgbChanged)
+        assertEquals(300L, cadence.delay(0, 2800))
+        assertEquals(source, frame.bytes)
+        poll(3100)
+        assertFalse(frame.rgbChanged)
+        assertTrue(cadence.shouldIngest(false, 1, false, frame))
+    }
+
+    @Test fun rgbComparisonCoversBothPackedLanesOddTailStridesAndSourceOrder() {
+        for (pixel in listOf(4, 6)) for (padding in listOf(0, 5)) {
+            val row = 3 * pixel + padding
+            val plane = Plane(3, 2, row, pixel)
+            val source = ByteBuffer.allocateDirect(3 + row + 2 * pixel + 4).order(ByteOrder.LITTLE_ENDIAN)
+            source.position(3)
+            plane.copy(source)
+            for (x in 0..2) for (channel in 0..2) {
+                val index = 3 + row + x * pixel
+                source.put(index + 3, (channel + 1).toByte())
+                if (padding != 0) source.put(3 + row - 1, 42)
+                if (pixel == 6) source.put(3 + 4, 31)
+                plane.copy(source)
+                assertFalse(plane.rgbChanged)
+                assertEquals(source.get(index + 3), plane.bytes.get(index))
+                source.put(index + channel, 1)
+                plane.copy(source)
+                assertTrue(plane.rgbChanged)
+                assertEquals(1, plane.bytes.get(index - 3 + channel).toInt())
+                assertEquals(3, source.position())
+                assertEquals(ByteOrder.LITTLE_ENDIAN, source.order())
+            }
+        }
+    }
+
+    @Test fun popupJustAfterStationaryPollIsObservedTwiceBeforeItDisappears() {
+        for (secondFresh in listOf(false, true)) {
+            val cadence = LiveCadence(Mode.AUTO)
+            val menu = Decision(0, false, emptyList(), ui = true)
+            cadence.observe(menu, 0)
+            val lastPoll = 2000L
+            val first = lastPoll + cadence.delay(0, lastPoll)
+            assertEquals(2400L, first)
+            assertTrue(cadence.shouldIngest(true, 1, false))
+            cadence.observe(menu, first) // first tile observation, no native clear yet
+            val second = first + cadence.delay(0, first)
+            assertEquals(2700L, second)
+            assertTrue(second < lastPoll + 750)
+            assertTrue(cadence.shouldIngest(secondFresh, 1, false))
+        }
+    }
+
+    @Test fun blackoutBackoffIsBoundedAndCinemaAndStoryResumeImmediately() {
+        val frame = Plane(40, 50, 168, 4)
+        val source = ByteBuffer.allocate(50 * 168)
+        for (i in 0 until source.capacity() step 4) source.putInt(i, 0x000000ff)
+        frame.copy(source)
+        assertTrue(frame.isDark())
+        val empty = Decision(0, false, emptyList(), ui = false)
+        for (mode in listOf(Mode.AUTO, Mode.STORY)) {
+            val cadence = LiveCadence(mode)
+            cadence.observe(empty, 0, frame.isDark())
+            assertEquals(160L, cadence.delay(0, 999))
+            assertEquals(200L, cadence.delay(0, 1000))
+            assertEquals(listOf(240L, 330L, 480L, 1000L), (0..3).map { cadence.delay(it, 3000) })
+            cadence.observe(empty.copy(crop = Box(0, 40, 40, 10)), 3100, true)
+            assertEquals(listOf(160L, 250L, 400L, 1000L), (0..3).map { cadence.delay(it, 3100) })
+            cadence.observe(empty, 3200, true)
+            cadence.observe(empty.copy(ticket = 1), 6000, true)
+            assertEquals(160L, cadence.delay(0, 6000))
+        }
+        for (x in listOf(5, 7, 9)) source.putInt(7 * 168 + x * 4, 0x000008ff)
+        frame.copy(source)
+        assertFalse(frame.isDark())
+        frame.mask(Box(5, 7, 1, 1))
+        assertTrue(frame.isDark())
     }
 }

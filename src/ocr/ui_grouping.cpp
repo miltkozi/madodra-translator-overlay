@@ -1,5 +1,6 @@
 #include "scene_router.h"
 #include "ui_text_detail.h"
+#include "madodra_text_rules.h"
 
 namespace md {
 using namespace ui_detail;
@@ -41,8 +42,8 @@ static void partyCaption(Block& b, Rect view) {
     Str number=text.substr(last+1);
     auto& r=b.box;
     int start=0;
-    if(inside(r,Roi{.39,.40,.16,.07}.pixels(view)))start=view.x+view.w*468/1000;
-    if(inside(r,Roi{.63,.50,.17,.07}.pixels(view)))start=view.x+view.w*714/1000;
+    if(inside(r,hud::leftPower.pixels(view)))start=view.x+view.w*468/1000;
+    if(inside(r,hud::rightPower.pixels(view)))start=view.x+view.w*714/1000;
     if(!start || r.right()<=start+r.h)return;
     if(r.x<start){r.w=r.right()-start;r.x=start;}
     b.lines={r};
@@ -56,8 +57,8 @@ static void eventBonus(Block& b,Rect view){
     bool icon=b.ja.starts_with(L"回ボーナス") || b.ja.starts_with(L"Eボーナス");
     if(!icon && !b.ja.starts_with(L"ボーナス"))return;
     int left=0;
-    if(inside(b.box,hudBox(view,100,1410,800,1510)))left=240;
-    if(inside(b.box,hudBox(view,0,1920,3840,2034))){
+    if(inside(b.box,hud::leftIcon.pixels(view)))left=240;
+    if(inside(b.box,hud::footerIcons.pixels(view))){
         for(int x=608;x<3840;x+=936){
             int start=view.x+scaledInt(x,view.w,3840);
             if(abs(b.box.x-start)<=scaledInt(115,view.w,3840)){left=x;break;}
@@ -99,7 +100,7 @@ static int productHalfWidth(const Frame& f,Rect view,int x,int y){
 static void alignExchangeRows(const Frame& f,Rect view,Blocks& lines){
     auto has=[&](const Str& text){return std::ranges::find(lines,text,&Block::ja)!=lines.end();};
     if(!has(L"交換所") || !has(L"まとめて交換"))return;
-    for(int x:{1968,2706,3446})for(int y:{596,1500}){
+    for(int x:hud::productColumns)for(int y:hud::productRows){
         auto nameBand=hudBox(view,x-105,y-16,x+105,y+16);
         auto countBand=hudBox(view,x-48,y+108,x+48,y+140);
         auto name=std::ranges::find_if(lines,[&](const Block& row){
@@ -138,19 +139,18 @@ static int verticalRule(const Frame& f,Rect search,int low,int high,int required
     return 0;
 }
 static bool returnHeader(std::wstring_view text){
-    return text==L"メインクエスト" || text==L"ミッション" || text==L"スクラッチ" ||
-           text==L"ガチャ" || text==L"交換所";
+    return textRules::matches(text,textRules::returnHeaders);
 }
 static void headerArrowCaption(const Frame& f,Block& b,Rect view){
     if(b.box.y>=view.y+view.h*8/100 || b.box.bottom()>view.y+view.h*10/100)return;
     if(b.box.x>view.x+view.w*8/100 || !supportedView(view.w,view.h))return;
-    int rule=verticalRule(f,hudBox(view,201,60,241,140),std::clamp(view.w/110,3,9),72);
+    int rule=verticalRule(f,hud::returnDivider.pixels(view),std::clamp(view.w/110,3,9),72);
     // At small scales the four-pixel rule can straddle two samples.
     // Require the arrow's bright lower arm and dark hollow before using
     // its layout, and only for a page known to carry a return control.
     auto name=std::wstring_view(b.ja);
     if(view.w<960 && (returnHeader(name) || (!name.empty() && returnHeader(name.substr(1))))){
-        auto patch=hudBox(view,100,120,167,144);
+        auto patch=hud::returnArm.pixels(view);
         int peak=0;
         for(int y=patch.y;y<patch.bottom();++y){
             int sum=0;
@@ -177,8 +177,8 @@ static void headerArrowCaption(const Frame& f,Block& b,Rect view){
 }
 static void statCaption(Block& b,Rect v){
     int left=0;
-    if(inside(b.box,hudBox(v,302,918,1100,1320)))left=414;
-    if(inside(b.box,hudBox(v,2360,1460,2870,1780)))left=2474;
+    if(inside(b.box,hud::statIconLeft.pixels(v)))left=414;
+    if(inside(b.box,hud::statIconRight.pixels(v)))left=2474;
     if(!left || b.box.x>v.x+scaledInt(left+36,v.w,3840))return;
     for(std::wstring_view name:{L"攻撃力",L"防御力",L"クリティカル率",L"クリティカルダメージ",L"スピード"}){
         if(!b.ja.ends_with(name) || b.ja.size()>name.size()+1)continue;
@@ -196,17 +196,17 @@ static void statCaption(Block& b,Rect v){
 static bool recommendation(const Block& b,Rect view){
     return b.ja.starts_with(L"推奨") && b.ja.find_first_of(L"0123456789")!=Str::npos &&
            b.ja.find_first_not_of(L" 　0123456789,～~",2)==Str::npos &&
-           inside(b.box,hudBox(view,950,1660,2980,1850));
+           inside(b.box,hud::questCards.pixels(view));
 }
 static bool carouselLayout(const Blocks& rows,Rect view){
     bool left=false,right=false;
     for(const auto& b:rows){
-        if(b.ja.ends_with(L"メインクエスト") && inside(b.box,hudBox(view,0,0,1100,210)))return true;
+        if(b.ja.ends_with(L"メインクエスト") && inside(b.box,hud::questHeader.pixels(view)))return true;
         // Both recommendations flank the centre of a card at a fixed
         // separation, even as the header disappears during the slide.
         if(!recommendation(b,view))continue;
-        left|=inside(b.box,hudBox(view,1160,1660,1480,1850));
-        right|=inside(b.box,hudBox(view,2360,1660,2680,1850));
+        left|=inside(b.box,hud::questLeft.pixels(view));
+        right|=inside(b.box,hud::questRight.pixels(view));
     }
     return left && right;
 }
@@ -215,18 +215,18 @@ static int questDivider(const Frame& f,Rect v,const Blocks& rows){
     bool anchored=false;
     int power=0,party=0,condition=0;
     for(const auto& b:rows){
-        anchored|=(b.ja==L"編成" && inside(b.box,Roi{.86,.48,.12,.09}.pixels(v))) ||
-                  (b.ja==L"挑戦" && inside(b.box,Roi{.75,.79,.22,.10}.pixels(v)));
-        if(b.ja==L"推奨" && inside(b.box,hudBox(v,1880,850,3550,1000)))power=b.box.x;
-        if(b.ja==L"パーティ" && inside(b.box,hudBox(v,1880,1050,3550,1210)))party=b.box.x;
+        anchored|=(b.ja==L"編成" && inside(b.box,hud::formationButton.pixels(v))) ||
+                  (b.ja==L"挑戦" && inside(b.box,hud::challengeButton.pixels(v)));
+        if(b.ja==L"推奨" && inside(b.box,hud::recommendedPower.pixels(v)))power=b.box.x;
+        if(b.ja==L"パーティ" && inside(b.box,hud::partyLabel.pixels(v)))party=b.box.x;
         if((b.ja==L"条件" || b.ja.starts_with(L"条件パーティ")) &&
-           inside(b.box,hudBox(v,1800,1660,3840,1790)))condition=b.box.x;
+           inside(b.box,hud::questCondition.pixels(v)))condition=b.box.x;
     }
     // During entry the buttons are still off-screen. The aligned power
     // rows and condition travel together, including the numeric column.
     bool aligned=power && party && abs(power-party)<=v.w/80;
     if(!anchored && !(aligned && condition && abs(condition-power-scaledInt(104,v.w,3840))<=v.w/60))return 0;
-    const auto panel=hudBox(v,2700,903,3280,978);
+    const auto panel=hud::questDivider.pixels(v);
     auto search=panel;
     int expected=v.x+scaledInt(2726,v.w,3840);
     if(aligned || condition){
@@ -252,7 +252,7 @@ static void questRowCaption(Block& b,Rect view,int divider,bool carousel){
         b.lines={b.box};
         b.singleLine=b.clipped=true;
     }
-    if(!divider || !inside(b.box,hudBox(view,1880,850,3550,1210)))return;
+    if(!divider || !inside(b.box,hud::questLabels.pixels(view)))return;
     const int rightCol=divider+scaledInt(20,view.w,3840);
     if(b.ja==L"推奨" || b.ja==L"パーティ"){
         inset(b,divider-scaledInt(642,view.w,3840));
@@ -371,14 +371,14 @@ void arrangeUi(const Frame& f,Rect view,Blocks& lines){
         return b.box.y<view.y+view.h*9/100 && b.box.x<view.x+view.w/4 && b.ja.ends_with(L"ミッション");
     });
     const int divider=questDivider(f,view,lines);
-    auto tab=Roi{.02,.11,.16,.09}.pixels(view);
-    auto chapter=hudBox(view,160,1040,740,1260);
+    auto tab=hud::missionTab.pixels(view);
+    auto chapter=hud::chapter.pixels(view);
     for(auto& b:lines){
         if(inside(b.box,chapter) && b.ja.starts_with(L"3章スタ")){
             b.ja=L"3章スタート";
             // Both links have a chevron immediately after the sixth glyph.
-            b.box=b.box.y+b.box.h/2<view.y+view.h*53/100?hudBox(view,248,1070,581,1138):
-                                                          hudBox(view,248,1166,581,1234);
+            b.box=b.box.y+b.box.h/2<view.y+view.h*53/100?hud::chapterTop.pixels(view):
+                                                          hud::chapterBottom.pixels(view);
             b.lines={b.box};
             b.clipped=true;
         }
@@ -441,7 +441,7 @@ void arrangeUi(const Frame& f,Rect view,Blocks& lines){
             if(row.ja.starts_with(L"PU率") && row.ja.size()>=5 && row.ja.size()<=7 &&
                (row.ja.ends_with(L'%') || row.ja.ends_with(L'％')) &&
                row.ja.find_first_not_of(L"0123456789",3)==row.ja.size()-1 &&
-               inside(row.box,Roi{.71,.407,.13,.068}.pixels(view))){
+               inside(row.box,hud::questPower.pixels(view))){
                 row.ko=L"픽업 "+row.ja.substr(3);
                 row.clipped=row.singleLine=true;
                 continue;
@@ -487,8 +487,8 @@ void arrangeUi(const Frame& f,Rect view,Blocks& lines){
         if(!line.ko.empty() || guideRow(r,view)){groups.push_back(std::move(line));continue;}
         if(!cleanUiLine(line,1.f,view,battle))continue;
         if(line.lines.empty())line.lines.push_back(line.box);
-        if(standaloneRow(line) || (battle && actionBanner(r,view)) || bookCaption(line.ja) ||
-           (line.ja.contains(L"戦う使命") || line.ja.contains(L"もう何も恐くない")) ||
+        if(standaloneRow(line) || (battle && actionBanner(r,view)) || textRules::bookCaption(line.ja) ||
+           (line.ja.contains(L"戦う使命") || line.ja.contains(textRules::bookTitle)) ||
            (corridor && inside(r,pickupBand.pixels(view)))){
             if(uiLabel(line.ja))groups.push_back(std::move(line));
             continue;

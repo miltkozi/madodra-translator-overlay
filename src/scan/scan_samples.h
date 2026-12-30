@@ -1,4 +1,5 @@
 #pragma once
+#include <bit>
 #include "frame.h"
 
 namespace md {
@@ -33,6 +34,15 @@ inline uint64_t spatialInk(const Frame& f,Rect r){
         for(int x=0;x<8;++x)mask=(mask<<1) | (luminance(row[(2*x+1)*r.w/16])>=165);
     }
     return mask;
+}
+
+// Growth needs contrast on both axes and a mix of light and dark cells.
+// A bright striped backdrop can have many crossings on just one axis.
+inline uint64_t growthInk(const Frame& f,Rect r){
+    if(popupDetail(f,r).first<24)return 0;
+    auto mask=spatialInk(f,r);
+    int lit=std::popcount(mask);
+    return lit>=3 && lit<=61?mask:0;
 }
 
 inline bool samePanel(Rect a,Rect b,Rect v){

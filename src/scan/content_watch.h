@@ -47,11 +47,11 @@ public:
         probe.reset();
         if(!supportedView(view.w,view.h))return;
         Rect region{};
-        if(modalGuides)region=hudBox(view,2120,305,3590,1690);
-        else if(banner)region=hudBox(view,2170,580,3400,745);
+        if(modalGuides)region=hud::modalContent.pixels(view);
+        else if(banner)region=hud::bannerContent.pixels(view);
         else if(std::ranges::count_if(rows,[](const Block& b){return b.leading;})>=3 &&
                 std::ranges::none_of(rows,[&](const Block& b){return b.ja==L"次へ" && !guideRow(b.box,view);}))
-            region=hudBox(view,2750,1840,2970,1990);
+            region=hud::partyWatch.pixels(view);
         if(!region.w)return;
         auto& p=probe.emplace(region,banner?Probe::Ink::Outlined:Probe::Ink::Text);
         p.baseline=p.read(f);

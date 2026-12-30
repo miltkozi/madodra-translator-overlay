@@ -1,8 +1,33 @@
 #include "ui_layout.h"
 #include "video8.h"
+#include "caption_detail.h"
 
 namespace md {
 namespace {
+bool exactComposite(RasterView source){
+    Frame initial(source.w+3,source.h+1);
+    uint32_t seed=17;
+    for(auto& p:initial.data)p=seed=seed*1664525u+1013904223u;
+    for(Rect r:{initial.rect(),Rect{-9,-1,38,6},Rect{1,1,source.w-2,source.h-2},
+                Rect{source.w-7,source.h-3,99,50},Rect{2,1,3,4},Rect{-8,2,3,6}}){
+        auto expected=initial,actual=initial;
+        for(int y=0;y<source.h;++y)for(int x=0;x<source.w;++x){
+            if(x<r.x || x>=r.right() || y<r.y || y>=r.bottom())continue;
+            auto s=source.pixels()[y*source.w+x],a=s>>24;
+            if(!a)continue;
+            auto& dest=expected.data[y*expected.w+x];
+            uint32_t result=0;
+            for(int k:{0,8,16,24}){
+                auto channel=(s>>k&255)+((dest>>k&255)*(255-a)+127)/255;
+                result|=std::min(channel,255u)<<k;
+            }
+            dest=result;
+        }
+        compositeOverRect(actual,source,r);
+        if(expected.data!=actual.data)return false;
+    }
+    return true;
+}
 bool premultiplied(const auto& f){
     return std::ranges::all_of(f.pixels(),[](UINT32 p){
         return std::max({p&255,p>>8&255,p>>16&255})<=(p>>24);
@@ -24,6 +49,25 @@ void TestSuite::video8(){
 
 void TestSuite::video8Units(){
     auto check=[&](bool ok,Str label){test(ok,L"V8 "+label);};
+    {
+        Frame src(259,257);
+        for(int y=0;y<src.h;++y)for(int x=0;x<src.w;++x){
+            // Include noncanonical transparent RGB, saturation and mixed blocks.
+            auto alpha=uint32_t(y==256?(x%2?0:255):y);
+            src.data[y*src.w+x]=(alpha<<24)|((uint32_t(x)*0x010101)&0xffffff);
+        }
+        check(exactComposite({src.w,src.h,src.pixels()}),L"Exact SIMD source-over, alpha 0..255 and clipping");
+        for(bool fallback:{false,true}){
+            ScopedWicReadback path(fallback);
+            Frame f(640,360);
+            std::ranges::fill(f.data,0xff404040);
+            RefreshLayer layer;
+            Rect box{122,98,175,37};
+            check(drawCached(layer,f,{{3,box,L"表示",L"표시",{box}}},Config{}) &&
+                  layer.mappedText()!=fallback && exactComposite(layer.text()),
+                  fallback?L"Exact readback raster composition":L"Exact mapped raster composition");
+        }
+    }
     auto t=Clock::time_point{}+10s;
     {
         auto instance=GetModuleHandleW(nullptr);

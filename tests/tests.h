@@ -4,6 +4,7 @@
 #include "glossary.h"
 #include "render.h"
 #include "hud_geometry.h"
+#include <map>
 
 namespace md {
 class ReplayFrames;
@@ -15,7 +16,18 @@ struct TimedOcr final : Ocr {
     Result<Blocks> scan(const Frame&,Rect,const Config&,bool,bool skills=false,NarrationScan mode=NarrationScan::Auto);
     static void report();
 };
+inline Str replayGpu(){
+    wchar_t backend[128]{};
+    auto length=GetEnvironmentVariableW(L"MADODRA_TEST_OCR",backend,128);
+    return length && length<128?backend:L"auto";
+}
 struct TestSuite {
+private:
+    // The foreground suite owns these until tests() returns, before COM
+    // teardown. Independent CPU jobs have their own empty TestSuite.
+    std::map<std::pair<Str,Str>,TimedOcr> engines;
+public:
+    TimedOcr& preparedOcr(const Str& backend,const Str& model=L"auto");
     std::vector<Str> filters;
     bool selected(std::wstring_view name) const;
     bool requested(std::wstring_view name) const;
@@ -78,7 +90,7 @@ struct TestSuite {
     void video4();
     void video5();
     bool video6(TimedOcr&); // true if the per-tier soak checks were invoked
-    void video7(TimedOcr&);
+    void video7();
     void video7(TimedOcr&,const Str&,ReplayFrames&);
     void v7Units();
     void video8();

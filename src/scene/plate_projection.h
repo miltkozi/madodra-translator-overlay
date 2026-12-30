@@ -1,5 +1,6 @@
 #pragma once
 #include "hud_geometry.h"
+#include "portable/simd.h"
 
 namespace md {
 // Horizontal brightness profile mirrored around the two center pixels.
@@ -7,7 +8,7 @@ namespace md {
 // independently, just as the ornament detector does.
 class PlateProjection {
     int radius;
-    std::vector<int> peaks;
+    std::vector<uint16_t> peaks;
 public:
     PlateProjection()=default;
     PlateProjection(const Frame& frame,Rect view,int cy){measure(frame,view,cy);}
@@ -22,9 +23,10 @@ public:
                 cy+height<view.bottom(),"Invalid plate projection");
         for(int y=cy-height;y<=cy+height;++y){
             auto row=frame.pixels().data()+size_t(y)*frame.w+left;
-            for(size_t i=0;i<peaks.size();++i)
-                peaks[i]=std::max(peaks[i],luminance(row[i]));
+            simd::project(row,peaks);
         }
+        // Integer division by a positive constant preserves the ordering.
+        for(auto& value:peaks)value/=10;
     }
 
     int peak(int sign,int distance)const{

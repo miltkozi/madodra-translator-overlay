@@ -24,14 +24,18 @@ adb -s $env:ANDROID_SERIAL install -r app/build/outputs/apk/debug/app-debug.apk
 | `gradle/wrapper/`, `gradlew`, `gradlew.bat` | Gradle 8.14.3 |
 | `settings.gradle.kts`, `build.gradle.kts`, `gradle.properties`, `app/build.gradle.kts` | AGP 8.10.1, Kotlin 2.1.21, 두 ABI 빌드 |
 | `app/src/main/AndroidManifest.xml`, `res/` | 권한, 서비스, 테마, 아이콘, 백업 제외 |
-| `app/src/main/assets/glossaries/madoka_exedra.txt` | 번들 용어 868개 |
+| `app/src/main/assets/glossaries/madoka_exedra.txt` | Windows 배포본과 공유하는 번들 용어 869개 |
 | `app/src/main/cpp/{CMakeLists.txt,jni_bridge.cpp}` | 루트 MadodraPortableCore 링크, MobileEngine JNI 어댑터 |
 | `app/src/main/java/dev/miltkozi/madodra/` | 아래 Kotlin 파일 |
 | `Activities.kt` | MainActivity, DiagnosticActivity, 화면 공유 동의 |
-| `CaptureState.kt`, `ExclusionProbe.kt`, `CaptureService.kt`, `OverlayController.kt`, `Geometry.kt`, `ScanLayout.kt` | 프레임 수집, 열 상태, 좌표 변환, 자막과 UI 표시 |
-| `MobileCore.kt`, `OcrEngine.kt` | 동기화된 JNI 수명 관리, ML Kit 일본어 OCR |
+| `CaptureService.kt`, `CaptureState.kt` | 서비스 수명, 알림, 모드 전환과 세대 관리 |
+| `ProjectionSession.kt` | 화면 공유, 회전·크기 변경, 가상 디스플레이와 프레임 버퍼 관리 |
+| `ExclusionProbe.kt`, `ExclusionVerifier.kt` | 두 프레임으로 오버레이 제외 확인, 조작 버튼 유입 감시 |
+| `FramePipeline.kt` | 프레임 폴링, 마스킹, OCR·번역 작업과 고정 화면 감시 |
+| `OverlayController.kt`, `Geometry.kt`, `ScanLayout.kt` | 좌표 변환, 자막과 UI 표시 |
+| `MobileCore.kt`, `OcrEngine.kt`, `OcrBuffers.kt` | 동기화된 JNI 수명 관리, ML Kit 일본어 OCR과 버퍼 재사용 |
 | `Settings.kt`, `TranslationPolicy.kt`, `Translator.kt` | 사용자 설정, Keystore, 제공자별 통신 |
-| `app/src/test/java/dev/miltkozi/madodra/{CaptureStateTest,ExclusionProbeTest,FailureGateTest,GeometryTest,ScanLayoutTest,TranslatorTest}.kt` | JVM 단위 테스트 |
+| `app/src/test/java/dev/miltkozi/madodra/{CaptureComponentsTest,CaptureStateTest,ExclusionProbeTest,FailureGateTest,GameplayTest,GeometryTest,OcrBuffersTest,ScanLayoutTest,SubtitleTest,TranslatorTest}.kt` | JVM 단위 테스트 |
 | `app/src/androidTest/java/dev/miltkozi/madodra/DeviceTest.kt` | 기기 통합 테스트 |
 
 ## 처음 사용하기
@@ -46,7 +50,7 @@ adb -s $env:ANDROID_SERIAL install -r app/build/outputs/apk/debug/app-debug.apk
 
 왼쪽 위의 반투명 버튼은 지름 22dp의 원 안에 색 점 세 개만 표시합니다. 터치 영역은 32dp입니다. 누르면 현재 모드가 강조된 제어 메뉴가 열리고, 항목을 선택하거나 4초가 지나면 접힙니다. 버튼을 끌어 위치를 옮기거나 길게 누른 뒤 떼어 왼쪽 위로 되돌릴 수 있습니다.
 
-캡처 영상은 짧은 쪽을 최대 720픽셀로 맞춥니다. 2316×1080 화면에서는 1544×720입니다. 각 캡처 표면에 8Hz를 요청하며 실제 합성 주기는 기기에 따라 달라집니다. 정상 온도에서 앱은 스토리를 160ms, 자동 모드의 UI를 200~300ms 간격으로 확인합니다. 메뉴 전체는 약 0.4초 동안 화면이 안정된 뒤 읽습니다.
+캡처 영상은 짧은 쪽을 최대 720픽셀로 맞춥니다. 2316×1080 화면에서는 1544×720입니다. 각 캡처 표면에 8Hz를 요청하며 실제 합성 주기는 기기에 따라 달라집니다. 정상 온도에서 앱은 스토리와 영상 자막을 160ms, 자동 모드의 UI를 200~300ms 간격으로 확인합니다. 메뉴 전체는 약 0.4초 동안 화면이 안정된 뒤 읽습니다. 메뉴가 그대로이거나 검은 화면이 이어지면 1초마다 두 단계로 확인 간격을 늘립니다. 정상 온도에서 정지 메뉴는 최대 400ms, 스토리의 검은 화면은 최대 240ms입니다. 기기 발열 상태에 따라 최소 간격은 250ms, 400ms, 1초로 늘어납니다.
 
 오프닝 영상에서는 하단 검은 띠의 빈 좌우 여백을 줄이고, 전체 화면 영상에서는 하단 중앙의 어두운 자막 상자 안쪽만 읽습니다. 자막 밖의 움직임은 무시합니다. 글자가 한 번 더 확인되면 두 배로 확대하고 위아래 여백을 넣어 흰 바탕에 어두운 글자로 먼저 읽습니다. 일본어가 없거나 신뢰도·위치·크기가 기준에 미달하면 원래 명암으로 한 번 더 읽고 결과를 비교합니다.
 

@@ -37,21 +37,24 @@ private fun JSONArray.box() = Box(getInt(0), getInt(1), getInt(2), getInt(3))
 
 internal fun readCaptions(data: JSONArray, bitmap: Bitmap, inPlace: Boolean, story: Boolean = false,
                           crop: Box? = null, width: Int = bitmap.width, height: Int = bitmap.height,
-                          subtitlePill: Boolean = false): List<Caption> {
+                          subtitlePill: Boolean = false, scratch: PixelScratch = PixelScratch()): List<Caption> {
     val dx = crop?.x ?: 0
     val dy = crop?.y ?: 0
     return readCaptions(data, width, height, inPlace, story, crop, { x, y ->
         bitmap.getPixel((x - dx).coerceIn(0, bitmap.width - 1), (y - dy).coerceIn(0, bitmap.height - 1))
-    }, subtitlePill) { r, background ->
-        val colors = IntArray(r.w * r.h)
+    }, subtitlePill, scratch) { r, background ->
+        val count = r.w * r.h
+        val colors = scratch.get(count)
         bitmap.getPixels(colors, 0, r.w, r.x - dx, r.y - dy, r.w, r.h)
-        for (i in colors.indices) colors[i] = compensatedColor(background, colors[i])
+        for (i in 0 until count) colors[i] = compensatedColor(background, colors[i])
+        // The main thread owns each immutable patch after this copy.
         Bitmap.createBitmap(colors, r.w, r.h, Bitmap.Config.ARGB_8888)
     }
 }
 
 internal fun readCaptions(data: JSONArray, width: Int, height: Int, inPlace: Boolean, story: Boolean,
                           crop: Box?, pixel: (Int, Int) -> Int, subtitlePill: Boolean = false,
+                          scratch: PixelScratch = PixelScratch(),
                           patchFor: (Box, Int) -> Bitmap?): List<Caption> {
     val labels = data.mapObjects { item ->
         val lines = listOf("lines", "ruby").flatMap { field ->
@@ -72,7 +75,7 @@ internal fun readCaptions(data: JSONArray, width: Int, height: Int, inPlace: Boo
             // the minimum reproducible gray over a white stroke is 54.
             return@map Caption(label.text, crop, moviePlate, patchFor(crop, moviePlate))
         }
-        val bounds = scanBounds(label, labels, width, height, pixel)
+        val bounds = scanBounds(label, labels, width, height, scratch, pixel)
         val plate = bounds.plate
         if (plate == null || !inPlace) return@map Caption(label.text, bounds.text, Color.BLACK, null)
         val r = if (crop == null) plate else {
@@ -81,7 +84,7 @@ internal fun readCaptions(data: JSONArray, width: Int, height: Int, inPlace: Boo
             val top = maxOf(plate.y, crop.y)
             Box(left, top, minOf(plate.right, crop.right) - left, minOf(plate.bottom, crop.bottom) - top)
         }
-        val background = if (story && crop != null) moviePlate else perimeterColor(r, width, height, pixel)
+        val background = if (story && crop != null) moviePlate else perimeterColor(r, width, height, scratch, pixel)
         val pixels = r.w * r.h
         val patch = if (pixels <= budget) {
             budget -= pixels
@@ -100,6 +103,7 @@ internal class CaptionView(context: Context) : View(context) {
     var sourceWidth = 1
     var sourceHeight = 1
     var safe = SafeArea()
+    val subtitleBar get() = safe.subtitle(width, height)
     private val ink = TextPaint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply { typeface = Typeface.DEFAULT_BOLD }
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val glyphs = Rect()
@@ -159,7 +163,7 @@ internal class CaptionView(context: Context) : View(context) {
             canvas.restore()
         }
         if (mode == Mode.STORY && !inPlace) {
-            val bar = safe.subtitle(width, height)
+            val bar = subtitleBar
             plate(bar, 0xff10111d.toInt(), 18f)
             write(bar, captions.joinToString("  ") { it.text }, true, context.dp(21).toFloat())
             return
@@ -226,25 +230,37 @@ internal class OverlayController(private val context: Context, private val wm: W
     private val blanking = PillBlanking(params) { wm.updateViewLayout(pillWindow, params) }
     private var mode = Mode.STORY
     private var screen = wm.currentWindowMetrics.bounds
+    private var subtitleLayout = SubtitleLayout(screen.width(), screen.height())
     private val story: TextView
     private val auto: TextView
     private var verified = false
-    private data class Positions(val pill: Box, val grip: Box)
-    @Volatile private var positions: Positions? = null
+    private val positions = PillPositions()
     private val clear: TextView
     private val scan: TextView
     private val toggle: TextView
-    val pillBounds get() = positions?.pill
+    val pillBounds get() = positions.current?.pill
+    fun controlsForFrame(timestampNs: Long = 0L, live: Boolean = false) =
+        positions.forFrame(System.nanoTime() / 1_000_000L, timestampNs / 1_000_000L, live)
+    fun nextLivePoll(normal: Long, refresh: () -> Unit) =
+        positions.nextPoll(System.nanoTime() / 1_000_000L, normal, refresh)
     private val onPreDraw = ViewTreeObserver.OnPreDrawListener {
         // WindowManager may clamp or offset the requested window origin.
         // A move alone need not change either child's local layout bounds.
-        positions = if (pill.isShown && pill.width > 0 && pill.height > 0) {
-            Positions(pill.screenBounds(), controls.gripBox(pill.getChildAt(0).screenBounds(), diameter))
-        } else null
+        if (pill.isShown && pill.width > 0 && pill.height > 0) {
+            positions.publish(pill.screenBounds(), controls.gripBox(pill.getChildAt(0).screenBounds(), diameter),
+                System.nanoTime() / 1_000_000L)
+        } else positions.clear()
         true
     }
 
     private fun View.screenBounds() = screenBounds(width, height, ::getLocationOnScreen)
+
+    private val onLayerPreDraw = ViewTreeObserver.OnPreDrawListener {
+        subtitleLayout.preDraw(layer.screenBounds(), layer.subtitleBar)
+    }
+
+    fun watchSubtitle(sw: Int, sh: Int, refresh: () -> Unit): Box? =
+        if (layer.isLayoutRequested || !layer.isLaidOut) null else subtitleLayout.watch(sw, sh, refresh)
 
     init {
         fun chip(caption: String, action: () -> Unit) = TextView(context).apply {
@@ -355,6 +371,7 @@ internal class OverlayController(private val context: Context, private val wm: W
         ) {
             pill.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> move(params.x, params.y) }
             pillWindow.viewTreeObserver.addOnPreDrawListener(onPreDraw)
+            layer.viewTreeObserver.addOnPreDrawListener(onLayerPreDraw)
             resize()
         }
     }
@@ -400,6 +417,7 @@ internal class OverlayController(private val context: Context, private val wm: W
         val metrics = wm.currentWindowMetrics
         layer.safe = metrics.safe()
         screen = metrics.bounds
+        subtitleLayout = SubtitleLayout(screen.width(), screen.height())
         move(params.x, params.y)
         layer.invalidate()
     }
@@ -434,7 +452,7 @@ internal class OverlayController(private val context: Context, private val wm: W
             pill.visibility = View.INVISIBLE
             // A fully transparent window may skip pre-draw while hidden.
             // Require a fresh position when the controls return.
-            positions = null
+            positions.clear()
         } else {
             pill.visibility = View.VISIBLE
             blanking.restore()
@@ -455,7 +473,7 @@ internal class OverlayController(private val context: Context, private val wm: W
     }
 
     // A positive match is a veto only. Missing dots can never authorize live capture.
-    fun gripOnScreen(): Box? = positions?.grip
+    fun gripOnScreen(): Box? = positions.current?.grip
 
     fun probeMarker(sw: Int, sh: Int, active: () -> Boolean, committed: (Box?) -> Unit) {
         blankPill(true)
@@ -477,12 +495,8 @@ internal class OverlayController(private val context: Context, private val wm: W
             layer.drewMarker = false
             layer.marker = target.copy(x = target.x - origin[0], y = target.y - origin[1])
             layer.viewTreeObserver.registerFrameCommitCallback {
-                // Commit only signals submission. Wait two display callbacks
-                // before sampling. Neither callback can reveal system occlusion.
-                layer.postOnAnimation {
-                    if (active()) layer.postOnAnimation {
-                        if (active()) committed(visibleMarkerOnScreen(sw, sh))
-                    }
+                afterPresentation(active, { action -> layer.postOnAnimation { action() } }) {
+                    committed(visibleMarkerOnScreen(sw, sh))
                 }
             }
             layer.invalidate()
@@ -545,6 +559,7 @@ internal class OverlayController(private val context: Context, private val wm: W
     override fun close() {
         pill.removeCallbacks(timeout)
         releaseAll({ pillWindow.viewTreeObserver.removeOnPreDrawListener(onPreDraw) },
+            { layer.viewTreeObserver.removeOnPreDrawListener(onLayerPreDraw) },
             { blanking.close() }, { windows.close() })
     }
 }

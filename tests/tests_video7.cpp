@@ -301,19 +301,16 @@ void TestSuite::v7Units(){
     }
 }
 
-void TestSuite::video7(TimedOcr& engine){
+void TestSuite::video7(){
     if(!fs::exists(root/L"build/qa/v7/bonus/180.png")){
         recordSkip(L"V7 / tools/extract_v7_fixtures.ps1");
         return;
     }
-    auto backend=engine.requested,model=engine.requestedModel;
     ReplayFrames replay(L"V7",328);
     for(Str tier:{L"5s",L"v6m"}){
-        engine.prepare(backend,root/L"ocr_gpu",tier);
-        video7(engine,tier,replay);
+        video7(preparedOcr(replayGpu(),tier),tier,replay);
     }
     logLine(replay.report());
-    engine.prepare(backend,root/L"ocr_gpu",model);
 }
 
 void TestSuite::video7(TimedOcr& engine,const Str& tier,ReplayFrames& replay){
@@ -371,7 +368,7 @@ void TestSuite::video7(TimedOcr& engine,const Str& tier,ReplayFrames& replay){
         check(storyKeys(f,f.rect()) && rows.size()==2 && rows.front().kind==0 && unknownSpeaker(rows.front().ja) &&
               rows.front().ko==rows.front().ja && rows.back().ja==L"おまえは",L"unpunctuated line and unknown speaker");
         if(tier==L"5s"){
-            Ocr winrt;
+            auto& winrt=preparedOcr(L"winrt");
             auto fallback=winrt.scan(f,f.rect(),cfg,false).value();
             check(fallback.size()==2 && unknownSpeaker(fallback.front().ja) && fallback.back().kind==1 &&
                   fallback.back().ja==L"おまえは",L"WinRT unknown speaker and short line");

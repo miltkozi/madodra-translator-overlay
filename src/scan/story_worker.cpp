@@ -70,8 +70,7 @@ bool AppController::Worker::publishVerified(const PendingTitles& titles,Blocks& 
         s.initialized=false;
         return false;
     }
-    s.dialogue.display.commit(StoryDisplay::identity(rows),Clock::now());
-    s.dialogue.display.setLayer(rows,layout.subtitles,cinema);
+    s.dialogue.display.publish(rows,layout.subtitles,cinema,Clock::now());
     s.dialogue.display.rememberInk(*live,view);
     return true;
 }
@@ -80,11 +79,8 @@ void AppController::Worker::processStory(const Frame& frame) {
     if (auto pass=s.dialogue.storyPass(frame,view,layout,cinema,now)) {
         auto found = recognize(frame, layout, false,*pass);
         if (stop()) return;
-        bool centered=std::ranges::any_of(*found,[&](const Block& b){
-            return b.kind==1 && b.narration;
-        });
-        bool unmarked=!centered && !cinema && !layout.subtitles && !frame.hasAdvanceDiamond(view,cinema);
-        if (s.dialogue.holdIncomplete(*found,unmarked,now) || !s.dialogue.acceptStoryRead(*found,centered,*pass,now)) return;
+        bool centered=StoryDisplay::isCentered(*found);
+        if(!s.dialogue.confirmRead(*found,centered,*pass,frame,view,layout.subtitles,cinema,now))return;
         auto next = StoryDisplay::identity(*found);
         auto action = s.dialogue.display.inspect(next);
         if (action == StoryDisplay::Action::keep && !next.empty() && cfgNow.story && s.dialogue.display.moved(*found)) {

@@ -93,7 +93,7 @@ void TestSuite::workerModelSwitch(){
     require(receiver.hwnd!=nullptr,"Worker notification window");
     AppController controller;
     controller.cfg.cache=(scratch/L"worker-model.json").wstring();
-    controller.cfg.ocrBackend=L"auto";
+    controller.cfg.ocrBackend=replayGpu();
     controller.cfg.ocrModel=L"v5";
     controller.startThread(receiver.hwnd,false);
     auto readyTier=[&](const Str& wanted){
@@ -419,7 +419,15 @@ void TestSuite::requests() {
     GetModuleFileNameW(nullptr,exe,DWORD(std::size(exe)));
     std::vector<Path> shipped{exe};
     auto overlayImage=root/L"build/MadodraOverlay.exe";
-    if(hasFixture(overlayImage))shipped.push_back(overlayImage);
+    if(hasFixture(overlayImage)){
+        shipped.push_back(overlayImage);
+#ifdef NDEBUG
+        std::ifstream input(overlayImage,std::ios::binary);
+        std::string bytes(std::istreambuf_iterator<char>(input),{});
+        test(!bytes.empty() && !bytes.contains("Failed to clear OCR batch cache") &&
+             !bytes.contains("resetBatches"),L"Release overlay excludes the test OCR batch reset");
+#endif
+    }
     if(fs::exists(root/L"ocr_gpu")){
         for(auto& item:fs::recursive_directory_iterator(root/L"ocr_gpu")){
             auto ext=item.path().extension().wstring();

@@ -7,13 +7,13 @@ using hud_detail::Hud;
 // The thin rule follows the selected action before its ring finishes resizing.
 CommandSelection underlinedCommand(const Frame& f,Rect v){
     Hud h{f,v};
-    if(h.underline(1582,762))return CommandSelection::Attack;
-    if(h.underline(1777,675))return CommandSelection::Skill;
+    if(h.underline(hud::attackRule.x,hud::attackRule.y))return CommandSelection::Attack;
+    if(h.underline(hud::skillRule.x,hud::skillRule.y))return CommandSelection::Skill;
     return CommandSelection::None;
 }
 bool compactCommands(const Frame& f,Rect v){
     Hud h{f,v};
-    return h.ring(1582,886,true) && h.ring(1778,798,true);
+    return h.ring(hud::attackRing.x,hud::attackRing.y,true) && h.ring(hud::skillRing.x,hud::skillRing.y,true);
 }
 CommandSelection commandSelection(const Frame& f,Rect v){
     return FrameAnalysis::get(f,v,&FrameAnalysis::command,[&]() -> CommandSelection {
@@ -22,8 +22,8 @@ CommandSelection commandSelection(const Frame& f,Rect v){
         if(strip==GuideLayout::Tab || strip==GuideLayout::SingleTab){
             if(auto command=underlinedCommand(f,v);command!=CommandSelection::None)return command;
         }
-        if(h.ring(1582,886))return CommandSelection::Attack;
-        if(h.ring(1778,798))return CommandSelection::Skill;
+        if(h.ring(hud::attackRing.x,hud::attackRing.y))return CommandSelection::Attack;
+        if(h.ring(hud::skillRing.x,hud::skillRing.y))return CommandSelection::Skill;
         return CommandSelection::None;
     });
 }
@@ -86,7 +86,7 @@ Rect mobileSubtitlePill(const Frame& f,Rect v){
     return FrameAnalysis::get(f,v,&FrameAnalysis::subtitlePill,[&]() -> Rect {
         if(!supportedView(v.w,v.h) || guideLayout(f,v)!=GuideLayout::None)return {};
         const int cx=v.x+v.w/2,gap=v.h/27;
-        auto band=Roi{.12,.872,.76,.062}.pixels(v);
+        auto band=hud::subtitlePill.pixels(v);
         auto light=[&](int x,int y){return luminance(f.pixels()[size_t(y)*f.w+x]);};
         // Stop at a gap wider than one character or at the bright scenery
         // beside the plate. Leave room for ellipses and Japanese punctuation.
@@ -168,15 +168,15 @@ static void readMap(const Frame& f,Rect v,MapHud& result){
         if(result.bubble){
             if(h.bright(1579,368,30,31)>27 && h.bright(1579,443,30,31)>27)
                 result.path=PathChoice::Pair;
-            result.ink[3]=f.hash(hudBox(v,1300,1416,2790,1510),true,false);
+            result.ink[3]=f.hash(hud::pathInk.pixels(v),true,false);
         }
         result.pickups=f.pickupRows(v);
         for(int i=0;i<3;++i)if(result.pickups&(1u<<i)){
-            int y=300+155*i;
+            int y=hud::pickupY(i);
             result.ink[i]=f.hash(hudBox(v,178,y-32,895,y+33),true,false);
         }
     }else if(h.bright(622,447,29,31)>27 && h.bright(675,447,29,31)>27 &&
-             h.bright(659,445,9,34)<10 && h.keys({403,700,1183,1730})){
+             h.bright(659,445,9,34)<10 && h.keys(hud::key::path)){
         result.path=PathChoice::Single;
     }
 }
@@ -210,7 +210,7 @@ bool gachaMenu(const Frame& f,Rect v){
         int dots=0,contrast=std::clamp(v.h/4,44,65);
         for(int x:{86,108})for(int y:{929,949,969})
             dots+=h.lum(x,y)>150 && h.lum(x,y)>h.lum(x,y+9)+contrast;
-        return dots>=5 && (h.key(1080) || h.key(1425) || h.bright(1740,12,150,73,160)>5);
+        return dots>=5 && (h.key(hud::key::gacha) || h.key(hud::key::quickMenu) || h.bright(1740,12,150,73,160)>5);
     });
 }
 bool rewardToast(const Frame& f,Rect v){

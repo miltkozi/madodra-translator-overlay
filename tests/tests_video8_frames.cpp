@@ -54,13 +54,13 @@ void TestSuite::video8Frames(){
         recordSkip(L"V8 GPU and OCR runtime unavailable");
         return;
     }
-    TimedOcr engine;
     for(Str model:{L"5s",L"v6m"}){
         if(!fs::is_directory(root/L"ocr_gpu"/(model==L"5s"?L"models_5s":L"models_v6_medium"))){
             recordSkip(L"V8 missing model "+model);
             continue;
         }
-        engine.prepare(L"auto",root/L"ocr_gpu",model);
+        auto& engine=preparedOcr(replayGpu(),model);
+        logLine(L"V8 "+engine.adapter+L" / "+engine.tier);
         if(!engine.accelerated() || engine.tier!=(model==L"5s"?L"5S":L"v6M")){
             recordSkip(L"V8 failed to load "+model);
             continue;

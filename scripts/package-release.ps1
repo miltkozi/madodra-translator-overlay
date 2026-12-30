@@ -72,6 +72,15 @@ function ConvertTo-PortablePython([string]$ScriptName, [string]$Body) {
 '@
         $Body = Set-PythonFragment $Body ($duplicates.Replace("`r`n","`n")) `
             ('        entries.setdefault(src, {"source": src, "target": dst})' + "`n    return list(entries.values())")
+        # Filter each occurrence before it can cover a shorter valid alias.
+        $matcher = [IO.File]::ReadAllText("$PSScriptRoot/portable_glossary.py").Replace("`r`n","`n")
+        $Body = Set-PythonFragment $Body 'def select_glossary(' ($matcher + "`n`ndef select_glossary(")
+        $Body = Set-PythonFragment $Body '            spans.append((pos, end))' @'
+            if not _kana_boundary(haystack, pos, src):
+                start = pos + 1
+                continue
+            spans.append((pos, end))
+'@.Replace("`r`n","`n")
         # Standalone launches choose the same visible CUDA device as the overlay.
         $Body = Set-PythonFragment $Body 'import argparse' "import argparse`nfrom portable_cuda import default_device, bound_device_uuid"
         $Body = Set-PythonFragment $Body 'add_argument("--device", type=int, default=0)' 'add_argument("--device", type=int)'
@@ -116,6 +125,8 @@ try {
     # Only copy reviewed files. No recursive copies from a working installation.
     foreach ($item in $inputs) {
         $src = switch -Regex ($item.Source) {
+            # Both Windows copies come from the same reviewed asset as the APK.
+            '^fast/glossaries/' { Join-Path "$repo/android/app/src/main/assets" $glossary; break }
             '^fast/(.*)' { Join-Path $FastDir $Matches[1] }
             '^crt/(.*)'  { Join-Path $CrtDir $Matches[1] }
             default      { Join-Path $repo $item.Source }

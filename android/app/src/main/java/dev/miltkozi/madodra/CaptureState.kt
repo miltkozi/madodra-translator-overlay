@@ -189,32 +189,6 @@ internal class OverlayExclusion(
     val inPlace get() = requested && mode == Mode.SCAN_PENDING && consumed
 }
 
-/** A failed creation consumes consent too. Never retry the same projection. */
-internal class DisplayCreation {
-    private var attempted = false
-    fun <T : Any> create(factory: () -> T?): T {
-        check(!attempted)
-        attempted = true
-        return requireNotNull(factory())
-    }
-}
-
-internal fun <T : Any> java.util.concurrent.Semaphore.handoff(
-    create: () -> T, dispose: (T) -> Unit, submit: (T) -> Unit
-): Boolean {
-    if (!tryAcquire()) return false
-    var resource: T? = null
-    var submitted = false
-    try {
-        resource = create()
-        submit(resource)
-        submitted = true
-        return true
-    } finally {
-        if (!submitted) try { resource?.let(dispose) } finally { release() }
-    }
-}
-
 internal fun releaseAll(vararg actions: () -> Unit) {
     for (action in actions) {
         try { action() } catch (_: Exception) {

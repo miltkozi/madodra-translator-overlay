@@ -11,6 +11,23 @@ struct GpuTiming {
 };
 thread_local GpuTiming gpuTiming;
 }
+TimedOcr& TestSuite::preparedOcr(const Str& backend,const Str& model){
+    // Only pool the checkout runtime. Missing-directory and worker tests
+    // must exercise real initialization and replacement independently.
+    Str tier;
+    if(backend!=L"winrt")
+        tier=model==L"auto"?ocrChoice(backend).previewTier:Str(ocrModelChoice(model).tier);
+    auto [it,inserted]=engines.try_emplace(std::pair{backend,tier});
+    auto& engine=it->second;
+    if(inserted || (backend!=L"winrt" && (!engine.accelerated() || engine.tier!=tier))){
+        engine.prepare(backend,root/L"ocr_gpu",model);
+        if(engine.accelerated() || backend==L"winrt")engine.notice.clear();
+    }else{
+        engine.resetState();
+        engine.requestedModel=model;
+    }
+    return engine;
+}
 void TimedOcr::prepare(const Str& backend,const Path& directory,const Str& model){
     auto start=Clock::now();
     Ocr::prepare(backend,directory,model);
@@ -210,29 +227,23 @@ void TestSuite::ocr() {
         // Explicit soak selection remains independent of the external V6
         // keyframes. Do not duplicate the checks or skips from auditModels.
         if(ranSoak || filters.empty() || !selected(L"ocr.soak"))return;
-        const auto backend=session.requested,model=session.requestedModel;
         ReplayFrames replay(L"soak",77);
         for(Str tier:{L"5s",L"v6m"}){
-            session.prepare(backend,root/L"ocr_gpu",tier);
-            test(session.accelerated() && session.tier==(tier==L"5s"?L"5S":L"v6M"),L"Active soak tier "+tier);
-            soak(session,tier,replay);
+            auto& active=preparedOcr(replayGpu(),tier);
+            test(active.accelerated() && active.tier==(tier==L"5s"?L"5S":L"v6M"),L"Active soak tier "+tier);
+            soak(active,tier,replay);
         }
         logLine(replay.report());
-        session.prepare(backend,root/L"ocr_gpu",model);
     };
     if(!selected(L"ocr")){
         if(!fs::exists(root/L"ocr_gpu/madodra_ocr_gpu.dll") || ocrChoices().size()<=2){
             recordSkip(L"GPU OCR and replay cases / runtime or GPU absent");
             return;
         }
-        wchar_t requestedBackend[128]{};
-        auto length=GetEnvironmentVariableW(L"MADODRA_TEST_OCR",requestedBackend,128);
-        Str backend=length && length<128?requestedBackend:L"auto";
-        TimedOcr session;
-        session.prepare(backend);
+        auto& session=preparedOcr(replayGpu());
         test(session.accelerated() && !session.tier.empty(),L"Dynamic PP-OCR "+session.tier+L" / "+session.adapter);
         runVideo6(session);
-        if(selected(L"ocr.video7"))video7(session);
+        if(selected(L"ocr.video7"))video7();
         return;
     }
     test(clean(L"魔 法 少 女") == L"魔法少女" && clean(L"MP +10%") == L"MP +10%" && !japanese(L"123!"),
@@ -261,15 +272,13 @@ void TestSuite::ocr() {
     auto f = Frame::load(dir / L"story.png");
     auto view = f.rect();
     {
-        TimedOcr session;
-        session.prepare(L"auto", scratch / L"absent");
-        auto fallback = session.scan(f, view, cfg, false);
-        test(!session.accelerated() && session.notice.contains(L"Windows") && fallback && !fallback->empty(),
+        Ocr missing;
+        missing.prepare(L"auto", scratch / L"absent");
+        auto fallback = missing.scan(f, view, cfg, false);
+        test(!missing.accelerated() && missing.notice.contains(L"Windows") && fallback && !fallback->empty(),
              L"Missing OCR runtime falls back to real Windows Japanese OCR");
         if (fs::exists(root / L"ocr_gpu/madodra_ocr_gpu.dll") && ocrChoices().size() > 2) {
-            wchar_t testBackend[128]{};
-            auto n=GetEnvironmentVariableW(L"MADODRA_TEST_OCR",testBackend,128);
-            session.prepare(n && n<128 ? testBackend : L"auto");
+            auto& session=preparedOcr(replayGpu());
             test(session.accelerated() && !session.tier.empty(),
                  L"Dynamic PP-OCR " + session.tier + L" / " + session.adapter);
             auto verify = [&](Str filename, bool ui, std::initializer_list<Str> expected) {
@@ -337,18 +346,21 @@ void TestSuite::ocr() {
             video(session);
             video4Frames(session);
             runVideo6(session);
-            video7(session);
-            video5Frames(session);
-            if (GetEnvironmentVariableW(L"MADODRA_VIDEO_V4",nullptr,0)) finalFrames(session);
+            video7();
+            auto& restored=preparedOcr(replayGpu());
+            video5Frames(restored);
+            if (GetEnvironmentVariableW(L"MADODRA_VIDEO_V4",nullptr,0)) finalFrames(restored);
             else recordSkip(L"optional Video 4 frames / MADODRA_VIDEO_V4 unset");
-            session.prepare(L"cpu");
-            auto cpu = session.scan(f, view, cfg, false);
-            test(session.accelerated() && session.tier == L"v5" && session.adapter == L"ONNX (CPU)" && cpu &&
+            auto& onnx=preparedOcr(L"cpu",L"v5");
+            auto cpu = onnx.scan(f, view, cfg, false);
+            test(onnx.accelerated() && onnx.tier == L"v5" && onnx.adapter == L"ONNX (CPU)" && cpu &&
                      !cpu->empty(),
                  L"ONNX CPU backend runs Japanese OCR without DirectML");
-            session.prepare(L"winrt");
-            test(!session.accelerated() && session.tier.empty() && session.adapter.contains(L"Windows"),
+            // Exercise a real release on the same object, then retire it.
+            onnx.prepare(L"winrt");
+            test(!onnx.accelerated() && onnx.tier.empty() && onnx.adapter.contains(L"Windows"),
                  L"Switch to Windows OCR releases session");
+            engines.erase({L"cpu",L"v5"});
             workerModelSwitch();
         }else recordSkip(L"GPU OCR and replay cases / runtime or GPU absent");
     }
@@ -375,14 +387,14 @@ void TestSuite::winrtOcr() {
         Canvas canvas(large);
         canvas.text({700, 300, 900, 128}, L"魔法少女の記憶", L"Yu Gothic UI", 76, 0xfff6f7fb);
         canvas.finish();
-        Ocr largeOcr;
+        auto& largeOcr=preparedOcr(L"winrt");
         auto before = Clock::now();
         auto found = largeOcr.scan(large, large.rect(), cfg, true);
         test(found && std::ranges::any_of(
                           *found, [](auto& b) { return b.ja.contains(L"魔法") && b.box.x > 700 && b.box.y >= 300; }),
              L"4K to 1080p UI OCR + native coordinates " + std::to_wstring(ms(before)) + L" ms");
     }
-    Ocr ocr;
+    auto& ocr=preparedOcr(L"winrt");
     auto read = ocr.scan(f, view, cfg, false);
     {
         auto refs = root / L"refs/jp";

@@ -1,5 +1,6 @@
 #include "scan_state.h"
 #include "ui_ocr.h"
+#include "madodra_text_rules.h"
 
 namespace md {
 namespace {
@@ -10,17 +11,16 @@ bool mixedPages(const Blocks& rows,Rect v,const Foreground& front){
     bool legal=false,offer=false,exchange=false,modal=false,stock=false;
     for(const auto& b:rows){
         const auto& text=b.ja;
-        if(inside(b.box,hudBox(v,80,1860,3780,2040))){
-            home+=text==L"光の間" || text==L"ユニオン" || text==L"プレイヤーマッチ" ||
-                  text==L"パーティ" || text==L"クエスト";
-            legal|=text.contains(L"利用規約") || text.contains(L"特商法") || text.contains(L"資金決済法");
+        if(inside(b.box,hud::navigation.pixels(v))){
+            home+=textRules::matches(text,textRules::homeLinks);
+            legal|=textRules::containsAny(text,textRules::legal);
         }
-        offer|=inside(b.box,hudBox(v,900,540,3140,1200)) &&
-                (text.contains(L"時間限定") || text.contains(L"販売期間"));
-        exchange|=text.contains(L"交換所") && inside(b.box,hudBox(v,1500,220,3800,435));
-        modal|=text.contains(L"交換") && inside(b.box,hudBox(v,1650,185,2180,360));
+        offer|=inside(b.box,hud::shopOffer.pixels(v)) &&
+                (textRules::containsAny(text,textRules::offers));
+        exchange|=text.contains(L"交換所") && inside(b.box,hud::exchangeTitle.pixels(v));
+        modal|=text.contains(L"交換") && inside(b.box,hud::exchangeDialog.pixels(v));
         periods+=text.contains(L"交換期間");
-        stock|=text.starts_with(L"残り") && inside(b.box,hudBox(v,1600,560,3800,1850));
+        stock|=text.starts_with(L"残り") && inside(b.box,hud::exchangeStock.pixels(v));
     }
     return (home>=2 && (legal || offer)) ||
            (!front.close && !front.bounds.w && exchange && stock && (modal || periods>=2));
@@ -39,8 +39,8 @@ bool operationPrompt(const Frame& f,Rect v){
         for(int x=start;x<start+600;x+=40)hits+=light(x,1760)>115;
         if(hits<11)return false;
     }
-    return f.strokeCount(hudBox(v,1740,215,2110,310))>=10 &&
-           f.strokeCount(hudBox(v,1370,910,2470,1120))>=10;
+    return f.strokeCount(hud::skipHeading.pixels(v))>=10 &&
+           f.strokeCount(hud::skipBody.pixels(v))>=10;
 }
 
 bool similarSubtitle(const Block& old,const Block& row){

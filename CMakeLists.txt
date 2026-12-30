@@ -52,6 +52,18 @@ target_include_directories(MadodraPortableCore PUBLIC
 )
 add_executable(madodra_portable_tests tests/portable_tests.cpp)
 target_link_libraries(madodra_portable_tests PRIVATE MadodraPortableCore)
+# Device tests run from a single pushed executable. Track the reviewed input
+# files so editing either automatically regenerates the test-only byte arrays.
+function(embed_test_bytes name path)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/${path}")
+    file(READ "${CMAKE_CURRENT_SOURCE_DIR}/${path}" hex HEX)
+    string(REGEX REPLACE "(..)" "0x\\1,\n" bytes "${hex}")
+    file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/fixtures/${name}.h"
+        CONTENT "inline constexpr unsigned char ${name}[]{\n${bytes}};\n")
+endfunction()
+embed_test_bytes(reviewedGlossary android/app/src/main/assets/glossaries/madoka_exedra.txt)
+embed_test_bytes(glossaryCases tests/glossary_cases.txt)
+target_include_directories(madodra_portable_tests PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/fixtures")
 if(MSVC)
     set_property(TARGET MadodraPortableCore madodra_portable_tests PROPERTY MSVC_RUNTIME_LIBRARY MultiThreaded)
     target_compile_definitions(MadodraPortableCore PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _WIN32_WINNT=0x0A00)

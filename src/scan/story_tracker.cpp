@@ -265,7 +265,32 @@ void StoryTracker::acceptVerified(const Signature& next,NarrationScan mode){
     std::copy_n(next.begin(),next.size()-(mode==NarrationScan::Skip),story.begin());
 }
 
-void StoryTracker::observeStory(const Signature& next, Clock::time_point now, bool force) {
+StoryTracker::Observation StoryTracker::observeFrame(const Frame& frame,Rect view,const Config& layout,
+        Clock::time_point now,bool force,bool watchCenter,bool provisional,bool subtitleBar){
+    const auto next=storyHashes(frame,view,layout);
+    const bool invalidated=observeStory(next,now,force,watchCenter);
+    if(provisional && !storyPending)dirtyStory(now);
+    if(layout.subtitles && subtitleBar){
+        centerPending=false;
+        // Only measured movie gutters have a zero background.
+        if(storyPending && std::ranges::all_of(next,[](const Frame::Hash& band){
+            return std::ranges::all_of(band,[](uint8_t cell){return cell==0;});
+        })){
+            cancelPending();
+            display.commit({},now);
+            return {true,true};
+        }
+    }
+    return {invalidated,false};
+}
+
+bool StoryTracker::confirmRead(const Blocks& rows,bool centered,NarrationScan pass,const Frame& frame,
+                               Rect view,bool film,bool cinema,Clock::time_point now){
+    const bool unmarked=!centered && !cinema && !film && !frame.hasAdvanceDiamond(view,cinema);
+    return !holdIncomplete(rows,unmarked,now) && acceptStoryRead(rows,centered,pass,now);
+}
+
+bool StoryTracker::observeStory(const Signature& next, Clock::time_point now, bool force, bool watchCenter) {
     bool lower=force || different(next,story,true,false);
     bool center=force || Frame::changed(next[7],story[7],true);
     if (lower) {
@@ -296,6 +321,7 @@ void StoryTracker::observeStory(const Signature& next, Clock::time_point now, bo
     if(!center)story[7]=middle;
     if(!force && baseline.front()==next[3].front() && changedCells(baseline,next[3])<=42)
         story[3]=baseline;
+    return lower || (watchCenter && center);
 }
 
 Clock::time_point StoryTracker::nextStoryWake(Clock::time_point captured, const Config& layout) const {

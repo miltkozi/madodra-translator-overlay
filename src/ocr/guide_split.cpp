@@ -80,7 +80,8 @@ static bool advanceKeys(const Frame& f,Rect v,const Blocks& blocks){
     if(v.h>360 && !std::ranges::any_of(blocks,[&](const Block& b){
         return guideRow(b.box,v) && (b.ja.contains(L"次") || b.ja.contains(L"スキ"));
     }))return false;
-    auto hits=[&](int first,int last,int y){
+    auto hits=[&](const int (&range)[2],int y){
+        const auto [first,last]=range;
         auto row=f.pixels().data()+size_t(y)*f.w;
         int count=0;
         for(int i=0;i<12;++i)
@@ -96,11 +97,11 @@ static bool advanceKeys(const Frame& f,Rect v,const Blocks& blocks){
         return false;
     };
     auto rim=[&](int y){
-        return hits(3025,3168,y)>=9 && hits(3383,3443,y)>=8 && hits(3315,3368,y)<=2;
+        return hits(hud::nextRim,y)>=9 && hits(hud::skipRim,y)>=8 && hits(hud::guideGap,y)<=2;
     };
-    return nearRow(2068,rim) && nearRow(2123,rim) &&
-           nearRow(2104,[&](int y){return hits(3476,3508,y)>=7;}) && f.strokeCount(hudBox(v,3196,2054,3318,2134))>=12 &&
-           f.strokeCount(hudBox(v,3574,2054,3810,2134))>=12;
+    return nearRow(hud::rimTop,rim) && nearRow(hud::rimBottom,rim) &&
+           nearRow(hud::mouseY,[&](int y){return hits(hud::mouseRim,y)>=7;}) && f.strokeCount(hud::nextGuide.pixels(v))>=12 &&
+           f.strokeCount(hud::skipGuide.pixels(v))>=12;
 }
 
 void splitGuides(const Frame& f,Rect view,Blocks& blocks){
@@ -179,7 +180,7 @@ void splitGuides(const Frame& f,Rect view,Blocks& blocks){
         }
     }
     if(advance){
-        auto next=hudBox(view,3196,2054,3318,2134),skip=hudBox(view,3574,2054,3810,2134);
+        auto next=hud::nextGuide.pixels(view),skip=hud::skipGuide.pixels(view);
         output.push_back({3,next,L"次へ",L"다음",{next},true});
         output.push_back({3,skip,L"スキップ",L"건너뛰기",{skip},true});
     }

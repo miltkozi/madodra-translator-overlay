@@ -37,6 +37,28 @@ struct CaptureCadence {
 };
 static_assert(std::is_trivially_copyable_v<CaptureCadence>);
 
+// Desktop confirms interior-only cuts against the original baseline. With
+// no published label geometry, a scrolling list also counts as motion.
+struct UiMotion {
+    const Frame::Hash& before;
+    const Frame::Hash& current;
+
+    bool moved(bool watchScroll)const{
+        return Frame::changed(before,current,false) ||
+               (watchScroll && Frame::panelChanged(before,current));
+    }
+    bool interior()const{return Frame::interiorChanged(before,current);}
+    bool confirmInterior(std::optional<Frame::Hash>& baseline)const{
+        if(baseline){
+            const bool confirmed=UiMotion{*baseline,current}.interior();
+            baseline.reset();
+            return confirmed;
+        }
+        if(interior())baseline=before;
+        return false;
+    }
+};
+
 struct AutoScan {
     static constexpr auto settle = 115ms;
     Clock::time_point changedAt{}, lastStarted{}, firstChange{};
@@ -59,7 +81,9 @@ struct AutoScan {
         }
     }
 
-    bool due(Clock::time_point t) const {
+    bool due(Clock::time_point t,Clock::duration minimumQuiet={}) const {
+        // A minimum quiet period takes precedence over the starvation cap.
+        if(minimumQuiet>Clock::duration{} && t-changedAt<minimumQuiet)return false;
         return pending && (urgent || ((t - changedAt >= (verified ? 170ms : settle) || t - firstChange >= 600ms) &&
                             (lastStarted == Clock::time_point{} || t - lastStarted >= 900ms)));
     }

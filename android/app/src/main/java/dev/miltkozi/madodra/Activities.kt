@@ -247,7 +247,7 @@ class MainActivity : Screen() {
             key.text.clear()
             runTask({ settings.forget(c); "저장 키 삭제 완료" })
         }
-        label("개인 용어집  ·  기본 868개보다 우선", 17f)
+        label("개인 용어집  ·  기본 869개보다 우선", 17f)
         val terms = field("예시   まどか => 마도카").apply {
             isSingleLine = false
             minLines = 3
@@ -289,7 +289,7 @@ class DiagnosticActivity : Screen() {
             runTask({
                 val start = SystemClock.elapsedRealtime()
                 val count = runCatching { MobileCore().use { it.selfTest(MobileCore.bundled(this)) } }.getOrNull()
-                val status = if (count == 868) "PASS · 용어 $count" else "FAIL · 코어 검사"
+                val status = if (count == 869) "PASS · 용어 $count" else "FAIL · 코어 검사"
                 "$status · 루비 · PvP · 주소 · RGBA\n${SystemClock.elapsedRealtime() - start} ms"
             })
         }

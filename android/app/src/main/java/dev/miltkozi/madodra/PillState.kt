@@ -9,6 +9,66 @@ internal inline fun screenBounds(width: Int, height: Int, locate: (IntArray) -> 
     return Box(origin[0], origin[1], width, height)
 }
 
+internal data class PillFrame(
+    val pill: Box, val grip: Box, val previousGrip: Box? = null,
+    val mask: Box = pill, val multipleMoves: Boolean = false, val recapture: Boolean = false
+)
+
+// Pre-draw can run ahead of the compositor. A late poll can still receive
+// a frame queued during the drag, so compare production time with the deadline.
+internal class PillPositions {
+    @Volatile var current: PillFrame? = null
+        private set
+    private var settleUntil = 0L
+    private var pendingRecovery = false
+
+    @Synchronized fun publish(pill: Box, grip: Box, now: Long) {
+        val old = current
+        if (old == null) current = PillFrame(pill, grip)
+        else if (old.pill != pill || old.grip != grip) {
+            settleUntil = now + 250L
+            current = PillFrame(pill, grip, old.grip, old.mask.union(pill), old.previousGrip != null)
+        }
+    }
+
+    @Synchronized fun clear() {
+        current = null
+        pendingRecovery = false
+    }
+
+    @Synchronized fun forFrame(now: Long, capturedAt: Long = 0L, live: Boolean = false): PillFrame? {
+        val seen = current ?: return null
+        // Only live capture skips ambiguous frames. A later verified frame
+        // or an immediate recapture supersedes the pending reader refresh.
+        pendingRecovery = live && seen.multipleMoves && now < settleUntil
+        if (seen.previousGrip == null || now < settleUntil) return seen
+        val settled = PillFrame(seen.pill, seen.grip)
+        current = settled
+        if (capturedAt > 0 && capturedAt in settleUntil..now) return settled
+        // A single move can still be verified at both positions. A stale or
+        // unclocked frame after a longer drag needs a clean surface snapshot.
+        return if (seen.multipleMoves) seen.copy(recapture = true) else seen
+    }
+
+    // Consult on every live poll, even when the producer has stopped drawing.
+    // A further move extends the deadline. Retire the sweep atomically, then
+    // rebind outside the lock so WindowManager never waits on a reader change.
+    @Synchronized private fun recoveryDelay(now: Long): Long? {
+        if (!pendingRecovery) return null
+        if (now < settleUntil) return settleUntil - now
+        pendingRecovery = false
+        current = current?.let { PillFrame(it.pill, it.grip) }
+        return 0L
+    }
+
+    fun nextPoll(now: Long, normal: Long, refresh: () -> Unit): Long {
+        val delay = recoveryDelay(now) ?: return normal
+        if (delay > 0) return minOf(normal, delay)
+        refresh()
+        return minOf(normal, 100L)
+    }
+}
+
 /** State transitions use uptime, the same clock as View.postAtTime. */
 internal class PillState {
     var until = 0L

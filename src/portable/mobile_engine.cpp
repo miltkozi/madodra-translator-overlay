@@ -2,7 +2,7 @@
 #include "erase.h"
 #include "frame_observations.h"
 #include "scan_scheduler.h"
-#include "story_tracker.h"
+#include "route_policy.h"
 #include "translation_plan.h"
 #include "ui_ocr.h"
 
@@ -81,13 +81,13 @@ Blocks postprocess(const Frame& f,const Config& layout,SceneKind scene,bool ui,
         appendDetection(f,rows,r,std::move(text),b.confidence,ui,battle);
     }
     std::ranges::sort(rows,{},[](const Block& b){return b.box.y*2+b.box.h;});
-    removeRuby(rows);
+    auto speaker=ui || layout.subtitles?Rect{}:speakerCrop(f,view,layout.regions[0].pixels(view));
+    removeRuby(rows,ui?RubyMode::EraseOnly:RubyMode::Story,speaker);
     if(ui){
         for(auto& b:rows)if(!guideRow(b.box,view))normalizeLabel(b,view);
         arrangeUi(f,view,rows);
     }else{
         std::optional<Block> name,body;
-        auto speaker=speakerCrop(f,view,layout.regions[0].pixels(view));
         if(!selectStory(f,view,layout,speaker,rows,name,body))return {};
         if(body){
             rows.clear();
@@ -121,7 +121,7 @@ struct MobileEngine::State {
     Rect area{},image{};
     bool initialized=false;
     SceneKind scene=SceneKind::Unknown;
-    Clock::time_point movieUntil{};
+    RoutePolicy routing;
     uint64_t sequence{};
     struct Job {
         uint64_t id{},centerGeneration{};
@@ -140,14 +140,14 @@ struct MobileEngine::State {
     };
     std::unique_ptr<Job> job;
     explicit State(std::unique_ptr<SceneModel> model):router(std::move(model)){}
-    void resetCapture(){
+    void resetCapture(RoutePolicy nextRoute={}){
         pendingClear|=initialized;
         job.reset();
         snapshot.reset();
         tracker={};
         automatic={};
         router.reset();
-        movieUntil={};
+        routing=nextRoute;
         initialized=false;
     }
     void invalidateUi(const Frame::Hash& hash,Clock::time_point now){
@@ -192,9 +192,7 @@ struct MobileEngine::State {
             auto next=j.story.resolved(j.rows,history,options.contextTurns);
             j.story.commit(j.rows,cache);
             history=std::move(next);
-            tracker.display.commit(StoryDisplay::identity(j.rows),j.captured);
-            tracker.display.centered=j.centered;
-            tracker.display.setLayer(j.rows,j.layout.subtitles,j.frame.cinema(area));
+            tracker.display.publish(j.rows,j.layout.subtitles,j.frame.cinema(area),j.captured);
         }
         MobileBatch out{j.id,{},{},true};
         const auto env=makeEraseEnv(j.frame,area);
@@ -210,7 +208,7 @@ struct MobileEngine::State {
                 erase=placement;
             }else{
                 // Ordinary story captions leave the native dialogue intact.
-                placement=(row.kind==0?Roi{.1,.51,.8,.06}:Roi{.06,.57,.88,.14}).pixels(area);
+                placement=(row.kind==0?hud::mobileName:hud::mobileDialogue).pixels(area);
             }
             if(placement.w)out.captions.push_back({row.kind,{strToUtf8(row.ja),strToUtf8(row.ko)},
                                                    placement,erase,row.lines,row.ruby});
@@ -275,26 +273,20 @@ FrameDecision MobileEngine::ingestFrame(FrameView source,Clock::time_point now){
         s.image=frame.rect();
     }
     auto detected=s.router.classify(frame,v);
-    const auto pill=mobileSubtitlePill(frame,v);
-    const bool mobileMovie=pill.w || letterboxMovie(frame,v);
-    if(mobileMovie && detected==SceneKind::Story)s.movieUntil=now+1350ms;
-    else if(now<s.movieUntil && s.options.mode!=DisplayMode::InPlace &&
-            (s.router.provisional() || detected==SceneKind::Transition || detected==SceneKind::Story) &&
-            guideLayout(frame,v)==GuideLayout::None && !frame.hasAdvanceDiamond(v,frame.cinema(v))){
-        // A blank beat between sentences has no anchors. Retire the old
-        // line immediately, but don't start a full UI scan in the gap.
-        if(s.initialized){
-            const auto until=s.movieUntil;
-            s.resetCapture();
-            s.movieUntil=until;
-        }
-        return {0,v,SceneKind::Story,std::exchange(s.pendingClear,false),false};
-    }else s.movieUntil={};
-    // Auto keeps SceneRouter's conservative Full route on unclassified screens.
-    // Story-only can still look for dialogue without a positive HUD anchor.
     const bool automatic=s.options.mode==DisplayMode::AutoRoute;
-    if(s.router.provisional() && !automatic)detected=SceneKind::Unknown;
-    const auto route=routeFor(detected);
+    const bool provisional=s.router.provisional();
+    const bool activeDialogue=s.job && !s.job->ui;
+    const auto route=s.routing.select(detected,provisional,s.options.mode==DisplayMode::InPlace,
+                                      routeFor(s.scene),s.tracker.display,&frame,now,activeDialogue);
+    if(s.routing.movieGap){
+        if(s.initialized)s.resetCapture(s.routing);
+        return {0,v,SceneKind::Story,std::exchange(s.pendingClear,false),false};
+    }
+    // Story-only can start in either Story or Unknown. Keep that identity
+    // across both translation and publication while the HUD is uncertain.
+    if(provisional && !automatic)
+        detected=(activeDialogue || s.tracker.display.inStory())?s.scene:SceneKind::Unknown;
+    else if(route==ScanRoute::Dialogue)detected=SceneKind::Story;
     const bool ui=s.options.mode==DisplayMode::InPlace ||
                   (automatic && route!=ScanRoute::Dialogue && route!=ScanRoute::Pause);
     FrameDecision decision{0,v,detected,false,ui};
@@ -320,8 +312,8 @@ FrameDecision MobileEngine::ingestFrame(FrameView source,Clock::time_point now){
     if(ui){
         auto hash=frame.hash(v,false);
         const auto phase=s.job?UiPhase::autoRequest:UiPhase::displayed;
-        if(force || Frame::changed(hash,s.screen,false) || Frame::interiorChanged(hash,s.screen) ||
-           (automatic && !s.snapshot && Frame::panelChanged(hash,s.screen)) ||
+        const UiMotion movement{s.screen,hash};
+        if(force || movement.interior() || movement.moved(automatic && !s.snapshot) ||
            (s.snapshot && s.snapshot->stale(frame,hash,phase,false,now))){
             s.invalidateUi(hash,now);
             decision.clear=true;
@@ -332,8 +324,7 @@ FrameDecision MobileEngine::ingestFrame(FrameView source,Clock::time_point now){
         }
         // AutoScan's desktop starvation cap must not schedule full-frame
         // mobile OCR in the middle of continuous walking or scrolling.
-        if(automatic && now-s.automatic.changedAt<400ms)return decision;
-        if(!s.automatic.due(now))return decision;
+        if(!s.automatic.due(now,automatic?400ms:0ms))return decision;
         s.automatic.pending=false;
         s.automatic.lastStarted=now;
     }else{
@@ -341,32 +332,19 @@ FrameDecision MobileEngine::ingestFrame(FrameView source,Clock::time_point now){
         // Report the active strip even between tickets for capture diagnostics.
         if(layout.subtitles){
             decision.ocrRegion=layout.regions[1].pixels(v);
-            decision.subtitlePill=decision.ocrRegion==pill;
+            decision.subtitlePill=decision.ocrRegion==mobileSubtitlePill(frame,v);
         }
-        auto signature=storyHashes(frame,v,layout);
-        // The published layer can still be the preceding narration. Only
-        // the active ticket owns its invalidation. Unclassified OCR checks
-        // the center generation when its boxes arrive.
+        // A lower-only ticket survives unrelated center changes.
         const bool watchCenter=s.job?s.job->centered:s.tracker.lowerEmpty;
-        if(force || different(signature,s.tracker.story,true,watchCenter)){
+        const auto observation=s.tracker.observeFrame(frame,v,layout,now,force,watchCenter,
+                                                      automatic && provisional,s.routing.subtitleBar);
+        if(observation.invalidated){
             s.job.reset();
             decision.clear=true;
         }
-        s.tracker.observeStory(signature,now,force);
-        if(layout.subtitles && mobileMovie){
-            // A movie never scans the narration band. The 100 ms desktop
-            // subtitle cap expires between mobile polls, even mid-typewriter.
-            // Wait for one settled sample and don't OCR an empty gutter.
-            s.tracker.centerPending=false;
-            if(now-s.tracker.stable<subtitleSettle)return decision;
-            if(s.tracker.storyPending && std::ranges::none_of(signature,[](const Frame::Hash& band){
-                return std::ranges::any_of(band,[](uint8_t cell){return cell!=0;});
-            })){
-                s.tracker.cancelPending();
-                s.tracker.display.commit({},now);
-                return decision;
-            }
-        }
+        // The desktop cap can expire between phone polls mid-typewriter.
+        if(observation.emptyBar || (layout.subtitles && s.routing.subtitleBar &&
+                                    now-s.tracker.stable<subtitleSettle))return decision;
         auto due=s.tracker.storyPass(frame,v,layout,frame.cinema(v),now);
         if(!due || s.job)return decision;
         pass=*due;
@@ -408,7 +386,7 @@ MobileBatch MobileEngine::ingestOcr(uint64_t ticket,std::span<const MobileBox> b
         j.labels=planLabels(j.rows,s.cache,{},visible);
         for(auto& task:j.labels)out.requests.push_back(s.request(task.text,false));
     }else{
-        j.centered=std::ranges::any_of(j.rows,&Block::narration);
+        j.centered=StoryDisplay::isCentered(j.rows);
         // A joint pass may still supply a valid lower dialogue after the
         // center changes. Never acknowledge the newer center with this pass.
         if(j.centerGeneration!=s.tracker.centerGeneration){
@@ -420,10 +398,8 @@ MobileBatch MobileEngine::ingestOcr(uint64_t ticket,std::span<const MobileBox> b
             }
             j.pass=NarrationScan::Skip;
         }
-        bool unmarked=!j.centered && !j.layout.subtitles && !j.frame.cinema(s.area) &&
-                      !j.frame.hasAdvanceDiamond(s.area,false);
-        if(s.tracker.holdIncomplete(j.rows,unmarked,j.captured) ||
-           !s.tracker.acceptStoryRead(j.rows,j.centered,j.pass,j.captured)){
+        if(!s.tracker.confirmRead(j.rows,j.centered,j.pass,j.frame,s.area,j.layout.subtitles,
+                                  j.frame.cinema(s.area),j.captured)){
             s.job.reset();
             return out;
         }

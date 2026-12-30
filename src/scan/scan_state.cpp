@@ -1,16 +1,15 @@
 #include "frame_observations.h"
 #include "scan_state.h"
+#include "madodra_text_rules.h"
 
 namespace md {
-bool ScanState::selectRoute(SceneKind scene, bool provisional, bool manual,const Frame* live) {
-    auto next = routeFor(scene, manual);
-    // Uncertain CNN frames are not evidence of a story exit. Revalidate
-    // through the same two-empty-read path as ordinary story changes.
-    if (provisional && !manual && dialogue.display.inStory() && scene == SceneKind::MenuPopup) next = ScanRoute::Dialogue;
-    if(live && !manual && route==ScanRoute::Dialogue && next==ScanRoute::Full && dialogue.display.centered){
-        auto v=live->view();
-        if(storyKeys(*live,v) && !foreground(*live,v).close && !dialogue.display.replaced(*live))
-            next=ScanRoute::Dialogue;
+bool ScanState::selectRoute(SceneKind scene, bool provisional, bool manual,const Frame* live,
+                            Clock::time_point now) {
+    auto next=routing.select(scene,provisional,manual,route,dialogue.display,live,now);
+    // Failed publication can invalidate analysis while an older layer remains visible.
+    if(routing.enteredMovieGap){
+        dialogue={};
+        initialized=false;
     }
     if (next == route) return false;
     if(route==ScanRoute::Dialogue){dialogue.leaveDialogue();}
@@ -28,15 +27,15 @@ void ScanState::filterFadingNotice(Blocks& rows,Rect view,Clock::time_point now)
     // The actual Home navigation entry is below this band.
     if(route==ScanRoute::Full && !anchors.front.toast && !anchors.front.close){
         std::erase_if(rows,[&](const Block& b){
-            return b.ja==L"光の間" && inside(b.box,hudBox(view,980,975,1650,1160));
+            return b.ja==textRules::homeEntry && inside(b.box,hud::fadingHome.pixels(view));
         });
     }
     if(now>=anchors.noticeFadeUntil || (route!=ScanRoute::Full && route!=ScanRoute::Map) || anchors.front.toast || anchors.front.bounds.w || anchors.front.close)return;
     // At half opacity the rails have vanished, but OCR can still read
     // a fragment of the outgoing notice as a regular menu label.
-    auto center=hudBox(view,634,869,3206,1231);
+    auto center=hud::notice.pixels(view);
     std::erase_if(rows,[&](const Block& b){
-        return inside(b.box,center) && (b.ja.contains(L"解放") || b.ja.contains(L"されました"));
+        return inside(b.box,center) && textRules::containsAny(b.ja,textRules::fadingNotice);
     });
 }
 
@@ -104,15 +103,11 @@ bool ScanState::observeUi(const Frame& frame, Rect view, const Frame::Hash& hash
     }
     // Confirm an interior-only cut against the pre-change image, not the
     // previous tick. A static replacement then survives the second check.
+    const UiMotion movement{anchors.screen,hash};
     bool interior = false;
     const bool visibleMenu = anchors.showingUi && route==ScanRoute::Full && !anchors.ui.isBanner();
     if (initialized && route!=ScanRoute::Dialogue && !menu && (visibleMenu || (!anchors.showingUi && !battle && !anchors.panel.w))) {
-        if (anchors.interiorBefore) {
-            interior = Frame::interiorChanged(*anchors.interiorBefore, hash);
-            anchors.interiorBefore.reset();
-        } else if (Frame::interiorChanged(anchors.screen, hash)) {
-            anchors.interiorBefore = anchors.screen;
-        }
+        interior=movement.confirmInterior(anchors.interiorBefore);
     } else anchors.interiorBefore.reset();
     anchors.interiorRefresh = interior && visibleMenu;
     // Always sample the labels, even on ticks with a panel or ring event.
@@ -123,7 +118,8 @@ bool ScanState::observeUi(const Frame& frame, Rect view, const Frame::Hash& hash
     }
     anchors.holdingMenu=visibleMenu && anchors.ui.tracksLabels() && (!labelsChanged || anchors.ui.popupAppeared) && !anchors.hudChanged && !panelChange &&
                 !anchors.ui.newModal(frame);
-    bool motion = route!=ScanRoute::Dialogue && !anchors.showingUi && !menu && (!battle || skipUi) && !anchors.panel.w && Frame::changed(anchors.screen, hash, false);
+    bool motion = route!=ScanRoute::Dialogue && !anchors.showingUi && !menu && (!battle || skipUi) && !anchors.panel.w &&
+                  movement.moved(route==ScanRoute::Full && !skipUi && scheduler.automatic.pending);
     const bool visual = settled || anchors.hudChanged || (initialized && (labelsChanged || interior || motion || panelChange || tab || pageChanged));
     if (route == ScanRoute::Map && anchors.panel.w && panelChange) scheduler.automatic.changed(now);
     if (anchors.hudChanged && route!=ScanRoute::Dialogue) scheduler.automatic.changed(now,!(corridor && anchors.panel.w));

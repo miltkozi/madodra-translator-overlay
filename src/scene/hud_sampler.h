@@ -18,23 +18,26 @@ struct Hud {
             hits+=lum(x+(2*i+1)*w/20,y+(2*j+1)*h/12)>threshold;
         return hits;
     }
-    bool key(int x)const{return bright(x,1030,24,30)>25;}
-    bool keys(std::initializer_list<int> xs)const{
+    int keyLight(int x,int threshold=185)const{
+        return bright(x,hud::key::top,hud::key::width,hud::key::height,threshold);
+    }
+    bool key(int x)const{return keyLight(x)>25;}
+    bool keys(std::span<const int> xs)const{
         return std::ranges::all_of(xs,[&](int x){return key(x);});
     }
     bool cap(int x)const{
         // Keycap fill stays near white over even the brightest cinematic.
-        return bright(x,1030,24,30,220)>29;
+        return keyLight(x,220)>29;
     }
     // Independent of bar/plate detection: the observatory omits Space
     // and I but keeps all four of the right-hand story shortcuts.
     GuideLayout storyKeyboard()const{
-        if(keys({1137,1360})){
-            bool space=key(645),log=key(902);
+        if(keys(hud::key::story)){
+            bool space=key(hud::key::space),log=key(hud::key::log);
             if(space && log)return GuideLayout::Story;
             // A single partially sampled keycap must not turn a normal
             // plate into the observatory's four-shortcut layout.
-            if(keys({1515,1765}))return space || log?GuideLayout::Story:GuideLayout::ShortStory;
+            if(keys(hud::key::shortStory))return space || log?GuideLayout::Story:GuideLayout::ShortStory;
         }
         return GuideLayout::None;
     }
@@ -46,17 +49,17 @@ struct Hud {
         // party menus and upgrade dialogs share both outer caps.
         if(f.movie(v))return Movie;
         int movieLum=v.h<=360?208:220;
-        auto movieKey=[&](int x){return bright(x,1030,24,30,movieLum)>(v.h<=360?23:29);};
-        if(movieKey(1745) && movieKey(1540) && bright(1600,1030,24,30,movieLum)>20 &&
-           !movieKey(1400) && !movieKey(1137))return movieKey(1300)?Cinema:PauseOnly;
-        bool home=keys({395,650,842,1059,1687});
+        auto movieKey=[&](int x){return keyLight(x,movieLum)>(v.h<=360?23:29);};
+        if(movieKey(hud::key::pause) && movieKey(hud::key::moviePause) && keyLight(hud::key::movieMouse,movieLum)>20 &&
+           !movieKey(hud::key::battle) && !movieKey(hud::key::autoPlay))return movieKey(hud::key::movieSkip)?Cinema:PauseOnly;
+        bool home=keys(hud::key::home);
         if(!home && v.h<300){
             // A Home cap may straddle two pixels on tiny clients. Require
             // the full five-key pattern, with three unambiguous anchors.
             int solid=0,visible=0;
-            for(int x:{395,650,842,1059,1687}){
+            for(int x:hud::key::home){
                 solid+=key(x);
-                visible+=bright(x,1030,24,30,170)>22;
+                visible+=keyLight(x,170)>22;
             }
             home=solid>=3 && visible==5;
         }
@@ -64,25 +67,25 @@ struct Hud {
             // A staircase or horizontal flare lights every key position, including
             // Corridor's. Require separate caps with darker adjacent gaps.
             int distinct=0;
-            for(int x:{395,650,842,1059,1687}){
-                int sides=std::min(bright(x-30,1030,24,30),bright(x+30,1030,24,30));
-                distinct+=bright(x,1030,24,30)>=sides+12;
+            for(int x:hud::key::home){
+                int sides=std::min(keyLight(x-30),keyLight(x+30));
+                distinct+=keyLight(x)>=sides+12;
             }
             return distinct>=3?Home:None;
         }
-        if(keys({842,1116,1358,1611,1745}))return Corridor;
+        if(keys(hud::key::corridor))return Corridor;
         auto keyboard=storyKeyboard();
         if(keyboard==Story || (keyboard==ShortStory && f.cinema(v)))return keyboard;
-        if(!key(1745) || key(1137))return None;
+        if(!key(hud::key::pause) || key(hud::key::autoPlay))return None;
 
         // Space and I survive both targeting variants. The raised BS/Esc
         // cap distinguishes them from the Tab layout even on a lone enemy.
-        if(keys({957,1237,1400,1611})){
-            if(key(420))return Tab;
-            if(key(727))return SingleTab;
-            if(bright(1780,860,90,34)>26)return key(650)?Target:SingleTarget;
+        if(keys(hud::key::commands)){
+            if(key(hud::key::tab))return Tab;
+            if(key(hud::key::singleTab))return SingleTab;
+            if(bright(1780,860,90,34)>26)return key(hud::key::target)?Target:SingleTarget;
         }
-        if(cap(1400) && cap(1611) && cap(1745) && !cap(957))return Battle;
+        if(cap(hud::key::battle) && cap(hud::key::speed) && cap(hud::key::pause) && !cap(hud::key::details))return Battle;
         return None;
     }
     bool episodeDrawer()const{
