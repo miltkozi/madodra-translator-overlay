@@ -12,7 +12,6 @@ import android.graphics.Canvas
 import android.graphics.Paint
 import android.media.projection.MediaProjectionConfig
 import android.media.projection.MediaProjectionManager
-import android.net.Uri
 import android.os.*
 import android.provider.Settings as SystemSettings
 import android.text.InputType
@@ -23,6 +22,7 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.app.AlertDialog
 import androidx.core.content.FileProvider
 import androidx.core.graphics.createBitmap
+import androidx.core.net.toUri
 import androidx.lifecycle.Lifecycle
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.materialswitch.MaterialSwitch
@@ -187,7 +187,7 @@ class MainActivity : Screen() {
         super.onCreate(state)
         label("일본어 → 한국어   ·   기기 내 OCR\n화면 공유 중 인식한 글자와 문맥, 해당 용어만 선택한 서버로 보냅니다. 민감한 화면에서는 공유를 중지하세요.")
         button("표시 권한 설정") {
-            startActivity(Intent(SystemSettings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+            startActivity(Intent(SystemSettings.ACTION_MANAGE_OVERLAY_PERMISSION, "package:$packageName".toUri()))
         }
         if (Build.VERSION.SDK_INT >= 33) button("중지 알림 허용") { notifications.launch(Manifest.permission.POST_NOTIFICATIONS) }
         place = MaterialSwitch(this).apply {
@@ -256,7 +256,10 @@ class MainActivity : Screen() {
         val url = field("서버 주소")
         val model = field("모델")
         val region = field("Azure 리전 (선택)")
-        val pro = MaterialSwitch(this).apply { text = "DeepL   Developer / Free  →  Growth / Pro"; panel.addView(this) }
+        val pro = MaterialSwitch(this).apply {
+            setText(R.string.deepl_plan)
+            panel.addView(this)
+        }
         val key = field("새 API 키 · 공란이면 이 서버의 저장 키 유지").apply {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
             importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
@@ -390,7 +393,7 @@ class MainActivity : Screen() {
                     .setNegativeButton("취소", null)
                     .setPositiveButton("설정 열기") { _, _ ->
                         runCatching {
-                            startActivity(Intent(SystemSettings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")))
+                            startActivity(Intent(SystemSettings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, "package:$packageName".toUri()))
                         }.onFailure { status.text = "설치 권한 설정을 열 수 없습니다." }
                     }.show()
                 return@setOnClickListener
@@ -417,7 +420,7 @@ class MainActivity : Screen() {
                             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
                         runCatching { startActivity(intent) }.onFailure { throw UpdateError("Android 설치 화면을 열 수 없습니다.") }
                     }
-                    status.text = "검증 완료 · Android 설치 화면에서 확인하세요."
+                    status.setText(R.string.update_verified)
                 }
             }
         }
@@ -493,7 +496,7 @@ class DiagnosticActivity : Screen() {
                     testLayer = marker
                     target.text = "보라색 영역을 다시 누르세요"
                     info.postDelayed(timeout, 10000)
-                }.onFailure { result.text = "FAIL · 표시 권한 확인" }
+                }.onFailure { result.setText(R.string.overlay_permission_failed) }
             }
         }
         button("현재 번역 서버 연결 테스트") {
@@ -509,16 +512,16 @@ class DiagnosticActivity : Screen() {
         val dm = resources.displayMetrics
         val ram = ActivityManager.MemoryInfo().also { getSystemService(ActivityManager::class.java).getMemoryInfo(it) }
         val cutout = metrics.windowInsets.displayCutout
-        val edges = cutout?.let { "${it.safeInsetLeft} / ${it.safeInsetTop} / ${it.safeInsetRight} / ${it.safeInsetBottom}" } ?: "없음"
-        info.text = """
-            ${Build.MODEL} · Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})
-            ${Build.SUPPORTED_ABIS.joinToString()}
-            ${metrics.bounds.width()} × ${metrics.bounds.height()} · ${dm.densityDpi} dpi
-            컷아웃 (좌/상/우/하)  $edges
-            열 상태  ${getSystemService(PowerManager::class.java).currentThermalStatus} · 여유 RAM ${ram.availMem / 1048576} MiB
-            오버레이  ${if (SystemSettings.canDrawOverlays(this)) "허용" else "미허용"}
-            단일 앱 공유  ${if (Build.VERSION.SDK_INT >= 34) "선택 지원 여부 확인 (14 QPR2+)" else "미지원"}
-        """.trimIndent()
+        val edges = cutout?.let {
+            getString(R.string.cutout_edges, it.safeInsetLeft, it.safeInsetTop, it.safeInsetRight, it.safeInsetBottom)
+        } ?: getString(R.string.no_cutout)
+        val overlay = if (SystemSettings.canDrawOverlays(this)) R.string.overlay_allowed else R.string.overlay_denied
+        val sharing = if (Build.VERSION.SDK_INT >= 34) R.string.check_app_sharing else R.string.no_app_sharing
+        info.text = getString(R.string.device_diagnostics,
+            Build.MODEL, Build.VERSION.RELEASE, Build.VERSION.SDK_INT, Build.SUPPORTED_ABIS.joinToString(),
+            metrics.bounds.width(), metrics.bounds.height(), dm.densityDpi.toString(), edges,
+            getSystemService(PowerManager::class.java).currentThermalStatus, (ram.availMem / 1048576).toString(),
+            getString(overlay), getString(sharing))
     }
 
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {

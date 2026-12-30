@@ -1,5 +1,6 @@
 package dev.miltkozi.madodra
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
 import android.graphics.*
@@ -14,10 +15,14 @@ import android.view.WindowManager.LayoutParams
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.core.graphics.get
+import androidx.core.graphics.withClip
 import org.json.JSONArray
 import java.io.Closeable
 import android.view.ViewConfiguration
 
+// Capture and touch coordinates share the physical top-left origin even in RTL.
+@SuppressLint("RtlHardcoded")
 fun overlayParams(w: Int, h: Int, touchable: Boolean) = LayoutParams(
     w, h, LayoutParams.TYPE_APPLICATION_OVERLAY,
     LayoutParams.FLAG_HARDWARE_ACCELERATED or LayoutParams.FLAG_NOT_FOCUSABLE or LayoutParams.FLAG_LAYOUT_IN_SCREEN or
@@ -42,7 +47,7 @@ internal fun readCaptions(data: JSONArray, bitmap: Bitmap, inPlace: Boolean, sto
     val dx = crop?.x ?: 0
     val dy = crop?.y ?: 0
     return readCaptions(data, width, height, inPlace, story, crop, { x, y ->
-        bitmap.getPixel((x - dx).coerceIn(0, bitmap.width - 1), (y - dy).coerceIn(0, bitmap.height - 1))
+        bitmap[(x - dx).coerceIn(0, bitmap.width - 1), (y - dy).coerceIn(0, bitmap.height - 1)]
     }, subtitlePill, scratch) { r, background ->
         val count = r.w * r.h
         val colors = scratch.get(count)
@@ -170,11 +175,10 @@ internal class CaptionView(context: Context) : View(context) {
                 if (scale >= .6f) {
                     ink.textSize *= scale
                     ink.getTextBounds(text, 0, text.length, glyphs)
-                    canvas.save()
-                    canvas.clipRect(r.x, r.y, r.right, r.bottom)
-                    canvas.drawText(text, if (left) r.x.toFloat() else r.x + (r.w - ink.measureText(text)) / 2f,
-                        r.y + (r.h - glyphs.height()) / 2f - glyphs.top, ink)
-                    canvas.restore()
+                    canvas.withClip(r.x, r.y, r.right, r.bottom) {
+                        drawText(text, if (left) r.x.toFloat() else r.x + (r.w - ink.measureText(text)) / 2f,
+                            r.y + (r.h - glyphs.height()) / 2f - glyphs.top, ink)
+                    }
                     return
                 }
             }
@@ -186,11 +190,10 @@ internal class CaptionView(context: Context) : View(context) {
                 ink.textSize *= .88f
                 lines = layout()
             }
-            canvas.save()
-            canvas.clipRect(r.x, r.y, r.right, r.bottom)
-            canvas.translate(r.x.toFloat(), r.y + (r.h - lines.height) / 2f)
-            lines.draw(canvas)
-            canvas.restore()
+            canvas.withClip(r.x, r.y, r.right, r.bottom) {
+                translate(r.x.toFloat(), r.y + (r.h - lines.height) / 2f)
+                lines.draw(this)
+            }
         }
         if (mode == Mode.STORY && !inPlace) {
             val bar = subtitleBar

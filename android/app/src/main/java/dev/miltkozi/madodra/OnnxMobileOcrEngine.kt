@@ -263,6 +263,14 @@ internal fun <T : Closeable> validatedSessions(
     return recoverCpu(cause, cpu, recordFailure, notifyFallback)
 }
 
+// The detector and recognizer reuse a grow-only scores array. Only this
+// detector map's prefix belongs to the current inference.
+private fun FloatArray.checkQnnOutput() {
+    for (i in 0 until minOf(size, QNN_WIDTH * QNN_HEIGHT)) {
+        check(this[i].isFinite()) { "nonfinite_output" }
+    }
+}
+
 // One serial owner for the warmed pair and its optional, lazily opened CPU
 // detector. A failed accelerator pair is discarded even if CPU recovery fails.
 internal class DetectorSessions<O : AutoCloseable, S : AutoCloseable>(
@@ -292,7 +300,9 @@ internal class DetectorSessions<O : AutoCloseable, S : AutoCloseable>(
         terminal?.let { throw it }
         val dynamic = active != OcrAccelerator.CPU && (width != QNN_WIDTH || height != QNN_HEIGHT)
         val cause = try {
-            return run(if (dynamic) pair.dynamicDetector else pair.detector, width, height)
+            val output = run(if (dynamic) pair.dynamicDetector else pair.detector, width, height)
+            if (!dynamic && active != OcrAccelerator.CPU) output.checkQnnOutput()
+            return output
         } catch (failure: LinkageError) {
             if (active == OcrAccelerator.CPU) stop(failure)
             failure
@@ -362,8 +372,7 @@ internal class MobilePaddleOcr(
                     warmup = { pair ->
                         stage = "warmup"
                         val dummy = FloatArray(3 * QNN_WIDTH * QNN_HEIGHT)
-                        val result = detect(pair.detector, QNN_WIDTH, QNN_HEIGHT, dummy)
-                        check(result.all { it.isFinite() }) { "nonfinite_output" }
+                        detect(pair.detector, QNN_WIDTH, QNN_HEIGHT, dummy).checkQnnOutput()
                         stage = "endProfiling"
                         val reported = pair.detector.endProfiling()
                         stage = "profile"

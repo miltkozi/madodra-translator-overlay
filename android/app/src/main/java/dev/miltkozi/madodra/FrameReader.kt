@@ -1,0 +1,214 @@
+package dev.miltkozi.madodra
+
+import android.os.Build
+import android.os.SystemClock
+
+internal fun Plane.maskHybrid(subtitle: Box, pill: Box?, sw: Int, sh: Int) {
+    if (subtitle != excluded) mask(subtitle)
+    pill?.let { mask(it.fitMask(sw, sh, w, h)) }
+}
+
+internal fun Mode.releaseIfParked(reset: () -> Unit) {
+    if (this == Mode.HIDDEN || this == Mode.UI_IDLE) reset()
+}
+
+internal enum class FrameRead {
+    NO_IMAGE, FRESH, REJECTED;
+
+    fun verifyLatest(hasPlane: Boolean, validate: () -> Boolean) = hasPlane && when (this) {
+        NO_IMAGE -> true // The retained plane was already observed by poll.
+        REJECTED -> false
+        FRESH -> validate()
+    }
+}
+
+internal data class FrameGeometry(
+    val w: Int, val h: Int, val sw: Int, val sh: Int, val safe: SafeArea, val story: SafeArea
+)
+
+// One stream per attachment. Worker feedback always targets its original
+// generation, even when an ML Kit completion arrives after a restart.
+internal interface FrameStream {
+    val id: CaptureGeneration
+    val scan: Boolean
+    val inPlace: Boolean
+    fun started(decision: Decision, frame: Plane, now: Long)
+    fun verify(lines: List<Line>): Boolean
+    fun published(ticket: Long, count: Int, dueAt: Long)
+    fun failed(ticket: Long)
+    fun slotReleased()
+}
+
+internal class FrameReader(
+    private val session: ProjectionSession,
+    private val core: MobileCore,
+    private val verifier: ExclusionVerifier,
+    layers: Lazy<OverlayController?>,
+    private val thermalStatus: () -> Int,
+    private val diagnostic: Boolean,
+    private val trace: CaptureTrace,
+    private val runner: FrameJobRunner,
+    private val publisher: FramePublisher
+) {
+    private val overlay by layers
+    private val frames = session.frames
+    private val polls = PendingPoll({ task, delay -> frames.postDelayed(task, delay) }, frames::removeCallbacks)
+    private val refreshReader = { session.skipFrame(recapture = true) }
+
+    fun reset(id: CaptureGeneration, active: Mode) {
+        frames.post {
+            if (!id.active) return@post
+            try {
+                polls.cancel()
+                active.releaseIfParked(core::resetCapture)
+                session.resetReader()
+                runner.resetBuffers()
+            } catch (_: LinkageError) { session.failCapture(id) }
+            catch (_: Exception) { session.failCapture(id) }
+        }
+    }
+
+    fun attach(id: CaptureGeneration, active: Mode, geometry: FrameGeometry, hybridMask: Box?,
+               inPlace: Boolean, proofEpoch: Long) {
+        frames.postDelayed({
+            if (!id.active) return@postDelayed
+            try {
+                val (w, h, sw, sh, safe, story) = geometry
+                when {
+                    active == Mode.SCAN_PENDING -> core.configure(CoreMode.UI, safe)
+                    active == Mode.AUTO -> core.configure(CoreMode.AUTO, story, aspect = 16.0 / 9.0)
+                    else -> core.configure(CoreMode.STORY, story, aspect = 16.0 / 9.0, hybridMask = hybridMask)
+                }
+                session.attach(w, h)
+                Stream(id, active, hybridMask, sw, sh, inPlace, proofEpoch).poll()
+            } catch (_: LinkageError) { session.failCapture(id) }
+            catch (_: Exception) { session.failCapture(id) }
+        }, if (diagnostic && Build.VERSION.SDK_INT < 34) 5000L else 0L)
+    }
+
+    private inner class Stream(
+        override val id: CaptureGeneration,
+        active: Mode,
+        private val hybridMask: Box?,
+        private val sw: Int,
+        private val sh: Int,
+        override val inPlace: Boolean,
+        private val proofEpoch: Long
+    ) : FrameStream {
+        override val scan = active == Mode.SCAN_PENDING
+        private val cadence = LiveCadence(active) { dueAt -> polls.advance(SystemClock.elapsedRealtime(), dueAt) }
+
+        private fun schedule() {
+            if (!id.active) return
+            val normal = cadence.delay(thermalStatus(), SystemClock.elapsedRealtime())
+            val delay = if (inPlace && !scan) requireNotNull(overlay).nextLivePoll(normal, refreshReader) else normal
+            polls.schedule(SystemClock.elapsedRealtime(), delay, ::poll)
+        }
+
+        private fun readFrame(): FrameRead {
+            session.copyLatest(hybridMask, compareRgb = cadence.ui)?.let { p ->
+                if (inPlace && !scan) {
+                    val controls = overlay?.controlsForFrame(session.frameTimestampNs, live = true)
+                    if (!verifier.verify(id, proofEpoch, p, controls, sw, sh)) return FrameRead.REJECTED
+                    // Intermediate positions in a drag cannot be checked with
+                    // just two grips. Never retain this frame for debounce.
+                    if (controls?.multipleMoves == true) session.skipFrame(controls.recapture)
+                } else if (hybridMask != null) {
+                    val controls = overlay?.controlsForFrame(session.frameTimestampNs)
+                    if (controls == null) session.skipFrame()
+                    else p.maskHybrid(hybridMask, controls.mask, sw, sh)
+                }
+                return FrameRead.FRESH
+            }
+            return FrameRead.NO_IMAGE
+        }
+
+        fun poll() {
+            if (!id.active) return
+            try {
+                val read = if (!scan || session.plane == null) readFrame() else FrameRead.NO_IMAGE
+                if (!id.active || read == FrameRead.REJECTED) return
+                val fresh = read == FrameRead.FRESH
+                if (scan && fresh) {
+                    // Keep this reader attached for one final comparison. Its later
+                    // images are never fed into OCR or copied over the clean source.
+                    publisher.clear(id, sw, sh)
+                }
+                val frame = session.plane
+                if (frame != null && diagnostic) {
+                    publisher.diagnostic(id, frame.stats())
+                    return
+                }
+                val now = SystemClock.elapsedRealtime()
+                if (frame != null && cadence.shouldIngest(fresh, id.current, cadence.retryDue(now), frame, now)) {
+                    if (ingest(frame, now) && scan) return
+                }
+                schedule()
+            } catch (_: LinkageError) { session.failCapture(id) }
+            catch (_: Exception) { session.failCapture(id) }
+        }
+
+        private fun ingest(frame: Plane, sampledAt: Long): Boolean {
+            // Only this frame queue acquires the slot. The worker can only
+            // release it, so a free slot stays free through handoff.
+            val decision = core.ingest(frame.bytes, frame.w, frame.h, frame.row, frame.pixel,
+                ocrAvailable = runner.available && cadence.allowOcr(sampledAt))
+            val now = SystemClock.elapsedRealtime()
+            cadence.observe(decision, now, decision.ticket == 0L && decision.crop == null && frame.isDark())
+            trace.observe(decision, now)
+            if (decision.clear) clear(frame)
+            return decision.ticket != 0L && runner.submit(this, decision, frame, now)
+        }
+
+        private fun clear(frame: Plane) {
+            id.select(0)
+            if (!scan) publisher.clear(id, frame.w, frame.h)
+        }
+
+        override fun started(decision: Decision, frame: Plane, now: Long) = cadence.started(decision, frame, now)
+
+        // Called synchronously on the projection queue immediately before commit.
+        override fun verify(lines: List<Line>): Boolean {
+            if (scan) {
+                // Polling stopped at handoff. The retained plane is still the clean OCR source.
+                val frame = session.plane ?: return false
+                val watch = FrozenWatch(frame.w, frame.h, emptyList())
+                val changed = session.readLatest { image ->
+                    if (image.width != frame.w || image.height != frame.h) return@readLatest true
+                    val p = image.planes[0]
+                    val pill = overlay?.controlsForFrame()?.mask?.fitMask(sw, sh, frame.w, frame.h)
+                    watch.changedBeforeCommit(lines, pill, ScanPixels(frame.bytes, frame.row, frame.pixel),
+                        ScanPixels(p.buffer, p.rowStride, p.pixelStride))
+                } == true
+                session.detach()
+                return !changed
+            }
+            val updated = readFrame()
+            return updated.verifyLatest(session.plane != null) {
+                val latest = requireNotNull(session.plane)
+                val check = core.ingest(latest.bytes, latest.w, latest.h, latest.row, latest.pixel, false)
+                cadence.observe(check, SystemClock.elapsedRealtime())
+                if (check.clear) clear(latest)
+                !check.clear
+            }
+        }
+
+        override fun published(ticket: Long, count: Int, dueAt: Long) {
+            frames.post {
+                if (!id.valid(ticket)) return@post
+                cadence.result(ticket, count, dueAt)
+                // Native scheduling owns partial OCR retries. FailureGate
+                // independently decides whether to issue HTTP requests.
+                cadence.published()
+            }
+        }
+
+        override fun failed(ticket: Long) {
+            frames.post { if (id.valid(ticket)) cadence.deferOcr(SystemClock.elapsedRealtime()) }
+        }
+
+        override fun slotReleased() {
+            if (!scan) frames.post { if (id.active) cadence.slotReleased() }
+        }
+    }
+}

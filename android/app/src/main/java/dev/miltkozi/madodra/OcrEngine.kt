@@ -6,6 +6,7 @@ import android.graphics.Color
 import android.graphics.ColorMatrixColorFilter
 import android.graphics.Paint
 import android.graphics.Rect
+import androidx.core.graphics.createBitmap
 import com.google.android.gms.tasks.Task
 import com.google.android.gms.tasks.Tasks
 import java.util.concurrent.Executor
@@ -197,7 +198,7 @@ private fun <T> OcrEngine.withScaledCrop(bitmap: Bitmap, bounds: Box, crop: Subt
     val src = Rect(x, y, x + crop.source.w, y + crop.source.h)
     val dest = Rect(0, crop.top, crop.width, crop.top + crop.source.h * 2)
     val input = scaled?.acquire(crop.width, crop.height)
-        ?: Bitmap.createBitmap(crop.width, crop.height, Bitmap.Config.ARGB_8888)
+        ?: createBitmap(crop.width, crop.height)
     fun pass(invert: Boolean): List<Line> {
         input.eraseColor(if (invert) Color.WHITE else Color.BLACK)
         val paint = Paint(Paint.FILTER_BITMAP_FLAG)

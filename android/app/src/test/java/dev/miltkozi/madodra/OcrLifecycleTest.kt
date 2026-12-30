@@ -255,6 +255,165 @@ class OcrLifecycleTest {
         assertEquals("runtime: QNN input shape", stats.fallbackReason)
     }
 
+    private val nonfiniteScores = listOf(Float.NaN, Float.POSITIVE_INFINITY, Float.NEGATIVE_INFINITY)
+
+    private fun detectorPair() =
+        OcrSessions({ AutoCloseable {} }, { _, _ -> }) { _, _ -> RecordingEngine() }
+
+    @Test fun nonfiniteQnnFrameClosesWarmedPairAndRetriesOnCpuOnce() {
+        for (requested in listOf(OcrAccelerator.NPU, OcrAccelerator.GPU)) {
+            for (invalid in nonfiniteScores) {
+                val stats = OcrStats()
+                val events = mutableListOf<String>()
+                val warmed = validatedSessions(::detectorPair, { events += "warmup" }, { error("unexpected") }, { fail() })
+                val cpu = detectorPair()
+                DetectorSessions(warmed, requested, {
+                    assertEquals(1, warmed.detector.closes)
+                    assertEquals(1, warmed.recognizer.closes)
+                    events += "cpu"
+                    cpu
+                }, { events += "notify" }, recordFailure = {
+                    events += stats.acceleratorFallbackLog(requested, "runtime", it)
+                }).use { sessions ->
+                    val scores = FloatArray(QNN_WIDTH * QNN_HEIGHT + 1)
+                    scores[scores.lastIndex] = Float.NaN // Unused recognizer tail.
+                    assertSame(scores, sessions.detect(QNN_WIDTH, QNN_HEIGHT) { _, _, _ -> scores })
+                    assertEquals(requested, sessions.resolved)
+                    scores[scores.lastIndex - 1] = invalid
+                    repeat(2) {
+                        val result = sessions.detect(QNN_WIDTH, QNN_HEIGHT) { detector, width, height ->
+                            assertEquals(QNN_WIDTH to QNN_HEIGHT, width to height)
+                            if (detector === warmed.detector) {
+                                events += "qnn frame"
+                                scores
+                            } else {
+                                assertSame(cpu.detector, detector)
+                                events += "cpu frame"
+                                floatArrayOf(.75f)
+                            }
+                        }
+                        assertArrayEquals(floatArrayOf(.75f), result, 0f)
+                        assertEquals(OcrAccelerator.CPU, sessions.resolved)
+                        assertSame(cpu.recognizer, sessions.recognizer)
+                    }
+                }
+                assertEquals("runtime: nonfinite_output", stats.fallbackReason)
+                assertEquals(listOf("warmup", "qnn frame",
+                    "ocr accel fallback requested=${requested.key} stage=runtime error=IllegalStateException: nonfinite_output",
+                    "cpu", "notify", "cpu frame", "cpu frame"), events)
+                assertEquals(1, warmed.detector.closes)
+                assertEquals(1, warmed.recognizer.closes)
+                assertEquals(1, cpu.detector.closes)
+                assertEquals(1, cpu.recognizer.closes)
+            }
+        }
+    }
+
+    @Test fun cpuOnlyPassesThroughNonfiniteScoresAndPropagatesInferenceErrors() {
+        val cpu = detectorPair()
+        DetectorSessions(cpu, OcrAccelerator.CPU, { error("unexpected CPU replacement") },
+            { fail("unexpected notification") }, { fail("unexpected fallback") }).use { sessions ->
+            for (invalid in nonfiniteScores) {
+                val scores = floatArrayOf(invalid)
+                assertSame(scores, sessions.detect(QNN_WIDTH, QNN_HEIGHT) { detector, _, _ ->
+                    assertSame(cpu.detector, detector)
+                    scores
+                })
+                val failure = OrtException("CPU inference")
+                assertSame(failure, assertThrows(OrtException::class.java) {
+                    sessions.detect(QNN_WIDTH, QNN_HEIGHT) { _, _, _ -> throw failure }
+                })
+                assertEquals(OcrAccelerator.CPU, sessions.resolved)
+                assertEquals(0, cpu.detector.closes)
+            }
+        }
+        assertEquals(1, cpu.detector.closes)
+    }
+
+    @Test fun dynamicCpuNonfiniteScoresKeepTheFixedQnnDetector() {
+        for (requested in listOf(OcrAccelerator.NPU, OcrAccelerator.GPU)) {
+            val pair = detectorPair()
+            DetectorSessions(pair, requested, { error("unexpected CPU replacement") },
+                { fail("unexpected notification") }, { fail("unexpected fallback") }).use { sessions ->
+                for (invalid in nonfiniteScores) {
+                    val scores = floatArrayOf(invalid)
+                    assertSame(scores, sessions.detect(QNN_HEIGHT, QNN_WIDTH) { detector, _, _ ->
+                        assertSame(pair.dynamicDetector, detector)
+                        scores
+                    })
+                    assertEquals(requested, sessions.resolved)
+                    sessions.detect(QNN_WIDTH, QNN_HEIGHT) { detector, _, _ ->
+                        assertSame(pair.detector, detector)
+                        floatArrayOf(.75f)
+                    }
+                }
+            }
+            assertEquals(1, pair.dynamicDetector.closes)
+            assertEquals(1, pair.detector.closes)
+        }
+    }
+
+    @Test fun nonfiniteCpuRetryAndLaterFramesNeverRepeatQnnFallback() {
+        for (invalid in nonfiniteScores) {
+            val qnn = detectorPair()
+            val cpu = detectorPair()
+            val events = mutableListOf<String>()
+            DetectorSessions(qnn, OcrAccelerator.NPU, { events += "open"; cpu },
+                { events += "notify" }, { events += it.message.orEmpty() }).use { sessions ->
+                val scores = floatArrayOf(invalid)
+                repeat(2) {
+                    val result = sessions.detect(QNN_WIDTH, QNN_HEIGHT) { detector, _, _ ->
+                        if (detector === qnn.detector) {
+                            events += "qnn"
+                            floatArrayOf(invalid)
+                        } else {
+                            assertSame(cpu.detector, detector)
+                            events += "cpu"
+                            scores
+                        }
+                    }
+                    assertSame(scores, result)
+                    assertEquals(OcrAccelerator.CPU, sessions.resolved)
+                }
+                val failure = OrtException("later CPU frame")
+                assertSame(failure, assertThrows(OrtException::class.java) {
+                    sessions.detect(QNN_WIDTH, QNN_HEIGHT) { _, _, _ -> throw failure }
+                })
+            }
+            assertEquals(listOf("qnn", "nonfinite_output", "open", "notify", "cpu", "cpu"), events)
+            assertEquals(1, qnn.detector.closes)
+            assertEquals(1, cpu.detector.closes)
+        }
+    }
+
+    @Test fun cpuRetryExceptionAfterNonfiniteQnnIsTerminalAndPreservesCause() {
+        for (invalid in nonfiniteScores) {
+            val qnn = detectorPair()
+            val cpu = detectorPair()
+            val failure = OrtException("CPU retry")
+            var starts = 0
+            var notifications = 0
+            DetectorSessions(qnn, OcrAccelerator.GPU, { starts++; cpu }, { notifications++ }).use { sessions ->
+                val terminal = assertThrows(OcrInitException::class.java) {
+                    sessions.detect(QNN_WIDTH, QNN_HEIGHT) { detector, _, _ ->
+                        if (detector === qnn.detector) floatArrayOf(invalid) else {
+                            assertSame(cpu.detector, detector)
+                            throw failure
+                        }
+                    }
+                }
+                assertSame(failure, terminal.cause)
+                assertSame(terminal, assertThrows(OcrInitException::class.java) {
+                    sessions.detect(QNN_WIDTH, QNN_HEIGHT) { _, _, _ -> error("closed detector reused") }
+                })
+            }
+            assertEquals(1, starts)
+            assertEquals(1, notifications)
+            assertEquals(1, qnn.detector.closes)
+            assertEquals(1, cpu.detector.closes)
+        }
+    }
+
     @Test fun reopeningStatsClearsPreviousMembershipTimingsAndFallback() {
         val stats = OcrStats()
         stats.beginOpen(OcrChoice.ONNX_V6_SMALL, OcrAccelerator.NPU)

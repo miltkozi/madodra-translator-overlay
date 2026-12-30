@@ -1,0 +1,19 @@
+<resources>
+    <string name="deepl_plan">"DeepL   Developer / Free  →  Growth / Pro"</string>
+    <string name="update_verified">검증 완료 · Android 설치 화면에서 확인하세요.</string>
+    <string name="overlay_permission_failed">FAIL · 표시 권한 확인</string>
+
+    <string name="cutout_edges">%1$d / %2$d / %3$d / %4$d</string>
+    <string name="no_cutout">없음</string>
+    <string name="overlay_allowed">허용</string>
+    <string name="overlay_denied">미허용</string>
+    <string name="check_app_sharing">선택 지원 여부 확인 (14 QPR2+)</string>
+    <string name="no_app_sharing">미지원</string>
+    <string name="device_diagnostics">"%1$s · Android %2$s (API %3$d)
+%4$s
+%5$d × %6$d · %7$s dpi
+컷아웃 (좌/상/우/하)  %8$s
+열 상태  %9$d · 여유 RAM %10$s MiB
+오버레이  %11$s
+단일 앱 공유  %12$s"</string>
+</resources>

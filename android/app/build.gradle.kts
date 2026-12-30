@@ -148,7 +148,9 @@ android {
         it.systemProperty("java.library.path", hostJni.get().dir("lib").asFile.absolutePath)
         it.inputs.dir("src/main/assets/ocr_v6_small")
         it.inputs.dir("src/main/assets/ocr_5s")
-        it.inputs.files(fileTree("../../qa") { include("s23u_story_half_translated_2026-12-30.png") })
+        it.inputs.files(fileTree("../../qa") {
+            include("s23u_story_half_translated_2026-12-30.png", "story_emiri_gasagasa_raw_2026-12-30.jpg")
+        })
     }
     externalNativeBuild.cmake {
         path = file("src/main/cpp/CMakeLists.txt")

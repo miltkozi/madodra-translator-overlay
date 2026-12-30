@@ -1,6 +1,7 @@
 package dev.miltkozi.madodra
 
 import android.graphics.Bitmap
+import androidx.core.graphics.createBitmap
 
 // One owner at a time. The projection thread borrows before submission, while
 // ML Kit can return the image on its completion thread even after worker drain.
@@ -58,7 +59,7 @@ internal class ImagePool<T : Any>(
 }
 
 internal fun bitmapPool() = ImagePool(
-    { w, h -> Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888) }, Bitmap::recycle
+    { w, h -> createBitmap(w, h) }, Bitmap::recycle
 )
 
 // Worker-local storage. The caller must only read the requested prefix.

@@ -1,6 +1,8 @@
 package dev.miltkozi.madodra
 
+import android.annotation.SuppressLint
 import android.content.Context
+import android.content.SharedPreferences
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
@@ -11,6 +13,14 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 private fun slot(provider: Provider, origin: String) = provider.key + "|" + origin
+
+// KTX edit(commit = true) discards the result. Report failed writes to the caller.
+@SuppressLint("UseKtx")
+private inline fun SharedPreferences.commitChecked(change: SharedPreferences.Editor.() -> Unit) {
+    val editor = edit()
+    editor.change()
+    check(editor.commit())
+}
 
 class KeyStoreSecretStore(context: Context) {
     private val prefs = context.getSharedPreferences("credentials", Context.MODE_PRIVATE)
@@ -34,7 +44,7 @@ class KeyStoreSecretStore(context: Context) {
 
     fun save(provider: Provider, origin: String, value: String) {
         val encoded = Base64.encodeToString(encrypt(provider, origin, value), Base64.NO_WRAP)
-        check(prefs.edit().putString(slot(provider, origin), encoded).commit())
+        prefs.commitChecked { putString(slot(provider, origin), encoded) }
     }
     fun read(provider: Provider, origin: String): String {
         val raw = prefs.all[slot(provider, origin)] ?: return ""
@@ -42,7 +52,7 @@ class KeyStoreSecretStore(context: Context) {
         return decrypt(provider, origin, Base64.decode(encoded, Base64.NO_WRAP))
     }
     fun remove(provider: Provider, origin: String) {
-        check(prefs.edit().remove(slot(provider, origin)).commit())
+        prefs.commitChecked { remove(slot(provider, origin)) }
     }
 }
 
@@ -140,12 +150,15 @@ class Settings(private val context: Context) {
         if (p == Provider.OPENAI || p == Provider.PFN_PLAMO) require(config.model.isNotBlank())
         if (key.isNotEmpty()) secrets.save(p, ep.origin, key)
         else if (ep.needsKey && secrets.read(p, ep.origin).isEmpty()) throw TranslationError(Failure.Auth)
-        val edit = prefs.edit().putString("provider", p.key).putString(p.key + ".url", config.url)
-            .putString(p.key + ".model", config.model).putString("terms", terms)
-            .putString(OcrChoice.PREFERENCE, engine.key)
-            .putString(OcrAccelerator.PREFERENCE, accelerator.key)
-        if (p == Provider.AZURE) edit.putString("region", config.region)
-        check(edit.commit())
+        prefs.commitChecked {
+            putString("provider", p.key)
+            putString(p.key + ".url", config.url)
+            putString(p.key + ".model", config.model)
+            putString("terms", terms)
+            putString(OcrChoice.PREFERENCE, engine.key)
+            putString(OcrAccelerator.PREFERENCE, accelerator.key)
+            if (p == Provider.AZURE) putString("region", config.region)
+        }
         reader.damaged = false
     }
 
