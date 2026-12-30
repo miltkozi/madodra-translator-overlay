@@ -2,6 +2,8 @@ package dev.miltkozi.madodra
 
 import ai.onnxruntime.OnnxTensor
 import ai.onnxruntime.OrtEnvironment
+import ai.onnxruntime.OrtException
+import ai.onnxruntime.OrtProvider
 import ai.onnxruntime.OrtSession
 import android.content.Context
 import android.graphics.Bitmap
@@ -51,6 +53,7 @@ internal class FallbackOcrEngine(
     }
 
     override fun recognize(bitmap: Bitmap) = engine().recognize(bitmap)
+    override fun recognize(bitmap: Bitmap, valid: () -> Boolean) = engine().recognize(bitmap, valid)
 
     // A timed-out ML Kit task can still own the captured or scaled bitmap.
     override fun whenIdle(action: () -> Unit) = active?.whenIdle(action) ?: action()
@@ -77,12 +80,15 @@ internal class OnnxMobileOcrEngine(context: Context) : OcrEngine {
         }
     }
 
-    override fun recognize(bitmap: Bitmap): List<Line> {
+    override fun recognize(bitmap: Bitmap) = recognize(bitmap) { true }
+
+    override fun recognize(bitmap: Bitmap, valid: () -> Boolean): List<Line> {
+        if (!valid()) return emptyList()
         val w = bitmap.width
         val h = bitmap.height
         val argb = pixels.get(w * h)
         bitmap.getPixels(argb, 0, w, 0, 0, w, h)
-        return model.recognize(argb, w, h)
+        return model.recognize(argb, w, h, valid = valid)
     }
 
     override fun close() {
@@ -124,7 +130,7 @@ internal class OcrSessions<O : AutoCloseable, S : AutoCloseable>(
 
 // All mutable buffers are local to the serial worker. Both networks share
 // the same direct input and pinned output; ORT never retains a frame.
-internal class MobilePaddleOcr(labels: List<String>, map: (String) -> ByteBuffer) : Closeable {
+internal class MobilePaddleOcr(labels: List<String>, private val map: (String) -> ByteBuffer) : Closeable {
     private val env = OrtEnvironment.getEnvironment()
     private val input = OcrInput()
     private val db = DbNet()
@@ -135,23 +141,36 @@ internal class MobilePaddleOcr(labels: List<String>, map: (String) -> ByteBuffer
 
     private val sessions = run {
         require(ctc.classes == 12939) { "v6_small dictionary mismatch" }
+        try {
+            openSessions(OrtProvider.XNNPACK in OrtEnvironment.getAvailableProviders(), optimized = true)
+        } catch (_: OrtException) {
+            openSessions(false, optimized = false)
+        } catch (_: LinkageError) {
+            openSessions(false, optimized = false)
+        }
+    }
+
+    private fun openSessions(xnnpack: Boolean, optimized: Boolean) =
         OcrSessions(OrtSession.SessionOptions(), configure = { options ->
-            options.setIntraOpNumThreads(4)
+            val threads = minOf(4, Runtime.getRuntime().availableProcessors())
+            options.setIntraOpNumThreads(if (xnnpack) 1 else threads)
             options.setInterOpNumThreads(1)
             options.setDeterministicCompute(true)
-            options.addConfigEntry("session.intra_op.allow_spinning", "0")
-            // As on desktop CPU, avoid extended layer-norm fusion after FP16 cast insertion.
-            options.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.BASIC_OPT)
-            options.setMemoryPatternOptimization(false)
+            if (optimized) {
+                // FP16 cast insertion breaks this fusion in the bundled recognizer.
+                options.addConfigEntry("optimization.disable_specified_optimizers", "SimplifiedLayerNormFusion")
+                options.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
+            } else options.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.BASIC_OPT)
+            if (xnnpack) options.addXnnpack(mapOf("intra_op_num_threads" to threads.toString()))
         }) { file, options -> env.createSession(map(file), options) }
-    }
 
     private fun direct(size: Int) =
         ByteBuffer.allocateDirect(size * Float.SIZE_BYTES).order(ByteOrder.nativeOrder()).asFloatBuffer()
 
-    private fun infer(session: OrtSession, data: FloatArray, width: Int, height: Int,
-                      outputShape: LongArray): FloatArray {
-        val n = 3 * width * height
+    private fun infer(session: OrtSession, width: Int, height: Int,
+                      outputShape: LongArray, inputAt: (Int) -> FloatArray): FloatArray {
+        val batch = outputShape[0].toInt()
+        val n = 3 * width * height * batch
         val count = outputShape.fold(1L, Long::times).toInt()
         if (source.capacity() < n) source = direct(n)
         if (target.capacity() < count) {
@@ -159,9 +178,10 @@ internal class MobilePaddleOcr(labels: List<String>, map: (String) -> ByteBuffer
             scores = FloatArray(count)
         }
         source.clear().limit(n)
-        source.put(data, 0, n).flip()
+        repeat(batch) { source.put(inputAt(it), 0, n / batch) }
+        source.flip()
         target.clear().limit(count)
-        val shape = longArrayOf(1, 3, height.toLong(), width.toLong())
+        val shape = longArrayOf(batch.toLong(), 3, height.toLong(), width.toLong())
         OnnxTensor.createTensor(env, source, shape).use { x ->
             OnnxTensor.createTensor(env, target, outputShape).use { y ->
                 session.run(mapOf("x" to x), mapOf("fetch_name_0" to y)).close()
@@ -172,17 +192,38 @@ internal class MobilePaddleOcr(labels: List<String>, map: (String) -> ByteBuffer
         return scores
     }
 
-    fun recognize(argb: IntArray, w: Int, h: Int): List<Line> {
+    fun recognize(argb: IntArray, w: Int, h: Int, batchLimit: Int = 3,
+                  valid: () -> Boolean = { true }): List<Line> {
+        require(batchLimit in 1..3)
+        if (!valid()) return emptyList()
         val (dw, dh) = detectorSize(w, h)
         val frame = input.resize(argb, w, Box(0, 0, w, h), dw, dh)
-        val map = infer(sessions.detector, frame, dw, dh, longArrayOf(1, 1, dh.toLong(), dw.toLong()))
-        return db.boxes(map, dw, dh, w, h).mapNotNull { box ->
-            val (width, pitch) = recognitionSize(box, h)
-            val crop = input.resize(argb, w, box, width, 48, pitch, detect = false)
+        val map = infer(sessions.detector, dw, dh, longArrayOf(1, 1, dh.toLong(), dw.toLong())) { frame }
+        if (!valid()) return emptyList()
+        val boxes = db.boxes(map, dw, dh, w, h)
+        val sizes = boxes.map { recognitionSize(it, h) }
+        val lines = mutableListOf<Line>()
+        var i = 0
+        while (i < boxes.size) {
+            if (!valid()) return emptyList()
+            val pitch = sizes[i].second
+            // Preserve reading order and per-line normalization. Long lines
+            // run alone to bound the size of the pinned output tensor.
+            var batch = 1
+            if (pitch <= 256) {
+                while (batch < batchLimit && i + batch < boxes.size && sizes[i + batch].second == pitch) batch++
+            }
             val steps = pitch / 8
-            val result = infer(sessions.recognizer, crop, pitch, 48, longArrayOf(1, steps.toLong(), ctc.classes.toLong()))
-            ctc.decode(result, steps, box)
+            val shape = longArrayOf(batch.toLong(), steps.toLong(), ctc.classes.toLong())
+            val result = infer(sessions.recognizer, pitch, 48, shape) { slot ->
+                input.resize(argb, w, boxes[i + slot], sizes[i + slot].first, 48, pitch, detect = false)
+            }
+            repeat(batch) { slot ->
+                ctc.decode(result, steps, boxes[i + slot], start = slot * steps * ctc.classes)?.let(lines::add)
+            }
+            i += batch
         }
+        return if (valid()) lines else emptyList()
     }
 
     override fun close() = sessions.close()

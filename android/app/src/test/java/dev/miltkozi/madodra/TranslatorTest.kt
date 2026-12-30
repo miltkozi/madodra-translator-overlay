@@ -18,6 +18,7 @@ import okhttp3.mockwebserver.SocketPolicy
 class TranslatorTest {
     private val server = MockWebServer()
     private val chat = """{"choices":[{"message":{"content":"번역"},"finish_reason":"stop"}]}"""
+    private val keyInfo = """{"data":{"label":"ok"}}"""
     private val azure = """[{"translations":[{"text":"번역"}]}]"""
     private val task = JSONObject().put("input", "魔法少女").put("dialogue", true)
         .put("terms", JSONArray().put(JSONObject().put("source", "魔法").put("target", "마법")))
@@ -53,6 +54,116 @@ class TranslatorTest {
     private fun interruptedError(code: Int) {
         server.enqueue(MockResponse().setResponseCode(code)
             .setBody("x".repeat(8192)).setSocketPolicy(SocketPolicy.DISCONNECT_DURING_RESPONSE_BODY))
+    }
+
+    @Test fun localPlamoClosesEveryConnection() {
+        val c = client(Provider.PLAMO)
+        repeat(3) {
+            server.enqueue(MockResponse().setBody(chat).setSocketPolicy(SocketPolicy.DISCONNECT_AT_END))
+            assertEquals("번역", c.translate(task))
+            val request = server.takeRequest()
+            assertEquals("close", request.getHeader("Connection"))
+            assertEquals(0, request.sequenceNumber)
+        }
+        assertEquals(3, server.requestCount)
+    }
+
+    @Test fun cloudSurvivesPeerClosingIdleConnection() {
+        val c = client(Provider.OPENAI)
+        server.enqueue(MockResponse().setBody(chat).setSocketPolicy(SocketPolicy.DISCONNECT_AT_END))
+        reply(keyInfo)
+        reply(chat)
+        assertEquals("번역", c.translate(task))
+        // Only a GET may recover if the FIN races with request transmission.
+        c.probe()
+        assertEquals("번역", c.translate(task))
+        for ((method, sequence) in listOf("POST" to 0, "GET" to 0, "POST" to 1)) {
+            val request = server.takeRequest()
+            assertEquals(method, request.method)
+            assertEquals("Keep-Alive", request.getHeader("Connection"))
+            assertEquals(sequence, request.sequenceNumber)
+        }
+        assertEquals(3, server.requestCount)
+    }
+
+    @Test fun paidPostIsNeverReplayedAfterTransmissionStarts() {
+        val c = client(Provider.OPENAI)
+        reply(keyInfo)
+        c.probe()
+        server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST))
+        reply(chat)
+        failure(Failure.Network) { c.translate(task) }
+        assertEquals(2, server.requestCount)
+        assertEquals("GET", server.takeRequest().method)
+        val paid = server.takeRequest()
+        assertEquals(1, paid.sequenceNumber)
+        assertEquals("POST", paid.method)
+        assertTrue(paid.bodySize > 0)
+    }
+
+    @Test fun pooledGetCanRecoverFromPreResponseDisconnect() {
+        val c = client(Provider.OPENAI)
+        reply(chat)
+        c.translate(task)
+        server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST))
+        reply(keyInfo)
+        c.probe()
+        assertEquals(3, server.requestCount)
+        assertEquals(0, server.takeRequest().sequenceNumber)
+        val lost = server.takeRequest()
+        val recovered = server.takeRequest()
+        assertEquals(1, lost.sequenceNumber)
+        assertEquals(0, recovered.sequenceNumber)
+        assertEquals("GET", lost.method)
+        assertEquals("GET", recovered.method)
+        assertEquals(lost.path, recovered.path)
+    }
+
+    @Test fun freshDisconnectAndRefusedConnectionFailWithoutRecovery() {
+        server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST))
+        reply(chat)
+        failure(Failure.Network) { client(Provider.OPENAI).translate(task) }
+        assertEquals(1, server.requestCount)
+        val down = client(Provider.OPENAI)
+        server.shutdown()
+        failure(Failure.Network) { down.translate(task) }
+    }
+
+    @Test fun pooledProbeTimeoutDoesNotReplay() {
+        val c = client(Provider.OPENAI, probeMs = 500)
+        reply(chat)
+        c.translate(task)
+        server.enqueue(MockResponse().setHeadersDelay(1, TimeUnit.SECONDS).setBody("{}"))
+        reply(keyInfo)
+        failure(Failure.Network) { c.probe() }
+        assertEquals(2, server.requestCount)
+        assertEquals(0, server.takeRequest().sequenceNumber)
+        assertEquals(1, server.takeRequest().sequenceNumber)
+    }
+
+    @Test fun lostGetRetryDoesNotStartAThirdAttempt() {
+        val c = client(Provider.OPENAI)
+        reply(chat)
+        c.translate(task)
+        repeat(2) { server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST)) }
+        reply(keyInfo)
+        failure(Failure.Network) { c.probe() }
+        assertEquals(3, server.requestCount)
+    }
+
+    @Test fun pooledGetDoesNotRetryOnStatusOrBrokenBody() {
+        for (code in listOf(401, 503, 200)) {
+            val c = client(Provider.OPENAI)
+            reply(chat)
+            assertEquals("번역", c.translate(task))
+            if (code != 200) server.enqueue(MockResponse().setResponseCode(code).setHeader("Retry-After", "0"))
+            else interruptedError(code)
+            reply(keyInfo)
+            val before = server.requestCount
+            failure(if (code == 401) Failure.Auth else Failure.Network) { c.probe() }
+            assertEquals(before + 1, server.requestCount)
+            client(Provider.OPENAI).probe()
+        }
     }
 
     private fun pfnRequest(probe: Boolean = false): JSONObject {
@@ -354,6 +465,9 @@ class TranslatorTest {
         val generation = CaptureGeneration()
         generation.select(7)
         val c = client(Provider.OPENAI)
+        reply(chat)
+        c.translate(task)
+        assertEquals(0, server.takeRequest().sequenceNumber)
         val batch = JSONArray().put(task)
         val pool = Executors.newSingleThreadExecutor()
         server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE))
@@ -362,14 +476,14 @@ class TranslatorTest {
                 try { c.translateBatch(batch, generation, 7); false }
                 catch (_: CancellationException) { true }
             }
-            assertNotNull(server.takeRequest(3, TimeUnit.SECONDS))
+            assertEquals(1, server.takeRequest(3, TimeUnit.SECONDS)?.sequenceNumber)
             generation.invalidate()
             assertTrue(pending.get(3, TimeUnit.SECONDS))
             assertFalse(generation.select(9))
             val late = okhttp3.OkHttpClient().newCall(okhttp3.Request.Builder().url(server.url("/late")).build())
             assertThrows(CancellationException::class.java) { generation.execute(7, late) { fail() } }
             assertTrue(late.isCanceled())
-            assertEquals(1, server.requestCount)
+            assertEquals(2, server.requestCount)
             reply(chat)
             assertEquals("번역", c.translate(task))
         } finally {

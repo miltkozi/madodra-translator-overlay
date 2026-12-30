@@ -33,6 +33,15 @@ class OnnxMobileOcrTest {
         assertEquals(0f, white[1], 0f)
     }
 
+    @Test fun detectorPreservesFaintAndWhiteStrokesOnLightGray() {
+        val pixels = intArrayOf(0xc0c0c0, 0xd8d8d8, 0xffffff)
+        val data = OcrInput().resize(pixels, 3, Box(0, 0, 3, 1), 3, 1)
+        for (channel in 0..2) {
+            val i = channel * 3
+            assertTrue(data[i] < data[i + 1] && data[i + 1] < data[i + 2])
+        }
+    }
+
     @Test fun dbNetUnclipsScalesClampsAndFiltersByComponentMeanAndArea() {
         val db = DbNet()
         val map = FloatArray(60 * 30)
@@ -86,10 +95,23 @@ class OnnxMobileOcrTest {
             floatArrayOf(.2f, .4f, .3f, .1f))) assertNull(decoder.decode(row, 1, box))
     }
 
+    @Test fun ctcReadsOnlyTheRequestedBatchSlot() {
+        val decoder = CtcDecoder(listOf("は", "い"))
+        val box = Box(100, 200, 48, 24)
+        val scores = FloatArray(3 * decoder.classes)
+        scores[1] = 1f
+        scores[decoder.classes] = 1f
+        scores[2 * decoder.classes + 2] = 1f
+        assertEquals("は", decoder.decode(scores, 1, box)?.text)
+        assertNull(decoder.decode(scores, 1, box, start = decoder.classes))
+        assertEquals("い", decoder.decode(scores, 1, box, start = 2 * decoder.classes)?.text)
+    }
+
     @Test fun enginePreferenceRoundTripsAndDefaultsForOldOrDamagedSettings() {
         val persisted = mutableMapOf<String, Any>()
         fun read() = PreferenceReader { persisted }
-        assertEquals(OcrChoice.MLKIT, read().ocrEngine)
+        assertEquals(OcrChoice.ONNX_V6_SMALL, read().ocrEngine)
+        assertEquals(OcrChoice.ONNX_V6_SMALL, OcrChoice.entries.first())
         assertEquals("mlkit", OcrChoice.MLKIT.key)
         assertEquals("onnx_v6_small", OcrChoice.ONNX_V6_SMALL.key)
         for (choice in OcrChoice.entries) {
@@ -97,41 +119,199 @@ class OnnxMobileOcrTest {
             assertEquals(choice, read().ocrEngine)
         }
         persisted["ocr_engine"] = "unsupported"
-        assertEquals(OcrChoice.MLKIT, read().ocrEngine)
+        assertEquals(OcrChoice.ONNX_V6_SMALL, read().ocrEngine)
         persisted["ocr_engine"] = false
         val reader = read()
-        assertEquals(OcrChoice.MLKIT, reader.ocrEngine)
+        assertEquals(OcrChoice.ONNX_V6_SMALL, reader.ocrEngine)
         assertTrue(reader.damaged)
     }
 
-    @Test fun bundledModelsRunOnHostAndReadStoryWhenFixtureAvailable() {
+    private class Fixture(val argb: IntArray, val w: Int, val h: Int) {
+        val size = captureSize(w, h)
+        fun capture(): IntArray {
+            val (cw, ch) = size
+            return IntArray(cw * ch) { i -> argb[(i / cw * h / ch) * w + i % cw * w / cw] }
+        }
+    }
+
+    private fun fixture(name: String): Fixture? {
+        val fixture = File("../../qa/$name")
+        if (!fixture.isFile) return null
+        // The Android test compile classpath omits the host JDK's ImageIO.
+        val image = Class.forName("javax.imageio.ImageIO").getMethod("read", File::class.java).invoke(null, fixture)
+        val w = image.javaClass.getMethod("getWidth").invoke(image) as Int
+        val h = image.javaClass.getMethod("getHeight").invoke(image) as Int
+        val int = Integer.TYPE
+        val argb = image.javaClass.getMethod("getRGB", int, int, int, int, IntArray::class.java, int, int)
+            .invoke(image, 0, 0, w, h, null, 0, w) as IntArray
+        return Fixture(argb, w, h)
+    }
+
+    // Android's unit-test compile classpath excludes java.desktop. Render the
+    // antialiased overlays using the host JDK at runtime.
+    private fun render(pixels: IntArray, w: Int, h: Int, text: String, x: Int, y: Int,
+                       size: Int, rgb: Int, panelRadius: Int? = null): IntArray {
+        val int = Integer.TYPE
+        val imageClass = Class.forName("java.awt.image.BufferedImage")
+        val image = imageClass.getConstructor(int, int, int).newInstance(w, h, 1)
+        val signature = arrayOf(int, int, int, int, IntArray::class.java, int, int)
+        imageClass.getMethod("setRGB", *signature).invoke(image, 0, 0, w, h, pixels, 0, w)
+        val g = imageClass.getMethod("createGraphics").invoke(image)
+        val graphics = Class.forName("java.awt.Graphics2D")
+        val color = Class.forName("java.awt.Color")
+        val font = Class.forName("java.awt.Font")
+        val hints = Class.forName("java.awt.RenderingHints")
+        fun paint(value: Int) {
+            graphics.getMethod("setColor", color).invoke(g, color.getConstructor(int).newInstance(value))
+        }
+        try {
+            val face = font.getConstructor(String::class.java, int, int).newInstance("Meiryo", 0, size)
+            check(font.getMethod("canDisplayUpTo", String::class.java).invoke(face, text) == -1)
+            graphics.getMethod("setFont", font).invoke(g, face)
+            graphics.getMethod("setRenderingHint", Class.forName("java.awt.RenderingHints\$Key"), Any::class.java)
+                .invoke(g, hints.getField("KEY_TEXT_ANTIALIASING").get(null),
+                    hints.getField("VALUE_TEXT_ANTIALIAS_ON").get(null))
+            if (panelRadius != null) {
+                paint(0xfff5dd)
+                graphics.getMethod("fillRoundRect", int, int, int, int, int, int)
+                    .invoke(g, x - 136, y - 36, 320, 56, panelRadius, panelRadius)
+            }
+            paint(rgb)
+            graphics.getMethod("drawString", String::class.java, int, int).invoke(g, text, x, y)
+        } finally {
+            graphics.getMethod("dispose").invoke(g)
+        }
+        return imageClass.getMethod("getRGB", *signature).invoke(image, 0, 0, w, h, null, 0, w) as IntArray
+    }
+
+    private fun model(): MobilePaddleOcr {
         val assets = File("src/main/assets/ocr_v6_small")
         val labels = assets.resolve("dict.txt").readLines()
         assertEquals(12937, labels.size)
-        MobilePaddleOcr(labels) { file ->
+        return MobilePaddleOcr(labels) { file ->
             assets.resolve(file).inputStream().channel.use { it.map(FileChannel.MapMode.READ_ONLY, 0, it.size()) }
-        }.use { model ->
+        }
+    }
+
+    private val s23 = "s23u_story_half_translated_2026-12-30.png"
+    private val view = Box(132, 0, 1280, 720)
+    private val dialogue = "彼女たちが生きた証"
+
+    private fun List<Line>.requireLine(expected: String): Line {
+        val line = singleOrNull { it.text == expected }
+        assertTrue("Missing $expected in $this", line != null && line.confidence >= .52f)
+        return requireNotNull(line)
+    }
+
+    private fun MobilePaddleOcr.paired(input: IntArray, w: Int, h: Int, tag: String): List<Line> {
+        val single = recognize(input, w, h, batchLimit = 1)
+        val batched = recognize(input, w, h)
+        // Line equality includes text, bounds and exact Float confidence, in detector order.
+        assertEquals(tag, single, batched)
+        return batched
+    }
+
+    @Test fun bundledModelsRunOnHostAndReadStoryWhenFixtureAvailable() {
+        model().use { model ->
             assertTrue(model.recognize(IntArray(320 * 192), 320, 192).isEmpty())
-            val fixture = File("../../qa/s23u_story_half_translated_2026-12-30.png")
-            if (!fixture.isFile) return
-            // The Android test compile classpath omits the host JDK's ImageIO.
-            val image = Class.forName("javax.imageio.ImageIO").getMethod("read", File::class.java).invoke(null, fixture)
-            val w = image.javaClass.getMethod("getWidth").invoke(image) as Int
-            val h = image.javaClass.getMethod("getHeight").invoke(image) as Int
-            val int = Integer.TYPE
-            val argb = image.javaClass.getMethod("getRGB", int, int, int, int, IntArray::class.java, int, int)
-                .invoke(image, 0, 0, w, h, null, 0, w) as IntArray
-            val lines = model.recognize(argb, w, h)
-            assertTrue(lines.toString(), lines.any { it.text.contains("彼女たちが生きた証") && it.confidence >= .52f })
-            assertEquals(lines.sortedBy { it.y }, lines)
-            assertTrue(lines.all { it.x >= 0 && it.y >= 0 && it.x + it.width <= w && it.y + it.height <= h })
-            // Repeat on the same sessions and buffers at the pipeline's capture size.
-            val (cw, ch) = captureSize(w, h)
-            val capture = IntArray(cw * ch) { i -> argb[(i / cw * h / ch) * w + i % cw * w / cw] }
-            val mobile = model.recognize(capture, cw, ch)
-            val lower = mobile.singleOrNull { it.text.contains("彼女たちが生きた証") }
-            assertTrue(mobile.toString(), lower != null && lower.confidence >= .52f && lower.y > ch * .75)
-            println("S23 story fixture verified at ${w}x$h and ${cw}x$ch")
+            val image = fixture(s23) ?: return
+            val original = model.paired(image.argb, image.w, image.h, "original")
+            original.requireLine(dialogue)
+            assertEquals(original.sortedBy { it.y }, original)
+            assertTrue(original.all { it.x >= 0 && it.y >= 0 &&
+                it.x + it.width <= image.w && it.y + it.height <= image.h })
+            val (w, h) = image.size
+            val capture = image.capture()
+            val lines = model.paired(capture, w, h, "s23")
+            lines.requireLine("AUTO")
+            assertTrue(lines.requireLine(dialogue).y > h * .75)
+            // Cancel before any model work, then between detection and recognition.
+            assertTrue(model.recognize(IntArray(0), w, h) { false }.isEmpty())
+            var checks = 0
+            assertTrue(model.recognize(capture, w, h) { ++checks == 1 }.isEmpty())
+            assertEquals(2, checks)
+            repeat(3) { model.recognize(capture, w, h) }
+            val ms = List(11) { kotlin.system.measureNanoTime { model.recognize(capture, w, h) } / 1e6 }
+            println("Host ORT providers ${ai.onnxruntime.OrtEnvironment.getAvailableProviders()}")
+            println("S23 ${w}x$h median batched=${ms.sorted()[5]} ms $lines")
+        }
+    }
+
+    @Test fun shortAntialiasedTextAndDialogueAreReadTogether() {
+        val image = fixture(s23) ?: return
+        val (w, h) = image.size
+        val capture = image.capture()
+        model().use { model ->
+            fun checkText(text: String, x: Int, y: Int, size: Int, color: Int,
+                          background: Int? = null, panelRadius: Int? = null): List<Line> {
+                val frame = if (background == null) capture else capture.copyOf().also {
+                    for (row in 0 until 450) it.fill(background, row * w + view.x, row * w + view.right)
+                }
+                val input = render(frame, w, h, text, view.x + x, y, size, color, panelRadius)
+                val tag = "$text y=$y ink=${color.toString(16)} bg=${background?.toString(16)} panel=$panelRadius"
+                val result = model.paired(input, w, h, tag)
+                result.requireLine(dialogue)
+                return result
+            }
+            for (y in 340..350) checkText("そして", 604, y, 24, 0xffffff).requireLine("そして")
+            for (y in 346..368) for (radius in listOf(56, 0)) {
+                checkText("はい", 616, y, 24, 0x503939, panelRadius = radius).requireLine("はい")
+            }
+            for (bg in listOf(null, 0x999999, 0x909090, 0x000000)) {
+                checkText("第1話", 40, 48, 32, 0xffcc66, bg).requireLine("第1話")
+            }
+            for (bg in listOf(null, 0xc0c0c0, 0x909090, 0x000000)) {
+                for (y in listOf(343, 345)) {
+                    checkText("その日", 604, y, 24, 0xffffff, bg).requireLine("その日")
+                    val faded = checkText("そして", 604, y, 24, 0xd8d8d8, bg)
+                    // The stock detector misses light gray on light gray and the
+                    // original scene at y=345. Those still require exact batch parity.
+                    if (bg != 0xc0c0c0 && (bg != null || y == 343)) faded.requireLine("そして")
+                }
+            }
+        }
+    }
+
+    @Test fun sideBySideChoicesAreNotDuplicated() {
+        val image = fixture(s23) ?: return
+        val (w, h) = image.size
+        model().use { model ->
+            for (gap in listOf(24, 40, 60, 80, 120)) {
+                val frame = image.capture()
+                for (row in 300 until 370) frame.fill(0xfff5dd, row * w + 520, row * w + 1024)
+                val left = render(frame, w, h, "はい", w / 2 - gap / 2 - 48, 345, 24, 0x503939)
+                val input = render(left, w, h, "いえ", w / 2 + gap / 2, 345, 24, 0x503939)
+                val lines = model.paired(input, w, h, "choice gap $gap")
+                lines.requireLine(dialogue)
+                val choices = lines.filter { it.y in 300..365 }.map { it.text }
+                // The stock detector may group closely spaced choices as one
+                // line. Never add a joined copy over two separate detections.
+                assertEquals("gap $gap", "はいいえ", choices.joinToString(""))
+                if (gap >= 60) assertEquals(listOf("はい", "いえ"), choices)
+            }
+        }
+    }
+
+    @Test fun portraitJapaneseText() {
+        val w = 560
+        val h = 840
+        val pixels = render(IntArray(w * h) { 0x292939 }, w, h, "その日", 246, 405, 24, 0xffffff)
+        model().use { model ->
+            val result = model.paired(pixels, w, h, "portrait")
+            val line = result.requireLine("その日")
+            assertTrue(line.x in 230..250 && line.y in 365..390)
+        }
+    }
+
+    @Test fun outdoorStoryPreservesFullFrameSpeakerAndDialogue() {
+        val image = fixture("story_emiri_gasagasa_raw_2026-12-30.jpg") ?: return
+        val (w, h) = image.size
+        model().use { model ->
+            val lines = model.paired(image.capture(), w, h, "emiri")
+            val speaker = lines.requireLine("木崎衣美里")
+            val text = lines.single { it.text.startsWith("ガサガサ") }
+            assertTrue(text.text == "ガサガサってやつ！" || text.text == "ガサガサってやっ！")
+            assertTrue(speaker.y < text.y)
         }
     }
 }

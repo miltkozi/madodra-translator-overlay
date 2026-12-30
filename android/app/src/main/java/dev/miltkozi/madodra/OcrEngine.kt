@@ -20,6 +20,8 @@ interface OcrEngine : Closeable {
     /** If a timed wait ends early, keep the input bitmap alive until recognition completes. */
     fun whenIdle(action: () -> Unit) = action()
     fun recognize(bitmap: Bitmap): List<Line>
+    fun recognize(bitmap: Bitmap, valid: () -> Boolean): List<Line> =
+        if (valid()) recognize(bitmap) else emptyList()
 }
 
 // Trim empty columns only on a black gutter. Feeding a 15:1 strip to a

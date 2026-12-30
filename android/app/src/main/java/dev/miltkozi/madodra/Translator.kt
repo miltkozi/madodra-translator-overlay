@@ -1,12 +1,20 @@
 package dev.miltkozi.madodra
 
+import okhttp3.Call
+import okhttp3.Connection
+import okhttp3.ConnectionPool
+import okhttp3.EventListener
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
+import java.io.InterruptedIOException
+import java.net.InetSocketAddress
+import java.net.ProtocolException
 import java.net.Proxy
 import java.nio.charset.CharacterCodingException
 import java.util.concurrent.TimeUnit
@@ -42,6 +50,36 @@ fun String.utf8(): ByteArray {
 fun ByteArray.strictText(): String = decodeToString(throwOnInvalidSequence = true).also { require('\u0000' !in it) }
 inline fun <T> JSONArray.mapObjects(transform: (JSONObject) -> T) = List(length()) { transform(getJSONObject(it)) }
 
+// Per call, including probes. OkHttp fires responseHeadersStart before the
+// blocking read, even when a peer has silently closed the idle connection.
+private class Exchange : EventListener() {
+    private var connecting = false
+    private var reused = false
+    private var requestStarted = false
+    private var headers = false
+
+    override fun connectStart(call: Call, inetSocketAddress: InetSocketAddress, proxy: Proxy) {
+        connecting = true
+    }
+
+    override fun connectionAcquired(call: Call, connection: Connection) {
+        reused = !connecting
+    }
+
+    override fun requestHeadersStart(call: Call) {
+        requestStarted = true
+    }
+
+    override fun responseHeadersEnd(call: Call, response: Response) {
+        headers = true
+    }
+
+    // A missing response doesn't tell us whether the provider billed a POST.
+    fun canRetry(call: Call, error: IOException) = reused && !headers &&
+        (call.request().method == "GET" || !requestStarted) && !call.isCanceled() &&
+        error !is InterruptedIOException && error !is ProtocolException
+}
+
 class Translator internal constructor(
     private val config: Configuration, private val ep: Endpoint, private val key: String,
     private val gate: FailureGate = FailureGate(), private val probeMs: Long = 6000L
@@ -49,7 +87,14 @@ class Translator internal constructor(
     private val provider = config.provider
     private val client = OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
         .retryOnConnectionFailure(false).proxy(Proxy.NO_PROXY)
-        .callTimeout(30, TimeUnit.SECONDS).connectTimeout(5, TimeUnit.SECONDS).build()
+        .connectionPool(ConnectionPool(5, 30, TimeUnit.SECONDS))
+        .eventListenerFactory { it.request().tag(Exchange::class.java) ?: EventListener.NONE }
+        .addNetworkInterceptor { chain ->
+            val response = chain.proceed(chain.request())
+            // OkHttp otherwise replays 503 + Retry-After: 0 even with connection retries off.
+            if (response.code == 503) response.newBuilder().removeHeader("Retry-After").build() else response
+        }
+        .connectTimeout(5, TimeUnit.SECONDS).build()
 
     init { if (ep.needsKey && key.isBlank()) fail(Failure.Auth) }
 
@@ -125,13 +170,8 @@ class Translator internal constructor(
             val type = if (provider == Provider.PFN_PLAMO) "application/json" else "application/json; charset=utf-8"
             builder.post(payload.toRequestBody(type.toMediaType()))
         }
-        val call = client.newCall(builder.build())
-        if (deadline != null) {
-            val remaining = deadline - System.nanoTime()
-            if (remaining <= 0) fail(Failure.Network)
-            call.timeout().timeout(remaining, TimeUnit.NANOSECONDS)
-        }
-        return generation.execute(ticket, call) { response ->
+        if (provider == Provider.PLAMO) builder.header("Connection", "close")
+        return execute(builder, generation, ticket, deadline) { response ->
             if (allowMissing && response.code == 404) return@execute null
             if (response.code in 300..399) fail(Failure.Protocol)
             if (!response.isSuccessful) {
@@ -158,6 +198,26 @@ class Translator internal constructor(
             val cap = 512L * 1024
             if (body.contentLength() > cap || body.source().request(cap + 1)) fail(Failure.Protocol)
             body.source().readByteArray().strictText()
+        }
+    }
+
+    private fun execute(builder: Request.Builder, generation: CaptureGeneration, ticket: Long,
+                        deadline: Long?, read: (Response) -> String?): String? {
+        val end = deadline ?: (System.nanoTime() + TimeUnit.SECONDS.toNanos(30))
+        fun newCall(exchange: Exchange?): Call {
+            val call = client.newCall(builder.tag(Exchange::class.java, exchange).build())
+            val remaining = end - System.nanoTime()
+            if (remaining <= 0) fail(Failure.Network)
+            call.timeout().timeout(remaining, TimeUnit.NANOSECONDS)
+            return call
+        }
+        val exchange = if (provider == Provider.PLAMO) null else Exchange()
+        val first = newCall(exchange)
+        return try {
+            generation.execute(ticket, first, read)
+        } catch (error: IOException) {
+            if (exchange?.canRetry(first, error) != true || !generation.valid(ticket)) throw error
+            generation.execute(ticket, newCall(null), read)
         }
     }
 

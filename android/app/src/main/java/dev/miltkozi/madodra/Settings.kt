@@ -67,18 +67,18 @@ internal class SecretCipher(private val key: SecretKey) {
 }
 
 enum class OcrChoice(val key: String, val title: String) {
-    MLKIT("mlkit", "ML Kit 일본어 OCR (기본 · 가벼움)"),
-    ONNX_V6_SMALL("onnx_v6_small", "파인튜닝 모바일 OCR v6 (고정밀 · 게임 폰트 특화)");
+    ONNX_V6_SMALL("onnx_v6_small", "파인튜닝 모바일 OCR v6 (기본 · 고정밀)"),
+    MLKIT("mlkit", "ML Kit 일본어 OCR (저사양 · 경량)");
 
     companion object {
         const val PREFERENCE = "ocr_engine"
-        fun fromKey(key: String?) = entries.firstOrNull { it.key == key } ?: MLKIT
+        fun fromKey(key: String?) = entries.firstOrNull { it.key == key } ?: ONNX_V6_SMALL
     }
 }
 
 internal class PreferenceReader(private val values: () -> Map<String, *>) {
     @Volatile var damaged = false
-    val ocrEngine get() = OcrChoice.fromKey(string(OcrChoice.PREFERENCE, OcrChoice.MLKIT.key))
+    val ocrEngine get() = OcrChoice.fromKey(string(OcrChoice.PREFERENCE, ""))
     fun string(name: String, fallback: String): String {
         val value = values()[name] ?: return fallback
         if (value is String) return value

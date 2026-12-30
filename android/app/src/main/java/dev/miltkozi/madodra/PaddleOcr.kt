@@ -169,13 +169,13 @@ internal class CtcDecoder(labels: List<String>) {
     private val dictionary = listOf("") + labels + " "
     val classes get() = dictionary.size
 
-    fun decode(scores: FloatArray, steps: Int, box: Box, stride: Int = classes): Line? {
+    fun decode(scores: FloatArray, steps: Int, box: Box, stride: Int = classes, start: Int = 0): Line? {
         val text = StringBuilder()
         var previous = 0
         var count = 0
         var sum = 0f
         for (t in 0 until steps) {
-            val offset = t * stride
+            val offset = start + t * stride
             var best = 0
             var peak = scores[offset]
             // The model already emits softmax probabilities.

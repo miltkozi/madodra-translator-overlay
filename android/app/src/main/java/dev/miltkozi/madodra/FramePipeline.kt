@@ -57,7 +57,7 @@ internal class FramePipeline(
                 fallback = ::MlKitJapaneseOcrEngine
             ) {
                 main.post {
-                    Toast.makeText(context, "파인튜닝 OCR 초기화 실패 · 기본 ML Kit OCR로 전환됨", Toast.LENGTH_LONG).show()
+                    Toast.makeText(context, "파인튜닝 OCR 초기화 실패 · ML Kit OCR로 전환됨", Toast.LENGTH_LONG).show()
                 }
             }
         }
@@ -233,7 +233,7 @@ internal class FramePipeline(
                 engine.recognizeSubtitle(bitmap, it, Box(x, y, width, height), decision.subtitlePill,
                     stripPixels, scaled) { id.valid(ticket) }
             }
-            val lines = subtitle?.lines ?: recoverSecondLine(engine.recognize(bitmap), decision) { ink ->
+            val lines = subtitle?.lines ?: recoverSecondLine(engine.recognize(bitmap) { id.valid(ticket) }, decision) { ink ->
                 if (id.valid(ticket)) engine.readStoryLine(bitmap, ink, scaled) else emptyList()
             }
             if (!id.valid(ticket)) {
