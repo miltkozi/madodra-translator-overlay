@@ -210,6 +210,15 @@ static bool carouselLayout(const Blocks& rows,Rect view){
     }
     return left && right;
 }
+// Centered quests draw separate short rules. Sample only the central
+// portion of this row, even when OCR padding exceeds the rule height.
+static int questStatRule(const Frame& f,Rect v,Rect row){
+    auto search=hudBox(v,1758,850,1806,1210);
+    search.h=std::min(row.h,scaledInt(60,v.h,2160));
+    search.y=row.y+(row.h-search.h)/2;
+    if(search.h<2 || search.y<0 || search.bottom()>f.h)return 0;
+    return verticalRule(f,search,16,180,12);
+}
 static int questDivider(const Frame& f,Rect v,const Blocks& rows){
     if(!supportedView(v.w,v.h))return 0;
     // The centered Rank dialog has two short divider segments in the
@@ -221,6 +230,13 @@ static int questDivider(const Frame& f,Rect v,const Blocks& rows){
         int a=verticalRule(f,hudBox(v,1758,886,1806,953),16,180,11);
         int b=verticalRule(f,hudBox(v,1758,1097,1806,1160),16,180,11);
         if(a && b && abs(a-b)<=std::max(2,v.w/600))return std::max(a,b);
+    }
+    // Rankless quests have only one rule. Follow the detected party
+    // baseline instead of requiring the two fixed Rank-dialog heights.
+    for(const auto& b:rows){
+        if(!b.ja.contains(L"パーティ") || !inside(b.box,hudBox(v,1490,850,2200,1210)))continue;
+        int rule=questStatRule(f,v,b.box);
+        if(rule && b.box.right()>rule)return rule;
     }
     bool anchored=false;
     int power=0,party=0,condition=0;
@@ -254,7 +270,7 @@ static int questDivider(const Frame& f,Rect v,const Blocks& rows){
     // widths protect the whole detected column on the numeric side.
     return rule?rule+std::max(1,scaledInt(2,v.w,3840)):expected;
 }
-static void questRowCaption(Block& b,Rect view,int divider,bool carousel){
+static void questRowCaption(const Frame& f,Block& b,Rect view,int divider,bool carousel){
     // A carousel recommendation precedes an icon and a native numeric value.
     if(carousel && recommendation(b,view)){
         b.ja=L"推奨";
@@ -264,8 +280,18 @@ static void questRowCaption(Block& b,Rect view,int divider,bool carousel){
     }
     if(divider && divider<view.x+view.w/2){
         if(guideRow(b.box,view) || b.lines.size()>1 || b.ja.contains(L'\n'))return;
-        bool stats=inside(b.box,hudBox(view,1080,850,2120,1210));
-        if(stats && b.box.right()>divider){
+        if((b.ja==L"ドロップ報酬" || b.ja==L"初回報酬" || b.ja==L"編成") &&
+           inside(b.box,hudBox(view,970,275,2850,1250))){
+            b.inkHeight=scaledInt(b.ja==L"編成"?58:52,view.h,2160);
+            b.singleLine=true;
+            return;
+        }
+        bool stats=inside(b.box,hudBox(view,1080,740,2120,1210));
+        auto first=b.ja.find_first_not_of(L" 　");
+        bool numbered=first!=Str::npos && std::wstring_view(L"0123456789０１２３４５６７８９").contains(b.ja[first]);
+        if(stats && b.box.right()>divider && (b.box.x<divider || numbered)){
+            const int rule=questStatRule(f,view,b.box);
+            if(!rule || abs(rule-divider)>std::max(2,view.w/600))return;
             auto pos=b.ja.find(L"パーティ");
             if(b.ja.ends_with(L"推奨属性")){
                 b.ja=L"推奨属性";
@@ -275,7 +301,7 @@ static void questRowCaption(Block& b,Rect view,int divider,bool carousel){
                 b.ja=L"パーティ"+number;
                 b.ko=L"파티"+number;
             }else return;
-            inset(b,divider+scaledInt(16,view.w,3840));
+            inset(b,rule+scaledInt(16,view.w,3840));
             b.clipped=true;
             b.ruby.clear();
             b.inkHeight=scaledInt(46,view.h,2160);
@@ -396,7 +422,70 @@ static bool standaloneRow(const Block& b){
            s==L"SPが足りません" || s==L"通常攻撃" ||
            s.ends_with(L"獲得まで") || (s.starts_with(L"あと") && (s.ends_with(L"時間") || s.ends_with(L"日") || s.ends_with(L"周")));
 }
+// Some detectors return the sign and digits as a separate box. Require
+// two close Japanese neighbours on the same baseline, not a table value.
+static void joinInlineNumbers(Blocks& lines){
+    for(auto& token:lines){
+        auto s=std::wstring_view(token.ja);
+        if(s.empty() || s.size()>7 || !token.ko.empty() || token.lines.size()>1 || token.clipped)continue;
+        const bool sign=std::wstring_view(L"+-＋－−×").contains(s.front());
+        const bool percent=s.ends_with(L'%') || s.ends_with(L'％');
+        if(sign)s.remove_prefix(1);
+        if(percent)s.remove_suffix(1);
+        if(s.empty() || s.find_first_not_of(L"0123456789０１２３４５６７８９")!=s.npos)continue;
+        auto r=token.box;
+        Block *left=nullptr,*right=nullptr;
+        for(auto& b:lines){
+            auto p=b.box;
+            int h=std::max(r.h,p.h);
+            if(std::min(r.h,p.h)*2<h || abs(2*(p.y-r.y)+p.h-r.h)>h/2 ||
+               b.clipped || b.singleLine || b.lines.size()>1 || !b.ko.empty() || !japanese(b.ja))continue;
+            int before=r.x-p.right(),after=p.x-r.right();
+            if(before>=-h/4 && before<=h/2 && (!left || p.right()>left->box.right()))left=&b;
+            if(after>=-h/4 && after<=h/2 && (!right || p.x<right->box.x))right=&b;
+        }
+        if(!left || !right || left==right || left->ja.ends_with(L'。'))continue;
+        if(!sign && !percent && !std::wstring_view(L"%％(（").contains(right->ja.front()))continue;
+        left->ja+=token.ja+right->ja;
+        left->box=united(united(left->box,r),right->box);
+        left->lines={left->box};
+        left->ruby.append_range(right->ruby);
+        token.ja.clear();
+        right->ja.clear();
+    }
+}
+
+static void cardCaptions(Block& b,Rect v,bool unions,bool raid){
+    auto fit=[&](int height){
+        b.lines={b.box};
+        b.clipped=b.singleLine=true;
+        b.inkHeight=scaledInt(height,v.h,2160);
+    };
+    if(unions && inside(b.box,hudBox(v,1150,420,3050,2010))){
+        // The portrait level and crossed swords are native. The two
+        // power labels start in the same column, even on a scrolling list.
+        if(b.ja.ends_with(L"マスター最高戦力") || b.ja.ends_with(L"ユニオン総戦力")){
+            b.ja=b.ja.ends_with(L"マスター最高戦力")?L"マスター最高戦力":L"ユニオン総戦力";
+            inset(b,v.x+scaledInt(1604,v.w,3840));
+            fit(50);
+        }else if(b.box.x<v.x+v.w*35/100 && japanese(b.ja)){
+            fit(50);
+            b.leading=true;
+        }
+    }
+    if(!raid || !inside(b.box,hudBox(v,310,1440,1090,1960)))return;
+    if(b.ja.starts_with(L"達成率") || b.ja.starts_with(L"逢成率")){
+        // The much larger gold percentage shares the baseline. Its top
+        // and right edges are not part of the small adjacent label.
+        b.ja=L"達成率";
+        b.box=hudBox(v,463,1550,659,1628);
+        fit(50);
+    }else if(b.ja==L"討伐祭")fit(82);
+    else if(b.ja.starts_with(L"あと"))fit(48);
+}
 void arrangeUi(const Frame& f,Rect view,Blocks& lines){
+    const bool unions=std::ranges::find(lines,L"ユニオンを探す",&Block::ja)!=lines.end();
+    const bool raid=std::ranges::find(lines,L"リンクレイド",&Block::ja)!=lines.end();
     filterForeground(f,view,lines);
     // Only the inventory ornament is a false digit. Quantities elsewhere are real.
     const bool inventory=std::ranges::find(lines,L"入手順",&Block::ja)!=lines.end();
@@ -417,8 +506,9 @@ void arrangeUi(const Frame& f,Rect view,Blocks& lines){
             b.clipped=true;
         }
         headerArrowCaption(f,b,view);
+        cardCaptions(b,view,unions,raid);
         statCaption(b,view);
-        questRowCaption(b,view,divider,carousel);
+        questRowCaption(f,b,view,divider,carousel);
         if(mission && b.box.x<view.x+view.w*45/1000 && b.box.right()>view.x+view.w*8/100 &&
            b.box.y>=view.y+view.h*12/100 && b.box.bottom()<=view.y+view.h*86/100){
             // Selected left-sidebar tab includes the glowing diamond star (x=1.8..4.8%).
@@ -514,6 +604,8 @@ void arrangeUi(const Frame& f,Rect view,Blocks& lines){
     Blocks groups;
     auto hud=SceneRouter::anchors(f,view);
     bool battle=hud==SceneKind::BattleCommand || hud==SceneKind::BattleAction;
+    // Battle numbers can sit between two independently recovered buffs.
+    if(!battle)joinInlineNumbers(lines);
     bool corridor=guideLayout(f,view)==GuideLayout::Corridor;
     for(auto& line:lines){
         if(line.ja.empty() || rejectOrFitStatus(f,line))continue;

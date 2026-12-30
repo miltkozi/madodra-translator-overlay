@@ -23,11 +23,32 @@ BattleSurface battleSurface(const Frame& f,Rect v){
     if(strip==Target || strip==SingleTarget || h.bright(1780,860,90,34)>26 || h.underline(1622,730))
         return BattleSurface::Target;
     auto ring=[&](Point p){
-        if(h.ring(p.x,p.y,true,6) || h.ring(p.x,p.y))return true;
+        // On entry the selected button crosses radius 92 before settling.
+        if(h.ring(p.x,p.y,true,6) || h.ring(p.x,p.y) || h.ring(p.x,p.y,false,15,92))return true;
         return (strip==Tab || strip==SingleTab) &&
                (h.ring(p.x,p.y,false,15,71) || h.ring(p.x,p.y,false,15,99));
     };
-    return ring(hud::attackRing) && ring(hud::skillRing)?BattleSurface::Ordinary:BattleSurface::Inactive;
+    if(!ring(hud::attackRing) || !ring(hud::skillRing))return BattleSurface::Inactive;
+    // Glitter on the stage and the ENEMY TURN ornament can satisfy both
+    // rim tests. The attack arrow has a bright shaft and a separate diamond
+    // against a dark disc at both sizes, even during the first faint fade-in.
+    auto arrow=[&](int scale){
+        auto light=[&](int x,int y){
+            return h.lum(hud::attackRing.x+x*scale/2,hud::attackRing.y+y*scale/2);
+        };
+        int hits=0;
+        for(int y:{-15,-9,17,20}){
+            int center=(light(-3,y)+light(0,y)+light(3,y))/3;
+            // A single scaled pixel can land on the fine inner arc at
+            // 1440p. Sample the disc on both sides of that arc as well.
+            auto side=[&](int sign){return (light(sign*19,y)+light(sign*21,y)+light(sign*23,y))/3;};
+            int sides=std::max(side(-1),side(1));
+            auto p=h.at(hud::attackRing.x,hud::attackRing.y+y*scale/2);
+            hits+=center>=50 && center>sides+28 && abs(int(p>>16&255)-int(p&255))<25;
+        }
+        return hits>=3;
+    };
+    return arrow(2) || arrow(3)?BattleSurface::Ordinary:BattleSurface::Inactive;
 }
 bool compactCommands(const Frame& f,Rect v){
     Hud h{f,v};

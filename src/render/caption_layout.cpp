@@ -47,7 +47,10 @@ std::optional<RefreshLayer::LeadingLayout> leadingLimits(Canvas& canvas,Rect r,c
         }
         if(a.bottom()<=r.y || a.y>=r.bottom())continue;
         const int left=other.leading?other.box.x:a.x;
-        end=std::min(end,left<=r.x?start:left-pad);
+        // A wider title can overlap by a pixel. Only a sibling starting
+        // to our right on the same row can shorten a ragged paragraph.
+        const bool sameRow=other.box.y<block.box.bottom() && other.box.bottom()>block.box.y;
+        end=std::min(end,sameRow && left>r.x?left-pad:std::max(start,left-pad));
     }
     return RefreshLayer::LeadingLayout{r,std::max(r.x+2,end),pad,em};
 }

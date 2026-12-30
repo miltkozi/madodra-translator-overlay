@@ -500,7 +500,9 @@ void repair(Str& s,bool ui){
     repairLabel(s);
     if(s.ends_with(L"ション・"))s.pop_back();
     if(s.ends_with(L"メニ"))s+=L"ュー";
-    if(!s.empty() && View(L"*②%①⑨").contains(s.front()))s.erase(0,1);
+    // A percentage can start the next WinRT fragment of a skill sentence.
+    bool percent=s.starts_with(L'%') && s.size()>1 && (s[1]==L'(' || s[1]==L'（' || jp(s[1]));
+    if(!percent && !s.empty() && View(L"*②%①⑨").contains(s.front()))s.erase(0,1);
     if(s.ends_with(L"》") && s.find_first_of(L"く<")==0)s=s.substr(1,s.size()-2);
 }
 bool floorLabel(const Str& text,Rect r,Rect v){

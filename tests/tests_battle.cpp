@@ -24,6 +24,171 @@ void TestSuite::windowsReplay(){
             if(layer.pixels()[size_t(y)*layer.w+x]>>24)return false;
         return true;
     };
+    auto latest=[&](int n){return Frame::load(dir/L"vid_021037"/(std::to_wstring(n)+L".png"));};
+    auto raw=[&](const Str& name){return Frame::load(dir/(name+L"_raw_2026-12-31.jpg"));};
+    {
+        auto f=raw(L"levelup_missing_num");
+        for(Str token:{L"+5",L"-10",L"182%",L"5",L"×2"}){
+            Rect left{684,700,367,43},number{1053,702,45,38},right{1099,699,192,43};
+            Str tail=token.ends_with(L'%')?L"（累積3回）。":L"%（累積3回）。";
+            Blocks rows{{3,right,tail,{}, {right}},{3,left,L"さらに味方全体の攻撃力",{}, {left}},
+                        {3,number,token,{}, {number}}};
+            for(auto& row:rows)repair(row.ja,true);
+            arrangeUi(f,f.view(),rows);
+            test(rows.size()==1 && rows[0].ja==L"さらに味方全体の攻撃力"+token+tail &&
+                 rows[0].lines.size()==1 && rows[0].box==united(left,right),L"Level-up inline bridge "+token);
+            number.y+=60;
+            rows={{3,left,L"攻撃力",{}},{3,number,token,{}},{3,right,tail,{}}};
+            arrangeUi(f,f.view(),rows);
+            test(has(rows,L"攻撃力") && has(rows,tail),L"Keep off-row number native "+token);
+        }
+        Blocks stats{{3,{684,700,120,43},L"攻撃力",{}},{3,{806,702,65,38},L"123",{}},
+                     {3,{875,699,120,43},L"防御力",{}}};
+        arrangeUi(f,f.view(),stats);
+        test(stats.size()==2 && has(stats,L"攻撃力") && has(stats,L"防御力"),L"Bare stat value cannot bridge columns");
+        for(Str tail:{L"%(2ターン)",L"%の水属性ダメージ"}){
+            Str repaired=tail;
+            repair(repaired,true);
+            test(repaired==tail,L"WinRT retains percent before continuation "+tail);
+        }
+    }
+    {
+        auto f=raw(L"link_raid_modal");
+        Rect power{807,514,276,52};
+        for(Rect label:{Rect{940,404,140,40},Rect{920,404,160,40}}){
+            Blocks rows{{3,label,L"現在のパーティ",{}, {label}},{3,power,L"9,376 パーティ2",{}, {power}}};
+            arrangeUi(f,f.view(),rows);
+            auto it=std::ranges::find(rows,L"現在のパーティ",&Block::ja);
+            test(it!=rows.end() && it->box==label && !it->clipped && !it->inkHeight && has(rows,L"パーティ2"),
+                 L"Rankless quest only splits the row with its own divider x="+std::to_wstring(label.x));
+        }
+    }
+    {
+        BattleHud state;
+        for(int n:{7180,7200,7220,7240,7260,3363,4004,4024,4028,4052,4076,4100,4124,8640,8661,8682,8703,8724}){
+            auto f=latest(n);
+            auto v=f.view();
+            auto rows=state.observe(f,v,Clock::now(),{},glossaryLabel);
+            Blocks manual{{3,hud::attackLabel.pixels(v),L"通常攻撃",{}},{3,hud::skillLabel.pixels(v),L"戦闘スキル",{}}};
+            applyHudCaptions(f,v,manual,false);
+            test(battleSurface(f,v)==BattleSurface::Inactive && !has(rows,L"通常攻撃") && !has(rows,L"戦闘スキル") &&
+                 !has(manual,L"通常攻撃") && !has(manual,L"戦闘スキル"),L"No intro or enemy commands F"+std::to_wstring(n));
+        }
+        for(int n:{3260,3261,3262,3263,7290,7291,7292,7293}){
+            auto f=latest(n);
+            auto rows=state.observe(f,f.view(),Clock::now(),{},glossaryLabel);
+            test(has(rows,L"通常攻撃") && has(rows,L"戦闘スキル"),L"Ally command fade and expansion F"+std::to_wstring(n));
+        }
+        auto ally=latest(8760);
+        for(int width:{1920,2560,3840}){
+            auto f=scaled6(ally,width);
+            auto rows=state.observe(f,f.view(),Clock::now(),{},glossaryLabel);
+            test(battleSurface(f,f.view())==BattleSurface::Ordinary && has(rows,L"通常攻撃") && has(rows,L"戦闘スキル"),
+                 L"F8760 arrow survives area scaling "+std::to_wstring(width));
+        }
+    }
+    for(auto model:{L"5s",L"v6m"}){
+        auto& ocr=preparedOcr(replayGpu(),model);
+        const auto prefix=L"Dec31 "+ocr.tier+L" ";
+        auto ui=[&](const Frame& f){
+            auto rows=ocr.scan(f,f.view(),cfg,true).value();
+            splitResultLabels(f,f.view(),rows);
+            for(auto& b:rows)if(b.ko.empty())b.ko=L"번역";
+            return rows;
+        };
+        {
+            auto f=raw(L"levelup_missing_num");
+            auto rows=ui(f);
+            auto it=std::ranges::find(rows,L"さらに味方全体の攻撃力+5%（累積3回）。",&Block::ja);
+            if(it!=rows.end())it->ko=L"게다가 아군 전체의 공격력+5%(누적 3회).";
+            Frame layer(f.w,f.h);
+            test(it!=rows.end() && it->lines.size()==1 && draw(layer,f,rows,cfg) &&
+                 coveredGlyphs(f,layer,{1024,706,75,32}),prefix+L"Level up retains +5% and covers 力");
+        }
+        {
+            auto f=raw(L"link_raid_modal");
+            auto rows=ui(f);
+            auto compact=[&](const Str& label,int limit){
+                auto it=std::ranges::find(rows,label,&Block::ja);
+                return it!=rows.end() && it->singleLine && it->inkHeight>0 && it->inkHeight<=limit;
+            };
+            Frame layer(f.w,f.h);
+            test(compact(L"パーティ2",26) && compact(L"ドロップ報酬",28) && compact(L"編成",32) &&
+                 draw(layer,f,rows,cfg) && transparent(layer,{810,515,121,43}) &&
+                 coveredGlyphs(f,layer,{945,523,125,32}),prefix+L"Rankless quest preserves 9,376 and vertical rule");
+        }
+        for(int n:{28800,30500}){
+            auto f=latest(n);
+            auto rows=ui(f);
+            int stats=0,comments=0;
+            for(auto& b:rows){
+                if(b.ja==L"マスター最高戦力" && b.singleLine && b.box.x>=1600 && b.inkHeight<=54){
+                    ++stats;
+                    b.ko=L"마스터 최고 전력";
+                }
+                if(b.box.x>=1200 && b.box.x<1300 && b.singleLine && b.leading && b.inkHeight<=54)++comments;
+            }
+            Frame layer(f.w,f.h);
+            test(stats>=2 && comments>=2 && draw(layer,f,rows,cfg) &&
+                 transparent(layer,{1210,n==28800?700:769,385,57}),prefix+L"Union portrait, swords and comment F"+std::to_wstring(n));
+        }
+        {
+            auto f=latest(34650);
+            auto rows=ui(f);
+            for(auto& b:rows){
+                if(b.ja==L"達成率")b.ko=L"달성률";
+                if(b.ja==L"討伐祭")b.ko=L"토벌제";
+                if(b.ja==L"挑戦可能")b.ko=L"도전 가능";
+            }
+            Frame layer(f.w,f.h);
+            test(has(rows,L"達成率") && has(rows,L"討伐祭") && has(rows,L"挑戦可能") && draw(layer,f,rows,cfg) &&
+                 transparent(layer,{676,1506,277,132}) && transparent(layer,{1862,1882,144,65}) &&
+                 coveredGlyphs(f,layer,{1790,1888,50,53}),prefix+L"Raid badge keeps 999% and 10/10 native and covers 能");
+        }
+        for(bool native:{false,true}){
+            auto f=native?latest(46500):raw(L"enemy_skill_narrow_col");
+            auto rows=ui(f);
+            for(auto& b:rows)if(b.lines.size()==2)
+                b.ko=L"적 전체에게 중위력의 빛 속성 피해를 입힌다\n1턴 동안 자신의 받는 피해를 경감한다";
+            RefreshLayer layer;
+            int wide=0;
+            if(drawCached(layer,f,rows,cfg))for(size_t i=0;i<rows.size();++i){
+                auto& b=rows[i];
+                if(b.lines.size()==2 && b.box.x>f.w/2 && b.box.w>f.w/4 &&
+                   layer.regions()[i].layout.w>=b.box.w)++wide;
+            }
+            test(wide==2,prefix+L"Two full-width enemy skill descriptions "+std::to_wstring(f.w));
+        }
+        auto read=[&](const Frame& f,Rect r){return ocr.battleCrop(f,r);};
+        {
+            BattleHud live;
+            auto t=Clock::now();
+            Blocks rows;
+            for(int n:{9160,9165,9170}){
+                auto f=latest(n);
+                rows=live.observe(f,f.view(),t,read,glossaryLabel);
+                t+=167ms;
+            }
+            test(has(rows,L"被ダメージUP") && has(rows,L"スピードUP") && std::ranges::count_if(rows,&Block::noErase)==2,
+                 prefix+L"Persistent ticker gives both colors a read F9160-9170");
+        }
+        for(int n:{3788,8600,8940,9170,5980}){
+            auto f=n==5980?movieFrame(n):latest(n);
+            BattleHud hud;
+            auto t=Clock::now();
+            auto rows=hud.observe(f,f.view(),t,read,glossaryLabel);
+            if(n==5980)rows=hud.observe(f,f.view(),t+65ms,read,glossaryLabel);
+            auto tag=[&](const Str& ja){
+                auto it=std::ranges::find(rows,ja,&Block::ja);
+                return it!=rows.end() && it->noErase && !it->ko.empty() && it->lines.empty();
+            };
+            bool visible=n==5980?tag(L"ブレイクゲージ削減量UP"):n==8600?tag(L"聖夜の輝き"):
+                n==8940?tag(L"スピードUP") && has(rows,L"追撃"):tag(L"被ダメージUP") && tag(L"スピードUP");
+            test(visible && has(rows,L"通常攻撃") && has(rows,L"戦闘スキル") && hud.ticker.size()<=2,
+                 prefix+L"Immediate ally commands and non-erasing ticker F"+std::to_wstring(n));
+        }
+        test(ocr.accelerated(),prefix+L"Remained on GPU");
+    }
     {
         auto f=shot(L"home_character_speech_bubble");
         auto other=shot(L"home_character_speech_bubble_overlay");

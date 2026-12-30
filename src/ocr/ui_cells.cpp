@@ -97,14 +97,17 @@ struct Ink {
             if(count>=std::max(1,r.w/75)){top=std::min(top,y);bottom=y+1;}
         }
     }
-    int gap(int position,int total)const{
-        int expected=left+scaledInt(right-left,position,total);
+    int gap(int position,int total,bool faded=false)const{
+        // Spent attempts are greyed out. Those digits need not register
+        // as bright ink, so estimate the fraction from the whole detection.
+        int expected=faded?scaledInt(int(columns.size()),position,total):left+scaledInt(right-left,position,total);
         int best=0,distance=(bottom-top)/4+1;
         for(int x=left;x<right;){
             if(columns[x]){++x;continue;}
             int begin=x;
             while(x<right && !columns[x])++x;
             int center=(begin+x)/2;
+            if(faded && x-begin<std::max(2,(bottom-top)/5))continue;
             if(abs(center-expected)<distance){distance=abs(center-expected);best=center;}
         }
         return best;
@@ -119,6 +122,9 @@ void isolateNumber(const Frame& f,Block& b,Blocks& suffixes){
     if(end==s.npos)return;
     bool bonus=first>1 && (s[first-1]==L'+' || s[first-1]==L'＋');
     if(bonus){
+        // A signed percentage belongs to the skill sentence, including
+        // any duration or stack count following the percent sign.
+        if(s[end]==L'%' || s[end]==L'％')return;
         --first;
         if(!uiLabel(s.substr(0,first)) || !uiLabel(s.substr(end)))return;
     }else if(first && s[end]==L'/' && end+1<s.size() && s.find_first_not_of(digits,end+1)==s.npos){
@@ -131,7 +137,8 @@ void isolateNumber(const Frame& f,Block& b,Blocks& suffixes){
     if(span<r.h/3 || span>r.h*9/10)return;
     int prefix=int(scalarCount(s.substr(0,first)))*10,number=int(end-first)*6;
     int total=prefix+number+int(scalarCount(s.substr(end)))*10;
-    int left=first?ink.gap(prefix,total):0;
+    bool faded=end==s.size() && s.substr(0,first)==L"挑戦可能" && ink.right<r.w-span;
+    int left=first?ink.gap(prefix,total,faded):0;
     int right=end<s.size()?ink.gap(prefix+number,total):r.w;
     if((first && !left) || right<=left || (end<s.size() && r.w-right<span))return;
     // Leave the sign, digits, slash and their original color untouched.

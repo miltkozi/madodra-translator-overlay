@@ -79,7 +79,8 @@ Str combatLabel(const Str& text,const BattleHud::Lookup& lookup){
         {L"単体攻撃",L"단일 공격"},{L"隣接攻撃",L"인접 공격"},{L"全体攻撃",L"전체 공격"},
         {L"弱点属性ダメージUP",L"약점 속성 피해 증가"},{L"与ダメージUP",L"주는 피해 증가"},
         {L"ブレイクゲージ削減量UP",L"브레이크 게이지 감소량 증가"},
-        {L"攻撃力UP",L"공격력 증가"},{L"被ダメージUP",L"받는 피해 증가"},{L"スピードUP",L"속도 증가"}
+        {L"攻撃力UP",L"공격력 증가"},{L"被ダメージUP",L"받는 피해 증가"},{L"スピードUP",L"속도 증가"},
+        {L"聖夜の輝き",L"성야의 빛"},{L"バリア付与",L"배리어 부여"}
     };
     for(auto [ja,ko]:fixed)if(text==ja)return Str(ko);
     return {};
@@ -87,8 +88,8 @@ Str combatLabel(const Str& text,const BattleHud::Lookup& lookup){
 
 // Search for a compact blue or red status badge with white strokes to
 // its right. Probe portraits first, then the stage. Never erase either.
-std::vector<Rect> statusCrops(const Frame& f,Rect v){
-    struct Candidate{Rect region;int score;};
+std::array<std::vector<Rect>,2> statusCrops(const Frame& f,Rect v){
+    struct Candidate{Rect region;int score,color;};
     std::vector<Candidate> candidates;
     hud_detail::Hud h{f,v};
     auto badge=[](uint32_t p){
@@ -119,15 +120,15 @@ std::vector<Rect> statusCrops(const Frame& f,Rect v){
             });
             int score=hits+light+(color<0?12:0)+std::min(8,density/10);
             if(nearby!=candidates.end()){
-                if(score>nearby->score)*nearby={r,score};
-            }else if(candidates.size()<24)candidates.push_back({r,score});
+                if(score>nearby->score)*nearby={r,score,color};
+            }else if(candidates.size()<24)candidates.push_back({r,score,color});
         }
     }
     std::ranges::stable_sort(candidates,std::greater{},&Candidate::score);
-    std::vector<Rect> crops;
+    std::array<std::vector<Rect>,2> crops;
     for(auto& item:candidates){
-        crops.push_back(item.region);
-        if(crops.size()==5)break;
+        auto& color=crops[item.color>0];
+        if(color.size()<5)color.push_back(item.region);
     }
     return crops;
 }
@@ -147,7 +148,7 @@ Blocks BattleHud::observe(const Frame& f,Rect v,Clock::time_point now,const Read
     const bool play=strip==GuideLayout::Battle || strip==GuideLayout::Tab || strip==GuideLayout::SingleTab;
     if(!movie && !target && !play){
         ordinary=false;title={};follow={};action={};ultimate={};ticker.clear();
-        nextEffect={};effectCursor=0;
+        nextEffect={};effectCursor={};nextColor=0;
         return rows;
     }
     applyHudCaptions(f,v,rows,actionStrip(strip));
@@ -218,18 +219,26 @@ Blocks BattleHud::observe(const Frame& f,Rect v,Clock::time_point now,const Read
     probe(action,desc,desc,target || (ordinary && selected!=CommandSelection::None));
     if(!ordinary){
         ticker.clear();
-        nextEffect={};effectCursor=0;
+        nextEffect={};effectCursor={};nextColor=0;
     }else std::erase_if(ticker,[&](const Effect& e){return now>=e.expires;});
-    if(ordinary && read && !scanned && now>=nextEffect && ticker.size()<2){
+    if(ordinary && read && now>=nextEffect && ticker.size()<2){
         nextEffect=now+60ms;
         auto candidates=statusCrops(f,v);
-        // Two small reads at most. Rotate colliding badges so a rejected
-        // composite cannot exhaust every subsequent frame's budget.
-        for(size_t i=0;i<std::min<size_t>(2,candidates.size());++i){
-            auto crop=candidates[effectCursor++%candidates.size()];
+        // A short-lived effect can coincide with a banner or follow-up.
+        // Still give it one read on that frame, two on a quiet frame.
+        // Rotate within each color independently. Alternate colors even
+        // across one-read frames so repeated enemy badges cannot starve buffs.
+        for(size_t i=0;i<candidates.size();++i)if(candidates[i].empty())effectCursor[i]=0;
+        const size_t budget=std::min<size_t>(scanned?1:2,candidates[0].size()+candidates[1].size());
+        for(size_t i=0;i<budget;++i){
+            size_t color=candidates[nextColor].empty()?1-nextColor:nextColor;
+            nextColor=1-color;
+            auto& pool=candidates[color];
+            auto crop=pool[effectCursor[color]++%pool.size()];
             for(auto& b:read(f,crop)){
                 std::erase(b.ja,L' ');std::erase(b.ja,L'　');
-                if(!b.ja.ends_with(L"UP") && !b.ja.ends_with(L"DOWN") && !b.ja.ends_with(L"付与"))continue;
+                if(!b.ja.ends_with(L"UP") && !b.ja.ends_with(L"DOWN") && !b.ja.ends_with(L"付与") &&
+                   b.ja!=L"聖夜の輝き")continue;
                 auto ko=combatLabel(b.ja,lookup);
                 if(ko.empty() || std::ranges::any_of(ticker,[&](const Effect& e){return e.tag.ko==ko;}))continue;
                 Block tag{3,{},b.ja,std::move(ko),{},true,false,true};

@@ -351,6 +351,22 @@ void leadingUiLayout(TestSuite& suite){
     top.box.x=0;
     suite.test(drawCached(layer,src,{top},cfg) && layer.regions()[0].layout==Rect{0,0,100,60},
                L"Leading UI padding preserves both margins at the top left");
+    Block preceding{3,{400,146,200,32},L"見出し",L"제목"};
+    suite.test(drawCached(layer,src,{preceding,header},cfg) &&
+               layer.regions()[1].layout.x==404 && layer.regions()[1].layout.w>=167,
+               L"Leading UI keeps full width under a wider title overlapping by one pixel");
+    Block adjacent{3,{header.box.right()+1,190,80,32},L"隣人",L"이웃"};
+    suite.test(drawCached(layer,src,{header,adjacent},cfg) &&
+               layer.regions()[0].layout.right()<=layer.regions()[1].layout.x &&
+               layer.regions()[1].layout.x==adjacent.box.x-adjacent.box.h/4,
+               L"Leading UI leaves the adjacent column's full painted margin clear");
+    auto ragged=header;
+    ragged.lines.front().w=151;
+    adjacent.box={570,190,80,32};
+    suite.test(drawCached(layer,src,{ragged,adjacent},cfg) &&
+               layer.regions()[0].layout.right()<=layer.regions()[1].layout.x &&
+               layer.regions()[1].layout.x==562,
+               L"Leading UI reserves a sibling beside the shorter first line of a ragged header");
     Block sibling{3,{stop,249,80,32},L"隣",L"옆",{},true};
     suite.test(drawCached(layer,src,{header,sibling},cfg) && bounded(),
                L"Leading UI stops before a sibling overlapping only its lower rows");

@@ -35,7 +35,8 @@ struct BattleHud {
     Blocks shown;
     Clock::time_point nextEffect{};
     bool active=false,ordinary=false;
-    size_t effectCursor=0;
+    std::array<size_t,2> effectCursor{};
+    size_t nextColor=0;
     CommandSelection expanded=CommandSelection::None;
     using Lookup=std::function<Str(const Str&)>;
     Blocks observe(const Frame&,Rect,Clock::time_point,const ReadRegion&,const Lookup&);
