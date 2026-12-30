@@ -7,9 +7,10 @@ import android.util.Log
 // into their original ticket. Neither recognized strings nor pixels enter logs.
 internal class OcrStats {
     var resolved = OcrAccelerator.CPU
+    var fallbackReason: String? = null
     private var model = OcrChoice.ONNX_V6_SMALL
     private var requested = OcrAccelerator.CPU
-    private var initMs = 0L
+    var initMs = 0L
     private var detNs = 0L
     var recNs = 0L
     private val detectors = mutableSetOf<OcrAccelerator>()
@@ -42,11 +43,21 @@ internal class OcrStats {
         if (BuildConfig.DEBUG) Log.d("MadodraCapture", "ticket=$ticket ${status()} ${timings()}")
     }
 
-    fun diagnostic() = "${status()}\ninitMs=$initMs ${timings()}"
+    fun diagnostic() = "${status()}\ninitMs=$initMs ${timings()}" +
+        fallbackReason?.let { "\nCPU 폴백 ($it)" }.orEmpty()
+
+    internal fun beginOpen(choice: OcrChoice, accelerator: OcrAccelerator) {
+        beginTicket()
+        initMs = 0L
+        model = choice
+        requested = accelerator
+        resolved = OcrAccelerator.CPU
+        fallbackReason = null
+    }
 
     fun open(context: Context, choice: OcrChoice, accelerator: OcrAccelerator,
              notify: (String) -> Unit): OcrEngine {
-        requested = accelerator
+        beginOpen(choice, accelerator)
         fun start(actual: OcrChoice): OcrEngine {
             val start = System.nanoTime()
             model = actual

@@ -104,7 +104,8 @@ class OcrLifecycleTest {
         val sessions = OcrSessions({
             val id = options.size
             AutoCloseable { closed += "options$id" }.also(options::add)
-        }, { _, detector -> assertEquals(options.size == 1, detector) }) { name, owner ->
+        }, { _, tier -> assertEquals(options.size == 1, tier.qnn) },
+            detectorTiers = OcrTier.accelerated) { name, owner ->
             assertSame(options.last(), owner)
             AutoCloseable {
                 closed += name
@@ -172,6 +173,118 @@ class OcrLifecycleTest {
         assertEquals(0, session.closes)
         assertThrows(OutOfMemoryError::class.java) { select { throw OutOfMemoryError("test") } }
         assertEquals(1, session.closes)
+    }
+
+    @Test fun failedNotificationClosesValidatedCpuReplacementAndRethrows() {
+        val accelerated = RecordingEngine()
+        val replacement = RecordingEngine()
+        val cause = OrtException("warmup")
+        val notification = IllegalStateException("notification")
+        val thrown = assertThrows(IllegalStateException::class.java) {
+            validatedSessions({ accelerated }, { throw cause }, { replacement }, {
+                assertSame(cause, it)
+                throw notification
+            })
+        }
+        assertSame(notification, thrown)
+        assertEquals(1, accelerated.closes)
+        assertEquals(1, replacement.closes)
+    }
+
+    @Test fun failedCpuInitStillPreservesOriginalWarmupDiagnostic() {
+        val stats = OcrStats()
+        val cause = IllegalStateException("no_qnn_nodes")
+        val cpuFailure = UnsatisfiedLinkError()
+        val failure = assertThrows(UnsatisfiedLinkError::class.java) {
+            validatedSessions({ RecordingEngine() }, { throw cause }, cpu = {
+                assertEquals("warmup: no_qnn_nodes", stats.fallbackReason)
+                throw cpuFailure
+            }, notifyFallback = { fail("CPU never started") }, recordFailure = {
+                assertSame(cause, it)
+                stats.acceleratorFallbackLog(OcrAccelerator.NPU, "warmup", it)
+            })
+        }
+        assertSame(cpuFailure, failure)
+        assertTrue(stats.diagnostic().contains("warmup: no_qnn_nodes"))
+    }
+
+    @Test fun runtimeNotificationFailureClosesBothPairsOnceAndStopsFurtherReads() {
+        val closed = mutableListOf<String>()
+        fun pair(label: String) = OcrSessions({ AutoCloseable { closed += "$label opt" } },
+            { _, _ -> }) { file, _ -> AutoCloseable { closed += "$label $file" } }
+        val cause = OrtException("QNN")
+        val notification = IllegalStateException("notification")
+        DetectorSessions(pair("qnn"), OcrAccelerator.GPU, { pair("cpu") }, {
+            assertSame(cause, it)
+            throw notification
+        }).use { sessions ->
+            val terminal = assertThrows(OcrInitException::class.java) {
+                sessions.detect(960, 448) { _, _, _ -> throw cause }
+            }
+            assertSame(notification, terminal.cause)
+            assertEquals(8, closed.size)
+            assertSame(terminal, assertThrows(OcrInitException::class.java) {
+                sessions.detect(960, 448) { _, _, _ -> error("must not use closed sessions") }
+            })
+        }
+        assertEquals(listOf("qnn rec.onnx", "qnn opt", "qnn det.onnx", "qnn opt",
+            "cpu rec.onnx", "cpu opt", "cpu det.onnx", "cpu opt"), closed)
+    }
+
+    @Test fun warmedRuntimeFailureRecordsCauseBeforeCpuAndNotifiesOnce() {
+        val stats = OcrStats()
+        val cause = IllegalStateException("QNN input shape /private/Conv")
+        val events = mutableListOf<String>()
+        fun pair() = OcrSessions({ AutoCloseable {} }, { _, _ -> }) { _, _ -> RecordingEngine() }
+        val warmed = validatedSessions(::pair, { events += "warmup" }, { error("unexpected") }, { fail() })
+        DetectorSessions(warmed, OcrAccelerator.NPU, { events += "cpu"; pair() }, {
+            assertSame(cause, it)
+            events += "notify"
+        }, recordFailure = {
+            events += stats.acceleratorFallbackLog(OcrAccelerator.NPU, "runtime", it)
+        }).use { sessions ->
+            repeat(2) {
+                sessions.detect(960, 448) { detector, _, _ ->
+                    if (detector === warmed.detector) throw cause
+                    floatArrayOf()
+                }
+            }
+        }
+        assertEquals(listOf("warmup", "ocr accel fallback requested=npu stage=runtime error=IllegalStateException: QNN input shape",
+            "cpu", "notify"), events)
+        assertEquals("runtime: QNN input shape", stats.fallbackReason)
+    }
+
+    @Test fun reopeningStatsClearsPreviousMembershipTimingsAndFallback() {
+        val stats = OcrStats()
+        stats.beginOpen(OcrChoice.ONNX_V6_SMALL, OcrAccelerator.NPU)
+        stats.resolved = OcrAccelerator.NPU
+        stats.initMs = 25
+        stats.detection(OcrAccelerator.NPU, 9_000_000L)
+        stats.detection(OcrAccelerator.CPU, 3_000_000L)
+        stats.recNs = 5_000_000L
+        stats.fallbackReason = "runtime: QNN"
+        assertTrue(stats.diagnostic().contains("initMs=25 detMs=12 recMs=5"))
+        stats.beginOpen(OcrChoice.ONNX_HYBRID_5S, OcrAccelerator.GPU)
+        assertEquals("model=onnx_5s requested=gpu resolved=cpu\ninitMs=0 detMs=0 recMs=0", stats.diagnostic())
+        stats.detection(OcrAccelerator.GPU, 1_000_000L)
+        assertTrue(stats.diagnostic().contains("resolved=gpu_qnn\n"))
+    }
+
+    @Test fun replacingAndClosingProfileDirectoryDeletesPartialFiles() {
+        val cache = java.nio.file.Files.createTempDirectory("ocr-cache").toFile()
+        try {
+            QnnDetector(null, OcrAccelerator.NPU).use { qnn ->
+                val first = qnn.replaceProfileDir(cache)
+                first.resolve("warmup_123.json").writeText("[{")
+                val second = qnn.replaceProfileDir(cache)
+                assertNotEquals(first, second)
+                assertFalse(first.exists())
+                assertTrue(second.isDirectory)
+                second.resolve("warmup_123.json").writeText("[{")
+            }
+            assertTrue(cache.listFiles()!!.isEmpty())
+        } finally { cache.deleteRecursively() }
     }
 
     @Test fun dynamicInitOrInferenceFailureAfterWarmupReplacesPairOnceAtOriginalSize() {
@@ -267,5 +380,68 @@ class OcrLifecycleTest {
                 assertEquals(if (xnnpack) "0" else null, options.configEntries["session.intra_op.allow_spinning"])
             }
         }
+    }
+
+    @Test fun cpuRecognizerAndDynamicDetectorRetryIndependentlyOfWarmedQnn() {
+        val attempts = mutableListOf<OcrTier>()
+        val closed = mutableListOf<String>()
+        val failures = mutableListOf<String>()
+        var warmups = 0
+        val selected = validatedSessions({
+            OcrSessions({
+                val id = attempts.size
+                AutoCloseable { closed += "opt$id" }
+            }, { _, tier ->
+                attempts += tier
+                if (tier == OcrTier.XNNPACK_BASIC) throw UnsatisfiedLinkError()
+            }, cpuTiers = OcrTier.cpu(true), detectorTiers = OcrTier.accelerated,
+                onFailure = { stage, tier, _ -> failures += "$stage $tier" }) { file, _ ->
+                val tier = attempts.last()
+                if (tier == OcrTier.XNNPACK_ALL)
+                    throw OrtException(OrtException.OrtErrorCode.ORT_NOT_IMPLEMENTED, "FusedConv")
+                AutoCloseable { closed += "$file $tier" }
+            }
+        }, { warmups++ }, { error("must keep QNN detector") }, { fail("unexpected fallback") })
+        selected.use {
+            assertEquals(1, warmups)
+            assertEquals(listOf("opt1", "opt2"), closed)
+            assertSame(it.dynamicDetector, it.dynamicDetector)
+            assertEquals(listOf("opt1", "opt2", "opt4", "opt5"), closed)
+            assertEquals(listOf(OcrTier.QNN_ALL, OcrTier.XNNPACK_ALL, OcrTier.XNNPACK_BASIC, OcrTier.CPU_BASIC,
+                OcrTier.XNNPACK_ALL, OcrTier.XNNPACK_BASIC, OcrTier.CPU_BASIC), attempts)
+            assertEquals(listOf("init_rec XNNPACK_ALL", "init_rec XNNPACK_BASIC",
+                "init_det XNNPACK_ALL", "init_det XNNPACK_BASIC"), failures)
+        }
+        assertEquals(listOf("det.onnx CPU_BASIC", "opt6", "rec.onnx CPU_BASIC", "opt3",
+            "det.onnx QNN_ALL", "opt0"), closed.takeLast(6))
+    }
+
+    @Test fun qnnAllFailureRetriesQnnBasicWithFreshOptionsBeforeWarmup() {
+        val events = mutableListOf<String>()
+        var next = 0
+        val selected = validatedSessions({
+            OcrSessions({
+                val id = ++next
+                AutoCloseable { events += "close$id" }
+            }, { _, tier -> events += tier.name }, cpuTiers = OcrTier.cpu(false),
+                detectorTiers = OcrTier.accelerated,
+                onFailure = { stage, _, _ -> events += stage }) { file, _ ->
+                if (next == 1) throw OrtException(OrtException.OrtErrorCode.ORT_NOT_IMPLEMENTED, "Conv")
+                AutoCloseable { events += file }
+            }
+        }, { events += "warmup" }, { error("unexpected CPU") }, { fail() })
+        selected.close()
+        assertEquals(listOf("QNN_ALL", "close1", "init_det", "QNN_BASIC", "CPU_ALL", "warmup",
+            "rec.onnx", "close3", "det.onnx", "close2"), events)
+    }
+
+    @Test fun plainCpuSkipsUnavailableXnnpackAndRetriesEachModelSeparately() {
+        val attempts = mutableListOf<OcrTier>()
+        OcrSessions({ AutoCloseable {} }, { _, tier -> attempts += tier },
+            cpuTiers = OcrTier.cpu(false)) { _, _ ->
+            if (attempts.last().optimized) throw OrtException("unsupported fusion")
+            AutoCloseable {}
+        }.close()
+        assertEquals(listOf(OcrTier.CPU_ALL, OcrTier.CPU_BASIC, OcrTier.CPU_ALL, OcrTier.CPU_BASIC), attempts)
     }
 }

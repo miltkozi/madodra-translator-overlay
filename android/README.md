@@ -54,7 +54,9 @@ adb -s $env:ANDROID_SERIAL install -r app/build/outputs/apk/debug/app-debug.apk
 
 두 ONNX 모델은 검출과 인식에 독립된 세션을 사용합니다. ORT의 CPU 스레드는 최대 4개입니다. XNNPACK과 함께 사용할 때는 대기 중인 ORT 스레드가 CPU를 계속 점유하지 않도록 설정합니다. Qualcomm arm64 기기에서 NPU는 QNN HTP(`npu_qnn`), GPU는 QNN GPU(`gpu_qnn`)를 사용합니다. GPU는 게임 프레임과 발열에 영향을 줄 수 있습니다. 960×448 검출 입력만 가속하고 세로 화면이나 자막처럼 크기가 다른 입력은 별도 CPU 검출기로 처리합니다. 이 검출기를 만들거나 실행하지 못하면 새 CPU 세션에서 같은 크기로 다시 시도합니다. 가변 폭 인식기는 항상 CPU에서 실행합니다.
 
-초기화 때 더미 검출 1회를 실행해 결과가 유한하고 QNN이 실제 연산을 맡았는지 확인합니다. 지원하지 않거나 오류가 발생하면 가속 세션을 정리한 뒤 CPU로 전환하고 한 번 안내합니다. ONNX 초기화 자체가 실패하면 현재 공유에 ML Kit을 사용합니다. 저장한 설정은 유지합니다.
+검출기와 인식기는 각각 `ALL_OPT`에서 시작합니다. QNN 검출기의 세션 생성이 ORT 오류로 실패하면 새 옵션과 프로파일 경로로 QNN `BASIC_OPT`를 시도합니다. CPU 세션은 XNNPACK이 제공되면 XNNPACK과 함께 `ALL_OPT`, `BASIC_OPT` 순으로 시도한 뒤 기본 CPU `BASIC_OPT`를 사용합니다. XNNPACK이 없으면 기본 CPU에서 두 최적화 단계를 순서대로 시도합니다. 인식기 재시도 중에는 이미 만든 검출기를 유지합니다. ORT 1.24.3의 [결정적 연산 설정](https://github.com/microsoft/onnxruntime/blob/v1.24.3/onnxruntime/core/session/abi_session_options.cc#L379-L384)은 실행 공급자와 독립적인 세션 플래그이므로 모든 단계에서 유지합니다.
+
+초기화 때 더미 검출 1회를 실행해 결과가 유한하고 QNN이 실제 연산을 맡았는지 확인합니다. 가속 경로를 사용할 수 없으면 세션을 정리한 뒤 CPU로 전환하고 한 번 안내합니다. ONNX 초기화 자체가 실패하면 현재 공유에 ML Kit을 사용합니다. 저장한 설정은 유지합니다. 릴리스에서도 `adb logcat -s MadodraCapture:D`로 실패한 검출기(`init_det`) 또는 인식기(`init_rec`)의 설정 단계(`tier`)와 허용된 오류 코드·연산자 이름을 확인할 수 있습니다.
 
 ### 모델 및 네이티브 라이브러리 검증
 

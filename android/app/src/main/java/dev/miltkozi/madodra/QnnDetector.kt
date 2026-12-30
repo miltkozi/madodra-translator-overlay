@@ -11,6 +11,9 @@ import java.io.InputStream
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
+import org.json.JSONArray
+import org.json.JSONException
+import org.json.JSONTokener
 
 internal const val QNN_WIDTH = 960
 internal const val QNN_HEIGHT = 448
@@ -76,12 +79,57 @@ internal fun fixDetectorShape(options: OrtSession.SessionOptions) {
 // Having the provider in ORT is insufficient. Some unsupported devices return
 // a working session with every node assigned to CPU. Profile only the dummy run.
 internal fun usedQnn(profile: File): Boolean {
-    val provider = Regex(""""provider"\s*:\s*"QNNExecutionProvider"""")
-    return profile.useLines { lines -> lines.any { provider.containsMatchIn(it) } }
+    val text = profile.readText()
+    if ('\u0000' in text) return false
+    val events = try {
+        val tokener = JSONTokener(text)
+        val root = tokener.nextValue() as? JSONArray ?: return false
+        // Android's nextClean() also skips comments. Only JSON whitespace may follow.
+        while (tokener.more()) {
+            val ch = tokener.next()
+            if (ch == '\u0000' && !tokener.more()) break // Literal NULs were rejected above.
+            if (ch != ' ' && ch != '\t' && ch != '\r' && ch != '\n') return false
+        }
+        root
+    } catch (_: JSONException) {
+        return false
+    }
+    for (i in 0 until events.length()) {
+        val event = events.optJSONObject(i) ?: continue
+        if (event.optString("cat") != "Node") continue
+        val provider = event.optJSONObject("args")?.optString("provider").orEmpty()
+        // Compiled partitions have names such as QNNExecutionProvider_QNN_<hash>_<id>_kernel_time.
+        // An explicit assignment to another EP always wins over the node name.
+        if (provider == "QNNExecutionProvider" ||
+            (provider.isEmpty() && event.optString("name").startsWith("QNNExecutionProvider_"))) return true
+    }
+    return false
+}
+
+internal fun warmupProfile(dir: File, reported: String): File {
+    check(reported.isNotBlank()) { "profile_path_empty" }
+    // A relative filename belongs to the session's private profile directory.
+    val file = dir.resolve(reported).canonicalFile
+    check(file.parentFile == dir.canonicalFile) { "profile_path_invalid" }
+    check(file.isFile) { "profile_missing" }
+    check(file.length() > 0) { "profile_empty" }
+    return file
 }
 
 internal class QnnDetector(private val context: Context?, private val accelerator: OcrAccelerator) : AutoCloseable {
     private var profileDir: File? = null
+    fun verifyProfile(reported: String) {
+        val profile = warmupProfile(checkNotNull(profileDir), reported)
+        check(usedQnn(profile)) { "no_qnn_nodes" }
+    }
+
+    internal fun replaceProfileDir(cacheDir: File): File {
+        // A failed ALL_OPT attempt can leave a partial profile. BASIC_OPT
+        // must use a separate directory even within the same timestamp.
+        close()
+        return Files.createTempDirectory(cacheDir.toPath(), "ocr-").toFile().also { profileDir = it }
+    }
+
     fun configure(options: OrtSession.SessionOptions) {
         val context = requireNotNull(context)
         check(eligibleForQnn(Build.SOC_MANUFACTURER, Build.HARDWARE, Build.BOARD)) { "unsupported_soc" }
@@ -97,8 +145,7 @@ internal class QnnDetector(private val context: Context?, private val accelerato
             config["htp_graph_finalization_optimization_mode"] = "1"
         }
         fixDetectorShape(options)
-        profileDir = Files.createTempDirectory(context.cacheDir.toPath(), "ocr-").toFile()
-        options.enableProfiling(File(profileDir, "warmup").absolutePath)
+        options.enableProfiling(replaceProfileDir(context.cacheDir).resolve("warmup").absolutePath)
         options.addQnn(config)
     }
 
@@ -106,6 +153,7 @@ internal class QnnDetector(private val context: Context?, private val accelerato
     // including partial profiles left behind by failed native initialization.
     override fun close() {
         val dir = profileDir ?: return
+        profileDir = null
         dir.listFiles()?.forEach { it.delete() }
         dir.delete()
     }

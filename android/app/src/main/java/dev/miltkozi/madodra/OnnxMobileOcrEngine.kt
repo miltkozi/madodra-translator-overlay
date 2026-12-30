@@ -9,6 +9,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.util.Log
 import java.io.Closeable
+import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.channels.FileChannel
@@ -102,33 +103,65 @@ internal class OnnxMobileOcrEngine(
     }
 }
 
+internal enum class OcrTier(val optimized: Boolean, val xnnpack: Boolean = false, val qnn: Boolean = false) {
+    QNN_ALL(true, qnn = true), QNN_BASIC(false, qnn = true),
+    XNNPACK_ALL(true, xnnpack = true), XNNPACK_BASIC(false, xnnpack = true),
+    CPU_ALL(true), CPU_BASIC(false);
+
+    companion object {
+        val accelerated = listOf(QNN_ALL, QNN_BASIC)
+        fun cpu(xnnpack: Boolean) = if (xnnpack) listOf(XNNPACK_ALL, XNNPACK_BASIC, CPU_BASIC)
+            else listOf(CPU_ALL, CPU_BASIC)
+    }
+}
+
 // Every session borrows its own options. The same stack unwinds a partial
 // construction, a failed warmup and normal shutdown in reverse order.
 internal class OcrSessions<O : AutoCloseable, S : AutoCloseable>(
     private val options: () -> O,
-    private val configure: (O, Boolean) -> Unit,
+    private val configure: (O, OcrTier) -> Unit,
+    private val cpuTiers: List<OcrTier> = listOf(OcrTier.CPU_BASIC),
+    detectorTiers: List<OcrTier> = cpuTiers,
+    private val onFailure: (String, OcrTier, Throwable) -> Unit = { _, _, _ -> },
     private val open: (String, O) -> S
 ) : Closeable {
     private val owned = ArrayDeque<AutoCloseable>()
     val detector: S
     val recognizer: S
     // Portrait and cropped reads use their original aspect and resolution.
-    val dynamicDetector by lazy(LazyThreadSafetyMode.NONE) { create("det.onnx", false) }
+    val dynamicDetector by lazy(LazyThreadSafetyMode.NONE) { create("det.onnx", cpuTiers) }
 
     init {
         try {
-            detector = create("det.onnx", true)
-            recognizer = create("rec.onnx", false)
+            detector = create("det.onnx", detectorTiers)
+            recognizer = create("rec.onnx", cpuTiers)
         } catch (failure: Throwable) {
             close()
             throw failure
         }
     }
 
-    private fun create(file: String, primaryDetector: Boolean): S {
+    // An unsupported kernel or missing XNNPACK symbol only invalidates this
+    // attempt. Keep the successfully compiled detector alive during rec retries.
+    private fun create(file: String, tiers: List<OcrTier>): S {
+        val stage = if (file == "det.onnx") "init_det" else "init_rec"
+        for ((index, tier) in tiers.withIndex()) {
+            try {
+                return attempt(file, tier)
+            } catch (failure: Throwable) {
+                if (failure !is Exception && failure !is LinkageError) throw failure
+                onFailure(stage, tier, failure)
+                val retry = failure is OrtException || (!tier.qnn && failure is LinkageError)
+                if (!retry || index == tiers.lastIndex) throw failure
+            }
+        }
+        error("Missing OCR session configuration")
+    }
+
+    private fun attempt(file: String, tier: OcrTier): S {
         val owner = options()
         try {
-            configure(owner, primaryDetector)
+            configure(owner, tier)
             val session = open(file, owner)
             owned.addLast(owner)
             owned.addLast(session)
@@ -150,22 +183,68 @@ internal class OcrSessions<O : AutoCloseable, S : AutoCloseable>(
     }
 }
 
+private const val SAFE_LIBRARY = """lib(?:Qnn(?:Htp|Gpu|System|HtpPrepare)|cdsprpc|OpenCL)\.so"""
+
+// Spaces are legal in paths. Discard the entire tail from the first path,
+// except for an exact known library basename and optional loader error code.
+private fun stripDiagnosticPath(line: String): String {
+    val path = Regex("""[^\s"'()]*[\\/].*""").find(line) ?: return line
+    val basename = path.value.substringAfterLast('/').substringAfterLast('\\')
+    val library = Regex("""$SAFE_LIBRARY(?: error (?:0x[a-fA-F0-9]{1,8}|\d{1,6}))?""")
+    return line.take(path.range.first) + if (library.matches(basename)) basename else ""
+}
+
 // Vendor messages can include installation paths and arbitrary input. Keep only
 // diagnostic tokens from the first line, never a raw message or stack trace.
-internal fun acceleratorFallbackLog(requested: OcrAccelerator, stage: String, failure: Throwable): String {
+private fun safeOrtDetail(failure: Throwable): String {
+    // Even the words before a separator can be part of a relative filename.
+    if (failure is IOException) return ""
     val line = failure.message.orEmpty().lineSequence().first().take(1024)
+        .substringBefore(" node with name ").substringBefore(" Name:")
+        .replace(Regex("""node:'[^']*'"""), "")
     val tokens = Regex(
         """\b(?:unsupported_soc|provider_unavailable|backend_missing|nonfinite_output|no_qnn_nodes|""" +
-            """(?:QNN|ORT)_[A-Z0-9_]+|(?i:fastrpc|cdsp|htp|opencl|dlopen|lib(?:Qnn\w+|cdsprpc|OpenCL)\.so|""" +
-            """(?:error|code|status)[ :=]+(?:0x[a-f0-9]+|\d+)))\b"""
+            """profile_path_empty|profile_path_invalid|profile_missing|profile_empty|endProfiling|""" +
+            """FileNotFoundException|IllegalStateException|OrtException|INVALID_ARGUMENT|NOT_IMPLEMENTED|""" +
+            """FAIL|RUNTIME_EXCEPTION|EP_FAIL|QNN|QNNExecutionProvider|XnnpackExecutionProvider|CPUExecutionProvider|""" +
+            """LayerNormalization|SimplifiedLayerNormalization|SkipLayerNormalization|FusedConv|NhwcFusedConv|""" +
+            """FastGelu|Gelu|Conv|MatMul|Gemm|Resize|Cast|Softmax|Clip|Transpose|Unsqueeze|Concat|ReduceMean|""" +
+            """(?i:could|implementation|kernel|opset|version|float16|MLFloat16|deterministic|xnnpack|nchwc|""" +
+            """shape|output|input|fastrpc|cdsp|htp|opencl|dlopen|$SAFE_LIBRARY|""" +
+            """(?:error|code|status)[ :=]+(?:0x[a-f0-9]{1,8}|\d{1,6})))\b"""
     )
-    val detail = tokens.findAll(line).map { it.value }.distinct().joinToString(" ").take(120)
-    return "ocr accel fallback requested=${requested.key} stage=$stage error=${failure.javaClass.simpleName}" +
+    val code = (failure as? OrtException)?.code?.name
+    return (listOfNotNull(code) + tokens.findAll(stripDiagnosticPath(line)).map { it.value })
+        .distinct().joinToString(" ").take(160)
+}
+
+internal fun OcrStats.acceleratorFallbackLog(requested: OcrAccelerator, stage: String, failure: Throwable): String {
+    val detail = safeOrtDetail(failure)
+    val type = failure.javaClass.simpleName
+    fallbackReason = "$stage: ${detail.ifEmpty { type }}"
+    return "ocr accel fallback requested=${requested.key} stage=$stage error=$type" +
         if (detail.isEmpty()) "" else ": $detail"
 }
 
+// Record the original failure before attempting CPU initialization. Ownership
+// transfers to the caller only after the user notification succeeds.
+private fun <T : Closeable> recoverCpu(
+    cause: Throwable, cpu: () -> T, recordFailure: (Throwable) -> Unit, notifyFallback: (Throwable) -> Unit
+): T {
+    recordFailure(cause)
+    val replacement = cpu()
+    try {
+        notifyFallback(cause)
+        return replacement
+    } catch (failure: Throwable) {
+        replacement.close()
+        throw failure
+    }
+}
+
 internal fun <T : Closeable> validatedSessions(
-    accelerated: () -> T, warmup: (T) -> Unit, cpu: () -> T, notifyFallback: (Throwable) -> Unit
+    accelerated: () -> T, warmup: (T) -> Unit, cpu: () -> T, notifyFallback: (Throwable) -> Unit,
+    recordFailure: (Throwable) -> Unit = {}
 ): T {
     val cause = try {
         val sessions = accelerated()
@@ -181,14 +260,15 @@ internal fun <T : Closeable> validatedSessions(
     } catch (failure: Exception) {
         failure
     }
-    return cpu().also { notifyFallback(cause) }
+    return recoverCpu(cause, cpu, recordFailure, notifyFallback)
 }
 
 // One serial owner for the warmed pair and its optional, lazily opened CPU
 // detector. A failed accelerator pair is discarded even if CPU recovery fails.
 internal class DetectorSessions<O : AutoCloseable, S : AutoCloseable>(
     private var pair: OcrSessions<O, S>, private var active: OcrAccelerator,
-    private val cpu: () -> OcrSessions<O, S>, private val notifyFallback: () -> Unit
+    private val cpu: () -> OcrSessions<O, S>, private val notifyFallback: (Throwable) -> Unit,
+    private val recordFailure: (Throwable) -> Unit = {}
 ) : Closeable {
     private var terminal: OcrInitException? = null
     val recognizer get() = pair.recognizer
@@ -202,24 +282,25 @@ internal class DetectorSessions<O : AutoCloseable, S : AutoCloseable>(
     fun detect(width: Int, height: Int, run: (S, Int, Int) -> FloatArray): FloatArray {
         terminal?.let { throw it }
         val dynamic = active != OcrAccelerator.CPU && (width != QNN_WIDTH || height != QNN_HEIGHT)
-        try {
+        val cause = try {
             return run(if (dynamic) pair.dynamicDetector else pair.detector, width, height)
         } catch (failure: LinkageError) {
             if (active == OcrAccelerator.CPU) stop(failure)
+            failure
         } catch (failure: Exception) {
             if (active == OcrAccelerator.CPU) throw failure
+            failure
         }
 
         pair.close()
         active = OcrAccelerator.CPU
         try {
-            pair = cpu()
+            pair = recoverCpu(cause, cpu, recordFailure, notifyFallback)
         } catch (failure: LinkageError) {
             stop(failure)
         } catch (failure: Exception) {
             stop(failure)
         }
-        notifyFallback()
         return try {
             run(pair.detector, width, height)
         } catch (failure: LinkageError) {
@@ -246,7 +327,7 @@ internal fun configureCpuThreads(options: OrtSession.SessionOptions, xnnpack: Bo
 internal class MobilePaddleOcr(
     labels: List<String>, requested: OcrAccelerator = OcrAccelerator.CPU,
     private val stats: OcrStats = OcrStats(), notifyFallback: () -> Unit = {},
-    context: Context? = null, private val map: (String) -> ByteBuffer
+    private val context: Context? = null, private val map: (String) -> ByteBuffer
 ) : Closeable {
     private val env = OrtEnvironment.getEnvironment()
     private val input = OcrInput()
@@ -257,60 +338,62 @@ internal class MobilePaddleOcr(
     private var scores = FloatArray(0)
     private val sessions = run {
         require(ctc.classes == 12939) { "v6_small dictionary mismatch" }
+        fun record(stage: String, cause: Throwable) {
+            val diagnostic = stats.acceleratorFallbackLog(requested, stage, cause)
+            if (context != null) Log.d("MadodraCapture", diagnostic)
+        }
         var active = requested
         val selected = if (requested == OcrAccelerator.CPU) cpuSessions()
         else {
             val qnn = QnnDetector(context, requested)
             qnn.use {
-                var stage = "init"
+                var stage = "init_det"
                 validatedSessions(
-                    accelerated = { openSessions(configureDetector = qnn::configure) },
+                    accelerated = { openSessions(qnn) { stage = it } },
                     warmup = { pair ->
                         stage = "warmup"
                         val dummy = FloatArray(3 * QNN_WIDTH * QNN_HEIGHT)
                         val result = detect(pair.detector, QNN_WIDTH, QNN_HEIGHT, dummy)
                         check(result.all { it.isFinite() }) { "nonfinite_output" }
-                        check(usedQnn(java.io.File(pair.detector.endProfiling()))) { "no_qnn_nodes" }
+                        stage = "endProfiling"
+                        val reported = pair.detector.endProfiling()
+                        stage = "profile"
+                        qnn.verifyProfile(reported)
                     },
                     cpu = { active = OcrAccelerator.CPU; cpuSessions() },
-                    notifyFallback = { cause ->
-                        if (BuildConfig.DEBUG && context != null)
-                            Log.d("MadodraCapture", acceleratorFallbackLog(requested, stage, cause))
-                        notifyFallback()
-                    }
+                    notifyFallback = { notifyFallback() },
+                    recordFailure = { record(stage, it) }
                 )
             }
         }
         stats.resolved = active
-        DetectorSessions(selected, active, ::cpuSessions, notifyFallback)
+        DetectorSessions(selected, active, ::cpuSessions, { notifyFallback() },
+            recordFailure = { record("runtime", it) })
     }
 
-    private fun cpuSessions(): OcrSessions<OrtSession.SessionOptions, OrtSession> {
-        return try {
-            openSessions()
-        } catch (_: OrtException) {
-            openSessions(optimized = false)
-        } catch (_: LinkageError) {
-            openSessions(optimized = false)
-        }
-    }
+    private fun cpuSessions() = openSessions()
 
-    private fun openSessions(optimized: Boolean = true,
-                             configureDetector: ((OrtSession.SessionOptions) -> Unit)? = null) =
-        OcrSessions({ OrtSession.SessionOptions() }, configure = { options, detector ->
-            val accelerated = detector && configureDetector != null
-            val xnnpack = !accelerated && optimized && OrtProvider.XNNPACK in OrtEnvironment.getAvailableProviders()
-            val threads = configureCpuThreads(options, xnnpack)
+    private fun openSessions(qnn: QnnDetector? = null, failedStage: (String) -> Unit = {}):
+        OcrSessions<OrtSession.SessionOptions, OrtSession> {
+        val cpu = OcrTier.cpu(OrtProvider.XNNPACK in OrtEnvironment.getAvailableProviders())
+        return OcrSessions({ OrtSession.SessionOptions() }, configure = { options, tier ->
+            val threads = configureCpuThreads(options, tier.xnnpack)
+            // ORT 1.24.3 sets a session flag here, independently of provider registration.
             options.setDeterministicCompute(true)
-            if (optimized) {
+            if (tier.optimized) {
                 // FP16 cast insertion breaks this fusion in the bundled recognizer.
                 options.addConfigEntry("optimization.disable_specified_optimizers", "SimplifiedLayerNormFusion")
                 options.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
             } else options.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.BASIC_OPT)
-            if (detector && configureDetector != null) configureDetector(options)
-            else if (xnnpack)
-                options.addXnnpack(mapOf("intra_op_num_threads" to threads.toString()))
-        }) { file, options -> env.createSession(map(file), options) }
+            if (tier.qnn) requireNotNull(qnn).configure(options)
+            if (tier.xnnpack) options.addXnnpack(mapOf("intra_op_num_threads" to threads.toString()))
+        }, cpuTiers = cpu, detectorTiers = if (qnn == null) cpu else OcrTier.accelerated,
+            onFailure = { stage, tier, failure ->
+                failedStage(stage)
+                if (context != null) Log.d("MadodraCapture",
+                    "ocr session failed stage=$stage tier=$tier error=${failure.javaClass.simpleName} ${safeOrtDetail(failure)}")
+            }) { file, options -> env.createSession(map(file), options) }
+    }
 
     private fun detect(detector: OrtSession, w: Int, h: Int, frame: FloatArray) =
         infer(detector, w, h, longArrayOf(1, 1, h.toLong(), w.toLong())) { frame }

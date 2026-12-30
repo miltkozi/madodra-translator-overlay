@@ -1,10 +1,15 @@
 package dev.miltkozi.madodra
 
+import ai.onnxruntime.OnnxTensor
 import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
 import ai.onnxruntime.TensorInfo
 import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.nio.FloatBuffer
 import java.nio.channels.FileChannel
+import java.nio.file.Files
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -243,11 +248,86 @@ class OnnxMobileOcrTest {
     @Test fun qnnProfileMustShowActualExecution() {
         val profile = File.createTempFile("ocr", ".json")
         try {
-            profile.writeText("""[{"name":"QNNExecutionProvider","args":{"provider":"CPUExecutionProvider"}}]""")
+            profile.writeText("""[{"cat":"Session","args":{"provider":"QNNExecutionProvider"}},
+                {"cat":"Node","name":"QNNExecutionProvider_QNN_123_1_kernel_time","args":{"provider":"CPUExecutionProvider"}}]""")
             assertFalse(usedQnn(profile))
-            profile.appendText("""{"args":{"provider": "QNNExecutionProvider"}}""")
+            profile.writeText("""[{"cat" : "Node","name" : "Conv_1_kernel_time","args":{"provider": "QNNExecutionProvider"}}]""")
+            assertTrue(usedQnn(profile))
+            profile.writeText("""[{"cat":"Node","name":"QNNExecutionProvider_QNN_123_1_kernel_time","args":{}}]""")
             assertTrue(usedQnn(profile))
         } finally { profile.delete() }
+    }
+
+    @Test fun profileRequiresOneCompleteArrayWithNoTrailingGarbage() {
+        val profile = File.createTempFile("ocr", ".json")
+        val valid = """[{"cat":"Node","args":{"provider":"QNNExecutionProvider"}}]"""
+        try {
+            for (text in listOf("$valid trailing", "$valid []", valid.dropLast(1), "{}", "$valid\u0000text")) {
+                profile.writeText(text)
+                assertFalse(usedQnn(profile))
+            }
+            profile.writeText("$valid \r\n\t")
+            assertTrue(usedQnn(profile))
+        } finally { profile.delete() }
+    }
+
+    @Test fun profileRejectsTrailingCommentsAndAcceptsOnlyJsonWhitespace() {
+        val profile = File.createTempFile("ocr", ".json")
+        val valid = """[{"cat":"Node","args":{"provider":"QNNExecutionProvider"}}]"""
+        try {
+            for (suffix in listOf(" //garbage", " /*comment*/", "\r\n#comment", "\u000c", "\u0000")) {
+                profile.writeText(valid + suffix)
+                assertFalse(usedQnn(profile))
+            }
+            profile.writeText(valid + " \r\n\t ")
+            assertTrue(usedQnn(profile))
+        } finally { profile.delete() }
+    }
+
+    @Test fun fixedWarmupProducesFiniteMatchingPinnedAndUnpinnedOutputsAndProfile() {
+        val env = OrtEnvironment.getEnvironment()
+        val size = QNN_WIDTH * QNN_HEIGHT
+        val shape = longArrayOf(1, 1, QNN_HEIGHT.toLong(), QNN_WIDTH.toLong())
+        val inputShape = shape.copyOf().apply { this[1] = 3 }
+        fun direct(length: Int): FloatBuffer =
+            ByteBuffer.allocateDirect(length * Float.SIZE_BYTES).order(ByteOrder.nativeOrder()).asFloatBuffer()
+        for (choice in listOf(OcrChoice.ONNX_V6_SMALL, OcrChoice.ONNX_HYBRID_5S)) {
+            val dir = Files.createTempDirectory("warmup-").toFile()
+            try {
+                val model = File("src/main/assets", choice.asset("det.onnx"))
+                OrtSession.SessionOptions().use { options ->
+                    configureCpuThreads(options, false)
+                    options.setDeterministicCompute(true)
+                    options.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
+                    fixDetectorShape(options)
+                    options.enableProfiling(dir.resolve("warmup").absolutePath)
+                    env.createSession(model.absolutePath, options).use { session ->
+                        val output = direct(size)
+                        OnnxTensor.createTensor(env, direct(3 * size), inputShape).use { x ->
+                            val inputs = mapOf("x" to x)
+                            OnnxTensor.createTensor(env, output, shape).use { y ->
+                                session.run(inputs, mapOf("fetch_name_0" to y)).close()
+                            }
+                            output.rewind()
+                            val pinned = FloatArray(size).also { output.get(it) }
+                            assertTrue(pinned.all { it.isFinite() })
+                            session.run(inputs).use { result ->
+                                val tensor = result[0] as OnnxTensor
+                                assertArrayEquals(shape, tensor.info.shape)
+                                val unpinned = FloatArray(size).also { tensor.floatBuffer.get(it) }
+                                assertTrue(unpinned.all { it.isFinite() })
+                                assertArrayEquals(pinned, unpinned, 0f)
+                            }
+                        }
+                        val reported = session.endProfiling()
+                        assertTrue(File(reported).isAbsolute)
+                        val profile = warmupProfile(dir, reported)
+                        assertTrue(profile.readText().contains("CPUExecutionProvider"))
+                        assertFalse(usedQnn(profile))
+                    }
+                }
+            } finally { dir.deleteRecursively() }
+        }
     }
 
     @Test fun bothDetectorsResolveToTheS23WarmupShape() {
