@@ -12,13 +12,27 @@ android {
         applicationId = "dev.miltkozi.madodra"
         minSdk = 31
         targetSdk = 35
-        versionCode = 80100
-        versionName = "8.1.0"
+        versionCode = 80200
+        versionName = "8.2.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
         externalNativeBuild.cmake {
             arguments += "-DANDROID_STL=c++_static"
             targets += "madodra_android"
+        }
+    }
+    val releaseKey = signingConfigs.create("release") {
+        storeFile = System.getenv("MADODRA_KEYSTORE_PATH")?.takeIf { it.isNotBlank() }?.let { file(it) }
+        storePassword = System.getenv("MADODRA_KEYSTORE_PASSWORD")
+        keyAlias = System.getenv("MADODRA_KEY_ALIAS")
+        keyPassword = System.getenv("MADODRA_KEY_PASSWORD")
+        enableV2Signing = true
+        enableV3Signing = true
+    }
+    buildTypes {
+        release {
+            isMinifyEnabled = false
+            signingConfig = releaseKey
         }
     }
     buildFeatures { buildConfig = true }
@@ -31,6 +45,24 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 }
+
+// Inspect the resolved graph so aggregate tasks and abbreviated task names are covered too.
+val releasePackaging = setOf("assembleRelease", "packageRelease", "bundleRelease",
+    "packageReleaseBundle", "signReleaseBundle")
+gradle.taskGraph.whenReady {
+    if (allTasks.any { it.project == project && it.name in releasePackaging }) {
+        val required = listOf("MADODRA_KEYSTORE_PATH", "MADODRA_KEYSTORE_PASSWORD",
+            "MADODRA_KEY_ALIAS", "MADODRA_KEY_PASSWORD")
+        val missing = required.filter { System.getenv(it).isNullOrBlank() }
+        if (missing.isNotEmpty()) {
+            throw GradleException("Release signing requires non-blank environment variables: ${missing.joinToString()}")
+        }
+        if (android.signingConfigs.getByName("release").storeFile?.isFile != true) {
+            throw GradleException("Release signing requires MADODRA_KEYSTORE_PATH to point to an existing file.")
+        }
+    }
+}
+
 kotlin { compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) } }
 
 dependencies {

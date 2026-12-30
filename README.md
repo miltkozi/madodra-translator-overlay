@@ -2,10 +2,11 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20x64-0078D6.svg)](https://github.com/miltkozi/madodra-translator-overlay/releases/latest)
-[![Release](https://img.shields.io/badge/Release-v8.1.0-2ea44f.svg)](https://github.com/miltkozi/madodra-translator-overlay/releases/latest)
+[![Android](https://img.shields.io/badge/Android-12%2B-3DDC84.svg)](https://github.com/miltkozi/madodra-translator-overlay/blob/v8.2.0/android/README.md)
+[![Release](https://img.shields.io/badge/Release-v8.2.0-2ea44f.svg)](https://github.com/miltkozi/madodra-translator-overlay/releases/latest)
 [![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-Support-FFDD00?logo=buy-me-a-coffee&logoColor=black)](https://buymeacoffee.com/miltkozir)
 
-Windows 10 버전 2004 이상에서 마기아 엑세드라의 일본어 대사와 메뉴를 한국어로 표시하는 Windows x64 앱입니다. 기본 OCR 엔진은 PP-OCR입니다. Windows OCR을 사용하려면 일본어 OCR 언어 팩을 설치하세요.
+마기아 엑세드라의 일본어 대사와 메뉴를 한국어로 표시하는 Windows x64 및 Android 앱입니다. Windows 10 버전 2004 이상에서는 기본 OCR 엔진으로 PP-OCR을 사용합니다. Windows OCR을 사용하려면 일본어 OCR 언어 팩을 설치하세요.
 
 **비공식 팬 프로젝트**입니다. 게임 제작사·배급사와 제휴 관계가 없습니다. 자체 소스 코드는 [MIT 라이선스](LICENSE)로 제공합니다. 모델, 런타임, OCR 구성 요소에는 [각 배포처의 라이선스](THIRD_PARTY_LICENSES.md)가 적용됩니다. 앱은 무료이며 외부 API 사용료는 각 서비스의 요금제에 따릅니다. 상단 후원 링크는 오픈소스 개발에 대한 순수 자발적 응원 용도입니다.
 
@@ -31,7 +32,17 @@ Windows 10 버전 2004 이상에서 마기아 엑세드라의 일본어 대사�
 
 </details>
 
-## 시스템 요구 사양 (추정)
+## Android Companion App
+
+[GitHub Releases](https://github.com/miltkozi/madodra-translator-overlay/releases/latest)에서 **`MadodraOverlay-v8.2.0-android.apk`**를 설치하세요. 다른 앱 위에 표시를 허용하고 번역 서비스를 선택한 뒤 화면 공유를 시작합니다. 일본어 OCR은 기기에서 실행하며 번역할 문장과 관련 용어·문맥은 선택한 서버로 보냅니다.
+
+- **Android 12 이상(API 31+) · 하이브리드** — 스토리 대사는 자동 자막으로 읽고 메뉴와 전투 화면은 **UI 스캔**을 눌러 번역합니다.
+- **Android 14 QPR2 이상 · 실시간 자동 모드** — **실시간 원본 치환**을 켜고 게임 한 개만 공유하세요. 오버레이 제외 검사에 통과하면 대사와 UI를 장면에 맞춰 자동으로 번역합니다. 전체 화면 공유 또는 검사 실패 시 하이브리드로 동작합니다.
+- **GitHub 원클릭 업데이트** — **업데이트 확인** 후 **업데이트 다운로드 및 설치**를 누르세요. 앱이 APK의 크기와 SHA-256, 앱 ID, 버전을 확인하면 Android 설치 화면에서 승인합니다.
+
+권한 설정과 번역 서버 연결 방법은 [Android 사용 안내](https://github.com/miltkozi/madodra-translator-overlay/blob/v8.2.0/android/README.md)를 참고하세요.
+
+## Windows 시스템 요구 사양 (추정)
 
 ### 외부 번역 API / 원격 서버
 
@@ -40,7 +51,7 @@ Windows 10 버전 2004 이상에서 마기아 엑세드라의 일본어 대사�
 | 항목 | 예상 사양 |
 | --- | --- |
 | 로컬 번역 모델 VRAM | **0 GB** |
-| 네트워크와 계정 | Azure 번역(F0), Google Cloud Translation(v2 Basic), DeepL API, OpenAI 호환(OpenRouter 등)은 인터넷 연결과 해당 서비스의 API 키가 필요합니다. 원격 PLaMo-3는 다른 PC의 `llama.cpp` 등 호환 서버에 연결합니다. |
+| 네트워크와 계정 | PFN PLaMo API, Azure 번역(F0), Google Cloud Translation(v2 Basic), DeepL API, OpenAI 호환(OpenRouter 등)은 인터넷 연결과 해당 서비스의 API 키가 필요합니다. 원격 PLaMo-3는 다른 PC의 `llama.cpp` 등 호환 서버에 연결합니다. |
 | 게임 외 추가 OCR 메모리 | DirectML OCR 약 0.2~0.3 GB(경량 모델 기준), Windows OCR은 전용 VRAM 0 GB |
 | 시스템 RAM | 8~16 GB |
 | 앱 저장 공간 | 약 0.3~0.4 GB. 수 GB의 번역 모델을 내려받을 필요가 없습니다. |
@@ -63,7 +74,7 @@ Windows 10 버전 2004 이상에서 마기아 엑세드라의 일본어 대사�
 
 ## 모델·런타임 원클릭 설치
 
-GitHub Releases에서 `MadodraOverlay-<버전>-win64.zip`을 받아 쓰기 가능한 폴더에 **전체 압축을 풀고** `MadodraOverlay.exe`를 실행하세요. Fast는 경로에 `%`가 있으면 시작하지 않습니다. 배포본에는 OCR 모델, 용어집, Fast 엔진과 전용 Python이 포함됩니다. 시스템 Python이나 pip는 필요 없습니다.
+GitHub Releases에서 `MadodraOverlay-v8.2.0-win64.zip`을 받아 쓰기 가능한 폴더에 **전체 압축을 풀고** `MadodraOverlay.exe`를 실행하세요. Fast는 경로에 `%`가 있으면 시작하지 않습니다. 배포본에는 OCR 모델, 용어집, Fast 엔진과 전용 Python이 포함됩니다. 시스템 Python이나 pip는 필요 없습니다.
 
 | 제어 및 설정 화면 | 모델·런타임 원클릭 설치 화면 |
 | --- | --- |
@@ -173,6 +184,8 @@ Fast가 사용하는 CUDA 검색 위치는 앱의 로컬 런타임, 실제 엔�
 
 ### 서비스별 입력 방법
 
+**PFN 공식 PLaMo API**를 사용하려면 **PFN PLaMo API**를 선택하고 API 키를 입력하세요. 기본 주소는 `https://api.platform.preferredai.jp/v1/chat/completions`입니다. 모델 칸을 비우면 [2027년 1월 31일까지 무료인 체험 모델](https://plamo.preferredai.jp/api) `plamo-3.0-translate-trial`을 사용합니다. 체험 종료 후에는 요금을 확인하고 유료 모델 `plamo-3.0-translate`를 직접 지정하세요. 연결 테스트도 짧은 문장을 번역합니다.
+
 **Azure 번역 · Google 번역 · DeepL API**는 공식 HTTPS 주소를 자동으로 사용합니다. 모델 이름은 입력하지 않아도 됩니다. 세 서비스 모두 화자 이름과 원문이 정확히 일치하는 UI 문구에 이 PC의 용어집을 적용합니다.
 
 | 서비스 | 설정 방법 | 무료 한도와 요금 |
@@ -200,7 +213,7 @@ OpenRouter는 먼저 [API 키를 확인](https://openrouter.ai/docs/api_referenc
 ### 전송 내용과 키 보관
 
 - OCR은 이 PC에서 실행됩니다. 외부 번역 시 선택한 서비스로 번역할 문장이 전송되며 사용료가 발생할 수 있습니다. Azure와 Google에는 현재 문장만, DeepL에는 스토리의 이전 일본어 대사도 보냅니다.
-- OpenAI 호환과 원격 PLaMo-3는 스토리 번역에 최근 대사와 번역을 기본 4턴까지 포함합니다. 두 서비스와 앱에서 실행한 Vulkan 서버는 일치하는 용어를 번역 프롬프트에도 넣습니다.
+- OpenAI 호환과 원격 PLaMo-3는 스토리 번역에 최근 대사와 번역을 기본 4턴까지 포함합니다. 두 서비스와 앱에서 실행한 Vulkan 서버는 일치하는 용어를 번역 프롬프트에도 넣습니다. PFN PLaMo API에도 스토리 문맥과 일치하는 용어를 보냅니다.
 - API 키는 Windows DPAPI로 암호화하고 선택한 서비스와 서버 주소(프로토콜·호스트·포트)에 묶어 저장합니다. 서비스, 서버 주소 또는 Windows 계정이 바뀌면 키를 다시 입력하세요.
 - 공개 서버에는 **HTTPS**가 필요합니다. 앱은 TLS 1.2 이상과 Windows 인증서 검증을 사용하며 리디렉션을 따르지 않습니다. HTTP는 루프백과 허용된 사설망·Tailscale IP에서만 사용할 수 있습니다. HTTP에서는 키와 대사가 암호화되지 않으므로 신뢰하는 네트워크에서만 사용하세요.
 - 번역 캐시는 로컬과 외부 서비스·서버 주소·요청 경로·모델·Azure 리전별로 구분됩니다. 인증 오류, 잘못된 경로, 일일 할당량 초과, 크레딧 부족이 발생하면 설정을 변경할 때까지 번역을 중지합니다. 분당 요청 한도나 일시적 통신 오류는 2초부터 최대 30초까지 간격을 늘려 재시도합니다. 응답이 비었거나 잘리면 한 번만 재시도합니다.
@@ -217,16 +230,18 @@ OpenRouter는 먼저 [API 키를 확인](https://openrouter.ai/docs/api_referenc
 
 ## 빌드와 검증
 
-### 배포 ZIP 만들기 (개발자용)
+### Windows ZIP과 Android APK 배포 준비 (개발자용)
 
 Windows x64 PowerShell 7에서 검증된 빌드와 별도 Fast 폴더를 준비하세요. `scripts/release-inputs.sha256`에는 배포할 로컬 파일과 해시가 고정되어 있습니다. 새 빌드나 모델로 교체할 때는 검증 후 해당 행을 갱신하세요. `-CrtDir`에는 VS 2022의 `VC/Redist/MSVC/14.44.35112/x64/Microsoft.VC143.CRT`를 지정할 수 있습니다. 첫 실행은 Python 및 휠을 `build/release-cache/`에 내려받습니다.
 
 ```powershell
-./scripts/package-release.ps1 -Version v8.1.0 -FastDir D:\artifacts\plamo3-fast
-./scripts/verify-release.ps1 -ZipPath dist/MadodraOverlay-v8.1.0-win64.zip -ModelPath D:\artifacts\plamo-3-translate-0.8b-Q4_K_M.gguf -CudaBin D:\cuda13\bin\x64
+./scripts/package-release.ps1 -Version v8.2.0 -FastDir $env:FAST_DIR -ApkPath android/app/build/outputs/apk/release/app-release.apk
+./scripts/verify-release.ps1 -ZipPath dist/MadodraOverlay-v8.2.0-win64.zip -ApkPath dist/MadodraOverlay-v8.2.0-android.apk -ModelPath $env:MODEL_PATH -CudaBin $env:CUDA_BIN
 ```
 
-검증에는 VS x64 `dumpbin.exe`, 대화형 Windows 데스크톱, CUDA 13 호환 NVIDIA GPU와 드라이버, 세 모델과 CUDA DLL, 임시 공간 약 9 GB, 비어 있는 18082 포트가 필요합니다. 2B와 8B 경로는 `-Model2Path`, `-Model8Path`로 지정할 수 있습니다. 임시 폴더에서 ZIP 내용과 종속성, 설정 화면, 실제 GPU OCR, 설치 전후 실행기와 용어집 경로, GPU 자동 선택 및 일본어→한국어 번역을 확인합니다. 2B와 0.8B 드래프트 조합(K=5)은 실행기 검증용이며 설정 창에서는 8B에만 드래프트를 적용합니다. 배포할 파일은 `dist/`의 ZIP과 `SHA256SUMS.txt`입니다.
+예시의 `FAST_DIR`, `MODEL_PATH`, `CUDA_BIN`에는 각각 Fast 폴더, 0.8B GGUF 파일, CUDA 13 DLL 폴더 경로를 설정합니다. 패키징은 `build/MadodraOverlay.exe`와 서명한 APK를 사용합니다. 검증하려면 같은 버전의 ZIP과 APK, `SHA256SUMS.txt`가 같은 폴더에 있어야 합니다. Android Build Tools 35.0.1의 `apksigner`, `aapt2`, `zipalign`으로 서명 인증서와 앱 정보, 정렬을 확인합니다. 체크섬은 ZIP, APK 순서로 BOM 없는 UTF-8과 LF 줄바꿈으로 기록합니다. `dist/`의 세 파일을 함께 배포하세요.
+
+검증에는 VS x64 `dumpbin.exe`, 대화형 Windows 데스크톱, CUDA 13 호환 NVIDIA GPU와 드라이버, 세 모델과 CUDA DLL, 임시 공간 약 9 GB, 비어 있는 18082 포트가 필요합니다. 2B와 8B 경로는 `-Model2Path`, `-Model8Path`로 지정할 수 있습니다. 임시 폴더에서 ZIP 내용과 종속성, 설정 화면, 실제 GPU OCR, 설치 전후 실행기와 용어집 경로, GPU 자동 선택 및 일본어→한국어 번역을 확인합니다. 2B와 0.8B 드래프트 조합(K=5)은 실행기 검증용이며 설정 창에서는 8B에만 드래프트를 적용합니다.
 
 릴리스 검증 시 PowerShell에서 `$env:MADODRA_STRICT_TESTS='1'`을 지정한 후 전체 `--self-test`를 실행하세요. 누락된 참조 파일이나 GPU 모델로 검사를 건너뛰면 실패 코드가 반환됩니다. V8 검사에는 `qa/v8_refs/`의 원본 21개와 5S, v6M 모델이 필요합니다.
 

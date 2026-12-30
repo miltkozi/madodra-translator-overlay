@@ -6,13 +6,40 @@ param(
     [string]$Model2Path = 'F:\Local LLM\models\PLaMo-3-Translate-2B\plamo-3-translate-2b-Q4_K_M.gguf',
     [string]$Model8Path = 'F:\Local LLM\models\PLaMo-3-Translate-8B\plamo-3-translate-8b-Q4_K_M.gguf',
     [string]$CudaBin = "$env:ProgramFiles\NVIDIA GPU Computing Toolkit\CUDA\v13.3\bin\x64",
-    [string]$Dumpbin
+    [string]$Dumpbin,
+    [ValidateNotNullOrEmpty()][string]$ApkPath,
+    [ValidatePattern('\A[0-9a-fA-F]{64}\z')][string]$ExpectedCertSha256
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 . "$PSScriptRoot/release-common.ps1"
 
 $zip = Get-Item -LiteralPath $ZipPath
+if ($zip.Name -cnotmatch '^MadodraOverlay-(v\d+\.\d+\.\d+)-win64\.zip$') { throw 'Unexpected Windows ZIP filename' }
+$version = $Matches[1]
+Assert-ReleaseVersion $version
+$apkName = "MadodraOverlay-$version-android.apk"
+$sibling = Join-Path $zip.DirectoryName $apkName
+if (!$ApkPath) { $ApkPath = $sibling }
+$apk = Get-Item -LiteralPath $ApkPath
+if (!$apk.Name.Equals($apkName) -or !$apk.DirectoryName.Equals($zip.DirectoryName, [StringComparison]::OrdinalIgnoreCase)) {
+    throw "Expected $apkName beside $($zip.Name)"
+}
+$expected = @(
+    Get-ChecksumLine $zip.FullName $zip.Name
+    Get-ChecksumLine $apk.FullName $apk.Name
+)
+$manifest = [IO.File]::ReadAllBytes("$($zip.DirectoryName)/SHA256SUMS.txt")
+if ($manifest.Length -ge 3 -and $manifest[0] -eq 0xef -and $manifest[1] -eq 0xbb -and $manifest[2] -eq 0xbf) {
+    throw 'SHA256SUMS.txt must not have a UTF-8 BOM'
+}
+if ($manifest -contains 0x0d) { throw 'SHA256SUMS.txt must use LF line endings only' }
+$expectedBytes = [Text.Encoding]::UTF8.GetBytes(($expected -join "`n") + "`n")
+if (![Linq.Enumerable]::SequenceEqual($manifest, $expectedBytes)) {
+    throw 'SHA256SUMS.txt does not exactly match the release artifacts'
+}
+Write-Host "SHA256SUMS.txt OK: $($expected.Count) artifact(s)."
+Test-ReleaseApk $apk.FullName $version $ExpectedCertSha256
 if (!$Dumpbin) {
     $Dumpbin = Get-Command dumpbin.exe -CommandType Application -ErrorAction Ignore | Select-Object -First 1 -ExpandProperty Source
     if (!$Dumpbin) {
@@ -243,10 +270,6 @@ try {
         Remove-Item -LiteralPath "Env:$($variable.Name)"
     }
     $env:PATH = "$system;$env:SystemRoot"
-    $sums = Get-Content -LiteralPath "$($zip.DirectoryName)\SHA256SUMS.txt"
-    $sum = @($sums | Where-Object { $_.EndsWith("  $($zip.Name)") })
-    if ($sum.Count -ne 1) { throw 'Expected a single matching SHA256SUMS.txt entry' }
-    Assert-Digest $zip.FullName $sum[0].Substring(0,64)
     [IO.Compression.ZipFile]::ExtractToDirectory($zip.FullName,$root)
     Test-ReleaseTree $root
     Test-Imports

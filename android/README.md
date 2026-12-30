@@ -1,6 +1,6 @@
 # 마도라 번역 모바일
 
-Android 12 이상에서 실행하는 일본어 → 한국어 번역 오버레이입니다. 앱 ID는 `dev.miltkozi.madodra`입니다. 소스는 상위 저장소의 CMake 대상을 직접 사용하므로 저장소 전체를 체크아웃해야 합니다.
+Android 12(API 31) 이상에서 실행하는 일본어 → 한국어 번역 오버레이입니다. [GitHub Releases](https://github.com/miltkozi/madodra-translator-overlay/releases/latest)에서 `MadodraOverlay-v8.2.0-android.apk`를 설치하세요. 앱 ID는 `dev.miltkozi.madodra`입니다. 소스는 상위 저장소의 CMake 대상을 직접 사용하므로 저장소 전체를 체크아웃해야 합니다.
 
 ## 빌드와 테스트
 
@@ -65,7 +65,7 @@ adb -s $env:ANDROID_SERIAL install -r app/build/outputs/apk/debug/app-debug.apk
 
 번역 서버에서 **PFN PLaMo API**를 선택하고 API 키를 입력한 뒤 **설정 저장 후 연결 테스트**를 누르세요. 기본 주소는 `https://api.platform.preferredai.jp/v1/chat/completions`입니다. 연결 테스트도 짧은 일본어 문장 한 건을 번역합니다.
 
-기본 모델 `plamo-3.0-translate-trial`은 [PFN의 안내](https://docs.plamo.preferredai.jp/en/api)에 따라 **2027-01-31에 종료**됩니다. 이후에도 사용하려면 요금을 확인하고 모델 칸에 `plamo-3.0-translate`를 직접 입력한 뒤 설정을 저장하세요. 앱은 유료 모델로 자동 전환하지 않습니다.
+기본 모델 `plamo-3.0-translate-trial`은 [PFN의 안내](https://plamo.preferredai.jp/api)에 따라 **2027년 1월 31일까지 무료**입니다. 이후에도 사용하려면 요금을 확인하고 모델 칸에 `plamo-3.0-translate`를 직접 입력한 뒤 설정을 저장하세요. 앱은 유료 모델로 자동 전환하지 않습니다.
 
 API 키는 Android Keystore의 AES-256-GCM 키로 암호화하고 제공자와 서버 주소(프로토콜, 호스트, 포트)에 연결해 저장합니다. 주소를 바꿀 때는 신뢰하는 HTTPS 서버인지 확인하세요.
 
@@ -75,7 +75,15 @@ API 키는 Android Keystore의 AES-256-GCM 키로 암호화하고 제공자와 �
 2. **업데이트 다운로드 및 설치**를 누릅니다. 설치 권한이 필요하면 **설정 열기**에서 이 앱을 허용하고 돌아와 버튼을 다시 누르세요.
 3. 앱이 APK의 크기, SHA-256, 앱 ID와 버전을 확인하면 Android 설치 화면에서 설치를 승인합니다. 설치 후에는 권한을 꺼도 됩니다.
 
-배포할 때는 릴리스 태그와 APK의 `versionName`을 맞추고 `versionCode`를 올리세요. 기존 앱과 같은 키로 서명한 APK 한 개(예: `MadodraOverlay-8.1.0-android.apk`)를 올리고 `SHA256SUMS.txt`에 64자리 SHA-256, 공백 두 칸, 정확한 APK 파일명을 한 줄로 추가하세요. Windows ZIP 항목은 그대로 둡니다.
+## 릴리스 서명과 패키징
+
+v8.2.0은 `versionName = "8.2.0"`, `versionCode = 80200`입니다. 릴리스 APK와 앱 번들을 만들려면 빌드 프로세스의 환경 변수 `MADODRA_KEYSTORE_PATH`, `MADODRA_KEYSTORE_PASSWORD`, `MADODRA_KEY_ALIAS`, `MADODRA_KEY_PASSWORD`를 모두 설정하세요. 하나라도 비어 있거나 키스토어 파일이 없으면 패키징이 중단됩니다. 서명 없는 릴리스는 생성하지 않습니다. 디버그 빌드와 단위 테스트, lint는 서명 정보 없이 실행할 수 있습니다. 기존 앱과 같은 키를 사용하고 서명 정보는 저장소에 넣지 마세요.
+
+```powershell
+.\gradlew.bat --no-daemon testDebugUnitTest testReleaseUnitTest lintDebug lintRelease compileDebugAndroidTestKotlin assembleRelease
+```
+
+저장소 루트에서 [배포 준비 절차](../README.md#빌드와-검증)에 따라 `-ApkPath android/app/build/outputs/apk/release/app-release.apk`를 지정합니다. Windows ZIP과 Android APK 각각의 SHA-256과 파일명이 공백 두 칸으로 구분되어 하나의 `SHA256SUMS.txt`에 기록됩니다.
 
 ## 단일 앱 오버레이 제외 검사
 

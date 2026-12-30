@@ -3,23 +3,20 @@
 param(
     [Parameter(Mandatory)][ValidatePattern('^[A-Za-z0-9][A-Za-z0-9._+-]*$')][string]$Version,
     [string]$FastDir = 'F:\Local LLM\runtimes\plamo3-fast',
-    [string]$CrtDir = "$env:ProgramFiles\Microsoft Visual Studio\2022\Community\VC\Redist\MSVC\14.44.35112\x64\Microsoft.VC143.CRT"
+    [string]$CrtDir = "$env:ProgramFiles\Microsoft Visual Studio\2022\Community\VC\Redist\MSVC\14.44.35112\x64\Microsoft.VC143.CRT",
+    [ValidateNotNullOrEmpty()][string]$ApkPath,
+    [ValidatePattern('\A[0-9a-fA-F]{64}\z')][string]$ExpectedCertSha256
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 . "$PSScriptRoot/release-common.ps1"
 
-$header = [IO.File]::ReadAllText("$repo/src/app/updater.h")
-$versions = [regex]::Matches($header, '(?m)^\s*inline\s+constexpr\s+std::wstring_view\s+appVersion\s*=\s*L"(\d+\.\d+\.\d+)"\s*;')
-if ($versions.Count -ne 1) { throw 'Expected one appVersion declaration in src/app/updater.h.' }
-$expectedVersion = 'v' + $versions[0].Groups[1].Value
-if ($Version -cne $expectedVersion) {
-    throw "Release version '$Version' does not match appVersion. Use -Version $expectedVersion."
-}
+Assert-ReleaseVersion $Version
 
 $cache = "$repo/build/release-cache"
 $dist = "$repo/dist"
 $name = "MadodraOverlay-$Version-win64.zip"
+$apkName = "MadodraOverlay-$Version-android.apk"
 $stage = "$cache/stage-$([guid]::NewGuid().ToString('N'))"
 $fast = "$stage/$fastRelative"
 $python = "$fast/python"
@@ -122,9 +119,16 @@ $jinja = Get-Artifact 'https://files.pythonhosted.org/packages/62/a1/3d680cbfd5f
 $markup = Get-Artifact 'https://files.pythonhosted.org/packages/aa/5b/bec5aa9bbbb2c946ca2733ef9c4ca91c91b6a24580193e891b5f7dbe8e1e/markupsafe-3.0.3-cp312-cp312-win_amd64.whl' '26a5784ded40c9e318cfc2bdb30fe164bdb8665ded9cd64d500a34fb42067b1c'
 
 try {
+    if ($ApkPath) {
+        [IO.File]::Copy((Get-Item -LiteralPath $ApkPath).FullName,"$stage.apk")
+        Test-ReleaseApk "$stage.apk" $Version $ExpectedCertSha256
+    } elseif (Test-Path -LiteralPath "$dist/$apkName") {
+        throw "An Android artifact already exists for $Version. Supply -ApkPath to include it."
+    }
     # Only copy reviewed files. No recursive copies from a working installation.
     foreach ($item in $inputs) {
         $src = switch -Regex ($item.Source) {
+            '^MadodraOverlay\.exe$' { "$repo/build/MadodraOverlay.exe" }
             # Both Windows copies come from the same reviewed asset as the APK.
             '^fast/glossaries/' { Join-Path "$repo/android/app/src/main/assets" $glossary; break }
             '^fast/(.*)' { Join-Path $FastDir $Matches[1] }
@@ -169,11 +173,16 @@ try {
     }
     Test-ReleaseTree $stage
     New-PortableZip
-    $digest = (Get-FileHash -LiteralPath $partial).Hash.ToLowerInvariant()
+    $sums = @(Get-ChecksumLine $partial $name)
+    if ($ApkPath) {
+        $sums += Get-ChecksumLine "$stage.apk" $apkName
+        [IO.File]::Move("$stage.apk","$dist/$apkName",$true)
+    }
     [IO.File]::Move($partial,"$dist/$name",$true)
-    [IO.File]::WriteAllText("$dist/SHA256SUMS.txt","$digest  $name`n")
-    Write-Host "$digest  $dist/$name ($((Get-Item -LiteralPath "$dist/$name").Length) bytes)"
+    [IO.File]::WriteAllText("$dist/SHA256SUMS.txt",($sums -join "`n") + "`n")
+    $sums | ForEach-Object { Write-Host $_ }
 } finally {
+    [IO.File]::Delete("$stage.apk")
     [IO.File]::Delete($partial)
     if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
 }

@@ -33,9 +33,9 @@ class AppUpdaterTest {
     private val hash = MessageDigest.getInstance("SHA-256").digest(data).joinToString("") { "%02x".format(it) }
     private val sums = "$hash  $apk\n"
 
-    private fun asset(name: String, size: Any = data.size) = JSONObject().put("name", name).put("size", size)
-        .put("browser_download_url", prefix + name)
-    private fun release(vararg files: JSONObject) = JSONObject().put("tag_name", tag)
+    private fun asset(name: String, size: Any = data.size, tag: String = this.tag) = JSONObject().put("name", name).put("size", size)
+        .put("browser_download_url", "$releases/download/$tag/$name")
+    private fun release(vararg files: JSONObject, tag: String = this.tag) = JSONObject().put("tag_name", tag)
         .put("html_url", "$releases/tag/$tag").put("draft", false).put("prerelease", false)
         .put("assets", JSONArray().apply { files.forEach { put(it) } })
     private fun valid() = release(asset(apk), asset("SHA256SUMS.txt", sums.length))
@@ -100,6 +100,18 @@ class AppUpdaterTest {
         for (size in listOf(0, -1, "1", 1.75, 200L * 1024 * 1024 + 1))
             reject { parseRelease(release(asset(apk, size), asset("SHA256SUMS.txt", 64)), "1.0.0") }
         reject { parseRelease(release(asset(apk), asset("SHA256SUMS.txt", 65537)), "1.0.0") }
+    }
+
+    @Test fun dualPlatformReleaseSelectsAndroidChecksum() {
+        val zipName = "MadodraOverlay-v8.2.0-win64.zip"
+        val apkName = "MadodraOverlay-v8.2.0-android.apk"
+        val manifest = "a".repeat(64) + "  $zipName\n" + "b".repeat(64) + "  $apkName\n"
+        val version = "v8.2.0"
+        val json = release(asset(zipName, tag = version), asset(apkName, tag = version),
+            asset("SHA256SUMS.txt", manifest.length, version), tag = version)
+        val update = parseRelease(json, "8.1.0")!!
+        assertEquals(apkName, update.apk.name)
+        assertEquals("b".repeat(64), parseSha256Sums(manifest, update.apk.name))
     }
 
     @Test fun checksumFormatIsStrictAndExact() {

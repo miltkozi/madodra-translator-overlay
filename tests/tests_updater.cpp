@@ -74,6 +74,18 @@ void metadataTests(TestSuite& suite){
     suite.test(parseSha256Sums(digest+L" *other\n"+line,zip)==Str(64,'a'),L"Exact checksum and filename");
     for(auto bad:{Str(),line+line,digest+L"  "+zip+L".bak",digest.substr(1)+L"  "+zip,Str(64,'g')+L" *"+zip})
         suite.test(!attempt([&]{return parseSha256Sums(bad,zip);}),L"Reject ambiguous or invalid checksum");
+
+    tag=L"v8.2.0";
+    prefix=Str(releasePage)+L"download/"+tag+L"/";
+    zip=L"MadodraOverlay-v8.2.0-win64.zip";
+    Str apk=L"MadodraOverlay-v8.2.0-android.apk";
+    auto dual=release();
+    JsonObject android;put(android,L"name",apk);num(android,L"size",256);
+    put(android,L"browser_download_url",prefix+apk);dual.GetNamedArray(L"assets").Append(android);
+    auto windows=parseReleaseJson(dual);
+    auto sums=Str(64,L'a')+L"  "+zip+L"\n"+Str(64,L'b')+L"  "+apk+L"\n";
+    suite.test(windows.filename==zip && parseSha256Sums(sums,windows.filename)==Str(64,L'a'),
+               L"Dual-platform release selects Windows ZIP and its checksum");
 }
 void downloadTests(TestSuite& suite,const Path& work){
     auto file=work/L"package.zip",part=work/L"package.zip.part";

@@ -24,6 +24,108 @@ function Assert-Digest([string]$File, [string]$Expected) {
     }
 }
 
+function Get-ChecksumLine([string]$File, [string]$Name) {
+    $hash = (Get-FileHash -LiteralPath $File -Algorithm SHA256).Hash.ToLowerInvariant()
+    return "$hash  $Name"
+}
+
+function Get-AndroidVersionCode([string]$Version) {
+    if ($Version -cnotmatch '\Av(0|[1-9][0-9]*)\.(0|[1-9][0-9]?)\.(0|[1-9][0-9]?)\z') {
+        throw "Expected vMAJOR.MINOR.PATCH with minor and patch below 100, got '$Version'."
+    }
+    return [int]([long]$Matches[1] * 10000 + [int]$Matches[2] * 100 + [int]$Matches[3])
+}
+
+function Assert-ReleaseVersion([string]$Version) {
+    $code = Get-AndroidVersionCode $Version
+    $name = $Version.Substring(1)
+    $header = [IO.File]::ReadAllText("$repo/src/app/updater.h")
+    $desktop = [regex]::Matches($header, '(?m)^\s*inline\s+constexpr\s+std::wstring_view\s+appVersion\s*=\s*L"([^"]+)"\s*;')
+    $gradle = [IO.File]::ReadAllText("$repo/android/app/build.gradle.kts")
+    $names = [regex]::Matches($gradle, '(?m)^\s*versionName\s*=\s*"([^"]+)"\s*$')
+    $codes = [regex]::Matches($gradle, '(?m)^\s*versionCode\s*=\s*([0-9]+)\s*$')
+    if ($desktop.Count -ne 1 -or !$desktop[0].Groups[1].Value.Equals($name)) {
+        throw "Expected appVersion $name in src/app/updater.h."
+    }
+    if ($names.Count -ne 1 -or !$names[0].Groups[1].Value.Equals($name) -or
+        $codes.Count -ne 1 -or $codes[0].Groups[1].Value -cne "$code") {
+        throw "Expected versionName $name and versionCode $code in android/app/build.gradle.kts."
+    }
+}
+
+function Get-AndroidBuildTools {
+    $signer = foreach ($sdk in $env:ANDROID_HOME,$env:ANDROID_SDK_ROOT,"$env:LOCALAPPDATA\Android\Sdk") {
+        if ($sdk -and (Test-Path -LiteralPath "$sdk/build-tools/35.0.1/apksigner.bat" -PathType Leaf)) {
+            "$sdk/build-tools/35.0.1/apksigner.bat"
+            break
+        }
+    }
+    if (!$signer) {
+        $signer = Get-Command apksigner.bat -CommandType Application -ErrorAction Ignore |
+            Select-Object -First 1 -ExpandProperty Source
+    }
+    if (!$signer) { throw 'apksigner required. Set ANDROID_HOME or add Android Build Tools to PATH.' }
+    $tools = Split-Path $signer
+    foreach ($tool in 'apksigner.bat','aapt2.exe','zipalign.exe') {
+        if (!(Test-Path -LiteralPath "$tools/$tool" -PathType Leaf)) { throw "Missing required Android Build Tool: $tool" }
+    }
+    return $tools
+}
+
+function Test-ReleaseApk([string]$File, [string]$Version, [string]$ExpectedCertSha256) {
+    if (!$ExpectedCertSha256) {
+        $ExpectedCertSha256 = '2a488ae5d53db10ca8e0d4d01ebcdd357c34e3ee315c7a94ded39e2cafc0f0d8'
+    }
+    $tools = Get-AndroidBuildTools
+    $code = Get-AndroidVersionCode $Version
+    $name = [regex]::Escape($Version.Substring(1))
+    $identity = & "$tools/aapt2.exe" dump badging $File
+    if ($LASTEXITCODE -or !$identity -or
+        $identity[0] -cnotmatch "^package: name='dev\.miltkozi\.madodra' versionCode='$code' versionName='$name'( |$)") {
+        throw "Expected dev.miltkozi.madodra $Version (versionCode $code)"
+    }
+    if ($identity -match '^\s*application-debuggable\b') { throw 'Debuggable APK rejected' }
+    & "$tools/zipalign.exe" -c -P 16 4 $File
+    if ($LASTEXITCODE) { throw 'APK failed 16 KiB native library alignment check' }
+    # At minSdk 31 apksigner only checks v3. Include API 24 to verify v2 as well.
+    $schemes = & "$tools/apksigner.bat" verify --verbose --print-certs --min-sdk-version 24 $File
+    if ($LASTEXITCODE) { throw 'APK signature verification failed' }
+    if (!($schemes -match '^Verified using v2 scheme .*: true$') -or
+        !($schemes -match '^Verified using v3 scheme .*: true$')) { throw 'Expected valid APK v2 and v3 signatures' }
+    $certs = @($schemes -match '^Signer #\d+ certificate SHA-256 digest:')
+    if ($certs.Count -ne 1 -or $certs[0] -notmatch '^Signer #1 certificate SHA-256 digest: ([0-9a-f]{64})$' -or
+        !$Matches[1].Equals($ExpectedCertSha256, [StringComparison]::OrdinalIgnoreCase)) {
+        throw 'APK signer does not match the pinned release certificate'
+    }
+    Write-Host $certs[0]
+
+    $models = 'assets/mlkit-google-ocr-models'
+    $lines = "$models/gocr/gocr_models/line_recognition_legacy_mobile"
+    $required = @(
+        "assets/$glossary",
+        "$models/taser_tflite_gocrjapanese_and_latin_mbv2_aksara_layout_gcn_mobile_engine.binarypb",
+        "$lines/Jpan_ctc_cpu.binarypb",
+        "$lines/Jpan_ctc/optical/assets.extra/LabelMap.pb",
+        "$lines/Jpan_ctc/optical/conv_model.fb",
+        "$lines/Jpan_ctc/optical/lstm_model.fb"
+    )
+    foreach ($abi in 'arm64-v8a','x86_64') {
+        $required += "lib/$abi/libmadodra_android.so","lib/$abi/libmlkit_google_ocr_pipeline.so"
+    }
+    $archive = [IO.Compression.ZipFile]::OpenRead($File)
+    try {
+        foreach ($entry in $required) {
+            $item = $archive.GetEntry($entry)
+            if (!$item -or !$item.Length) { throw "Missing or empty APK entry: $entry" }
+        }
+        $stream = $archive.GetEntry("assets/$glossary").Open()
+        try { $digest = (Get-FileHash -InputStream $stream -Algorithm SHA256).Hash }
+        finally { $stream.Dispose() }
+        Assert-Digest "$repo/android/app/src/main/assets/$glossary" $digest
+    } finally { $archive.Dispose() }
+    Write-Host "Android $Version ($code) OK: non-debuggable, pinned v2 + v3 signer, arm64-v8a + x86_64, 16 KiB ZIP alignment, Japanese OCR and glossary."
+}
+
 function Test-ReadmeImages([string]$Root) {
     $body = [IO.File]::ReadAllText("$Root/README.md")
     foreach ($image in [regex]::Matches($body,'!\[[^\]]*\]\((?!https?://)([^)]+)\)')) {
@@ -50,7 +152,7 @@ function Test-ReleaseTree([string]$Root) {
         }
         if ($file.Extension -notin '.exe','.dll','.pyd','.onnx','.zip','.cat','.png','.jpg') {
             $body = [IO.File]::ReadAllText($file.FullName)
-            if ($body -match 'F:[\\/]+(Local LLM|workspace)|kato megumi|C:[\\/]+Python312|GPU-[0-9a-f]{8}|[a-z]:[\\/]+Users[\\/]+') {
+            if ($body -match 'F:[\\/]+(Local LLM|workspace)|C:[\\/]+Python312|GPU-[0-9a-f]{8}|(?:[a-z]:[\\/]+Users[\\/]+|/(?:Users|home)/)[^\\/\r\n]+[\\/]') {
                 throw "Personal path or device UUID: $path"
             }
             if ($file.Extension -eq '.cmd' -and $body -match 'CUDA_VISIBLE_DEVICES|[a-z]:[\\/]') {
