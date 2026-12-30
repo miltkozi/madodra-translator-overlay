@@ -296,7 +296,7 @@ class DeviceTest {
         }
         val prefs = fixture.getSharedPreferences("translation", 0)
         val old = prefs.all
-        val names = listOf("provider", "terms", "remote_plamo.url", "remote_plamo.model", "region")
+        val names = listOf("provider", "terms", "remote_plamo.url", "remote_plamo.model", "region", "ocr_engine")
         try {
             val edit = prefs.edit()
             names.forEach { edit.putBoolean(it, true) }
@@ -304,9 +304,14 @@ class DeviceTest {
             val settings = Settings(fixture)
             assertEquals(Configuration(Provider.PLAMO), settings.configuration())
             assertEquals("", settings.overrides)
+            assertEquals(OcrChoice.MLKIT, settings.ocrEngine)
             assertTrue(settings.needsRepair)
-            settings.save(Configuration(Provider.PLAMO), "", "")
-            assertFalse(Settings(fixture).apply { configuration(); overrides }.needsRepair)
+            settings.save(Configuration(Provider.PLAMO), "", "", OcrChoice.ONNX_V6_SMALL)
+            val saved = Settings(fixture)
+            assertEquals(OcrChoice.ONNX_V6_SMALL, saved.ocrEngine)
+            assertFalse(saved.apply { configuration(); overrides }.needsRepair)
+            saved.save(Configuration(Provider.PLAMO), "", "", OcrChoice.MLKIT)
+            assertEquals(OcrChoice.MLKIT, Settings(fixture).ocrEngine)
         } finally {
             val edit = prefs.edit()
             names.forEach { key ->
@@ -543,6 +548,8 @@ class DeviceTest {
         instrumentation.sendStatus(2, Bundle().apply { putString("stream", "MLKit fixture = " + actual + "\n") })
         assertTrue(actual, actual.contains("魔法少女"))
         assertTrue(lines.all { it.width > 0 && it.height > 0 })
+        val mobile = OnnxMobileOcrEngine(context).use { it.recognize(bitmap) }
+        assertTrue(mobile.toString(), mobile.any { it.text.contains("魔法少女") && it.confidence >= .52f })
     }
 
     @Test fun mainAndDiagnostics() {

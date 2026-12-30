@@ -8,6 +8,7 @@ JDK 21과 Android SDK 35, Build Tools 35.0.1, NDK 29.0.14206865, CMake 3.31.6을
 
 ```powershell
 .\gradlew.bat :app:testDebugUnitTest :app:lintDebug
+.\test-release-assets.ps1
 .\gradlew.bat :app:assembleDebug :app:assembleDebugAndroidTest
 adb devices
 $env:ANDROID_SERIAL = '127.0.0.1:58526'
@@ -25,6 +26,7 @@ adb -s $env:ANDROID_SERIAL install -r app/build/outputs/apk/debug/app-debug.apk
 | `settings.gradle.kts`, `build.gradle.kts`, `gradle.properties`, `app/build.gradle.kts` | AGP 8.10.1, Kotlin 2.1.21, 두 ABI 빌드 |
 | `app/src/main/AndroidManifest.xml`, `res/` | 권한, 서비스, 테마, 아이콘, 백업 제외 |
 | `app/src/main/assets/glossaries/madoka_exedra.txt` | Windows 배포본과 공유하는 번들 용어 869개 |
+| `app/src/main/assets/ocr_v6_small/` | PP-OCRv6 Small 모델 2개, 일본어 사전, 변경 내역과 라이선스 |
 | `app/src/main/cpp/{CMakeLists.txt,jni_bridge.cpp}` | 루트 MadodraPortableCore 링크, MobileEngine JNI 어댑터 |
 | `app/src/main/java/dev/miltkozi/madodra/` | 아래 Kotlin 파일 |
 | `Activities.kt` | MainActivity, DiagnosticActivity, 화면 공유 동의 |
@@ -35,9 +37,20 @@ adb -s $env:ANDROID_SERIAL install -r app/build/outputs/apk/debug/app-debug.apk
 | `FramePipeline.kt` | 프레임 폴링, 마스킹, OCR·번역 작업과 고정 화면 감시 |
 | `OverlayController.kt`, `Geometry.kt`, `ScanLayout.kt` | 좌표 변환, 자막과 UI 표시 |
 | `MobileCore.kt`, `OcrEngine.kt`, `OcrBuffers.kt` | 동기화된 JNI 수명 관리, ML Kit 일본어 OCR과 버퍼 재사용 |
+| `OnnxMobileOcrEngine.kt`, `PaddleOcr.kt` | ONNX Runtime 추론, DBNet 영역 검출, CTC 문자 인식 |
 | `Settings.kt`, `TranslationPolicy.kt`, `Translator.kt` | 사용자 설정, Keystore, 제공자별 통신 |
 | `app/src/test/java/dev/miltkozi/madodra/*Test.kt` | 번역, 업데이트, 캡처 및 화면 처리 JVM 단위 테스트 |
 | `app/src/androidTest/java/dev/miltkozi/madodra/DeviceTest.kt` | 기기 통합 테스트 |
+
+## 문자 인식 엔진
+
+기본값은 **ML Kit 일본어 OCR (기본 · 가벼움)** 입니다. 게임 글꼴 인식에는 **파인튜닝 모바일 OCR v6 (고정밀 · 게임 폰트 특화)** 를 선택할 수 있습니다. 설정을 저장하면 다음 화면 공유부터 적용됩니다. 두 엔진 모두 기기 안에서 실행하며 별도의 모델 다운로드가 필요 없습니다.
+
+v6 초기화에 실패하면 한 번 안내한 뒤 현재 화면 공유가 끝날 때까지 ML Kit을 사용합니다. 저장한 엔진 설정은 유지되므로 다음 공유에서 v6를 다시 시도합니다.
+
+v6는 ONNX Runtime Android 1.24.3의 CPU 실행 공급자를 사용합니다. 첫 인식 때 작업 스레드가 APK의 압축하지 않은 ONNX 파일을 메모리에 매핑합니다. 일본어 중심의 사전에 없는 글자는 인식할 수 없습니다. 모델 출처와 변경 내역은 [Model-Changes.txt](app/src/main/assets/ocr_v6_small/Model-Changes.txt)에 있습니다. JVM 테스트는 번들 모델을 직접 실행합니다. 저장소에 `qa/s23u_story_half_translated_2026-12-30.png`가 있으면 두 번째 대사도 확인합니다.
+
+자동 모드에서 같은 전체 화면을 두 번 이상 연속으로 읽고 글자가 없으면 재인식 간격을 최대 1.8초까지 늘립니다. 화면 변화와 팝업 확인은 평소 주기로 계속합니다. 새 화면, 스토리 대사, 영화 자막과 수동 스캔에는 이 대기를 적용하지 않습니다.
 
 ## 처음 사용하기
 
@@ -57,7 +70,7 @@ adb -s $env:ANDROID_SERIAL install -r app/build/outputs/apk/debug/app-debug.apk
 
 `adb logcat -s MadodraCapture:D`에서 영화 자막은 선택한 명암, 인식 줄 수, 최상위 상자의 좌표와 신뢰도, 일본어 여부와 글자 수를 확인할 수 있습니다. `requests`는 코어가 번역기에 넘긴 건수입니다. `replace`와 `captions`는 번역 응답을 받기 전의 값이므로 요청이 있으면 아직 자막이 없는 것이 정상입니다. 요청이 없어도 캐시에서 자막을 찾으면 `captions`가 양수입니다.
 
-네트워크와 요청 한도 오류는 2초부터 최대 30초까지 대기 시간을 늘립니다. 같은 입력의 형식 오류는 다시 보내지 않으며 서버 응답 형식 오류는 2초 뒤 한 번만 재시도합니다. 인증, 할당량, 서버 경로 오류가 발생하면 공유가 중지됩니다. 설정을 확인하고 공유를 다시 시작하세요. OCR이 8초 안에 끝나지 않아도 공유를 중지합니다.
+네트워크와 요청 한도 오류는 2초부터 최대 30초까지 대기 시간을 늘립니다. 같은 입력의 형식 오류는 다시 보내지 않으며 서버 응답 형식 오류는 2초 뒤 한 번만 재시도합니다. 인증, 할당량, 서버 경로 오류가 발생하면 공유가 중지됩니다. 설정을 확인하고 공유를 다시 시작하세요. ML Kit OCR이 8초 안에 끝나지 않아도 공유를 중지합니다.
 
 화면 이미지는 로컬에서 처리합니다. 일본어 OCR 텍스트, 일치 용어와 문맥은 설정한 서버로 전송될 수 있습니다. 전체 화면 공유 중에는 다른 앱의 내용도 인식할 수 있습니다. 결제, 계정, 개인 메시지 화면을 열기 전에 공유를 중지하세요.
 

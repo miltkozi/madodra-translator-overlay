@@ -36,6 +36,12 @@ android {
         }
     }
     buildFeatures { buildConfig = true }
+    // Map the two models directly from the APK on the first v6 OCR request.
+    androidResources { noCompress += "onnx" }
+    testOptions.unitTests.all {
+        it.inputs.dir("src/main/assets/ocr_v6_small")
+        it.inputs.files(fileTree("../../qa") { include("s23u_story_half_translated_2026-12-30.png") })
+    }
     externalNativeBuild.cmake {
         path = file("src/main/cpp/CMakeLists.txt")
         version = "3.31.6"
@@ -66,6 +72,9 @@ gradle.taskGraph.whenReady {
 kotlin { compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) } }
 
 dependencies {
+    val ortVersion = "1.24.3"
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:$ortVersion")
+    testRuntimeOnly("com.microsoft.onnxruntime:onnxruntime:$ortVersion")
     implementation("com.google.android.material:material:1.12.0")
     implementation("com.google.mlkit:text-recognition-japanese:16.0.1")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")

@@ -1,0 +1,12 @@
+This directory contains modified PaddlePaddle PP-OCRv6_small ONNX models.
+https://huggingface.co/PaddlePaddle/PP-OCRv6_small_det_onnx/tree/28fe5895c24fd108c19eb3e8479f4ab385fbfc62
+https://huggingface.co/PaddlePaddle/PP-OCRv6_small_rec_onnx/tree/b8f84f0b80c529de40b4fbb3544b84fa7233a513
+
+This game-specific variant uses FP16 internal weights with FP32 inputs and
+outputs. The recognition projection and dict.txt retain a Japanese-focused
+subset in the original order, with 12,939 classes including blank and space.
+Characters outside this subset cannot be recognized.
+See PaddleOCR.txt for the Apache License 2.0.
+
+ONNX Runtime Android 1.24.3 is distributed under the MIT License.
+See OnnxRuntime.txt and ORT-Notices.txt.

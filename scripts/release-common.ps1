@@ -72,6 +72,24 @@ function Get-AndroidBuildTools {
     return $tools
 }
 
+function Assert-ApkOcrAssets([IO.Compression.ZipArchive]$Archive) {
+    foreach ($file in 'det.onnx','rec.onnx','dict.txt') {
+        $source = "ocr_gpu/models_v6_small/$file"
+        $pins = @($inputs | Where-Object Source -ceq $source)
+        if ($pins.Count -ne 1) { throw "Expected one release hash for $source" }
+        $path = "assets/ocr_v6_small/$file"
+        $entry = $Archive.GetEntry($path)
+        if (!$entry -or !$entry.Length) { throw "Missing or empty APK entry: $path" }
+        if ($file.EndsWith('.onnx') -and $entry.CompressedLength -ne $entry.Length) {
+            throw "Cannot memory-map compressed APK model: $path"
+        }
+        $stream = $entry.Open()
+        try { $digest = (Get-FileHash -InputStream $stream -Algorithm SHA256).Hash }
+        finally { $stream.Dispose() }
+        if ($digest -ne $pins[0].Hash) { throw "SHA-256 mismatch: $path" }
+    }
+}
+
 function Test-ReleaseApk([string]$File, [string]$Version, [string]$ExpectedCertSha256) {
     if (!$ExpectedCertSha256) {
         $ExpectedCertSha256 = '2a488ae5d53db10ca8e0d4d01ebcdd357c34e3ee315c7a94ded39e2cafc0f0d8'
@@ -103,6 +121,10 @@ function Test-ReleaseApk([string]$File, [string]$Version, [string]$ExpectedCertS
     $lines = "$models/gocr/gocr_models/line_recognition_legacy_mobile"
     $required = @(
         "assets/$glossary",
+        "assets/ocr_v6_small/PaddleOCR.txt",
+        "assets/ocr_v6_small/Model-Changes.txt",
+        "assets/ocr_v6_small/OnnxRuntime.txt",
+        "assets/ocr_v6_small/ORT-Notices.txt",
         "$models/taser_tflite_gocrjapanese_and_latin_mbv2_aksara_layout_gcn_mobile_engine.binarypb",
         "$lines/Jpan_ctc_cpu.binarypb",
         "$lines/Jpan_ctc/optical/assets.extra/LabelMap.pb",
@@ -111,6 +133,7 @@ function Test-ReleaseApk([string]$File, [string]$Version, [string]$ExpectedCertS
     )
     foreach ($abi in 'arm64-v8a','x86_64') {
         $required += "lib/$abi/libmadodra_android.so","lib/$abi/libmlkit_google_ocr_pipeline.so"
+        $required += "lib/$abi/libonnxruntime.so","lib/$abi/libonnxruntime4j_jni.so"
     }
     $archive = [IO.Compression.ZipFile]::OpenRead($File)
     try {
@@ -118,6 +141,7 @@ function Test-ReleaseApk([string]$File, [string]$Version, [string]$ExpectedCertS
             $item = $archive.GetEntry($entry)
             if (!$item -or !$item.Length) { throw "Missing or empty APK entry: $entry" }
         }
+        Assert-ApkOcrAssets $archive
         $stream = $archive.GetEntry("assets/$glossary").Open()
         try { $digest = (Get-FileHash -InputStream $stream -Algorithm SHA256).Hash }
         finally { $stream.Dispose() }

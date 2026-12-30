@@ -1,0 +1,2 @@
+app/src/main/assets/ocr_v6_small/*.onnx binary
+app/src/main/assets/ocr_v6_small/dict.txt text eol=lf

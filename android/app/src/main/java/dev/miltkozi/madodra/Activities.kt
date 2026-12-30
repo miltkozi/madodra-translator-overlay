@@ -169,10 +169,12 @@ internal fun liveSwitchChecked(api: Int, saved: Boolean?) = api >= 34 && saved !
 
 class MainActivity : Screen() {
     private lateinit var place: MaterialSwitch
+    private lateinit var ocrChoice: OcrChoice
     private val updateWorker = Executors.newSingleThreadExecutor()
     private lateinit var updater: AppUpdater
     override fun onSaveInstanceState(out: Bundle) {
         out.putBoolean("liveChecked", place.isChecked)
+        out.putString(OcrChoice.PREFERENCE, ocrChoice.key)
         super.onSaveInstanceState(out)
     }
     private val notifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
@@ -197,6 +199,18 @@ class MainActivity : Screen() {
         button("공유 중지") { stopService(stopIntent); result.text = "중지됨" }
         button("기기 진단 및 연결 테스트") { startActivity(Intent(this, DiagnosticActivity::class.java)) }
 
+        label("문자 인식 엔진", 20f)
+        ocrChoice = OcrChoice.fromKey(state?.getString(OcrChoice.PREFERENCE) ?: settings.ocrEngine.key)
+        val engines = RadioGroup(this)
+        OcrChoice.entries.forEach { engine ->
+            engines.addView(RadioButton(this).apply {
+                id = View.generateViewId()
+                text = engine.title
+                isChecked = engine == ocrChoice
+                setOnCheckedChangeListener { _, checked -> if (checked) ocrChoice = engine }
+            })
+        }
+        panel.addView(engines)
         label("번역 서버", 20f)
         val warning = label("", 14f, 0xffffcc99.toInt())
         fun checkSettings() {
@@ -273,10 +287,11 @@ class MainActivity : Screen() {
             val c = config()
             val secret = key.text.toString().trim()
             val custom = terms.text.toString()
+            val engine = ocrChoice
             key.text.clear()
             (panel.parent as ScrollView).smoothScrollTo(0, 0)
             runTask({
-                settings.save(c, secret, custom)
+                settings.save(c, secret, custom, engine)
                 if (test) {
                     MobileCore().use { settings.backend(it).probe() }
                     "연결 성공 · ${c.provider.title}"

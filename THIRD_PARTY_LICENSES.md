@@ -188,6 +188,11 @@ The ggml authors provide llama.cpp under the [MIT license](https://github.com/gg
 
 ## OCR and scene recognition
 
+The Android APK includes ONNX Runtime Android 1.24.3 (MIT) and the modified
+PaddleOCR PP-OCRv6 Small detector, recognizer and Japanese dictionary (Apache-2.0).
+The [bundled notices](android/app/src/main/assets/ocr_v6_small/) include
+`OnnxRuntime.txt`, `ORT-Notices.txt`, `PaddleOCR.txt` and `Model-Changes.txt`.
+
 The optional local OCR distribution keeps its notices in `ocr_gpu/licenses/`. Retain the applicable license texts and change notices when packaging those files.
 
 | Component | Terms and notices |

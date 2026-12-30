@@ -9,6 +9,7 @@ import android.widget.Toast
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.Semaphore
+import java.util.zip.CRC32
 
 internal fun Plane.maskHybrid(subtitle: Box, pill: Box?, sw: Int, sh: Int) {
     if (subtitle != excluded) mask(subtitle)
@@ -39,6 +40,8 @@ internal class FramePipeline(
     private val patchPixels = PixelScratch()
     private val core = MobileCore()
     private var ocr: OcrEngine? = null
+    // Worker-only guard for frames queued before main processes the terminal failure.
+    private var ocrStartupFailed = false
     private var translator: Translator? = null
     private var retryAfter = 0L
     private val trace = CaptureTrace { android.util.Log.d("MadodraCapture", it) }
@@ -47,7 +50,17 @@ internal class FramePipeline(
     fun initialize(settings: Settings) {
         core.load(settings.glossary())
         translator = settings.backend(core)
-        ocr = MlKitJapaneseOcrEngine()
+        ocr = when (settings.ocrEngine) {
+            OcrChoice.MLKIT -> MlKitJapaneseOcrEngine()
+            OcrChoice.ONNX_V6_SMALL -> FallbackOcrEngine(
+                primary = { OnnxMobileOcrEngine(context) },
+                fallback = ::MlKitJapaneseOcrEngine
+            ) {
+                main.post {
+                    Toast.makeText(context, "파인튜닝 OCR 초기화 실패 · 기본 ML Kit OCR로 전환됨", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
     }
 
     fun probeCleared() { scanOnScreen = false }
@@ -180,7 +193,8 @@ internal class FramePipeline(
                 main.post { if (id.active) finishWith(summary) }
                 return
             }
-            if (frame != null && cadence.shouldIngest(fresh, id.current, retryAfter != 0L, frame)) {
+            if (frame != null && cadence.shouldIngest(fresh, id.current, retryAfter != 0L, frame,
+                    SystemClock.elapsedRealtime())) {
                 retryAfter = 0
                 val decision = core.ingest(frame.bytes, frame.w, frame.h, frame.row, frame.pixel)
                 val now = SystemClock.elapsedRealtime()
@@ -193,6 +207,7 @@ internal class FramePipeline(
                     }
                 }
                 if (decision.ticket != 0L && id.select(decision.ticket)) {
+                    cadence.started(decision, frame, now)
                     val submitted = bitmapSlot.handoff({ frame.bitmap(decision.crop, captures) }, captures::release) { bitmap ->
                         jobs.execute { process(id, decision, scan, inPlace, bitmap, frame.w, frame.h, cadence) }
                     }
@@ -210,7 +225,7 @@ internal class FramePipeline(
                         bitmap: Bitmap, w: Int, h: Int, cadence: LiveCadence) {
         val ticket = decision.ticket
         try {
-            if (!id.valid(ticket)) return
+            if (ocrStartupFailed || !id.valid(ticket)) return
             val crop = decision.crop
             val engine = requireNotNull(ocr)
             val subtitle = crop?.let {
@@ -226,6 +241,9 @@ internal class FramePipeline(
                 return
             }
             var batch = core.submit(ticket, lines)
+            if (!scan && decision.ui && crop == null) frames.post {
+                if (id.valid(ticket)) cadence.result(ticket, lines.size)
+            }
             val requests = batch.getJSONArray("requests")
             trace.result(ticket, lines.size, requests.length(), SystemClock.elapsedRealtime(),
                 subtitle, batch.getBoolean("replace"), batch.getJSONArray("captions").length())
@@ -255,6 +273,9 @@ internal class FramePipeline(
                     }
                 }
             }
+        } catch (_: OcrInitException) {
+            ocrStartupFailed = true
+            main.post { finishWith("문자 인식 초기화 실패 · 앱을 다시 설치하거나 재시작하세요") }
         } catch (e: Exception) {
             if (e is java.util.concurrent.TimeoutException) {
                 main.post { finishWith("문자 인식 시간 초과 · 공유를 다시 시작하세요") }
@@ -356,6 +377,46 @@ internal class LiveCadence(private val mode: Mode) {
     private var dark = false
 
     private var remaining = 0
+    private var reading = 0L
+    private var startedAt = 0L
+    private var lastFingerprint = -1L
+    private var emptyCount = 0
+    private var nextRead = 0L
+    private var sameEmpty: Boolean? = null
+
+    // The core only re-arms automatic UI OCR after a clear. A transient
+    // animation can clear the snapshot and settle back on the same empty
+    // screen. Keep a short-lived fingerprint, never a copy of its pixels.
+    private fun fingerprint(frame: Plane) = CRC32().apply { update(frame.bytes.duplicate()) }.value
+
+    private fun resetEmpty() {
+        reading = 0
+        emptyCount = 0
+        nextRead = 0
+        sameEmpty = null
+    }
+
+    fun started(decision: Decision, frame: Plane, now: Long) {
+        if (!ui || !decision.ui || decision.crop != null) return
+        val key = fingerprint(frame)
+        if (key != lastFingerprint || now - startedAt > 3000) resetEmpty()
+        lastFingerprint = key
+        reading = decision.ticket
+        startedAt = now
+    }
+
+    fun result(ticket: Long, lines: Int) {
+        if (ticket == 0L || ticket != reading) return
+        reading = 0
+        if (lines != 0) {
+            resetEmpty()
+            return
+        }
+        emptyCount = minOf(4, emptyCount + 1)
+        nextRead = startedAt + 900L + (emptyCount - 1) * 300L
+        // Motion may have arrived while the worker was recognizing this frame.
+        sameEmpty = null
+    }
 
     // Popup tiles need two displayed observations. A final producer update
     // may arrive during OCR, before the new snapshot can watch those tiles.
@@ -366,14 +427,30 @@ internal class LiveCadence(private val mode: Mode) {
         }
     }
 
-    fun shouldIngest(fresh: Boolean, current: Long, retry: Boolean, frame: Plane? = null): Boolean {
-        if (retry) quietSince = -1L
+    fun shouldIngest(fresh: Boolean, current: Long, retry: Boolean, frame: Plane? = null,
+                     now: Long = 0L): Boolean {
+        if (retry) {
+            quietSince = -1L
+            resetEmpty()
+        }
         if (fresh && ui) {
             // An animated producer can submit the exact same menu repeatedly.
-            // Only content changes reset backoff. Every fresh frame still
-            // reaches the native popup detector and arms both retained checks.
-            if (frame?.rgbChanged != false) quietSince = -1L
+            // Changed frames always reach the native popup detector and arm
+            // both retained checks, including during an empty-screen delay.
             remaining = 2
+            if (frame?.rgbChanged != false) {
+                quietSince = -1L
+                sameEmpty = null
+                return true
+            }
+        }
+        // Never slow capture, verification, a changed frame or a published
+        // popup watch. Only defer a settled, unoccupied re-trigger. At expiry
+        // current == 0 guarantees another poll even if the producer stopped.
+        if (ui && current == 0L && emptyCount >= 2 && now >= settleUntil && now < nextRead && frame != null) {
+            if (sameEmpty == null) sameEmpty = fingerprint(frame) == lastFingerprint
+            if (sameEmpty == true) return false
+            resetEmpty()
         }
         if (fresh || current == 0L || !ui || retry) return true
         if (remaining == 0) return false
@@ -384,6 +461,11 @@ internal class LiveCadence(private val mode: Mode) {
     fun observe(decision: Decision, now: Long, darkFrame: Boolean = false) {
         val wasUi = ui
         ui = mode == Mode.AUTO && decision.ui
+        if (!ui || decision.crop != null) resetEmpty()
+        else if (decision.clear) {
+            reading = 0
+            sameEmpty = null
+        }
         val wasDark = dark
         dark = darkFrame && decision.crop == null && decision.ticket == 0L && mode != Mode.SCAN_PENDING
         // A sampled blackout only affects scheduling. Never skip verification,

@@ -66,8 +66,19 @@ internal class SecretCipher(private val key: SecretKey) {
 
 }
 
+enum class OcrChoice(val key: String, val title: String) {
+    MLKIT("mlkit", "ML Kit 일본어 OCR (기본 · 가벼움)"),
+    ONNX_V6_SMALL("onnx_v6_small", "파인튜닝 모바일 OCR v6 (고정밀 · 게임 폰트 특화)");
+
+    companion object {
+        const val PREFERENCE = "ocr_engine"
+        fun fromKey(key: String?) = entries.firstOrNull { it.key == key } ?: MLKIT
+    }
+}
+
 internal class PreferenceReader(private val values: () -> Map<String, *>) {
     @Volatile var damaged = false
+    val ocrEngine get() = OcrChoice.fromKey(string(OcrChoice.PREFERENCE, OcrChoice.MLKIT.key))
     fun string(name: String, fallback: String): String {
         val value = values()[name] ?: return fallback
         if (value is String) return value
@@ -86,6 +97,7 @@ class Settings(private val context: Context) {
         return Provider.entries.firstOrNull { it.key == name } ?: Provider.PLAMO.also { reader.damaged = true }
     }
     val overrides get() = reader.string("terms", "")
+    val ocrEngine get() = reader.ocrEngine
     fun configuration(p: Provider = selected) = Configuration(p,
         reader.string(p.key + ".url", p.defaultUrl),
         reader.string(p.key + ".model", p.defaultModel),
@@ -101,7 +113,7 @@ class Settings(private val context: Context) {
         return (custom + "\n").utf8() + bundled.strictText().removePrefix("\uFEFF").utf8()
     }
 
-    fun save(config: Configuration, key: String, terms: String) = MobileCore().use { core ->
+    fun save(config: Configuration, key: String, terms: String, engine: OcrChoice = ocrEngine) = MobileCore().use { core ->
         val ep = core.validate(config)
         core.load(glossary(terms))
         val p = config.provider
@@ -110,6 +122,7 @@ class Settings(private val context: Context) {
         else if (ep.needsKey && secrets.read(p, ep.origin).isEmpty()) throw TranslationError(Failure.Auth)
         val edit = prefs.edit().putString("provider", p.key).putString(p.key + ".url", config.url)
             .putString(p.key + ".model", config.model).putString("terms", terms)
+            .putString(OcrChoice.PREFERENCE, engine.key)
         if (p == Provider.AZURE) edit.putString("region", config.region)
         check(edit.commit())
         reader.damaged = false
