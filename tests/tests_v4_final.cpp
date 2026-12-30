@@ -35,9 +35,9 @@ void TestSuite::auditV4() {
         test(!s.dialogue.storyPass(t+209ms,210,false) && s.dialogue.storyPass(t+210ms,210,false)==NarrationScan::Skip &&
              !s.dialogue.storyPass(t+34ms,210,true) && s.dialogue.storyPass(t+35ms,210,true)==NarrationScan::Skip,
              L"Center animation cannot starve initial lower OCR or diamond");
-        s.dialogue.storyPending=false;
+        s.dialogue.consumePass(NarrationScan::Skip);
         bool held=!s.dialogue.storyPass(t+500ms,210,false);
-        s.dialogue.lowerEmpty=true;
+        s.dialogue.staleCenter();
         test(held && s.dialogue.storyPass(t+500ms,210,false)==NarrationScan::Confirmed,
              L"Center-only timer requires an empty lower band");
         s.dialogue.display.commit({{BlockKind::Dialogue,L"旧"}},t);
@@ -51,7 +51,7 @@ void TestSuite::auditV4() {
         ScanState s;
         s.anchors.banner.emplace();
         s.anchors.banner->heading.fill(240);
-        for (int i=0;i<=12;++i) s.scheduler.automatic.changed(t+i*50ms);
+        for (int i=0;i<=12;++i) s.scheduler.automatic.request(t+i*50ms);
         bool bright=!s.uiDue(t+599ms) && s.uiDue(t+600ms);
         s.anchors.banner->heading.fill(0);
         test(bright && s.uiDue(t+600ms),L"Bright or changing banner cannot bypass 600 ms bound");
@@ -66,16 +66,16 @@ void TestSuite::auditV4() {
         auto flare=f;
         fill(flare,bannerCards.pixels(v),0xffe5e5e5);
         auto hash=flare.hash(v,false);
-        test(s.anchors.ui.stale(flare,hash,UiPhase::displayed) && !s.discontinuity(flare,hash,false) &&
-             !s.anchors.ui.stale(flare,hash,UiPhase::autoRequest),L"Carousel flare allows an atomic refresh without a clear");
+        test((s.anchors.changes=s.anchors.ui.observe(flare,hash,UiPhase::displayed)).stale && !s.discontinuity(flare,hash,false) &&
+             !(s.anchors.changes=s.anchors.ui.observe(flare,hash,UiPhase::autoRequest)).stale,L"Carousel flare allows an atomic refresh without a clear");
         fill(f,{1395,648,12,34},0xffffffff);
-        test(s.anchors.ui.stale(f,f.hash(v,false),UiPhase::displayed) && !s.anchors.ui.replaced,
+        test((s.anchors.changes=s.anchors.ui.observe(f,f.hash(v,false),UiPhase::displayed)).stale && !s.anchors.changes.replaced,
              L"Draw counter changes refresh independently of page heading");
         s.reset();
         s.initialized=true;
         s.anchors.screen=f.hash(v,false);
         s.clearAfterScan(true,t);
-        s.scheduler.automatic.pending=false;
+        s.scheduler.automatic.cancel();
         s.clearAfterScan(true,t+900ms);
         fill(f,{0,135,f.w,810},0xffeeeeee);
         auto next=f.hash(v,false);
@@ -111,7 +111,7 @@ void TestSuite::auditV4() {
             return refresh;
         };
         test(!tick(0,0xffbbbbbb) && !tick(40,0xff242424) &&
-             !tick(80,0xffbbbbbb) && tick(120,0xffbbbbbb) && s.anchors.interiorRefresh && s.anchors.showingUi && !s.anchors.ui.replaced &&
+             !tick(80,0xffbbbbbb) && tick(120,0xffbbbbbb) && s.anchors.interiorRefresh && s.anchors.showingUi && !s.anchors.changes.replaced &&
              s.uiDue(t+290ms) && !tick(300,0xffbbbbbb),
              L"Visible unchanged footer survives a single flash and sustained interior replacement rearms in place");
     }
@@ -191,7 +191,7 @@ void TestSuite::finalFrames(TimedOcr& engine) {
         auto boxes=engine.scan(base,base.rect(),cfg,true).value();
         s.anchors.ui.begin(base,s.anchors.screen,boxes);
         auto hash=flare.hash(flare.rect(),false);
-        bool refresh=s.anchors.ui.stale(flare,hash,UiPhase::displayed);
+        bool refresh=(s.anchors.changes=s.anchors.ui.observe(flare,hash,UiPhase::displayed)).stale;
         test(!boxes.empty() && refresh && !s.discontinuity(flare,hash,false),
              L"C1 real 3961.3 purple flare retains Christmas layer");
     }
@@ -259,8 +259,7 @@ void TestSuite::finalFrames(TimedOcr& engine) {
                 bool diamond=image.hasAdvanceDiamond(v,cinema);
                 auto step=s.dialogue.storyPass(stamp,210,diamond);
                 if(!step)continue;
-                s.dialogue.storyPending=false;
-                if(*step==NarrationScan::Confirmed)s.dialogue.centerPending=false;
+                s.dialogue.consumePass(*step);
                 int frame=i*3;
                 log+=std::to_wstring(frame)+(diamond?L" diamond\n":L" debounce\n");
                 if(start==1590){

@@ -498,11 +498,51 @@ bool borrowedObservations(){
     return reads==3 && map && page && projections==2;
 }
 
-bool homeRetryBlank(bool lowContrast){
+OwnedFrame vacantHome(){
     OwnedFrame vacant(1920,1080);
-    auto view=vacant.rect();
     for(int x:{395,650,842,1059,1687})for(int y=1030;y<1060;++y)
         std::fill_n(vacant.data.data()+y*vacant.w+x,24,0xffffffffu);
+    return vacant;
+}
+
+bool observationDeadlines(bool speech){
+    auto idle=vacantHome();
+    auto changed=idle;
+    auto view=idle.rect();
+    auto region=(speech?hud::homeSpeech:hud::partyWatch).pixels(view);
+    for(int y=region.y;y<region.bottom();++y)for(int x=region.x;x<region.right();++x)
+        if((x/5+y/4)%2 && (!speech || x<region.x+region.w/3))changed.data[y*changed.w+x]=0xffffffffu;
+    if(guideLayout(idle,view)!=GuideLayout::Home || homeSpeechVisible(changed,view)!=speech)return false;
+    Blocks rows;
+    for(int x:{425,680,880}){
+        rows.push_back({BlockKind::Ui,{x,1030,85,30},L"移動",L"이동"});
+        rows.back().leading=true;
+    }
+    UiObserver observer;
+    observer.begin(idle,idle.hash(view,false),rows);
+    observer.published(rows);
+    auto hash=changed.hash(view,false);
+    auto start=Clock::time_point{}+10s;
+    auto deadline=start+(speech?85ms:90ms);
+    auto analysis=[&](Clock::time_point time){
+        return observer.observe(changed,hash,UiPhase::displayed,false,time);
+    };
+    auto settled=[&](const UiChangeSet& change){return speech?change.speechReady:change.bodyArrived;};
+    if(settled(analysis(start)))return false;
+    for(int n=0;n<3;++n){
+        if(observer.snapshot().canRepaint(changed)==speech)return false;
+        if(settled(observer.observe(changed,hash,UiPhase::displayed)) ||
+           settled(observer.observe(changed,hash,UiPhase::autoRequest,false,deadline)))return false;
+    }
+    if(settled(analysis(deadline-1ms)))return false;
+    auto due=analysis(deadline);
+    return due.stale && settled(due);
+}
+
+enum class HomeCase { RetryBlank, LateArrival, AlreadyTranslated, Untranslated };
+bool homeRetryBlank(bool lowContrast,HomeCase scenario=HomeCase::RetryBlank){
+    auto vacant=vacantHome();
+    auto view=vacant.rect();
     auto slot=Roi{.123,.507,.033,.039}.pixels(view);
     if(lowContrast)for(int y=slot.y;y<slot.bottom();++y)
         std::fill_n(vacant.data.data()+y*vacant.w+slot.x,slot.w,0xffa0a0a0u);
@@ -524,13 +564,51 @@ bool homeRetryBlank(bool lowContrast){
     ui.begin(vacant,s.anchors.screen,controls);
     ui.published(controls);
     auto start=Clock::now();
+    if(scenario!=HomeCase::RetryBlank){
+        UiAttempt attempt(s.ticket(ManualTrigger::Ordinary,false));
+        auto hash=label.hash(view,false);
+        const bool detected=scenario!=HomeCase::LateArrival;
+        auto found=controls;
+        if(detected)found.push_back({BlockKind::Ui,slot,L"受取",scenario==HomeCase::AlreadyTranslated?L"수령":L"",{slot}});
+        const auto& rendered=scenario==HomeCase::AlreadyTranslated?found:controls;
+        attempt.candidate.begin(detected?label:vacant,detected?hash:s.anchors.screen,found,&ui);
+        for(int pass=0;pass<2;++pass){
+            if(!attempt.canPublish(s,found,rendered) ||
+               attempt.candidate.observe(label,hash,UiPhase::autoRequest).stale)return false;
+            auto change=ui.observe(label,hash,UiPhase::displayed);
+            if(change.popupAppeared!=(pass==1) || change.hasArrival!=(pass==1))return false;
+            if(pass && change.arrivalGeneration<=attempt.ticket.capturedThrough)return false;
+        }
+        auto generation=ui.arrivalGeneration();
+        if(!attempt.canPublish(s,found,rendered))return false;
+        attempt.commit(s,found,rendered,view,start);
+        if(!attempt.finish(s,found,start) || ui.arrivalGeneration()!=generation)return false;
+        if(scenario==HomeCase::AlreadyTranslated){
+            for(int poll=0;poll<4;++poll)
+                if(ui.observe(label,hash,UiPhase::displayed,false,start+100ms*poll).popupAppeared)return false;
+            return !ui.hasArrival() && !s.popupPending() && !s.uiDue(start+1s) && !ui.hasRejectedCard() &&
+                   s.manualTrigger(start+1s)==ManualTrigger::Ordinary;
+        }
+        if(!ui.hasArrival() ||
+           s.uiDue(start+114ms) || !s.uiDue(start+115ms))return false;
+        if(!s.deferPopup(controls,start+115ms,s.ticket(ManualTrigger::Popup,false),&label) ||
+           !s.popupRetried() || !s.uiDue(start+285ms))return false;
+        auto rows=controls;
+        rows.push_back({BlockKind::Ui,slot,L"受取",L"수령",{slot}});
+        UiAttempt retry(s.ticket(ManualTrigger::Popup,false));
+        if(s.deferPopup(rows,start+285ms,retry.ticket,&label) ||
+           retry.canPublish(s,rows,controls) || !retry.canPublish(s,rows,rows))return false;
+        retry.candidate.begin(label,hash,rows,&ui);
+        retry.commit(s,rows,rows,view,start+285ms);
+        return retry.finish(s,rows,start+285ms) && !ui.hasArrival() && !s.popupPending();
+    }
     s.scheduler.scheduleManual(start+200ms);
     auto poll=[&](const Frame& f,Clock::time_point at){
         bool skip=false;
         auto hash=f.hash(view,false);
         s.observeUi(f,view,hash,at,false,skip);
         s.anchors.screen=hash;
-        if(ui.popupAppeared)s.scheduleRefresh(at,false);
+        if(s.anchors.changes.popupAppeared)s.scheduleRefresh(at,false);
     };
     poll(label,start);poll(label,start+25ms);
     auto first=s.popupAt();
@@ -633,6 +711,11 @@ void TestSuite::refactor(){
     leadingUiLayout(*this);
     test(badgeDamage(),L"AB clipped pickup badge stages changed rose under stroke outside the OCR line");
     test(borrowedObservations(),L"AB old black frame cannot contaminate a newer white capture");
+    test(observationDeadlines(true),L"Revalidation and paint preserve the 85 ms Home speech deadline");
+    test(observationDeadlines(false),L"Revalidation and paint preserve the 90 ms content deadline");
+    test(homeRetryBlank(false,HomeCase::LateArrival),L"Home collection arriving during publication keeps its first read and retry");
+    test(homeRetryBlank(false,HomeCase::AlreadyTranslated),L"Translated Home collection leaves no phantom popup or manual suppression");
+    test(homeRetryBlank(false,HomeCase::Untranslated),L"Detected but untranslated Home collection keeps its first read and retry");
     test(homeRetryBlank(false),L"AB Home rejection survives one blank on retry and clears after two vacant polls");
     test(homeRetryBlank(true),L"AB rejected Home text matching the vacant backdrop blocks the overdue manual scan");
     test(validInkDensity(22000000,10000,5600) && validInkDensity(560000,10000,5600) &&

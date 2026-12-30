@@ -10,7 +10,7 @@ void publish(ScanState& s,const Frame& f,const Blocks& rows,Clock::time_point no
     auto h=screen8(f);
     UiAttempt scan(s.ticket(ManualTrigger::Ordinary,false));
     scan.candidate.begin(f,h,rows,&s.anchors.ui);
-    require(!scan.candidate.stale(f,h,UiPhase::autoRequest,s.route==ScanRoute::Skills) &&
+    require(!scan.candidate.observe(f,h,UiPhase::autoRequest,s.route==ScanRoute::Skills).stale &&
             scan.canPublish(s,rows,rows),"unpublishable soak fixture");
     scan.commit(s,rows,rows,f.rect(),now);
     scan.finish(s,rows,now);
@@ -29,18 +29,18 @@ void skillBands(TestSuite& suite){
     auto upper=label({1660,365,517,66},L"隣接光ダメージ[強]");
     auto lower=label({2714,1811,810,83},L"隣接呪い[強]");
     Blocks rows{upper};
-    s.scheduler.automatic.changed(start,true);
+    s.scheduler.automatic.request(start,true);
     bool ok=true;
     int publishes=0;
     for(int i=0;i<3;++i){
         auto t=start+180ms*i;
         ok&=s.uiDue(t);
         watch.started(t);
-        s.scheduler.automatic.pending=false;
+        s.scheduler.automatic.cancel();
         if(i==1)rows.push_back(lower);
         if(watch.needsConfirmation(rows,v,t)){
             ok&=i<2;
-            s.scheduler.automatic.changed(t);
+            s.scheduler.automatic.request(t);
         }else{
             publish(s,f,rows,t);
             ++publishes;
@@ -74,7 +74,7 @@ void slowSkillPolls(TestSuite& suite){
         auto& s=*state;
         auto& watch=s.anchors.skills;
         s.route=ScanRoute::Skills;
-        s.scheduler.automatic.changed(start,true);
+        s.scheduler.automatic.request(start,true);
         CaptureCadence cadence;
         auto t=start;
         Blocks rows{upper};
@@ -84,7 +84,7 @@ void slowSkillPolls(TestSuite& suite){
             s.observeUi(f,v,screen8(f),t,false,skip);
             if(!pass.analyze || !s.uiDue(t) || !s.canScanUi(f,v,t))return false;
             watch.started(t);
-            s.scheduler.automatic.pending=false;
+            s.scheduler.automatic.cancel();
             if(two && n==1)rows.push_back(lower);
             if(!watch.needsConfirmation(rows,v,t)){
                 if(n!=(two?2:1))return false;
@@ -92,7 +92,7 @@ void slowSkillPolls(TestSuite& suite){
                 return watch.banner.displayed && watch.ultimate.displayed.has_value()==two &&
                        watch.confirmationWake(t,cadence.analysisAt)==t+poll*1ms;
             }
-            s.scheduler.automatic.changed(t);
+            s.scheduler.automatic.request(t);
             cadence.analysisAt=watch.confirmationWake(t,cadence.analysisAt);
             if(cadence.wake(t,0,false)!=t+180ms || s.uiDue(t+179ms))return false;
             t=delayed?t+poll*1ms:cadence.analysisAt;
@@ -133,7 +133,7 @@ void slowSkillPolls(TestSuite& suite){
     bool consumed=see(at) && watch.titleGone && !watch.ultimate.displayed;
     watch.started(at);
     bool waiting=watch.needsConfirmation(rows,v,at);
-    s.scheduler.automatic.changed(at);
+    s.scheduler.automatic.request(at);
     bool quiet=!s.uiDue(at+1ms) && !see(at+25ms) && !watch.titleGone && !see(at+179ms);
     bool ready=see(at+180ms);
     watch.started(at+180ms);
@@ -185,7 +185,7 @@ void retireCinematicPlate(TestSuite& suite){
         watch.started(at);
         Blocks found{upper,skip,pause,label(replacement,poll%2?L"隣接呪い[強]":L"隣接暗闇[強]")};
         ok&=watch.needsConfirmation(found,v,at);
-        s.scheduler.automatic.changed(at);
+        s.scheduler.automatic.request(at);
         auto pixels=layer.snapshot();
         ok&=pixels && clear8(*pixels,old.box) && clear8(*pixels,replacement) &&
             !clear8(*pixels,upper.box) && !clear8(*pixels,skip.box) && !clear8(*pixels,pause.box);
@@ -280,7 +280,7 @@ void movingPlate(TestSuite& suite,int width,int first){
         if(visual || cut)s.scheduleRefresh(at,cut);
         s.anchors.screen=h;
         auto plate=s.anchors.skills.activePlate(f,v,at);
-        bool retained=!cut && !s.retireLabels() && plate==original && s.anchors.ui.canRepaint(f,plate);
+        bool retained=!cut && !s.retireLabels() && plate==original && s.anchors.ui.snapshot().canRepaint(f,plate);
         auto painted=s.refreshFrame(layer,f,false,at,Clock::time_point::max());
         auto& current=layer.regions().front().samples;
         auto name=L" F"+std::to_wstring(first)+L" to F"+std::to_wstring(id)+L" "+std::to_wstring(width)+L"w";
@@ -290,7 +290,7 @@ void movingPlate(TestSuite& suite,int width,int first){
         int x=original.x+original.w*5/6;
         auto clipped=f;
         fill8(clipped,{x,original.y,original.right()-x,original.h},0xff404040);
-        suite.test(!s.anchors.ui.canRepaint(clipped,plate),L"R7 P2-1 moving plate missing suffix veto"+name);
+        suite.test(!s.anchors.ui.snapshot().canRepaint(clipped,plate),L"R7 P2-1 moving plate missing suffix veto"+name);
     }
 }
 
@@ -335,7 +335,7 @@ void retainedFlash(TestSuite& suite,int width){
             auto removed=std::make_unique<ScanState>(s);
             auto gone=f;
             fill8(gone,original,0xff404040);
-            bool blocked=!removed->anchors.ui.canRepaint(gone,original);
+            bool blocked=!removed->anchors.ui.snapshot().canRepaint(gone,original);
             removed->observeUi(gone,v,screen8(gone),at,false,skip);
             auto kept=removed->retireLabels();
             erased=blocked && removed->anchors.skills.titleGone==original && !removed->anchors.skills.ultimate.displayed &&
@@ -348,7 +348,7 @@ void retainedFlash(TestSuite& suite,int width){
         s.anchors.screen=h;
         auto plate=watch.activePlate(f,v,at);
         if(cut || watch.titleGone || s.retireLabels() || plate!=original || watch.ultimate.confirmedAt!=t ||
-           !s.anchors.ui.canRepaint(f,plate))retired+=L" "+std::to_wstring(id);
+           !s.anchors.ui.snapshot().canRepaint(f,plate))retired+=L" "+std::to_wstring(id);
         auto painted=s.refreshFrame(layer,f,false,at,Clock::time_point::max());
         const auto& next=layer.regions().front().samples;
         if(id>=52472 && id<=52478){
@@ -357,19 +357,19 @@ void retainedFlash(TestSuite& suite,int width){
             auto clipped=f;
             fill8(clipped,{x,original.y,original.right()-x,original.h},0xff404040);
             if(width==3840)fill8(clipped,{3412,1836,5,10},0xfff5f5f5);
-            if(s.anchors.ui.canRepaint(clipped,plate))suffix+=L" "+std::to_wstring(id);
+            if(s.anchors.ui.snapshot().canRepaint(clipped,plate))suffix+=L" "+std::to_wstring(id);
         }
         samples=next;
         if(id==52474){
             bool due=s.uiDue(at);
-            s.scheduler.automatic.pending=false;
+            s.scheduler.automatic.cancel();
             watch.started(at);
             auto partial=read({2836,1805,578,100},L"フニトチア");
             partial.front().ko.clear();
             provisional=due && watch.needsConfirmation(partial,v,at) && watch.ultimate.provisional &&
                         watch.ultimate.displayed && watch.ultimate.displayed->box==original &&
                         std::ranges::find(partial,original,&Block::box)!=partial.end();
-            s.scheduler.automatic.changed(at);
+            s.scheduler.automatic.request(at);
         }
         if(id==52480){
             bool due=s.uiDue(at);
@@ -405,17 +405,17 @@ void lateBody(TestSuite& suite){
             s.observeUi(a,v,screen8(a),start,false,skip);
             publish(s,a,scaledRows8(rows,before.rect(),v),start);
             s.scheduler.automatic={};
-            s.scheduler.automatic.lastStarted=start;
+            s.scheduler.automatic.start(start,AutoScan::Start::PreservePending);
             const auto hash=screen8(b);
             auto see=[&](Clock::time_point t){
                 if(s.observeUi(b,v,hash,t,false,skip))s.scheduleRefresh(t,false);
                 s.anchors.screen=hash;
-                return s.anchors.ui.bodyArrived();
+                return s.anchors.changes.bodyArrived;
             };
             bool held=!see(start+33ms) && !see(start+66ms) && see(start+133ms);
             suite.test(held && s.uiDue(start+133ms) && s.canScanUi(b,v,start+133ms),
                        L"R2 P1-3 settled description F"+std::to_wstring(first)+L" "+std::to_wstring(w)+
-                       L"w banner="+std::to_wstring(s.anchors.ui.isBanner())+L" held="+std::to_wstring(held));
+                       L"w banner="+std::to_wstring(s.anchors.ui.snapshot().isBanner())+L" held="+std::to_wstring(held));
         }
     }
 }
@@ -441,8 +441,7 @@ void recoveryEvidence(TestSuite& suite){
             s.observeUi(f,f.rect(),screen8(f),t,false,skip);
             s.scheduler.automatic={};
         }
-        s.scheduler.automatic.pending=false;
-        s.scheduler.automatic.lastStarted=t;
+        s.scheduler.automatic.start(t);
         publish(s,f,rows,t);
     };
     auto poll=[&](const Frame& f,int elapsed){
@@ -450,7 +449,7 @@ void recoveryEvidence(TestSuite& suite){
         auto h=screen8(f);
         if(s.observeUi(f,f.rect(),h,t,false,skip))s.scheduleRefresh(t,false);
         s.anchors.screen=h;
-        return s.anchors.ui.bodyArrived() && s.uiDue(t) && s.canScanUi(f,f.rect(),t);
+        return s.anchors.changes.bodyArrived && s.uiDue(t) && s.canScanUi(f,f.rect(),t);
     };
     {
         Blocks dates{label({2370,756,840,72},L"開催期間")};
@@ -541,8 +540,7 @@ void retryBudget(TestSuite& suite,int first,int last,bool original=false){
         s.anchors.screen=h;
         if(!s.uiDue(t))continue;
         ++attempts;
-        s.scheduler.automatic.pending=false;
-        s.scheduler.automatic.lastStarted=t;
+        s.scheduler.automatic.start(t);
         std::ranges::reverse(rows);
         if(first==22691)rows.front().ja=attempts%2?L"開催期問":L"開催期間";
         publish(s,f,rows,t);
@@ -558,7 +556,7 @@ void retryBudget(TestSuite& suite,int first,int last,bool original=false){
         auto h=screen8(f);
         if(s.observeUi(f,v,h,at,false,skip))s.scheduleRefresh(at,false);
         s.anchors.screen=h;
-        return s.anchors.ui.bodyArrived() && s.uiDue(at);
+        return s.anchors.changes.bodyArrived && s.uiDue(at);
     };
     bool settled=!observe(real,start+2100ms) && observe(real,start+2200ms);
     if(original){
@@ -573,7 +571,7 @@ void retryBudget(TestSuite& suite,int first,int last,bool original=false){
                    std::to_wstring(occupied)+L" net="+std::to_wstring(gain));
     }
     suite.test(settled,L"R3 P1-3/P2-1 genuine body recovers after rejected pattern"+name+L" to F"+std::to_wstring(last));
-    s.scheduler.automatic.pending=false;
+    s.scheduler.automatic.cancel();
     publish(s,real,rows,start+2200ms);
     auto noise=right;
     for(int j=0;j<24;++j)for(int i=0;i<96;++i){

@@ -109,9 +109,9 @@ void replayMenu(TestSuite& suite,TimedOcr& engine,const Str& tier,bool shop,Repl
         bool visual=state.observeUi(frame,v,hash,now,panel,skip);
         bool changed=false;
         bool hard=switched || (state.anchors.showingUi && state.discontinuity(frame,hash,false));
-        bool modal=state.anchors.showingUi && state.anchors.ui.newModal(frame);
+        bool modal=state.anchors.showingUi && state.anchors.ui.snapshot().newModal(frame);
         if(!hard && state.anchors.showingUi){
-            if(auto kept=state.anchors.ui.retireChanged()){
+            if(auto kept=state.anchors.ui.retireChanged(state.anchors.changes)){
                 visible=*kept;
                 changed=true;
                 state.anchors.showingUi=!visible.empty();
@@ -130,12 +130,11 @@ void replayMenu(TestSuite& suite,TimedOcr& engine,const Str& tier,bool shop,Repl
         bool recorded=shop?(i==46 || i==73 || i==100 || i==127):i==82;
         if(first || state.uiDue(now) || recorded){
             changed=true;
-            state.scheduler.automatic.pending=false;
-            state.scheduler.automatic.lastStarted=now;
+            state.scheduler.automatic.start(now);
             auto rows=engine.scan(frame,v,suite.cfg,true).value();
             bool fragment=std::ranges::any_of(rows,unlock);
             state.filterFadingNotice(rows,v,now);
-            if(state.anchors.showingUi)state.anchors.ui.stabilizeExchangeHeading(frame,v,rows);
+            if(state.anchors.showingUi)state.anchors.ui.snapshot().stabilizeExchangeHeading(frame,v,rows);
             filtered+=fragment && !std::ranges::any_of(rows,unlock);
             log+=L"\nscan "+std::to_wstring(i);
             for(auto& b:rows){

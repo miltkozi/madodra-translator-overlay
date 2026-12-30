@@ -27,14 +27,14 @@ void TestSuite::video4() {
     std::fill_n(motion.begin()+300,1100,uint8_t{180});
     std::fill_n(motion.begin(),28,uint8_t{180});
     AutoScan timer;
-    timer.changed(t);
-    if (Frame::changed(zero,motion,false)) timer.changed(t+100ms);
+    timer.request(t);
+    if (Frame::changed(zero,motion,false)) timer.request(t+100ms);
     test(!timer.due(t+114ms) && timer.due(t+115ms) && !Frame::sceneCut(zero,motion,25) &&
          !Frame::changed(zero,motion,false),L"Static chrome with 47% interior motion preserves 115 ms settle");
     std::fill_n(motion.begin(),100,uint8_t{180});
     test(Frame::sceneCut(zero,motion,25) && Frame::changed(zero,motion,false),L"Chrome change restores cuts");
 
-    for(int i=1;i<=6;++i)timer.changed(t+100ms*i);
+    for(int i=1;i<=6;++i)timer.request(t+100ms*i);
     test(timer.due(t+600ms), L"Continuous header animation cannot starve initial menu scan");
     {
         OwnedFrame banner(1920,1080);
@@ -58,7 +58,7 @@ void TestSuite::video4() {
         state.anchors.ui.begin(banner,state.anchors.screen,{{BlockKind::Ui,title,L"マギアガチャ",L"마기아 가챠"}});
         state.anchors.showingUi=true;
         paint(banner,{0,120,1060,800},0xff424242);
-        auto stale=[&](UiPhase phase){return state.anchors.ui.stale(banner,banner.hash(view,false),phase);};
+        auto stale=[&](UiPhase phase){return (state.anchors.changes=state.anchors.ui.observe(banner,banner.hash(view,false),phase)).stale;};
         bool retained=!stale(UiPhase::autoRequest) && !stale(UiPhase::displayed);
         paint(banner,bannerCards.pixels(view),0xffc0c0c0);
         bool switched=stale(UiPhase::displayed);
@@ -80,7 +80,7 @@ void TestSuite::video4() {
             state.anchors.ui.begin(dark,state.anchors.screen,boxes);
             auto next=dark;
             paint(next,{215,210,9,36},0xffffffff);
-            auto changed=[&] {return state.anchors.ui.stale(next,state.anchors.screen,UiPhase::displayed,route==ScanRoute::Commands);};
+            auto changed=[&] {return (state.anchors.changes=state.anchors.ui.observe(next,state.anchors.screen,UiPhase::displayed,route==ScanRoute::Commands)).stale;};
             bool digit=changed() && !state.discontinuity(next,state.anchors.screen,false);
             paint(next,boxes[1].box,0xffffffff);
             test(digit && changed() && state.discontinuity(next,state.anchors.screen,false),
@@ -212,7 +212,7 @@ void TestSuite::video4Frames(TimedOcr& session) {
         auto baseOwner=sequence.next();
         const auto& base=*baseOwner;
         auto view=base.rect();
-        UiSnapshot snap;
+        UiObserver snap;
         auto rows=scan(base,true);
         snap.begin(base,base.hash(view,false),rows);
         int switches=0, misses=0, falseCuts=0;
@@ -227,7 +227,7 @@ void TestSuite::video4Frames(TimedOcr& session) {
             const auto& f=*owner;
             auto hash=f.hash(view,false);
             auto hud=SceneRouter::anchors(f,view);
-            bool stale=snap.stale(f,hash,UiPhase::autoRequest);
+            bool stale=snap.observe(f,hash,UiPhase::autoRequest).stale;
             auto now=Clock::time_point{}+std::chrono::milliseconds(200*i);
             bool visual=live.observeUi(f,view,hash,now,false,skip);
             bool hard=live.discontinuity(f,hash,false);
@@ -258,15 +258,15 @@ void TestSuite::video4Frames(TimedOcr& session) {
         auto next=routeFor(router.classify(after,after.rect()));
         test(route==ScanRoute::Full && next==ScanRoute::Full,L"V4 automatic party route / "+id);
         auto boxes=session.scan(before,before.rect(),cfg,route!=ScanRoute::Dialogue,route==ScanRoute::Skills).value();
-        UiSnapshot snap;
+        UiObserver snap;
         auto view=before.rect();
         if(id.starts_with(L"25")) {
             auto n=id.starts_with(L"2565")?L"파티 1":L"파티 2";
             test(std::ranges::find(boxes,n,&Block::ko)!=boxes.end(),L"V4 isolated party number / "+id);
         }
         snap.begin(before,before.hash(view,false),boxes);
-        test(!boxes.empty() && !snap.stale(before,before.hash(view,false),UiPhase::displayed) &&
-             snap.stale(after,after.hash(view,false),UiPhase::displayed), L"V4 party switch "+id);
+        test(!boxes.empty() && !snap.observe(before,before.hash(view,false),UiPhase::displayed).stale &&
+             snap.observe(after,after.hash(view,false),UiPhase::displayed).stale, L"V4 party switch "+id);
     };
     party(file(L"2565"),file(L"2567"),L"2565-2567");
     party(file(L"2567"),file(L"2574"),L"2567-2574");

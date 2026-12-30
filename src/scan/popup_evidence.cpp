@@ -3,35 +3,68 @@
 #include "ui_ocr.h"
 
 namespace md {
-// Compare signed horizontal and vertical differences at the original
-// sample positions. Unrelated edges elsewhere do not count as retained ink.
-static bool lostCardInk(const auto& vacant,const auto& original,const auto& current){
-    int edges=0,kept=0;
+// Use the same signed edge evidence for withdrawal and publication.
+static void forCardEdges(const auto& vacant,const auto& original,auto visit){
     auto compare=[&](size_t i,size_t j){
         int before=int(original[i])-original[j];
         int background=int(vacant[i])-vacant[j];
         // A stroke already present on the vacant tile is not card evidence.
         if(abs(before)<=62 || (before>0?background:-background)>62)return;
-        int after=int(current[i])-current[j];
-        ++edges;
-        kept+=(before>0?after:-after)>=38;
+        visit(i,j,before);
     };
     for(size_t i=0;i<original.size();++i){
         if(i%12)compare(i,i-1);
         if(i>=12)compare(i,i-12);
     }
+}
+
+static bool lostCardInk(const auto& vacant,const auto& original,const auto& current){
+    int edges=0,kept=0;
+    forCardEdges(vacant,original,[&](size_t i,size_t j,int before){
+        int after=int(current[i])-current[j];
+        ++edges;
+        kept+=(before>0?after:-after)>=38;
+    });
     return edges>=6 && kept*3<edges;
 }
 
-static bool sameSlot(const Block& a,const Block& b){
-    auto r=a.box,s=b.box;
-    return a.kind==b.kind &&
-           2*(std::min(r.right(),s.right())-std::max(r.x,s.x))>=std::min(r.w,s.w) &&
+// A row may cross a tile boundary with less than half its width on either
+// side. Register the confirmed ink on popupDetail's original 12x12 grid.
+// At the outline of a glyph the unchanged endpoint can lie outside the row.
+static bool coveredCardInk(const auto& tile,std::span<const Rect> rows){
+    std::array<bool,12*12> edge{},covered{};
+    forCardEdges(tile.quiet,tile.card,[&](size_t i,size_t j,int){edge[i]=edge[j]=true;});
+    // Estimate exposure only from uncovered background. Neither dense
+    // translated text nor a neighboring new stroke can bias this reference.
+    const auto r=tile.region;
+    int delta=0,background=0;
+    for(size_t i=0;i<tile.card.size();++i){
+        int x=r.x+(2*int(i%12)+1)*r.w/24;
+        int y=r.y+(2*int(i/12)+1)*r.h/24;
+        covered[i]=std::ranges::any_of(rows,[&](Rect box){
+            return x>=box.x && x<box.right() && y>=box.y && y<box.bottom();
+        });
+        if(covered[i] || edge[i])continue;
+        delta+=int(tile.card[i])-tile.quiet[i];
+        ++background;
+    }
+    if(background)delta/=background;
+    bool found=false;
+    for(size_t i=0;i<tile.card.size();++i){
+        if(!edge[i] || abs(int(tile.card[i])-tile.quiet[i]-delta)<38)continue;
+        if(!covered[i])return false;
+        found=true;
+    }
+    return found;
+}
+
+static bool sameSlot(Rect r,Rect s){
+    return 2*(std::min(r.right(),s.right())-std::max(r.x,s.x))>=std::min(r.w,s.w) &&
            2*(std::min(r.bottom(),s.bottom())-std::max(r.y,s.y))>=std::min(r.h,s.h);
 }
 
 static bool sameLabel(const Block& a,const Block& b){
-    return a.ja==b.ja && sameSlot(a,b);
+    return a.kind==b.kind && a.ja==b.ja && sameSlot(a.box,b.box);
 }
 
 static bool connected(Rect a,Rect b,Rect tile){
@@ -42,16 +75,16 @@ static bool connected(Rect a,Rect b,Rect tile){
 
 // Tiles locate the card, not its individual rows. Exclude published labels
 // before following the connected title, paragraph and footer, in any order.
-std::vector<const Block*> UiSnapshot::arrivalRows(const Blocks& rows,uint64_t capturedThrough)const{
+std::vector<const Block*> UiObserver::arrivalRows(const Blocks& rows,uint64_t capturedThrough)const{
     std::vector<const Block*> pendingRows,card;
     if(arrivals.empty())return card;
     for(const auto& row:rows){
-        if(strip==GuideLayout::Home && row.ja!=L"受取")continue;
+        if(baseline.strip==GuideLayout::Home && row.ja!=L"受取")continue;
         if(!japanese(row.ja) && row.ko.empty())continue;
-        bool existing=visible.empty()
-            ? std::ranges::any_of(boxes,[&](const Box& b){return b.region==row.box ||
+        bool existing=baseline.visible.empty()
+            ? std::ranges::any_of(baseline.boxes,[&](const Box& b){return b.region==row.box ||
                   std::ranges::find(row.lines,b.region)!=row.lines.end();})
-            : std::ranges::any_of(visible,[&](const Block& b){return !b.ko.empty() && sameLabel(row,b);});
+            : std::ranges::any_of(baseline.visible,[&](const Block& b){return !b.ko.empty() && sameLabel(row,b);});
         if(!existing)pendingRows.push_back(&row);
     }
     std::vector<Rect> cluster;
@@ -72,12 +105,12 @@ std::vector<const Block*> UiSnapshot::arrivalRows(const Blocks& rows,uint64_t ca
 
 // OCR reads the entire screen. A distant update may publish independently
 // but does not count as evidence for a tile or a partially recognized card.
-bool UiSnapshot::remoteUpdate(const Blocks& rows,const Blocks* translated)const{
-    if(arrivals.empty() || visible.empty() || strip==GuideLayout::Home || !pendingCard.required.empty())return false;
+bool UiObserver::remoteUpdate(const Blocks& rows,const Blocks* translated)const{
+    if(arrivals.empty() || baseline.visible.empty() || baseline.strip==GuideLayout::Home || !pendingCard.required.empty())return false;
     bool changed=false;
     for(const auto& row:rows){
-        if(guideRow(row.box,sourceView) || (!japanese(row.ja) && row.ko.empty()))continue;
-        if(std::ranges::any_of(visible,[&](const Block& old){return !old.ko.empty() && sameLabel(row,old);}))continue;
+        if(guideRow(row.box,baseline.sourceView) || (!japanese(row.ja) && row.ko.empty()))continue;
+        if(std::ranges::any_of(baseline.visible,[&](const Block& old){return !old.ko.empty() && sameLabel(row,old);}))continue;
         if(translated && std::ranges::none_of(*translated,[&](const Block& out){
             return !out.ko.empty() && sameLabel(row,out);
         }))return false;
@@ -88,7 +121,7 @@ bool UiSnapshot::remoteUpdate(const Blocks& rows,const Blocks* translated)const{
 
 // Only the captured component can be explained or exhausted. Later
 // arrivals survive even at a shared corner and cannot bridge two cards.
-std::vector<UiSnapshot::Arrival> UiSnapshot::disconnected(std::vector<Rect> seeds,uint64_t capturedThrough)const{
+std::vector<UiObserver::Arrival> UiObserver::disconnected(std::vector<Rect> seeds,uint64_t capturedThrough)const{
     auto remaining=arrivals;
     for(size_t i=0;i<seeds.size() && !remaining.empty();++i){
         auto region=seeds[i];
@@ -101,14 +134,51 @@ std::vector<UiSnapshot::Arrival> UiSnapshot::disconnected(std::vector<Rect> seed
     return remaining;
 }
 
-bool UiSnapshot::inheritArrival(const UiSnapshot& old,uint64_t capturedThrough){
+bool UiObserver::inheritArrival(const UiObserver& old,uint64_t capturedThrough,std::span<const Block> rendered){
     generation=std::max(generation,old.generation);
-    if(old.arrivals.empty() || sourceView!=old.sourceView)return false;
+    if(old.arrivals.empty() || baseline.sourceView!=old.baseline.sourceView)return false;
     std::vector<Rect> explained;
     for(const auto& b:old.pendingCard.required)explained.push_back(b.box);
+    // A replacement can read a tooltip before the displayed observer has
+    // confirmed its second poll. Only direct coverage explains later tiles:
+    // adjacent arrivals must not be consumed through a shared corner.
+    const auto newRows=old.arrivalRows(baseline.visible,UINT64_MAX);
+    auto covered=[&](const PopupTile& tile){
+        const auto region=tile.region;
+        bool spanning=false;
+        std::vector<Rect> translated;
+        for(const auto* row:newRows){
+            const auto box=row->box;
+            if(box.right()<=region.x || region.right()<=box.x ||
+               box.bottom()<=region.y || region.bottom()<=box.y)continue;
+            if(std::ranges::none_of(rendered,[&](const Block& out){
+                return !out.ko.empty() && sameLabel(*row,out);
+            }))return false;
+            translated.push_back(box);
+            spanning|=box.x<region.x || box.right()>region.right() ||
+                      box.y<region.y || box.bottom()>region.bottom();
+        }
+        return !translated.empty() && (!spanning || coveredCardInk(tile,translated));
+    };
     for(const auto& a:old.disconnected(std::move(explained),capturedThrough)){
+        // Home uses collection probes instead of empty menu tiles. Keep
+        // the confirmed ink, quiet baseline and first vacancy together.
+        if(old.baseline.strip==GuideLayout::Home && baseline.strip==GuideLayout::Home){
+            // OCR can see the collection button before its second poll.
+            // Only the translated row at this slot explains that arrival.
+            if(std::ranges::any_of(rendered,[&](const Block& row){
+                return row.ja==L"受取" && !row.ko.empty() && sameSlot(row.box,a.region);
+            }))continue;
+            auto probe=std::ranges::find(old.collectionProbes,a.region,&CollectionProbe::slot);
+            if(probe==old.collectionProbes.end())continue;
+            auto slot=std::ranges::find(collectionProbes,a.region,&CollectionProbe::slot);
+            if(slot==collectionProbes.end())collectionProbes.push_back(*probe);
+            else *slot=*probe;
+            arrivals.push_back(a);
+            continue;
+        }
         auto tile=std::ranges::find(old.emptyTiles,a.region,&PopupTile::region);
-        if(tile==old.emptyTiles.end())continue;
+        if(tile==old.emptyTiles.end() || covered(*tile))continue;
         auto slot=std::ranges::find(emptyTiles,a.region,&PopupTile::region);
         if(slot==emptyTiles.end())emptyTiles.push_back(*tile);
         else *slot=*tile;
@@ -119,7 +189,7 @@ bool UiSnapshot::inheritArrival(const UiSnapshot& old,uint64_t capturedThrough){
 
 // A retry can spell every label differently. Register the captured ink
 // before deciding whether the previous card's missing rows still matter.
-std::optional<Point> UiSnapshot::cardOffset(const std::vector<const Block*>& rows,const Frame* frame)const{
+std::optional<Point> UiObserver::cardOffset(const std::vector<const Block*>& rows,const Frame* frame)const{
     const auto& card=pendingCard;
     if(card.required.empty())return Point{};
     std::vector<Point> offsets{{0,0}};
@@ -203,7 +273,7 @@ static std::vector<Rect> cardLines(const Block& block){
     return lines;
 }
 
-bool UiSnapshot::rememberArrival(const Blocks& rows,const Frame* frame,uint64_t capturedThrough){
+bool UiObserver::rememberArrival(const Blocks& rows,const Frame* frame,uint64_t capturedThrough){
     auto card=arrivalRows(rows,capturedThrough);
     if(card.empty())return false;
     auto registered=cardOffset(card,frame);
@@ -254,7 +324,7 @@ bool UiSnapshot::rememberArrival(const Blocks& rows,const Frame* frame,uint64_t 
     return true;
 }
 
-bool UiSnapshot::coversArrival(const Blocks& recognized,const Blocks* translated,uint64_t capturedThrough)const{
+bool UiObserver::coversArrival(const Blocks& recognized,const Blocks* translated,uint64_t capturedThrough)const{
     auto card=arrivalRows(recognized,capturedThrough);
     if(card.empty() || card.size()<pendingCard.required.size())return false;
     auto present=[&](const Block& required){
@@ -282,7 +352,8 @@ static bool nearbyCard(const Frame& f,Rect tile,const auto& card){
     return false;
 }
 
-void UiSnapshot::observeTiles(const Frame& f,bool pan){
+bool UiObserver::observeTiles(const Frame& f,bool pan){
+    bool appeared=false;
     for(auto& t:emptyTiles){
         auto previous=t.current;
         auto [edges,lum]=popupDetail(f,t.region,&t.current);
@@ -296,7 +367,7 @@ void UiSnapshot::observeTiles(const Frame& f,bool pan){
         bool resurfaced=t.rejection==CardRejection::Rearmed && !sameBackdrop(t.quiet,t.current);
         bool returning=resurfaced && (sameBackdrop(t.card,t.current) || nearbyCard(f,t.region,t.card));
         int gain=edges-t.edges,drop=t.meanLum-lum;
-        bool strong=returning || gain>=22 || (drop>=20 && gain>=14) || (guideOnly && gain>=12) ||
+        bool strong=returning || gain>=22 || (drop>=20 && gain>=14) || (baseline.guideOnly && gain>=12) ||
                     (drop>=45 && lum<110 && edges>=16);
         // Thin strokes can be diluted by area averaging. Accept weaker
         // evidence only on quiet tiles and only in a stable adjacent pair.
@@ -336,7 +407,7 @@ void UiSnapshot::observeTiles(const Frame& f,bool pan){
                     // A neighboring label can have a growth probe across
                     // this same tile. The first vacancy can be blank, with
                     // the exposed texture arriving only on confirmation.
-                    for(auto& box:boxes)for(auto& probe:box.neighbors){
+                    for(auto& box:neighbors)for(auto& probe:box.tiles){
                         auto r=probe.region;
                         if(r.right()<=t.region.x || r.x>=t.region.right() ||
                            r.bottom()<=t.region.y || r.y>=t.region.bottom())continue;
@@ -364,7 +435,7 @@ void UiSnapshot::observeTiles(const Frame& f,bool pan){
         auto mask=strong || paired?spatialInk(f,t.region):0;
         bool still=std::popcount(mask^t.lastInk)<=5;
         bool moved=t.settled && !still && abs(lum-lastLum)>8;
-        bool rebase=pan && (!tracksLabels() || (!strong && !paired) || moved);
+        bool rebase=pan && (!baseline.tracksLabels() || (!strong && !paired) || moved);
         if(rebase || (!strong && !paired)){
             t.settled=0;
             if(rebase && !t.arrivalEdges){
@@ -398,11 +469,12 @@ void UiSnapshot::observeTiles(const Frame& f,bool pan){
         t.rejection=CardRejection::None;
         t.arrivalEdges=t.prevEdges;
         arrive(t.region);
-        popupAppeared=true;
+        appeared=true;
     }
+    return appeared;
 }
 
-bool UiSnapshot::hasRejectedCard()const{
+bool UiObserver::hasRejectedCard()const{
     return std::ranges::any_of(emptyTiles,[](const PopupTile& tile){
         return tile.rejection==CardRejection::Suppressed;
     }) || std::ranges::any_of(collectionProbes,[](const CollectionProbe& probe){
@@ -410,7 +482,7 @@ bool UiSnapshot::hasRejectedCard()const{
     });
 }
 
-bool UiSnapshot::retryArrivals(uint64_t capturedThrough){
+bool UiObserver::retryArrivals(uint64_t capturedThrough){
     std::vector<Rect> used;
     for(const auto& a:arrivals)if(a.retried && a.generation<=capturedThrough)used.push_back(a.region);
     auto next=disconnected(std::move(used),capturedThrough);
@@ -442,7 +514,6 @@ bool UiSnapshot::retryArrivals(uint64_t capturedThrough){
             return std::ranges::find(pendingCard.required,sig.region,&Block::box)==pendingCard.required.end();
         });
     }
-    popupAppeared=false;
     return !arrivals.empty();
 }
 }

@@ -37,7 +37,7 @@ void playStoryCut(TestSuite& suite,TimedOcr& engine,const Str& tier,const StoryC
         if((retired && display.layer.empty()) || (!retired && display.retireTitle(f,now)))engine.clearTitle();
         state.dialogue.observeStory(storyHashes(f,v,layout),now,!state.initialized || switched || retired);
         state.initialized=true;
-        if(router.provisional() && !state.dialogue.storyPending){
+        if(router.provisional() && !state.dialogue.pendingLower()){
             state.dialogue.dirtyStory(now);
         }
         if(auto pass=state.dialogue.storyPass(f,v,layout,cinema,now)){

@@ -75,18 +75,20 @@ void TestSuite::video8Frames(){
             auto blank=present.clone();
             fill8(blank,box,0xff303030);
             Blocks button{{BlockKind::Ui,box,L"受取",L"수령",{box}}};
-            UiSnapshot old;
+            UiObserver old;
+            UiChangeSet oldChange;
             old.begin(present,screen8(present),button);
             old.published(button);
             auto gone=screen8(blank);
-            if(!old.stale(blank,gone,UiPhase::displayed) || !old.collectionMoved || !old.retireChanged())return false;
-            UiSnapshot next;
+            if(!(oldChange=old.observe(blank,gone,UiPhase::displayed)).stale || !oldChange.collectionMoved || !old.retireChanged(oldChange))return false;
+            UiObserver next;
+            UiChangeSet nextChange;
             next.begin(blank,gone,{},previous?&old:nullptr);
-            if(next.stale(blank,gone,UiPhase::displayed))return false;
+            if((nextChange=next.observe(blank,gone,UiPhase::displayed)).stale)return false;
             auto hash=screen8(restored);
             return guideLayout(restored,view)==GuideLayout::Home &&
-                   !next.stale(restored,hash,UiPhase::displayed) &&
-                   next.stale(restored,hash,UiPhase::displayed) && next.popupAppeared && next.coversArrival(button);
+                   !(nextChange=next.observe(restored,hash,UiPhase::displayed)).stale &&
+                   (nextChange=next.observe(restored,hash,UiPhase::displayed)).stale && nextChange.popupAppeared && next.coversArrival(button);
         };
         auto rightHome=dir/L"v5-replay/c02_008.png",rightShift=dir/L"v5-replay/c02_012.png";
         if(full && hasFixture(rightHome) && hasFixture(rightShift)){
@@ -265,13 +267,13 @@ void TestSuite::video8Frames(){
                 auto state=std::make_unique<ScanState>();
                 auto& s=*state;
                 s.anchors.observePanel(f,panel);
-                UiSnapshot snap;
+                UiObserver snap;
                 snap.begin(f,screen8(f),rows);
                 verify(panel.w && ink.x>=panel.x && ink.right()<=panel.right() && !s.anchors.observePanel(moving,moving.speechPanel(v)) &&
-                       !snap.grew(moving) && !snap.grew(moving) && contains(L"なんの話"),L"10 moving wall outside dual speech ink");
+                       !snap.observeGrowth(moving) && !snap.observeGrowth(moving) && contains(L"なんの話"),L"10 moving wall outside dual speech ink");
                 auto jitter=f;
                 fill8(jitter,{panel.x-10,164,11,120},0xfff8eee2);
-                verify(jitter.dualBubble(v)!=panel && !snap.grew(jitter),L"10 one-step panel jitter");
+                verify(jitter.dualBubble(v)!=panel && !snap.observeGrowth(jitter),L"10 one-step panel jitter");
                 bool jitterFree=true;
                 for(int i=0;i<20;++i){
                     auto& sample=i%2?f:jitter;
@@ -281,10 +283,10 @@ void TestSuite::video8Frames(){
                 auto contracted=f;
                 fill8(contracted,{panel.x,panel.y,30,panel.h},0xff302030);
                 auto inner=contracted.dualBubble(v);
-                verify(inner.x-panel.x==30 && !s.anchors.observePanel(contracted,inner) && !snap.grew(contracted) &&
+                verify(inner.x-panel.x==30 && !s.anchors.observePanel(contracted,inner) && !snap.observeGrowth(contracted) &&
                        !s.anchors.observePanel(f,panel),L"P2-C 30px contraction keeps common interior");
                 fill8(jitter,panel,0xff141414);
-                verify(snap.grew(jitter),L"10 actual panel loss");
+                verify(snap.observeGrowth(jitter),L"10 actual panel loss");
             }
             if(id.starts_with(L"14_")){
                 for(int width:{320,333,336,352,363,368,369,384,432,443,640,656,720,800,864,1024,1280,1920,3840}){
@@ -316,7 +318,8 @@ void TestSuite::video8Frames(){
                 auto label=find(home?L"受取":L"弱点属性");
                 verify(home?(guideLayout(f,v)==GuideLayout::Home && !contains(L"ほどかマキカ")):front.close,L"11/21 anchor");
                 if(!label){verify(false,L"tracked ink missing");continue;}
-                UiSnapshot snap;
+                UiObserver snap;
+                UiChangeSet snapChange;
                 snap.begin(f,screen8(f),rows);
                 bool stable=true;
                 for(int i=0;i<6;++i){
@@ -330,21 +333,21 @@ void TestSuite::video8Frames(){
                     }
                     for(int x=640;x<1020;x+=8+i*2)fill8(moving,{x,445,5,140},0xffeeeeee);
                     const auto movingHash=screen8(moving);
-                    stable&=!snap.stale(moving,movingHash,UiPhase::autoRequest) && !snap.popupAppeared;
-                    stable&=!snap.stale(moving,movingHash,UiPhase::displayed) && !snap.popupAppeared && !snap.collectionMoved;
+                    stable&=!(snapChange=snap.observe(moving,movingHash,UiPhase::autoRequest)).stale && !snapChange.popupAppeared;
+                    stable&=!(snapChange=snap.observe(moving,movingHash,UiPhase::displayed)).stale && !snapChange.popupAppeared && !snapChange.collectionMoved;
                 }
                 verify(stable,L"11/21 stable ink through animated background");
                 if(!home){
                     auto falsePanel=f;
                     fill8(falsePanel,{266,167,288,127},0xfff6eedd);
                     auto scanned=engine.scan(falsePanel,v,storyLayout(cfg,falsePanel,v),true).value();
-                    UiSnapshot modal;
+                    UiObserver modal;
                     const auto panelHash=screen8(falsePanel);
                     modal.begin(falsePanel,panelHash,rows);
                     auto observer=std::make_unique<ScanState>();
                     verify(!observer->anchors.observePanel(falsePanel,{224,141,326,159}) && foreground(falsePanel,v).close && !falsePanel.dualBubble(v).w && !falsePanel.speechPanel(v).w &&
-                           !snap.grew(falsePanel) && !modal.grew(f) &&
-                           !snap.stale(falsePanel,panelHash,UiPhase::autoRequest) &&
+                           !snap.observeGrowth(falsePanel) && !modal.observeGrowth(f) &&
+                           !(snapChange=snap.observe(falsePanel,panelHash,UiPhase::autoRequest)).stale &&
                            std::ranges::find(scanned,L"敵情報",&Block::ja)!=scanned.end() &&
                            std::ranges::find(scanned,L"弱点属性",&Block::ja)!=scanned.end(),
                            L"P1-C modal owns pale speech-like patch and full OCR");
@@ -353,7 +356,7 @@ void TestSuite::video8Frames(){
                         auto stripes=f;
                         for(int y=993;y<1042;++y)for(int x=270;x<319;++x)
                             stripes.data[size_t(y)*f.w+x]=((x+phase*4)%8)<4?0xfffafafa:0xff222222;
-                        held&=!snap.stale(stripes,screen8(stripes),UiPhase::autoRequest);
+                        held&=!(snapChange=snap.observe(stripes,screen8(stripes),UiPhase::autoRequest)).stale;
                     }
                     verify(held,L"P1-5 periodic stripes beside enemy caption cannot cancel");
                 }else{
@@ -391,7 +394,7 @@ void TestSuite::video8Frames(){
                     auto hash=screen8(bright);
                     bool change=homeState.observeUi(bright,v,hash,t+50ms,false,skip);
                     bool hard=homeState.discontinuity(bright,hash,false);
-                    auto kept=homeState.anchors.ui.retireChanged();
+                    auto kept=homeState.anchors.ui.retireChanged(homeState.anchors.changes);
                     verify(change && !hard && kept && kept->size()+1==rows.size() &&
                            std::ranges::find(*kept,L"受取",&Block::ja)==kept->end(),L"P1-6 retire only collection label");
                     if(kept){
@@ -403,21 +406,21 @@ void TestSuite::video8Frames(){
                         for(int n=0;n<4;++n)quiet&=!homeState.observeUi(bright,v,quietHash,t+100ms,false,skip);
                         auto restored=screen8(f);
                         verify(quiet && !homeState.observeUi(f,v,restored,t+125ms,false,skip) &&
-                               homeState.observeUi(f,v,restored,t+150ms,false,skip) && homeState.anchors.ui.popupAppeared &&
+                               homeState.observeUi(f,v,restored,t+150ms,false,skip) && homeState.anchors.changes.popupAppeared &&
                                homeState.anchors.ui.coversArrival(rows) && !homeState.anchors.ui.coversArrival(*kept) &&
                                !homeState.discontinuity(f,restored,false) && !homeState.scheduleRefresh(t+150ms,false) &&
                                homeState.uiDue(t+300ms),L"P1-D Home reappears after replacement without background trigger");
-                        UiSnapshot missed;
+                        UiObserver missed;
                         missed.begin(f,restored,*kept);
-                        verify(!missed.stale(f,restored,UiPhase::displayed) && !missed.stale(f,restored,UiPhase::displayed),
+                        verify(!missed.observe(f,restored,UiPhase::displayed).stale && !missed.observe(f,restored,UiPhase::displayed).stale,
                                L"P1-D unchanged slot cannot schedule an endless OCR loop");
                         homeState.anchors.ui.begin(f,restored,rows);
-                        verify(!homeState.anchors.ui.stale(f,restored,UiPhase::displayed),L"P1-D collection reacquired");
+                        verify(!(homeState.anchors.changes=homeState.anchors.ui.observe(f,restored,UiPhase::displayed)).stale,L"P1-D collection reacquired");
                     }
                 }
                 auto gone=f;
                 fill8(gone,label->box,0xff151515);
-                verify(snap.stale(gone,screen8(gone),UiPhase::autoRequest) && (!home || snap.collectionMoved),L"11/21 real loss");
+                verify((snapChange=snap.observe(gone,screen8(gone),UiPhase::autoRequest)).stale && (!home || snapChange.collectionMoved),L"11/21 real loss");
             }
             if(story){
                 bool six=id.starts_with(L"15_");
@@ -494,30 +497,32 @@ void TestSuite::video8Frames(){
                         auto smallMove=scaled6(nudged,width);
                         auto shifted=BannerPage::read(smallMove,a.rect());
                         const auto baseHash=screen8(a),shiftHash=screen8(smallMove),warmHash=screen8(warm);
-                        UiSnapshot compact;
+                        UiObserver compact;
+                        UiChangeSet compactChange;
                         compact.begin(a,baseHash,{});
-                        verify(before.scrollShift(shifted)==2 && compact.isBanner() &&
-                               !compact.stale(smallMove,shiftHash,UiPhase::displayed) &&
-                               compact.stale(smallMove,shiftHash,UiPhase::displayed) && !compact.replaced,
+                        verify(before.scrollShift(shifted)==2 && compact.snapshot().isBanner() &&
+                               !(compactChange=compact.observe(smallMove,shiftHash,UiPhase::displayed)).stale &&
+                               (compactChange=compact.observe(smallMove,shiftHash,UiPhase::displayed)).stale && !compactChange.replaced,
                                L"P2-B confirm subpixel thumb after two observations "+std::to_wstring(width));
                         compact.begin(a,baseHash,{});
-                        verify(!compact.stale(smallMove,shiftHash,UiPhase::displayed) &&
-                               !compact.stale(a,baseHash,UiPhase::displayed) &&
-                               !compact.stale(warm,warmHash,UiPhase::displayed) &&
-                               !compact.stale(warm,warmHash,UiPhase::displayed),
+                        verify(!(compactChange=compact.observe(smallMove,shiftHash,UiPhase::displayed)).stale &&
+                               !(compactChange=compact.observe(a,baseHash,UiPhase::displayed)).stale &&
+                               !(compactChange=compact.observe(warm,warmHash,UiPhase::displayed)).stale &&
+                               !(compactChange=compact.observe(warm,warmHash,UiPhase::displayed)).stale,
                                L"P2-B transient shift and warm glint stay quiet "+std::to_wstring(width));
                     }
                     verify(before.bins>0 && before.bins<=28 && before.scrollChanged(after),
                            L"P1-7 scaled thumb displacement "+std::to_wstring(width));
                 }
-                UiSnapshot snap;
+                UiObserver snap;
+                UiChangeSet snapChange;
                 snap.begin(f,screen8(f),rows);
                 const auto movedHash=screen8(moved);
-                verify(!snap.stale(flash,screen8(flash),UiPhase::autoRequest) &&
-                       snap.stale(moved,movedHash,UiPhase::autoRequest) && !snap.replaced,
+                verify(!(snapChange=snap.observe(flash,screen8(flash),UiPhase::autoRequest)).stale &&
+                       (snapChange=snap.observe(moved,movedHash,UiPhase::autoRequest)).stale && !snapChange.replaced,
                        L"19 discard in-flight scroll only");
-                verify(page.scrollChanged(BannerPage::read(moved,v)) && snap.isBanner() &&
-                       snap.stale(moved,movedHash,UiPhase::displayed) && !snap.replaced,L"19 scroll refresh without blank");
+                verify(page.scrollChanged(BannerPage::read(moved,v)) && snap.snapshot().isBanner() &&
+                       (snapChange=snap.observe(moved,movedHash,UiPhase::displayed)).stale && !snapChange.replaced,L"19 scroll refresh without blank");
             }
         }
     }

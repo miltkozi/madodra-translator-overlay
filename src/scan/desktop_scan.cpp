@@ -262,14 +262,14 @@ Blocks BattleHud::observe(const Frame& f,Rect v,Clock::time_point now,const Read
 std::shared_ptr<const OwnedFrame> ScanState::refreshFrame(RefreshLayer& layer,const Frame& frame,bool storyMode,
                                               Clock::time_point now,Clock::time_point deadline)const{
     // A rejected frame still costs a capture. Throttle it before the next
-    // cancellation callback, without claiming that pixels were published.
+    // coordinator wake, without claiming that pixels were published.
     if(!layer.beginAttempt(now) || !backgroundReady(storyMode))return {};
     if(deadline!=Clock::time_point::max() && Clock::now()+refreshBudget>=deadline)return {};
     auto view=viewport(frame.w,frame.h);
     if(transition(frame,view) && !flash.paused)return {};
     if(anchors.showingUi){
         auto plate=route==ScanRoute::Skills?anchors.skills.activePlate(frame,view,now):Rect{};
-        if(!anchors.ui.canRepaint(frame,plate))return {};
+        if(!anchors.ui.snapshot().canRepaint(frame,plate))return {};
     }else if(!dialogue.guidesPresent(frame,view) ||
              (storyMode && dialogue.display.inStory() && dialogue.display.replaced(frame)))return {};
     if(refreshBackground(layer,frame,now,deadline,PaintAdmission::Validated))return layer.snapshot();

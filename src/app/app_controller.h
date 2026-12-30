@@ -61,6 +61,14 @@ class AppController{
     void reportOcr(Ocr&,unsigned);
     void setSpeed(unsigned translationGeneration,int tokensPerSecond);
     bool publish(Reply);
+    // Serialize the final acceptance with update(), clearCache() and shutdown().
+    // Callers must finish all capture, rendering and publication before entering.
+    template<class Commit> bool commitIfCurrent(unsigned expected,Commit commit){
+        std::lock_guard guard(lock);
+        if(generation!=expected || closing || clearRequested || pending.busy())return false;
+        commit();
+        return true;
+    }
 public:
     Config cfg;
     std::atomic_uint generation=1;

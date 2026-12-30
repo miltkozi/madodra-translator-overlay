@@ -4,21 +4,33 @@
 
 namespace md {
 bool ScanState::selectRoute(SceneKind scene, bool provisional, bool manual,const Frame* live,
-                            Clock::time_point now) {
+                            Clock::time_point now,bool filmEnded) {
     auto next=routing.select(scene,provisional,manual,route,dialogue.display,live,now);
+    return transitionTo(next,routing.enteredMovieGap?RouteChange::MovieGap:RouteChange::Classified,now,filmEnded);
+}
+
+bool ScanState::transitionTo(ScanRoute next,RouteChange reason,Clock::time_point now,bool filmEnded){
     // Failed publication can invalidate analysis while an older layer remains visible.
-    if(routing.enteredMovieGap){
+    if(reason==RouteChange::MovieGap){
         dialogue={};
         initialized=false;
     }
-    if (next == route) return false;
-    if(route==ScanRoute::Dialogue){dialogue.leaveDialogue();}
+    // Flash guides and an OCR retry can outlive the route that produced them.
+    if(next!=ScanRoute::Dialogue && (route==ScanRoute::Dialogue || dialogue.pendingLower() ||
+       dialogue.pendingCenter() || dialogue.display.inStory() || !dialogue.guides.empty()))
+        dialogue.leaveDialogue(now,filmEnded);
+    if(next==route)return false;
     anchors.holdingMenu=false;
     retirePopups();
     if (route == ScanRoute::Skills) anchors.skills = {};
     anchors.command = CommandSelection::None;
     anchors.commandSettle={};
     route = next;
+    if(reason==RouteChange::Modal){
+        routing={};
+        initialized=false;
+        scheduler.automatic.request(now);
+    }
     return true;
 }
 
@@ -41,6 +53,7 @@ void ScanState::filterFadingNotice(Blocks& rows,Rect view,Clock::time_point now)
 
 bool ScanState::observeUi(const Frame& frame, Rect view, const Frame::Hash& hash, Clock::time_point now,
                           bool panelChange, bool& skipUi) {
+    anchors.changes={};
     const bool battle = route == ScanRoute::Skills || route == ScanRoute::Commands;
     std::optional<MapHud> scratch;
     const auto& nextMap=(route==ScanRoute::Map || route==ScanRoute::Full)?
@@ -81,12 +94,12 @@ bool ScanState::observeUi(const Frame& frame, Rect view, const Frame::Hash& hash
     bool settled=anchors.commandSettle!=Clock::time_point{} && now>=anchors.commandSettle;
     if(settled){
         anchors.commandSettle={};
-        scheduler.automatic.changed(now,true);
+        scheduler.automatic.request(now,true);
     }
     // A dismissed overlay may start on a provisional Full frame. Seed both
     // bands there too, so classifier settling alone cannot undo dismissal.
     const bool ink=(route==ScanRoute::Skills || (skipUi && !anchors.skills.seeded)) &&
-        anchors.skills.changed(frame,view,now,anchors.showingUi?&anchors.ui:nullptr);
+        anchors.skills.changed(frame,view,now,anchors.showingUi?&anchors.ui.snapshot():nullptr);
     bool pageChanged = false;
     bool menu = route == ScanRoute::Full && gachaMenu(frame, view);
     if (menu) {
@@ -95,7 +108,7 @@ bool ScanState::observeUi(const Frame& frame, Rect view, const Frame::Hash& hash
         // While displayed, the snapshot owns the persistent thumb baseline
         // and confirms one-bin movement on two consecutive observations.
         pageChanged=!anchors.banner || anchors.banner->contentChanged(next) ||
-                    (!(anchors.showingUi && anchors.ui.isBanner()) && abs(anchors.banner->scrollShift(next))>2);
+                    (!(anchors.showingUi && anchors.ui.snapshot().isBanner()) && abs(anchors.banner->scrollShift(next))>2);
         anchors.banner=next;
     } else if (anchors.banner) {
         pageChanged = true;
@@ -105,44 +118,46 @@ bool ScanState::observeUi(const Frame& frame, Rect view, const Frame::Hash& hash
     // previous tick. A static replacement then survives the second check.
     const UiMotion movement{anchors.screen,hash};
     bool interior = false;
-    const bool visibleMenu = anchors.showingUi && route==ScanRoute::Full && !anchors.ui.isBanner();
+    const bool visibleMenu = anchors.showingUi && route==ScanRoute::Full && !anchors.ui.snapshot().isBanner();
     if (initialized && route!=ScanRoute::Dialogue && !menu && (visibleMenu || (!anchors.showingUi && !battle && !anchors.panel.w))) {
         interior=movement.confirmInterior(anchors.interiorBefore);
     } else anchors.interiorBefore.reset();
     anchors.interiorRefresh = interior && visibleMenu;
     // Always sample the labels, even on ticks with a panel or ring event.
-    bool labelsChanged = initialized && anchors.showingUi && anchors.ui.stale(frame,hash,UiPhase::displayed,battle,now);
+    if(initialized && anchors.showingUi)anchors.changes=anchors.ui.observe(frame,hash,UiPhase::displayed,battle,now);
+    const bool labelsChanged=anchors.changes.stale;
     if(popup.pending() && !anchors.ui.hasArrival()){
         popup.cancel();
-        scheduler.automatic.pending=false;
+        scheduler.automatic.cancel();
     }
-    anchors.holdingMenu=visibleMenu && anchors.ui.tracksLabels() && (!labelsChanged || anchors.ui.popupAppeared) && !anchors.hudChanged && !panelChange &&
-                !anchors.ui.newModal(frame);
+    anchors.holdingMenu=visibleMenu && anchors.ui.snapshot().tracksLabels() && (!labelsChanged || anchors.changes.popupAppeared) && !anchors.hudChanged && !panelChange &&
+                !anchors.ui.snapshot().newModal(frame);
     bool motion = route!=ScanRoute::Dialogue && !anchors.showingUi && !menu && (!battle || skipUi) && !anchors.panel.w &&
-                  movement.moved(route==ScanRoute::Full && !skipUi && scheduler.automatic.pending);
+                  movement.moved(route==ScanRoute::Full && !skipUi && scheduler.automatic.isPending());
     const bool visual = settled || anchors.hudChanged || (initialized && (labelsChanged || interior || motion || panelChange || tab || pageChanged));
-    if (route == ScanRoute::Map && anchors.panel.w && panelChange) scheduler.automatic.changed(now);
-    if (anchors.hudChanged && route!=ScanRoute::Dialogue) scheduler.automatic.changed(now,!(corridor && anchors.panel.w));
-    if (menu && pageChanged) scheduler.automatic.changed(now);
+    if (route == ScanRoute::Map && anchors.panel.w && panelChange) scheduler.automatic.request(now);
+    if (anchors.hudChanged && route!=ScanRoute::Dialogue) scheduler.automatic.request(now,!(corridor && anchors.panel.w));
+    if (menu && pageChanged) scheduler.automatic.request(now);
     if (ink || visual) skipUi = false;
-    if (ink && route == ScanRoute::Skills) scheduler.automatic.changed(now,true);
+    if (ink && route == ScanRoute::Skills) scheduler.automatic.request(now,true);
     return visual;
 }
 
 bool ScanState::discontinuity(const Frame& frame, const Frame::Hash& hash, bool switched, UiPhase phase,
-                              const UiSnapshot* candidate) const {
+                              const UiObserver* candidate,const UiChangeSet& request) const {
     if (switched) return true;
-    const auto& snapshot = candidate ? *candidate : anchors.ui;
+    const auto& snapshot=(candidate?*candidate:anchors.ui).snapshot();
+    const auto& changes=candidate?request:anchors.changes;
     if (snapshot.changedHud(frame,phase)) return true;
     if((route==ScanRoute::Full || route==ScanRoute::Map) && anchors.hudChanged && !candidate)return true;
     if ((route == ScanRoute::Map || route == ScanRoute::Full) && snapshot.speakerChanged(frame)) return true;
-    if (route==ScanRoute::Map && guideLayout(frame,frame.view())==GuideLayout::Corridor)return snapshot.replaced;
+    if (route==ScanRoute::Map && guideLayout(frame,frame.view())==GuideLayout::Corridor)return changes.replaced;
     if (snapshot.newModal(frame)) return true;
     if (route == ScanRoute::Full || route == ScanRoute::Commands) {
-        if(snapshot.replaced)return true;
-        if(snapshot.collectionMoved)return guideLayout(frame,frame.view())!=GuideLayout::Home;
+        if(changes.replaced)return true;
+        if(changes.collectionMoved)return guideLayout(frame,frame.view())!=GuideLayout::Home;
         if(route==ScanRoute::Full && snapshot.tracksLabels() && !snapshot.isBanner() &&
-           (candidate || anchors.holdingMenu || snapshot.popupAppeared || snapshot.canPrune()))return false;
+           (candidate || anchors.holdingMenu || changes.popupAppeared || (!changes.changedLabels.empty() && !snapshot.detectedRows().empty())))return false;
         if (snapshot.isBanner()) return !gachaMenu(frame, frame.view());
     }
     // Flash effects behind a battle banner are not evidence that its text
@@ -153,30 +168,35 @@ bool ScanState::discontinuity(const Frame& frame, const Frame::Hash& hash, bool 
 std::optional<Blocks> ScanState::retireLabels(){
     if(!anchors.showingUi)return {};
     if(route==ScanRoute::Skills && anchors.skills.titleGone)return anchors.ui.retirePlate(*anchors.skills.titleGone);
-    if(route==ScanRoute::Full && !anchors.ui.isBanner())return anchors.ui.retireChanged();
+    if(route==ScanRoute::Full && !anchors.ui.snapshot().isBanner()){
+        auto kept=anchors.ui.retireChanged(anchors.changes);
+        anchors.changes.changedLabels.clear();
+        return kept;
+    }
     return {};
 }
 
 bool ScanState::uiDue(Clock::time_point now) const {
     if(anchors.showingUi && anchors.ui.waitingForSpeech())return false;
-    if(popup.pending())return scheduler.automatic.pending && now>=popup.deadline();
-    if (route == ScanRoute::Skills) return scheduler.automatic.pending && now>=anchors.skills.next;
-    if (anchors.banner && scheduler.automatic.pending && now-scheduler.automatic.firstChange >= 600ms) return true;
+    if(popup.pending())return scheduler.automatic.isPending() && now>=popup.deadline();
+    if (route == ScanRoute::Skills) return scheduler.automatic.isPending() && now>=anchors.skills.next;
+    if (anchors.banner && scheduler.automatic.reachedCap(now)) return true;
     if (anchors.banner && anchors.banner->loading()) return false;
     // Short map replies can disappear within 400 ms of the last glyph.
     // Bound moving dual-bubble scenery only. A long single speech panel
     // can still be typing its second row well after 600 ms.
     if (anchors.banner || (route == ScanRoute::Map && anchors.panel.w))
-        return scheduler.automatic.pending && (scheduler.automatic.urgent || now - scheduler.automatic.changedAt >= (anchors.banner ? 170ms : 165ms) ||
-                                     (anchors.dualPanel && now - scheduler.automatic.firstChange >= 600ms));
+        return scheduler.automatic.isPending() && (scheduler.automatic.isUrgent() || scheduler.automatic.quietFor(now,anchors.banner ? 170ms : 165ms) ||
+                                     (anchors.dualPanel && scheduler.automatic.reachedCap(now)));
     return scheduler.automatic.due(now);
 }
 
 // A popup and its rejection probes belong to one displayed snapshot.
 void ScanState::retirePopups(){
-    if(popupPending())scheduler.automatic.pending=false;
+    if(popupPending())scheduler.automatic.cancel();
     popup.cancel();
     anchors.ui.clearPopups();
+    anchors.changes.popupAppeared=anchors.changes.hasArrival=false;
 }
 
 void ScanState::clearUi(){
@@ -188,27 +208,30 @@ void ScanState::clearUi(){
 
 bool ScanState::scheduleRefresh(Clock::time_point now, bool interrupted, bool retryNow) {
     if(interrupted || !anchors.showingUi)retirePopups();
-    if(anchors.showingUi && route==ScanRoute::Full && !interrupted && anchors.ui.popupAppeared){
+    if(anchors.showingUi && route==ScanRoute::Full && !interrupted && anchors.changes.popupAppeared){
         popup.schedule(now);
-        scheduler.automatic.pending=true;
+        scheduler.automatic.schedulePopupPending();
         return false;
     }
     // The old snapshot stays stale until replacement. Do not restart the
     // settle timer on every poll or a visible menu can starve its own refresh.
     const bool corridor=route==ScanRoute::Map && anchors.lastStrip==GuideLayout::Corridor;
-    const bool commandChange=route==ScanRoute::Commands && (!anchors.showingUi || interrupted || anchors.ui.selectionChanged);
+    const bool commandChange=route==ScanRoute::Commands && (!anchors.showingUi || interrupted || anchors.changes.selectionChanged);
     bool immediate=!(corridor && anchors.panel.w) &&
         (retryNow || anchors.hudChanged || corridor || commandChange ||
-         (anchors.showingUi && (anchors.ui.collectionMoved || anchors.ui.bodyArrived() || anchors.ui.speechReady)));
-    if (interrupted || (anchors.showingUi && anchors.ui.partyChanged)) scheduler.automatic.lastStarted = {};
-    if (interrupted || immediate || !scheduler.automatic.pending || (!anchors.showingUi && !scheduler.automatic.urgent && !anchors.banner))
-        scheduler.automatic.changed(now, immediate);
+         (anchors.showingUi && (anchors.changes.collectionMoved || anchors.changes.bodyArrived || anchors.changes.speechReady)));
+    if (interrupted || (anchors.showingUi && anchors.changes.partyChanged)) scheduler.automatic.resetCooldown();
+    if (interrupted || immediate || !scheduler.automatic.isPending() || (!anchors.showingUi && !scheduler.automatic.isUrgent() && !anchors.banner))
+        scheduler.automatic.request(now, immediate);
     return anchors.showingUi && interrupted;
 }
 
 bool ScanState::popupMiss(Clock::time_point now,const ScanTicket& request){
-    scheduler.automatic.pending=popup.miss(now,anchors.ui,request);
-    return scheduler.automatic.pending;
+    anchors.changes.popupAppeared=false;
+    anchors.changes.hasArrival=popup.miss(now,anchors.ui,request);
+    if(anchors.changes.hasArrival)scheduler.automatic.schedulePopupPending();
+    else scheduler.automatic.cancel();
+    return scheduler.automatic.isPending();
 }
 
 bool ScanState::deferPopup(const Blocks& rows,Clock::time_point now,const ScanTicket& request,const Frame* frame){
@@ -222,7 +245,7 @@ bool ScanState::deferPopup(const Blocks& rows,Clock::time_point now,const ScanTi
     if(anchors.ui.rememberArrival(rows,frame,request.capturedThrough) || anchors.ui.remoteUpdate(rows))return false;
     // An outgoing panel has no incoming card inventory. Corroborate the
     // omission against the original glyphs before accepting a smaller UI.
-    if(frame && !popup.retrying() && anchors.ui.withdrawn(rows,*frame)){
+    if(frame && !popup.retrying() && anchors.ui.snapshot().withdrawn(rows,*frame)){
         retirePopups();
         anchors.holdingMenu=false;
         return false;
@@ -239,13 +262,13 @@ bool ScanState::clearAfterScan(bool empty, Clock::time_point now) {
     }
     if(route==ScanRoute::Skills)anchors.skills.absent();
     if (route == ScanRoute::Skills && anchors.showingUi && std::exchange(anchors.skills.emptyOnce, true)) {
-        scheduler.automatic.pending = false;
+        scheduler.automatic.cancel();
         clearUi();
         anchors.skills.banner = {};
         anchors.skills.ultimate = {};
         return true;
     }
-    scheduler.automatic.empty(now);
+    scheduler.automatic.scheduleEmptyFollowUp(now);
     if (anchors.showingUi && route != ScanRoute::Skills && !anchors.holdingMenu) {
         clearUi();
         return true;

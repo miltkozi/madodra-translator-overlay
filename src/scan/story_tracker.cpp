@@ -415,10 +415,9 @@ void StoryTracker::retryTranslation(bool centered,Clock::time_point now){
 
 bool StoryTracker::acceptStoryRead(const Blocks& rows,bool centered,NarrationScan pass,Clock::time_point now){
     retryAfter={};
-    storyPending=false;
+    consumePass(pass);
     // A title can precede an intertitle by several ticks.
     lowerEmpty=centered || std::ranges::all_of(rows,[](const Block& b){return b.kind==BlockKind::EpisodeTitle;});
-    if(pass==NarrationScan::Confirmed)centerPending=false;
     if(lowerEmpty && display.centered && pass==NarrationScan::Skip){
         centerPending=true;
         return false;

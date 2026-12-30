@@ -34,14 +34,14 @@ void skills(TestSuite& suite){
             auto v=f.rect();
             auto t=origin+(e.frame-first)*1000ms/30;
             watch.changed(f,v,t);
-            if(e.frame==first)s.scheduler.automatic.changed(t,true);
+            if(e.frame==first)s.scheduler.automatic.request(t,true);
             if(!s.uiDue(t))return false;
             watch.started(t);
-            s.scheduler.automatic.pending=false;
+            s.scheduler.automatic.cancel();
             Blocks rows{row(e.box,e.text)};
             if(watch.needsConfirmation(rows,v,t)){
                 if(e.frame!=first)return false;
-                s.scheduler.automatic.changed(t);
+                s.scheduler.automatic.request(t);
                 if(s.uiDue(t+179ms))return false;
                 continue;
             }
@@ -49,7 +49,7 @@ void skills(TestSuite& suite){
             auto h=screen8(f);
             UiAttempt attempt(s.ticket(ManualTrigger::Ordinary,false));
             attempt.candidate.begin(f,h,rows);
-            if(attempt.candidate.stale(f,h,UiPhase::autoRequest,true))return false;
+            if(attempt.candidate.observe(f,h,UiPhase::autoRequest,true).stale)return false;
             rows.front().ko=L"완성";
             if(!attempt.canPublish(s,rows,rows))return false;
             attempt.commit(s);
@@ -138,13 +138,14 @@ void evidence(TestSuite& suite){
         return f;
     };
     auto live=render(word),gone=render(rules);
-    UiSnapshot snap;
+    UiObserver snap;
+    UiChangeSet snapChange;
     Blocks rows{{BlockKind::Ui,box,L"報酬",L"보상",{box}}},missing;
     snap.begin(live,screen8(live),rows);
     snap.published(rows);
-    snap.reconcile(gone,missing);
+    snap.snapshot().reconcile(gone,missing);
     suite.test(!verdict.stationary() && verdict.vanished() && missing.empty() &&
-               snap.stale(gone,screen8(gone),UiPhase::displayed) && snap.withdrawn({},gone),
+               (snapChange=snap.observe(gone,screen8(gone),UiPhase::displayed)).stale && snap.snapshot().withdrawn({},gone),
                L"P1-3 two rules cannot preserve twelve vanished glyph samples");
     for(auto& value:word)value=uint8_t(255-value);
     for(auto& value:rules)value=uint8_t(255-value);
@@ -152,8 +153,8 @@ void evidence(TestSuite& suite){
     gone=render(rules);
     snap.begin(live,screen8(live),rows);
     snap.published(rows);
-    bool vanished=!snap.canRepaint(gone) && snap.stale(gone,screen8(gone),UiPhase::displayed);
-    auto removed=snap.retireChanged();
+    bool vanished=!snap.snapshot().canRepaint(gone) && (snapChange=snap.observe(gone,screen8(gone),UiPhase::displayed)).stale;
+    auto removed=snap.retireChanged(snapChange);
     suite.test(vanished && removed && removed->empty(),L"R2 P1-2 dark glyphs lost on a static pale panel retire immediately");
     auto fOwner=load8(11160);
     const auto& f=*fOwner;
@@ -164,16 +165,16 @@ void evidence(TestSuite& suite){
     snap.begin(f,screen8(f),rows);
     snap.published(rows);
     missing.clear();
-    snap.reconcile(cropped,missing);
-    suite.test(missing.empty() && snap.stale(cropped,screen8(cropped),UiPhase::displayed),
+    snap.snapshot().reconcile(cropped,missing);
+    suite.test(missing.empty() && (snapChange=snap.observe(cropped,screen8(cropped),UiPhase::displayed)).stale,
                L"P1-3 F11160 final nine columns lost");
     cropped=f;
     fill8(cropped,{desc.x+desc.w*40/48,desc.y,desc.w-desc.w*40/48,desc.h},0xff171717);
     snap.begin(f,screen8(f),rows);
     snap.published(rows);
-    suite.test(!snap.canRepaint(cropped),L"R3 P2-4 F11160 final eight columns prevent paint before analysis");
-    bool clipped=snap.stale(cropped,screen8(cropped),UiPhase::displayed);
-    removed=snap.retireChanged();
+    suite.test(!snap.snapshot().canRepaint(cropped),L"R3 P2-4 F11160 final eight columns prevent paint before analysis");
+    bool clipped=(snapChange=snap.observe(cropped,screen8(cropped),UiPhase::displayed)).stale;
+    removed=snap.retireChanged(snapChange);
     suite.test(clipped && removed && removed->empty(),L"R2 P1-2 F11160 final eight columns lost");
     for(int width:{1920,3840}){
         auto base=width==3840?f:scaled6(f,width);
@@ -188,9 +189,9 @@ void evidence(TestSuite& suite){
         snap.begin(base,screen8(base),rows);
         snap.published(rows);
         missing.clear();
-        snap.reconcile(shifted,missing);
-        snap.stale(shifted,screen8(shifted),UiPhase::displayed);
-        suite.test(!snap.replaced && missing.size()==1 && !snap.retireChanged(),L"P2-1 diagonal F11160 "+std::to_wstring(width));
+        snap.snapshot().reconcile(shifted,missing);
+        snapChange=snap.observe(shifted,screen8(shifted),UiPhase::displayed);
+        suite.test(!snapChange.replaced && missing.size()==1 && !snap.retireChanged(snapChange),L"P2-1 diagonal F11160 "+std::to_wstring(width));
     }
 }
 void lateBody(TestSuite& suite){
@@ -205,12 +206,12 @@ void lateBody(TestSuite& suite){
     bool skip=false;
     s.observeUi(before,v,screen8(before),origin,false,skip);
     s.scheduler.automatic={};
-    s.scheduler.automatic.lastStarted=origin;
+    s.scheduler.automatic.start(origin,AutoScan::Start::PreservePending);
     auto check=[&](Clock::time_point at){
         bool change=s.observeUi(after,v,screen8(after),at,false,skip);
         s.anchors.screen=screen8(after);
         if(change)s.scheduleRefresh(at,false);
-        return s.anchors.ui.bodyArrived();
+        return s.anchors.changes.bodyArrived;
     };
     bool early=check(origin+30ms);
     bool eligible=!check(origin+60ms) && check(origin+120ms) && s.uiDue(origin+120ms);
@@ -434,7 +435,9 @@ void typing(TestSuite& suite){
     suite.test(scans>=2 && scans<=11 && spaced && tracker.storyPass(origin+2025ms,210,true).has_value(),
                L"P2-7 continuous growth keeps a minimum OCR retry interval and diamond bypass");
     tracker={};
-    tracker.lastGrowth=origin;
+    Signature growing{};
+    growing[1].fill(240);
+    tracker.observeStory(growing,origin,false);
     rows.front().ja=L"契約は契約なんだから\nものはついでと思っておこうよ。";
     suite.test(tracker.holdIncomplete(rows,true,origin+25ms) &&
                !tracker.holdIncomplete(rows,true,origin+225ms),L"P2-7 verify a full stop on a moving tail");
@@ -453,15 +456,15 @@ void corridor(TestSuite& suite,TimedOcr& engine){
     install(*state,base,rows);
     auto moving=base;
     fill8(moving,{1200,850,1440,930},0xff353540);
-    bool steady=!ui.stale(moving,screen8(moving),UiPhase::displayed) &&
+    bool steady=!(state->anchors.changes=ui.observe(moving,screen8(moving),UiPhase::displayed)).stale &&
                 !state->discontinuity(moving,screen8(moving),false);
     auto erased=moving;
     fill8(erased,{525,345,735,185},0xfffaf2e3);
-    bool lost=ui.stale(erased,screen8(erased),UiPhase::displayed);
+    bool lost=(state->anchors.changes=ui.observe(erased,screen8(erased),UiPhase::displayed)).stale;
     auto closed=moving;
     fill8(closed,{0,194,1520,494},0xff1c1c1c);
-    bool exit=ui.stale(closed,screen8(closed),UiPhase::autoRequest) &&
-              state->discontinuity(closed,screen8(closed),false,UiPhase::autoRequest,&ui);
+    bool exit=(state->anchors.changes=ui.observe(closed,screen8(closed),UiPhase::autoRequest)).stale &&
+              state->discontinuity(closed,screen8(closed),false,UiPhase::autoRequest,&ui,state->anchors.changes);
     suite.test(guideLayout(base,v)==GuideLayout::Corridor && recognized && steady && lost && exit,
                L"P2-14 Corridor keeps real speech through scenery and rejects erased text and dismissal");
     auto first=base;
@@ -473,9 +476,10 @@ void corridor(TestSuite& suite,TimedOcr& engine){
     state->scheduler.automatic={};
     UiAttempt attempt(state->ticket(ManualTrigger::Ordinary,false));
     auto& candidate=attempt.candidate;
+    UiChangeSet candidateChange;
     candidate.begin(first,screen8(first),{row({525,345,735,87},L"気持ちがね、パンパンで")});
-    bool appended=candidate.stale(base,screen8(base),UiPhase::autoRequest) && candidate.growth &&
-        !state->discontinuity(base,screen8(base),false,UiPhase::autoRequest,&candidate);
+    bool appended=(candidateChange=candidate.observe(base,screen8(base),UiPhase::autoRequest)).stale && candidateChange.growth &&
+        !state->discontinuity(base,screen8(base),false,UiPhase::autoRequest,&candidate,candidateChange);
     state->scheduleRefresh(origin+30ms,false,true);
     suite.test(panel.w && appended && !state->uiDue(origin+194ms) && state->uiDue(origin+195ms),
                L"R2 P2-3 new Corridor line outside candidate boxes waits for typing settlement");

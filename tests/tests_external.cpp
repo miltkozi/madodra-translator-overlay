@@ -528,7 +528,7 @@ void partialAndProtocol(TestSuite& suite){
     Blocks center={{BlockKind::Dialogue,{480,400,960,48},L"物語の始まり",{}}};
     center.front().narration=true;
     auto now=Clock::now();
-    tracker.centerPending=true;
+    tracker.observeStory({},now,true);
     tracker.acceptStoryRead(center,true,NarrationScan::Confirmed,now);
     tracker.retryTranslation(true,now);
     suite.test(tracker.storyPass(now+2s,210,false)==NarrationScan::Confirmed,

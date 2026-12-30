@@ -3,9 +3,72 @@
 #include "scan_state.h"
 #include "ui_ocr.h"
 #include "test_frames.h"
+#include <set>
 
 namespace md {
 namespace {
+enum class ThrowAt { Observe, Consume, Progress };
+
+bool drainsAfterException(TranslationExecutor& pool,ThrowAt where){
+    std::atomic_int started=0,drained=0;
+    const auto deadline=Clock::now()+2s;
+    auto request=[&](size_t index,const Cancel& stop){
+        ++started;
+        if(index==0 && where!=ThrowAt::Observe){
+            while(started<2 && Clock::now()<deadline)Sleep(1);
+            return Str(L"first");
+        }
+        while(!stop() && Clock::now()<deadline)Sleep(1);
+        if(stop())++drained;
+        return Str(L"late");
+    };
+    struct CoordinatorError {};
+    bool consumed=false;
+    auto observe=[&]{
+        if(where==ThrowAt::Observe && started==2)throw CoordinatorError{};
+    };
+    auto consume=[&](size_t,TranslationExecutor::Reply&){
+        consumed=true;
+        if(where==ThrowAt::Consume)throw CoordinatorError{};
+    };
+    auto progress=[&]{
+        if(where==ThrowAt::Progress && consumed)throw CoordinatorError{};
+    };
+    constexpr auto policy=TranslationExecutor::Policy::Labels;
+    try{
+        pool.run(2,2,policy,request,[]{return false;},observe,consume,progress);
+        return false;
+    }catch(const CoordinatorError&){
+        if(started!=2 || drained!=(where==ThrowAt::Observe?2:1))return false;
+    }
+    // The next batch must have a fresh stop flag and no late completions.
+    int replies=0;
+    return pool.run(3,2,policy,[](size_t,const Cancel& stop){return Str(stop()?L"stopped":L"fresh");},
+                    []{return false;},{},[&](size_t,TranslationExecutor::Reply& reply){
+                        if(reply.text==L"fresh")++replies;
+                    }) && replies==3;
+}
+
+bool storySlots(TranslationExecutor& pool,unsigned slots,size_t expected){
+    Cache cache;
+    History history;
+    Blocks rows;
+    for(int i=0;i<6;++i)rows.push_back({BlockKind::Dialogue,{},L"物語"+std::to_wstring(i),{}});
+    std::mutex lock;
+    std::condition_variable arrived;
+    std::set<std::thread::id> lanes;
+    auto result=translateStory(rows,[&](const Str& input,const History&,const Cancel&,bool){
+        std::unique_lock guard(lock);
+        lanes.insert(std::this_thread::get_id());
+        arrived.notify_all();
+        require(arrived.wait_for(guard,1s,[&]{return lanes.size()>=expected;}),"Story lane timeout");
+        return input;
+    },cache,history,6,[]{return false;},nullptr,{},{},{&pool,{}},slots);
+    if(!result || lanes.size()!=expected || history.size()!=rows.size())return false;
+    for(size_t i=0;i<rows.size();++i)if(history[i].first!=rows[i].ja)return false;
+    return true;
+}
+
 bool contains7(const Blocks& rows,std::wstring_view text){
     return std::ranges::any_of(rows,[&](const Block& b){return b.ja.contains(text);});
 }
@@ -83,20 +146,20 @@ void TestSuite::v7Units(){
              L"V7 noisy lower deadline "+std::to_wstring(cap.count()));
     }
     ScanState fade;
-    fade.dialogue.lowerEmpty=true;
+    fade.dialogue.staleCenter();
     Signature sig{};
     for(int i=1;i<=4;++i){sig[7].fill(uint8_t(12*i));fade.dialogue.observeStory(sig,t+25ms*i,false);}
-    test(fade.dialogue.centerPending && fade.dialogue.storyPass(t+310ms,210,false)==NarrationScan::Confirmed,L"V7 cumulative narration fade");
+    test(fade.dialogue.pendingCenter() && fade.dialogue.storyPass(t+310ms,210,false)==NarrationScan::Confirmed,L"V7 cumulative narration fade");
     ScanState verified;
-    verified.dialogue.lowerEmpty=true;
+    verified.dialogue.staleCenter();
     sig[3].fill(120);
     sig[3].front()=0;
-    test(!different(verified.dialogue.story,sig,true,false),L"V7 empty title ignores background changes");
+    test(!different(verified.dialogue.signature(),sig,true,false),L"V7 empty title ignores background changes");
     sig[3].front()=255;
-    test(different(verified.dialogue.story,sig,true,false),L"V7 new gold title rearms scan");
+    test(different(verified.dialogue.signature(),sig,true,false),L"V7 new gold title rearms scan");
     verified.dialogue.acceptVerified(sig,NarrationScan::Skip);
     verified.dialogue.observeStory(sig,t,false);
-    test(verified.dialogue.centerPending && !verified.dialogue.storyPending && verified.dialogue.storyPass(t+210ms,210,false)==NarrationScan::Confirmed,
+    test(verified.dialogue.pendingCenter() && !verified.dialogue.pendingLower() && verified.dialogue.storyPass(t+210ms,210,false)==NarrationScan::Confirmed,
          L"V7 lower revalidation retains center baseline");
     {
         OwnedFrame plate(1920,1080);
@@ -127,6 +190,12 @@ void TestSuite::v7Units(){
     std::condition_variable allStarted;
     std::atomic_bool wrongThread{};
     auto cancelled=[&]{if(std::this_thread::get_id()!=owner)wrongThread=true;return false;};
+    TranslationExecutor executor;
+    test(drainsAfterException(executor,ThrowAt::Observe),L"Throwing observer drains active requests before pool reuse");
+    test(drainsAfterException(executor,ThrowAt::Consume),L"Throwing result consumer drains its sibling before pool reuse");
+    test(drainsAfterException(executor,ThrowAt::Progress),L"Throwing progress callback drains its sibling before pool reuse");
+    test(storySlots(executor,0,1) && storySlots(executor,1,1) && storySlots(executor,2,2) && storySlots(executor,8,4),
+         L"Story respects the one to four server slot budget and commits history in source order");
     auto status=translateStory(pair,[&](const Str& input,const History&,const Cancel& stop,bool ui){
         std::unique_lock guard(requestLock);
         peak=std::max(peak,++active);
@@ -136,22 +205,52 @@ void TestSuite::v7Units(){
         guard.unlock();
         if(!ui)return Str(L"나그네：안녕하세요");
         return input==L"未登録の人物"?Str(L"나그네"):input;
-    },cache,history,4,cancelled,&writes);
+    },cache,history,4,cancelled,&writes,{},{},{&executor,{}});
     test(status && !wrongThread && peak==4 && writes.size()==4 && writes[1].first==L"story|未登録の人物：こんばんは" &&
          pair[1].ko==L"안녕하세요" && history.size()==1 && history[0].second==L"나그네：안녕하세요",
          L"V7 four requests, caller-only polling and ordered speaker history");
     Blocks shortLine{{BlockKind::Speaker,{},L"？？？",{}},{BlockKind::Dialogue,{},L"おまえは",{}}};
     int calls=0;
+    std::thread::id singleThread;
+    std::atomic_bool started=false,observed=false;
+    auto service=[&]{
+        if(std::this_thread::get_id()!=owner)wrongThread=true;
+        if(started)observed=true;
+    };
     auto single=translateStory(shortLine,[&](const Str& input,const History&,const Cancel&,bool){
-        require(std::this_thread::get_id()==owner && input==L"？？？：おまえは","Unexpected worker");
+        singleThread=std::this_thread::get_id();
+        require(singleThread!=owner && input==L"？？？：おまえは","Unexpected worker");
+        started=true;
+        auto deadline=Clock::now()+1s;
+        while(!observed && Clock::now()<deadline)Sleep(1);
         ++calls;
         return Str(L"너는");
-    },cache,history,4,cancelled);
-    test(single && calls==1 && shortLine.front().ko==L"？？？",L"V7 single miss stays inline and unknown speaker is free");
+    },cache,history,4,cancelled,nullptr,{},{},{&executor,service});
+    test(single && calls==1 && observed && !wrongThread && shortLine.front().ko==L"？？？",
+         L"V7 single miss runs off-thread while caller observes and unknown speaker is free");
+    {
+        auto before=history;
+        Blocks pending{{BlockKind::Dialogue,{},L"消える台詞",{}}};
+        PendingWrites discarded;
+        std::atomic_bool inFlight=false,drained=false;
+        bool obsolete=false;
+        auto interrupted=translateStory(pending,[&](const Str&,const History&,const Cancel& stop,bool){
+            inFlight=true;
+            auto deadline=Clock::now()+1s;
+            while(!stop() && Clock::now()<deadline)Sleep(1);
+            drained=stop();
+            return Str(L"늦은 응답");
+        },cache,history,4,[&]{return obsolete;},&discarded,{},{},{&executor,[&]{obsolete=inFlight.load();}});
+        test(interrupted && obsolete && drained && discarded.empty() && before==history && pending.front().ko.empty(),
+             L"V7 cancelled single story drains the worker and discards a late success");
+    }
     Blocks ui{{BlockKind::Ui,{},L"短い",{}},{BlockKind::Ui,{},L"一番長い説明文",{}},{BlockKind::Ui,{},L"短い",{}}};
     std::vector<Str> order;
-    auto sorted=translateUi(ui,cache,[&](const Str& input,const Cancel&){order.push_back(input);return input;},
-                            cancelled,{},1);
+    auto sorted=translateUi(ui,cache,[&](const Str& input,const Cancel&){
+        require(singleThread==std::this_thread::get_id(),"Pool not reused");
+        order.push_back(input);
+        return input;
+    },cancelled,{},1,false,{},{&executor,{}});
     test(sorted && order.size()==2 && order.front()==ui[1].ja && ui[0].ko==ui[2].ko && ui[0].ko==ui[0].ja,
          L"V7 longest label first with duplicate destinations");
     OwnedFrame first(640,360),second(640,360);
@@ -238,7 +337,7 @@ void TestSuite::v7Units(){
              L"V7.1 centered narration retires on swapped line 2 and keeps saturated color");
     }
     {
-        // UiSnapshot::stale rejects uniform-210 disappearance, quarter shift, and 190->40 mid-luminance loss,
+        // UiObserver::observe rejects uniform-210 disappearance, quarter shift, and 190->40 mid-luminance loss,
         // while preserving intact white strokes with mild background dust fluctuation.
         OwnedFrame base(640,360),flat210(640,360),midLoss(640,360),distLoss(640,360),dust(640,360);
         std::fill(base.data.begin(),base.data.end(),0xff282828u);
@@ -265,15 +364,15 @@ void TestSuite::v7Units(){
         dust=distBase;
         for(int q=0;q<4;++q)for(int y=100;y<108;++y)for(int x=100+q*48;x<100+q*48+36;++x)
             dust.data[size_t(y)*dust.w+x]=0xff6e6e6eu; // lum 110
-        UiSnapshot snap,distSnap;
+        UiObserver snap,distSnap;
         Blocks rows{{BlockKind::Ui,r,L"ジャッジメントアース",L"저지먼트 어스",{r}}};
         auto h0=base.hash(base.rect(),false),hd=distBase.hash(distBase.rect(),false);
         snap.begin(base,h0,rows);
         distSnap.begin(distBase,hd,rows);
-        test(snap.stale(flat210,flat210.hash(flat210.rect(),false),UiPhase::displayed,false) &&
-             snap.stale(midLoss,h0,UiPhase::displayed,false) &&
-             distSnap.stale(distLoss,hd,UiPhase::displayed,false) &&
-             !distSnap.stale(dust,hd,UiPhase::displayed,false),
+        test(snap.observe(flat210,flat210.hash(flat210.rect(),false),UiPhase::displayed,false).stale &&
+             snap.observe(midLoss,h0,UiPhase::displayed,false).stale &&
+             distSnap.observe(distLoss,hd,UiPhase::displayed,false).stale &&
+             !distSnap.observe(dust,hd,UiPhase::displayed,false).stale,
              L"V7.1 stableProductInk rejects uniform-210, local and distributed 190->40 loss while surviving dust");
     }
     {

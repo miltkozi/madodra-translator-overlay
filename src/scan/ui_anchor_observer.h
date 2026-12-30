@@ -64,7 +64,8 @@ public:
     Frame::Hash screen{};
     Rect panel{};
     bool dualPanel=false;
-    UiSnapshot ui;
+    UiObserver ui;
+    UiChangeSet changes;
     std::optional<BannerPage> banner;
     bool interiorRefresh=false, holdingMenu=false;
     bool observePanel(const Frame&,Rect);
@@ -72,6 +73,7 @@ public:
         showingUi=holdingMenu=interiorRefresh=false;
         interiorBefore.reset();
         ui={};
+        changes={};
     }
 };
 }

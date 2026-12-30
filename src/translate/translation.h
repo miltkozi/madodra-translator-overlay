@@ -2,6 +2,7 @@
 #include "block.h"
 #include "config.h"
 #include "translation_plan.h"
+#include "translation_executor.h"
 #include "endpoint_policy.h"
 #include "secret_store.h"
 
@@ -137,8 +138,10 @@ using Progress=std::function<void(const Blocks&)>;
 using LabelRequest=std::function<Str(const Str&,const Cancel&)>;
 using StoryRequest=std::function<Str(const Str&,const History&,const Cancel&,bool)>;
 Result<void> translateUi(Blocks&,Cache&,LabelRequest,Cancel,Progress={},unsigned slots=4,bool replacing=false,
-                         const TranslationKeys& keys={});
+                         const TranslationKeys& keys={},TranslationCoordinator coordinator={},PendingWrites* staged=nullptr);
 Result<void> translateStory(Blocks&,const StoryRequest&,Cache&,History&,int,Cancel,PendingWrites* staged=nullptr,
-                            const TranslationKeys& keys={},const ValidationCallback& onValidated={});
-Result<void> translate(Blocks&,Server&,Cache&,History&,int,Cancel,PendingWrites* staged=nullptr);
+                            const TranslationKeys& keys={},const ValidationCallback& onValidated={},
+                            TranslationCoordinator coordinator={},unsigned slots=4);
+Result<void> translate(Blocks&,Server&,Cache&,History&,int,Cancel,PendingWrites* staged=nullptr,
+                       TranslationCoordinator coordinator={},unsigned slots=4);
 }

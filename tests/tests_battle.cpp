@@ -230,24 +230,24 @@ void TestSuite::windowsReplay(){
         snap.published(menu);
         auto start=Clock::now();
         auto hash=f.hash(v,false);
-        bool changed=snap.stale(f,hash,UiPhase::displayed,false,start);
-        auto kept=snap.retireChanged();
+        bool changed=(state->anchors.changes=snap.observe(f,hash,UiPhase::displayed,false,start)).stale;
+        auto kept=snap.retireChanged(state->anchors.changes);
         Blocks missing;
-        snap.reconcile(f,missing);
+        snap.snapshot().reconcile(f,missing);
         test(changed && kept && !kept->empty() && !has(*kept,L"3章スタート") && !has(missing,L"3章スタート") &&
-             snap.waitingForSpeech() && !snap.canRepaint(f),L"Home occlusion retires old link only");
-        state->scheduler.automatic.lastStarted=start;
-        snap.stale(f,hash,UiPhase::displayed,false,start+70ms);
+             snap.waitingForSpeech() && !snap.snapshot().canRepaint(f),L"Home occlusion retires old link only");
+        state->scheduler.automatic.start(start,AutoScan::Start::PreservePending);
+        state->anchors.changes=snap.observe(f,hash,UiPhase::displayed,false,start+70ms);
         bool early=state->uiDue(start+70ms);
-        snap.stale(f,hash,UiPhase::displayed,false,start+90ms);
+        state->anchors.changes=snap.observe(f,hash,UiPhase::displayed,false,start+90ms);
         state->scheduleRefresh(start+90ms,false);
         test(!early && state->uiDue(start+90ms),L"Home 85 ms settle bypasses ordinary cooldown");
         if(it!=rows.end())it->ko=L"모르는 마법소녀를 만났을 때 조심해야 할 게 있어?";
         snap.begin(f,hash,rows);snap.published(rows);
-        test(snap.stale(other,other.hash(v,false),UiPhase::autoRequest),L"Home replacement cancels old translation");
-        bool ended=snap.stale(idle,idle.hash(v,false),UiPhase::displayed,false,start+200ms);
+        test((state->anchors.changes=snap.observe(other,other.hash(v,false),UiPhase::autoRequest)).stale,L"Home replacement cancels old translation");
+        bool ended=(state->anchors.changes=snap.observe(idle,idle.hash(v,false),UiPhase::displayed,false,start+200ms)).stale;
         OwnedFrame layer(f.w,f.h);
-        test(ended && snap.speechReady && has(menu,L"3章スタート") && draw(layer,idle,menu,cfg) &&
+        test(ended && state->anchors.changes.speechReady && has(menu,L"3章スタート") && draw(layer,idle,menu,cfg) &&
              transparent(layer,{1762,383,16,26}),L"Home dismissal restores link and preserves chevron");
     }
     for(int n:{400,544,547,560,632,640}){
@@ -470,14 +470,14 @@ void TestSuite::windowsReplay(){
         test(calls && combat.ultimate.label.ja.empty() && !has(filtered,L"通常攻撃") && !has(filtered,L"戦闘スキル"),
              L"Cinematic OCR cannot reintroduce button labels");
         auto tab=movieFrame(24298),target=movieFrame(23224);
-        auto candidate=std::make_unique<UiSnapshot>();
+        auto candidate=std::make_unique<UiObserver>();
         candidate->begin(tab,tab.hash(v,false),{{BlockKind::Ui,hud::attackLabel.pixels(v),L"通常攻撃",L"일반 공격"}});
         auto invalid=[&](const Frame& frame){
-            return candidate->changedHud(frame,UiPhase::manualRequest) &&
-                   candidate->stale(frame,frame.hash(v,false),UiPhase::manualRequest);
+            return candidate->snapshot().changedHud(frame,UiPhase::manualRequest) &&
+                   candidate->observe(frame,frame.hash(v,false),UiPhase::manualRequest).stale;
         };
         test(invalid(target) && invalid(movie) && invalid(altered) &&
-             !candidate->stale(base,base.hash(v,false),UiPhase::manualRequest),
+             !candidate->observe(base,base.hash(v,false),UiPhase::manualRequest).stale,
              L"Manual Tab revalidation rejects target, movie and ring loss but permits compact commands");
         candidate->begin(target,target.hash(v,false),{});
         test(invalid(tab) && invalid(movie),L"Manual target request cannot cross into commands or cinema");
@@ -583,11 +583,11 @@ void TestSuite::battleRefresh() {
         // The only translated box is a fixed guide. The ring alone must invalidate it.
         auto guide=Roi{.411,.955,.073,.023}.pixels(before.rect());
         state.anchors.ui.begin(before, state.anchors.screen, {{BlockKind::Ui, guide, L"スキル切替", L"스킬 전환"}});
-        state.scheduler.automatic.lastStarted = now - 100ms;
+        state.scheduler.automatic.start(now - 100ms,AutoScan::Start::PreservePending);
         auto hash = after.hash(after.rect(), false);
         bool skip = false;
-        return !state.anchors.ui.stale(before, state.anchors.screen, UiPhase::displayed, true) &&
-               state.observeUi(after, after.rect(), hash, now, false, skip) && state.anchors.ui.selectionChanged &&
+        return !(state.anchors.changes=state.anchors.ui.observe(before, state.anchors.screen, UiPhase::displayed, true)).stale &&
+               state.observeUi(after, after.rect(), hash, now, false, skip) && state.anchors.changes.selectionChanged &&
                !state.scheduleRefresh(now, state.discontinuity(after, hash, false)) && state.scheduler.automatic.due(now);
     };
     test(tab(a, b) && tab(b, a), L"Tab changes selection immediately despite 900 ms auto cooldown");
@@ -601,11 +601,10 @@ void TestSuite::battleRefresh() {
         observe(a);
         state.initialized = true;
         for (int i = 0; i < 2; ++i) {
-            state.scheduler.automatic.pending = false;
-            state.scheduler.automatic.lastStarted = now;
+            state.scheduler.automatic.start(now);
             state.clearAfterScan(true, now);
         }
-        bool asleep = !state.scheduler.automatic.pending && !state.anchors.showingUi && !observe(a) && !observe(keysOnly);
+        bool asleep = !state.scheduler.automatic.isPending() && !state.anchors.showingUi && !observe(a) && !observe(keysOnly);
         test(asleep && observe(b) && !state.scheduleRefresh(now, false) && state.uiDue(now),
              L"Tab rearms Commands after two empty scans and a ring animation gap");
     }
@@ -642,8 +641,8 @@ void TestSuite::battleRefresh() {
         state.anchors.ui.begin(a,state.anchors.screen,{{BlockKind::Ui,{1678,879,8,14},L"通常攻撃",{}},{BlockKind::Ui,{810,1031,100,28},L"スキル切替",{}}});
         auto hash=b.hash(b.rect(),false);
         bool skip=false;
-        test(state.observeUi(b,b.rect(),hash,now,panel,skip) && state.anchors.ui.selectionChanged &&
-             state.anchors.ui.replaced && state.discontinuity(b,hash,false),
+        test(state.observeUi(b,b.rect(),hash,now,panel,skip) && state.anchors.changes.selectionChanged &&
+             state.anchors.changes.replaced && state.discontinuity(b,hash,false),
              panel ? L"Panel change preserves half-layer invalidation" : L"Ring change preserves half-layer invalidation");
     }
     Cache cache(scratch / L"swap-cache.json");
@@ -663,7 +662,7 @@ void TestSuite::battleRefresh() {
                                   [] { return false; }, [&](const Blocks&) { request.commit(state); }, 1, true);
         bool clear = !request.finish(state, missing, now);
         test(!failed && clear && !request.published && state.scheduler.automatic.due(now + 900ms) &&
-                 state.anchors.ui.stale(b, {}, UiPhase::displayed, true) && state.anchors.ui.selectionChanged,
+                 (state.anchors.changes=state.anchors.ui.observe(b, {}, UiPhase::displayed, true)).stale && state.anchors.changes.selectionChanged,
              L"All failed replacement requests signal clear and retry without committing candidate");
     }
 

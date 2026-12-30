@@ -254,7 +254,7 @@ int cli(const std::vector<Str>& args, const Config& cfg) {
                 ui ? translateUi(
                          blocks, cache, [&](auto& s, auto& cancel) { return server.translate(s, {}, cancel, true,batch); },
                          [] { return false; }, {}, cfg.serverSlots,false,server.cacheKeys())
-                   : translate(blocks, server, cache, h, cfg.turns, [] { return false; });
+                   : translate(blocks, server, cache, h, cfg.turns, [] { return false; },nullptr,{},cfg.serverSlots);
             if (r)
                 translated = true;
             else {

@@ -311,12 +311,12 @@ void TestSuite::video5(){
     for(Str id:{L"b1605",L"c2310",L"d3531",L"e4330",L"g6624",L"h7590"}){
         auto fOwner=load5(id),baseOwner=load5(L"d3529");
         const auto& f=*fOwner,&base=*baseOwner;
-        UiSnapshot ui;
+        UiObserver ui;
         ui.begin(base,base.hash(base.rect(),false),{});
         auto reward=foreground(f,f.rect()).reward;
-        bool detected=ui.newModal(f) && reward==((id==L"e4330" || id==L"g6624")?RewardPanel::Player:RewardPanel::Limit);
+        bool detected=ui.snapshot().newModal(f) && reward==((id==L"e4330" || id==L"g6624")?RewardPanel::Player:RewardPanel::Limit);
         ui.begin(f,f.hash(f.rect(),false),{});
-        test(detected && ui.newModal(base) && !ui.newModal(f),L"V5 no-X reward entry and exit / "+id);
+        test(detected && ui.snapshot().newModal(base) && !ui.snapshot().newModal(f),L"V5 no-X reward entry and exit / "+id);
     }
     for(auto [id,mask]:std::initializer_list<std::pair<Str,unsigned>>{
         {L"b1593",7},{L"c2022",3},{L"h7447",3},{L"h8062",7},{L"g6632",1}}){
@@ -344,24 +344,24 @@ void TestSuite::video5(){
         auto aOwner=load5(L"b1593"),bOwner=load5(L"h8062");
         const auto& a=*aOwner,&b=*bOwner;
         auto v=a.rect();
-        UiSnapshot snap;
+        UiObserver snap;
         snap.begin(a,a.hash(v,false),{});
         auto first=mapHud(a,v),second=mapHud(b,v);
-        test(first.pickups==second.pickups && first.changed(second) && snap.changedHud(b),
+        test(first.pickups==second.pickups && first.changed(second) && snap.snapshot().changedHud(b),
              L"V5 pickup replacement with the same stack height");
         auto branchOwner=load5(L"h7754");
         const auto& branch=*branchOwner;
         auto blank=branch;
         paint(blank,hudBox(v,1295,1400,2795,1526),0xffefe7de);
         snap.begin(blank,blank.hash(v,false),{});
-        test(mapHud(blank,v).bubble && snap.changedHud(branch),
+        test(mapHud(blank,v).bubble && snap.snapshot().changedHud(branch),
              L"V5 text appears inside an already open empty branch balloon");
         auto oneOwner=load5(L"b1469");
         const auto& one=*oneOwner;
         snap.begin(one,one.hash(v,false),{});
         auto closed=one;
         paint(closed,hudBox(v,1200,850,1910,980),0xff303030);
-        test(routeFor(SceneRouter::anchors(one,v))==ScanRoute::Map && snap.changedHud(closed) &&
+        test(routeFor(SceneRouter::anchors(one,v))==ScanRoute::Map && snap.snapshot().changedHud(closed) &&
              mapHud(closed,v).path==PathChoice::None,L"V5 one-way D routes to Map and invalidates on departure");
     }
     for(Str id:{L"b1469",L"c2167",L"h7754"}){

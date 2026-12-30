@@ -141,20 +141,43 @@ inline bool storyAllowed(SceneKind hud) {
 class StoryTracker {
     Clock::time_point bracketUntil{}, retryAfter{}, bodyRetryAt{}, guideCheck{};
     GuideLayout guideStrip=GuideLayout::None;
+    bool storyPending=false, centerPending=false, lowerEmpty=false;
+    uint64_t centerGeneration{};
+    Clock::time_point firstDirty{}, lastGrowth{}, stable{}, centerStable{};
+    Signature story{};
 public:
-    void leaveDialogue(){guideCheck={};guideStrip=GuideLayout::None;}
+    void leaveDialogue(Clock::time_point now,bool filmEnded=false){
+        if(filmEnded && display.showingFilm)display.filmExitUntil=now+3s;
+        cancelPending();
+        guideCheck={};
+        guideStrip=GuideLayout::None;
+        guides.clear();
+        display.commit({},now);
+    }
     bool ready()const{return display.inStory() && !storyPending;}
     bool guidesPresent(const Frame& f,Rect view)const{
         return guides.empty() || guideLayout(f,view)==guideStrip;
     }
-    void cancelPending(){storyPending=centerPending=lowerEmpty=false;retryAfter=bracketUntil=bodyRetryAt={};}
-    bool storyPending=false;
+    void cancelPending(){
+        storyPending=centerPending=lowerEmpty=false;
+        retryAfter=bracketUntil=bodyRetryAt={};
+        firstDirty=lastGrowth=stable=centerStable={};
+    }
     StoryDisplay display;
     Blocks guides;
-    bool centerPending=false, lowerEmpty=false;
-    uint64_t centerGeneration{};
-    Clock::time_point firstDirty{}, lastGrowth{}, stable{}, centerStable{};
-    Signature story{};
+    bool pendingLower()const{return storyPending;}
+    bool pendingCenter()const{return centerPending;}
+    bool emptyLower()const{return lowerEmpty;}
+    uint64_t centerVersion()const{return centerGeneration;}
+    Clock::time_point stableSince()const{return stable;}
+    const Signature& signature()const{return story;}
+    // A stale joint read can still confirm the lower band was empty.
+    // The independently observed center keeps its own deadline.
+    void staleCenter(){storyPending=false;lowerEmpty=true;}
+    void consumePass(NarrationScan pass){
+        storyPending=false;
+        if(pass==NarrationScan::Confirmed)centerPending=false;
+    }
     bool holdIncomplete(const Blocks&,bool unmarked,Clock::time_point);
     void dirtyStory(Clock::time_point now){
         if(!storyPending){firstDirty=now;lastGrowth={};}

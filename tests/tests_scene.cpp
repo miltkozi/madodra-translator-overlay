@@ -239,7 +239,7 @@ void TestSuite::routing() {
     OwnedFrame scene(1280, 720);
     auto hash = scene.hash(scene.rect(), false);
     state.anchors.ui.begin(scene, hash, {{BlockKind::Ui, {42, 22, 110, 35}, L"地図", {}}});
-    test(!apply(Unknown, Prediction{MapExplore, .87f}, true) && !state.anchors.ui.stale(scene, hash, UiPhase::displayed) &&
+    test(!apply(Unknown, Prediction{MapExplore, .87f}, true) && !(state.anchors.changes=state.anchors.ui.observe(scene, hash, UiPhase::displayed)).stale &&
              state.route == ScanRoute::Full && apply(Transition, {}, true),
          L"Alt+T stationary full scan ignores classifier settling");
     state.reset();

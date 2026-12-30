@@ -20,6 +20,8 @@ struct FlashGate {
 class ScanState {
     friend struct UiAttempt;
     PopupLifecycle popup;
+    enum class RouteChange { Classified, MovieGap, Modal };
+    bool transitionTo(ScanRoute,RouteChange,Clock::time_point,bool filmEnded=false);
 public:
     using ManualTrigger=md::ManualTrigger;
     RoutePolicy routing;
@@ -34,22 +36,18 @@ public:
     bool canScanUi(const Frame&,Rect,Clock::time_point) const;
     void filterFadingNotice(Blocks&,Rect,Clock::time_point) const;
     bool selectRoute(SceneKind, bool provisional, bool manual,const Frame* live=nullptr,
-                     Clock::time_point now=Clock::now());
+                     Clock::time_point now=Clock::now(),bool filmEnded=false);
     bool observeUi(const Frame&, Rect, const Frame::Hash&, Clock::time_point, bool panelChange, bool& skipUi);
     bool scheduleRefresh(Clock::time_point, bool interrupted, bool retryNow = false);
     bool discontinuity(const Frame&, const Frame::Hash&, bool switched, UiPhase phase = UiPhase::displayed,
-                       const UiSnapshot* candidate = nullptr) const;
+                       const UiObserver* candidate = nullptr,const UiChangeSet& request = {}) const;
     bool uiDue(Clock::time_point now) const;
     std::optional<Blocks> retireLabels();
     void clearUi();
     bool clearAfterScan(bool empty, Clock::time_point);
     template <class Clear> bool dismissForModal(SceneKind hud, Clock::time_point now, Clear clear) {
         if (route != ScanRoute::Dialogue || hud != SceneKind::MenuPopup) return false;
-        dialogue.display.commit({}, now);
-        dialogue.storyPending = false;
-        route = ScanRoute::Full;
-        initialized = false;
-        scheduler.automatic.changed(now);
+        transitionTo(ScanRoute::Full,RouteChange::Modal,now);
         clear();
         return true;
     }
@@ -101,10 +99,10 @@ static_assert(!std::is_polymorphic_v<ScanState>);
 struct UiAttempt {
     const ScanTicket ticket;
     explicit UiAttempt(ScanTicket request={}) : ticket(request) {}
-    UiSnapshot candidate;
+    UiObserver candidate;
     bool published = false;
 
-    UiSnapshot& current(ScanState& state) { return published ? state.anchors.ui : candidate; }
+    UiObserver& current(ScanState& state) { return published ? state.anchors.ui : candidate; }
 
     bool canPublish(const ScanState& state,const Blocks& found,const Blocks& translated)const{
         return !state.popupPending() || state.anchors.ui.coversArrival(found,&translated,ticket.capturedThrough) ||
@@ -113,16 +111,19 @@ struct UiAttempt {
 
     void commit(ScanState& state){commit(state,ticket.manual);}
     void commit(ScanState& state,const Blocks& found,const Blocks& rendered,Rect view,Clock::time_point now){
-        commit(state);
-        // Keep the original indices for retirement even when translations
-        // finish out of order. Only nonempty translations are presented.
-        if(state.route==ScanRoute::Full || state.route==ScanRoute::Skills)state.anchors.ui.published(found);
+        // Compare all detected rows with the rendered subset when inheriting
+        // arrivals. Keep their original indices for subsequent retirement.
+        if(state.route==ScanRoute::Full || state.route==ScanRoute::Skills)current(state).published(found);
+        commit(state,ticket.manual,rendered);
         if(state.route==ScanRoute::Skills)state.anchors.skills.remember(rendered,view,now);
     }
-    void commit(ScanState& state,bool manual) {
+    void commit(ScanState& state,bool manual,std::span<const Block> rendered={}) {
         if(manual)state.scheduler.consume();
         if(!published){
-            if(state.popupPending() && !candidate.inheritArrival(state.anchors.ui,ticket.capturedThrough))state.popup.cancel();
+            // An untimed publication check can discover a new arrival
+            // before any analysis tick has scheduled its first read.
+            if(!candidate.inheritArrival(state.anchors.ui,ticket.capturedThrough,rendered))state.popup.cancel();
+            state.anchors.changes={};
             state.anchors.ui=std::move(candidate);
         }
         published = state.anchors.showingUi = true;
@@ -132,13 +133,17 @@ struct UiAttempt {
         if (published){
             state.anchors.ui.retainTranslated(found);
             if(state.popupPending())state.popupMiss(now,ticket);
+            else if(state.anchors.ui.hasArrival()){
+                state.popup.schedule(now);
+                state.scheduler.automatic.schedulePopupPending();
+            }
         }
         else if(state.popupPending()){
             // A replacement can finish with only the old cached guides,
             // or without a render callback when every request failed.
             state.popupMiss(now,ticket);
             return true; // keep the previous presentation
-        }else state.scheduler.automatic.empty(now);
+        }else state.scheduler.automatic.scheduleEmptyFollowUp(now);
         return published;
     }
 };

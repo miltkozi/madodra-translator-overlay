@@ -32,8 +32,7 @@ void TestSuite::bubbleReplay(TimedOcr& session) {
         state.initialized = true;
         report += L"F" + std::to_wstring(2*i) + (change ? L" change" : L" stable") + (hard ? L" clear" : L"");
         if (state.uiDue(now)) {
-            state.scheduler.automatic.pending = false;
-            state.scheduler.automatic.lastStarted = now;
+            state.scheduler.automatic.start(now);
             auto rows = session.scan(frame, view, cfg, true);
             auto active = frame.dualBubble(view);
             Str text;
@@ -70,7 +69,7 @@ void TestSuite::clipRegressions() {
         state.initialized = state.anchors.showingUi = true;
         state.anchors.screen = f.hash(f.rect(), false);
         state.anchors.ui.begin(f, state.anchors.screen, {});
-        state.scheduler.automatic.lastStarted = now - 80ms;
+        state.scheduler.automatic.start(now - 80ms,AutoScan::Start::PreservePending);
     };
     auto label = [](Str text) {
         Block b{BlockKind::Ui, {40, 20, 220, 48}, std::move(text), {}};
@@ -110,9 +109,9 @@ void TestSuite::clipRegressions() {
         Frame::Hash changed{};
         auto limit = changed.size() * percent / 100;
         std::fill_n(changed.begin(), limit, uint8_t{240});
-        bool kept = !state.discontinuity(bar, changed, false, phase) && !state.anchors.ui.stale(bar, changed, phase);
+        bool kept = !state.discontinuity(bar, changed, false, phase) && !(state.anchors.changes=state.anchors.ui.observe(bar, changed, phase)).stale;
         changed[limit] = 240;
-        test(kept && state.discontinuity(bar, changed, false, phase) && state.anchors.ui.stale(bar, changed, phase),
+        test(kept && state.discontinuity(bar, changed, false, phase) && (state.anchors.changes=state.anchors.ui.observe(bar, changed, phase)).stale,
              L"Request and snapshot agree at scene-cut threshold " + std::to_wstring(percent));
     }
     {
@@ -159,7 +158,7 @@ void TestSuite::clipRegressions() {
     };
     presentStory(true, true);
     test(!story.dialogue.expireStoryLayout(true, false, now) && story.dialogue.expireStoryLayout(false, false, now) &&
-             story.dialogue.storyPending && story.dialogue.stable == now && story.dialogue.display.layer.empty() && !story.dialogue.display.inStory() &&
+             story.dialogue.pendingLower() && story.dialogue.stableSince() == now && story.dialogue.display.layer.empty() && !story.dialogue.display.inStory() &&
              !story.dialogue.expireStoryLayout(false, false, now), L"Film mask expires once at movie exit before debounce");
     presentStory(false, true);
     test(story.dialogue.expireStoryLayout(false, false, now) && story.dialogue.display.layer.empty(),
@@ -236,7 +235,7 @@ void TestSuite::clipRegressions() {
         ScanState state;
         prime(state, initial, ScanRoute::Full);
         auto hash = modal.hash(modal.rect(), false);
-        bool fade = state.anchors.ui.newModal(modal);
+        bool fade = state.anchors.ui.snapshot().newModal(modal);
         bool clear = state.scheduleRefresh(now, state.discontinuity(modal,hash,false), fade);
         state.route = ScanRoute::Skills;
         test(fade && clear && state.anchors.showingUi && state.scheduler.automatic.due(now) &&

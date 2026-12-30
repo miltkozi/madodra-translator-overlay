@@ -41,7 +41,7 @@ bool menuTick(ScanState& state,const Frame& f){
     bool changed=state.observeUi(f,v,hash,Clock::now(),false,skip);
     bool hard=state.discontinuity(f,hash,false);
     state.anchors.screen=hash;
-    if(changed || hard)state.scheduleRefresh(Clock::now(),hard,state.anchors.ui.newModal(f));
+    if(changed || hard)state.scheduleRefresh(Clock::now(),hard,state.anchors.ui.snapshot().newModal(f));
     return hard;
 }
 bool contains6(const Blocks& rows,std::wstring_view text){
@@ -144,10 +144,11 @@ void auditMenuTransitions(TestSuite& suite,const auto& load,const auto& scan){
         request.anchors.screen=grid.hash(view,false);
         manual.candidate.begin(grid,request.anchors.screen,rows);
         auto phase=UiPhase::manualRequest;
-        auto stable=manual.candidate.stale(grid,request.anchors.screen,phase);
+        auto stable=manual.candidate.observe(grid,request.anchors.screen,phase).stale;
         auto movedHash=scroll.hash(view,false);
-        bool stale=manual.candidate.stale(scroll,movedHash,phase);
-        bool interrupted=request.discontinuity(scroll,movedHash,false,phase,&manual.candidate);
+        auto change=manual.candidate.observe(scroll,movedHash,phase);
+        bool stale=change.stale;
+        bool interrupted=request.discontinuity(scroll,movedHash,false,phase,&manual.candidate,change);
         if(!stale && !interrupted)manual.commit(request);
         suite.test(!stable && stale && !manual.published && !request.anchors.showingUi,
              L"V6 manual exchange translation cannot publish a scrolled grid");
@@ -168,7 +169,7 @@ void auditMenuTransitions(TestSuite& suite,const auto& load,const auto& scan){
             ScanState partial;
             primeMenu(partial,grid,subset);
             bool hard=menuTick(partial,moved);
-            auto stableRows=partial.anchors.ui.retireChanged();
+            auto stableRows=partial.anchors.ui.retireChanged(partial.anchors.changes);
             pruned=!hard && stableRows && contains6(*stableRows,L"交換所") &&
                    contains6(*stableRows,L"まとめて交換") && stableRows->size()+1==subset.size() &&
                    std::ranges::count(*stableRows,L"プリズムストーン",&Block::ja)==1 &&
@@ -178,13 +179,13 @@ void auditMenuTransitions(TestSuite& suite,const auto& load,const auto& scan){
         ScanState state;
         primeMenu(state,grid,rows);
         bool refresh=menuTick(state,scroll);
-        auto kept=state.anchors.ui.retireChanged();
-        suite.test(state.scheduler.automatic.pending && (refresh || (kept && !contains6(*kept,L"オープンヴェイス"))),
+        auto kept=state.anchors.ui.retireChanged(state.anchors.changes);
+        suite.test(state.scheduler.automatic.isPending() && (refresh || (kept && !contains6(*kept,L"オープンヴェイス"))),
              L"V6 exchange scroll retires obsolete items");
         auto fresh=scan(settled,L"@4285",Full);
         primeMenu(state,settled,fresh);
         menuTick(state,exit);
-        suite.test(state.scheduler.automatic.pending && !state.anchors.holdingMenu,L"V6 exchange exit refreshes grid");
+        suite.test(state.scheduler.automatic.isPending() && !state.anchors.holdingMenu,L"V6 exchange exit refreshes grid");
     }
     if(suite.hasFixture(dir/L"shop-1072.4.png")){
         auto gridOwner=load(L"@shop-1071"),modalOwner=load(L"@shop-1072.4"),exitOwner=load(L"@shop-1077");
@@ -357,12 +358,12 @@ bool TestSuite::video6(TimedOcr& engine){
         auto rows=scan(f,key,Full);
         auto fadingOwner=load(key==L"d31971"?L"d31987":L"e119153");
         const auto& fading=*fadingOwner;
-        UiSnapshot snapshot;
+        UiObserver snapshot;
         snapshot.begin(f,f.hash(f.rect(),false),rows);
-        bool fadingStale=snapshot.stale(fading,fading.hash(fading.rect(),false),UiPhase::displayed);
+        bool fadingStale=snapshot.observe(fading,fading.hash(fading.rect(),false),UiPhase::displayed).stale;
         test((fadingStale || foreground(fading,fading.rect()).toast) &&
              foreground(f,f.rect()).toast && contains6(rows,L"解放") && !foreground(g,g.rect()).toast &&
-             snapshot.stale(g,g.hash(g.rect(),false),UiPhase::displayed),L"V6 sun unlock retirement "+key);
+             snapshot.observe(g,g.hash(g.rect(),false),UiPhase::displayed).stale,L"V6 sun unlock retirement "+key);
     }
     for(auto [key,name,half]:std::initializer_list<std::tuple<Str,Str,int>>{
         {L"a01570",L"巴マミ",150},{L"a01230",L"鹿目まどか",230},{L"b13220",L"A-Q",92},
@@ -443,12 +444,12 @@ bool TestSuite::video6(TimedOcr& engine){
         for(auto& b:rows)b.ko=glossaryLabel(b.ja);
         primeMenu(state,f,rows);
         bool hard=menuTick(state,g);
-        auto pruned=state.anchors.ui.retireChanged();
+        auto pruned=state.anchors.ui.retireChanged(state.anchors.changes);
         test(routeFor(router.classify(g,g.rect()))==Full && contains6(rows,L"交換") &&
              foreground(f,f.rect()).reward==RewardPanel::None && foreground(g,g.rect()).reward==RewardPanel::None &&
              contains6(rows,L"プリズムストーン") && !contains6(rows,L"タップして次へ") &&
-             !hard && !pruned && state.anchors.showingUi && state.anchors.ui.tracksLabels() &&
-             state.anchors.holdingMenu && !state.scheduler.automatic.pending,
+             !hard && !pruned && state.anchors.showingUi && state.anchors.ui.snapshot().tracksLabels() &&
+             state.anchors.holdingMenu && !state.scheduler.automatic.isPending(),
              L"V6 shop grid survives jumping mascot");
     }
     for(auto [key,title]:std::initializer_list<std::pair<Str,Str>>{

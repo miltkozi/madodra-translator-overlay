@@ -50,11 +50,12 @@ void Sweeps8::run(TestSuite& suite)const{
             const auto baseline=screen8(blank),hash=screen8(f);
             for(size_t i=0;i<source.hovers.size();++i){
                 const auto& tier=source.hovers[i];
-                UiSnapshot snapshot;
+                UiObserver snapshot;
+                UiChangeSet snapshotChange;
                 snapshot.begin(blank,baseline,scaledRows8(tier.initial,original.rect(),f.rect()));
-                bool early=snapshot.stale(f,hash,UiPhase::displayed);
-                hoverErrors[i][h-first]=early || !snapshot.stale(f,hash,UiPhase::displayed) ||
-                    !snapshot.popupAppeared || !snapshot.coversArrival(scaledRows8(tier.rows,original.rect(),f.rect()));
+                bool early=(snapshotChange=snapshot.observe(f,hash,UiPhase::displayed)).stale;
+                hoverErrors[i][h-first]=early || !(snapshotChange=snapshot.observe(f,hash,UiPhase::displayed)).stale ||
+                    !snapshotChange.popupAppeared || !snapshot.coversArrival(scaledRows8(tier.rows,original.rect(),f.rect()));
             }
         });
         auto detail=[](const auto& errors){

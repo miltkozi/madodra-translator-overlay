@@ -59,12 +59,26 @@ struct UiMotion {
     }
 };
 
-struct AutoScan {
-    static constexpr auto settle = 115ms;
+class AutoScan {
     Clock::time_point changedAt{}, lastStarted{}, firstChange{};
     bool pending = false, verified = false, urgent = false;
 
-    void changed(Clock::time_point t, bool immediate = false) {
+public:
+    static constexpr auto settle = 115ms;
+    bool isPending()const{return pending;}
+    bool isUrgent()const{return urgent;}
+    bool reachedCap(Clock::time_point now)const{return pending && now-firstChange>=600ms;}
+    bool quietFor(Clock::time_point now,Clock::duration delay)const{return pending && now-changedAt>=delay;}
+    void reset(){*this={};}
+    void cancel(){pending=false;}
+    void schedulePopupPending(){pending=true;}
+    void resetCooldown(){lastStarted={};}
+    enum class Start { Consume, PreservePending };
+    void start(Clock::time_point now,Start action=Start::Consume){
+        if(action==Start::Consume)cancel();
+        lastStarted=now;
+    }
+    void request(Clock::time_point t, bool immediate = false) {
         if (!pending) firstChange = t;
         changedAt = t;
         pending = true;
@@ -72,7 +86,7 @@ struct AutoScan {
         urgent = immediate;
     }
 
-    void empty(Clock::time_point t) {
+    void scheduleEmptyFollowUp(Clock::time_point t) {
         urgent = false;
         if (!verified) {
             firstChange = changedAt = t;
@@ -126,7 +140,7 @@ public:
         if(!pending())phase=Settling{now+AutoScan::settle};
     }
     // The deadline batches work. Each arrival owns its own retry.
-    bool miss(Clock::time_point now,UiSnapshot& visible,const ScanTicket& request){
+    bool miss(Clock::time_point now,UiObserver& visible,const ScanTicket& request){
         if(visible.retryArrivals(request.capturedThrough)){phase=RetryPending{now+170ms};return true;}
         cancel();
         return false;
@@ -144,7 +158,7 @@ public:
     void rearm(){consumed=false;}
     void scheduleManual(Clock::time_point when){ordinaryAt=when;rearm();}
     ManualTrigger select(Clock::time_point now,const PopupLifecycle& popup,
-                         bool showing,const UiSnapshot& ui)const{
+                         bool showing,const UiObserver& ui)const{
         // Keep an independent ordinary deadline through settle, retry and
         // rejection. Only publication or an ordinary read consumes it.
         if(showing && popup.pending())return now>=popup.deadline()?ManualTrigger::Popup:ManualTrigger::None;

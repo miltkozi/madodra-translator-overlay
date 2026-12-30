@@ -147,7 +147,7 @@ void TestSuite::storyShort(){
         bool pending=!confirm({},layout);
         now+=70ms;
         test(pending && tracker.storyPass(f,v,layout,false,now) && confirm({},layout) &&
-             !tracker.storyPending,L"Empty turn confirms in two reads without a third pass");
+             !tracker.pendingLower(),L"Empty turn confirms in two reads without a third pass");
         tracker.dirtyStory(now);
         test(confirm({{BlockKind::EpisodeTitle,{},L"第1章",{}}},layout),L"Title-only read never requests a body retry");
         auto custom=layout;
@@ -219,7 +219,7 @@ void TestSuite::storyShort(){
                  label+std::to_wstring(settled)+L" / settled scan without mouse");
             tracker.display.publish(rows,false,false,t);
             observe(f,settled+4);
-            test(!tracker.storyPending,label+L"stable frame does not repeatedly scan");
+            test(!tracker.pendingLower(),label+L"stable frame does not repeatedly scan");
             read(frame(later),expected,std::to_wstring(later));
             // Force a transient name-only result on the very same pixels.
             tracker.dirtyStory(t+200ms);
@@ -229,7 +229,7 @@ void TestSuite::storyShort(){
                  !tracker.storyPass(f,v,layout,false,retry+79ms) &&
                  tracker.storyPass(f,v,layout,false,retry+80ms) &&
                  tracker.confirmRead(rows,false,NarrationScan::Skip,f,v,layout,false,retry+80ms) &&
-                 !tracker.storyPending,label+std::to_wstring(settled)+L" / one bounded name-only retry");
+                 !tracker.pendingLower(),label+std::to_wstring(settled)+L" / one bounded name-only retry");
         };
         replay({62421},62426,62429,62450,emiri);
         replay({14098,14104,14106},14110,14113,14500,cry);
@@ -635,10 +635,10 @@ void TestSuite::winrtOcr() {
             auto r = image.speechPanel(image.rect());
             for (int y = r.y; y < r.bottom(); ++y)
                 for (int x = r.x + r.w / 4; x < r.right(); ++x) partialFrame.data[y * image.w + x] = 0xffe4ddd3;
-            UiSnapshot snap;
+            UiObserver snap;
             snap.begin(partialFrame, partialFrame.hash(image.rect(), false),
                        {{BlockKind::Ui, Roi{.628, .21, .049, .028}.pixels(image.rect()), L"記憶の", {}}});
-            test(snap.grew(image), L"Real thin bubble strokes beyond partial OCR bounds");
+            test(snap.observeGrowth(image), L"Real thin bubble strokes beyond partial OCR bounds");
         }
         if (hasFixture(refs / L"live-cutscene-aq.jpg")) {
             auto owner = fixtureFrame(refs / L"live-cutscene-aq.jpg");

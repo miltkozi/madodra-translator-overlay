@@ -777,13 +777,14 @@ void gameplay(const char* raw){
 void vacancyGrowth(){
     OwnedFrame blank(960,540);
     std::ranges::fill(blank.data,0xff3c3c3cu);
-    UiSnapshot ui;
+    UiObserver ui;
     const Rect view=blank.rect(),probe{148,78,24,24};
     // The first empty tile ends at x=172. The adjacent label's leftmost
     // probes see the vacant texture after the rejected popup is gone.
     ui.begin(blank,blank.hash(view,false),{{BlockKind::Ui,{172,78,82,24},L"項目",L"항목"}});
-    auto sample=[](UiSnapshot& state,const Frame& f){
-        return state.stale(f,f.hash(f.rect(),false),UiPhase::displayed);
+    UiChangeSet change;
+    auto sample=[&](UiObserver& state,const Frame& f){
+        return (change=state.observe(f,f.hash(f.rect(),false),UiPhase::displayed)).stale;
     };
     OwnedFrame card=blank;
     for(int y=62;y<152;++y)for(int x=26;x<96;++x)
@@ -798,12 +799,12 @@ void vacancyGrowth(){
             if((x/2+(twoAxes?y/2:0))%2)f.data[(probe.y+y)*f.w+probe.x+x]=0xffbebebeu;
         check(spatialInk(f,probe) && (twoAxes?growthInk(f,probe)!=0:
               popupDetail(f,probe).first==0 && f.strokeCount(probe)==132),"stripe probe geometry");
-        check(!sample(state,f) && sample(state,f)==twoAxes && state.growth==twoAxes &&
+        check(!sample(state,f) && sample(state,f)==twoAxes && change.growth==twoAxes &&
               !state.hasRejectedCard(),"vacancy rebases bright stripes but retains two-axis ink");
         auto delayed=ui;
         check(!sample(delayed,blank) && delayed.hasRejectedCard() &&
               !sample(delayed,f) && !delayed.hasRejectedCard() &&
-              sample(delayed,f)==twoAxes && delayed.growth==twoAxes,
+              sample(delayed,f)==twoAxes && change.growth==twoAxes,
               "blank first vacancy rebases delayed stripes and preserves delayed lettering");
     }
 }
@@ -867,7 +868,7 @@ void platformParity(){
     auto start=step(600ms,ScanRoute::Dialogue);
     auto empty=desktop->dialogue.observeFrame(frame,view,storyLayout({},frame,view),sample.t+600ms,
                                              true,false,false,desktop->routing.subtitleBar);
-    check(empty.emptyBar && !desktop->dialogue.storyPending && !start.ticket &&
+    check(empty.emptyBar && !desktop->dialogue.pendingLower() && !start.ticket &&
           !step(850ms,ScanRoute::Dialogue).ticket,"blank movie gutter suppresses OCR on both platforms");
     desktop->dialogue.display.publish({{BlockKind::Dialogue,{269,443,422,27},L"残像",L"잔상"}},true,false,sample.t+850ms);
     desktop->initialized=false; // a newer layer failed verification
@@ -1365,14 +1366,14 @@ void mobileDeadlines(){
     const auto t=a.t;
     AutoScan scan;
     check(!scan.nextDue(),"idle has no deadline");
-    scan.changed(t,true);
+    scan.request(t,true);
     check(scan.nextDue(400ms)==t+400ms && scan.due(t),"urgent respects only quiet");
-    scan.changed(t+550ms);
+    scan.request(t+550ms);
     check(scan.nextDue()==t+600ms && scan.nextDue(400ms)==t+950ms,"cap before minimum quiet");
-    scan.lastStarted=t+500ms;
+    scan.start(t+500ms,AutoScan::Start::PreservePending);
     check(!scan.due(t+1399ms) && scan.due(t+1400ms),"last start floor inclusive");
     scan={};
-    scan.empty(t);
+    scan.scheduleEmptyFollowUp(t);
     check(scan.nextDue()==t+170ms,"verification settle");
 
     MobileEngine engine({DisplayMode::AutoRoute});
@@ -1554,7 +1555,7 @@ void insetProbes(){
     Blocks rows{{BlockKind::Ui,{v.x,210,96,24},L"魔法少女",{}},
                 {BlockKind::Ui,{v.right()-96,270,96,24},L"クエスト",{}},
                 {BlockKind::Ui,{350,v.bottom()-24,96,24},L"お知らせ",{}}};
-    UiSnapshot snapshot;
+    UiObserver snapshot;
     const auto hash=frame.hash(v,false);
     snapshot.begin(frame,hash,rows);
     auto patterns=[&](Rect r){
@@ -1567,9 +1568,9 @@ void insetProbes(){
     check(frame.hash(v,false)==hash && frame.strokeCount({v.right(),270,24,24})>=45,
           "text-scale motion confined to safe insets");
     for(int i=0;i<3;++i)
-        check(!snapshot.stale(frame,hash,UiPhase::displayed),"excluded strips cannot invalidate labels");
+        check(!snapshot.observe(frame,hash,UiPhase::displayed).stale,"excluded strips cannot invalidate labels");
     patterns({v.x+96,210,48,24});
-    check(!snapshot.grew(frame) && snapshot.grew(frame),"in-viewport neighbor growth still detected");
+    check(!snapshot.observeGrowth(frame) && snapshot.observeGrowth(frame),"in-viewport neighbor growth still detected");
 }
 void splitRuby(){
     OwnedFrame frame(960,540);

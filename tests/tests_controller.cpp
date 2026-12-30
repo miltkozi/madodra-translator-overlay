@@ -1,4 +1,5 @@
 #include "scan_state.h"
+#include "scan_samples.h"
 #include "settings_window.h"
 #include "overlay_window.h"
 #include "tray_pill.h"
@@ -10,10 +11,230 @@
 #include "window_painter.h"
 
 namespace md {
+namespace {
+struct TooltipFixture {
+    OwnedFrame blank{960,540},card;
+    Blocks guides{{BlockKind::Ui,{800,514,72,20},L"次へ",L"다음"}};
+    Block title{BlockKind::Ui,{41,78,94,24},L"所持数",{}};
+    Block body{BlockKind::Ui,{41,115,94,24},L"説明文",{}};
+    Block other{BlockKind::Ui,{802,82,96,22},L"装備中",{}};
+    Clock::time_point start=Clock::time_point{}+10s;
+
+    void draw(Rect area){
+        for(int y=area.y;y<area.bottom();++y)for(int x=area.x;x<area.right();++x)
+            if((x/7+y/6)%3==0)card.data[y*card.w+x]=0xfff4f4f4u;
+    }
+
+    TooltipFixture(ScanState& state,bool second=false){
+        std::ranges::fill(blank.data,0xff333333u);
+        card=blank;
+        // Independent first and last tiles of the top row.
+        draw({26,62,137,90});
+        if(second)draw({791,62,137,90});
+        state.initialized=state.anchors.showingUi=true;
+        state.anchors.screen=blank.hash(blank.rect(),false);
+        state.anchors.ui.begin(blank,state.anchors.screen,guides);
+        state.anchors.ui.published(guides);
+    }
+};
+
+enum class TooltipCase { Covered, Uncovered, Distant, Spanning, Adjacent, Dense, DenseAdjacent };
+bool tooltipPublication(TooltipCase scenario){
+    ScanState state;
+    const bool covered=scenario!=TooltipCase::Uncovered;
+    const bool dense=scenario==TooltipCase::Dense || scenario==TooltipCase::DenseAdjacent;
+    const bool adjacent=scenario==TooltipCase::Adjacent || scenario==TooltipCase::DenseAdjacent;
+    const bool second=scenario==TooltipCase::Distant || adjacent;
+    const bool spanning=scenario==TooltipCase::Spanning || dense || adjacent;
+    TooltipFixture fixture(state,scenario==TooltipCase::Distant);
+    if(spanning){
+        fixture.card=fixture.blank;
+        fixture.title.box=dense?Rect{26,62,250,81}:Rect{85,78,160,37};
+        fixture.draw(fixture.title.box);
+        const auto left=popupDetail(fixture.card,{19,54,153,110});
+        const auto right=popupDetail(fixture.card,{172,54,153,110});
+        if(left.first!=(dense?124:32) || right.first!=(dense?78:28))return false;
+        // Dense ink alone raises the left tile's mean by more than the
+        // 38-level threshold while every uncovered sample stays unchanged.
+        if(dense && left.second-popupDetail(fixture.blank,{19,54,153,110}).second!=41)return false;
+        if(second){
+            // A distinct untranslated row changes the very same right tile.
+            fixture.other.box=dense?Rect{279,111,42,39}:Rect{251,117,68,39};
+            fixture.draw(fixture.other.box);
+            fixture.body.box={41,115,56,24};
+        }
+    }
+    auto& ui=state.anchors.ui;
+    const auto& card=fixture.card;
+    auto hash=card.hash(card.rect(),false);
+    auto rows=fixture.guides;
+    if(covered){
+        rows.push_back(fixture.title);
+        rows.back().ko=L"보유 수";
+    }
+    UiAttempt scan(state.ticket(ManualTrigger::Ordinary,false));
+    scan.candidate.begin(card,hash,rows,&ui);
+    for(int pass=0;pass<2;++pass){
+        if(!scan.canPublish(state,rows,rows) || scan.candidate.observe(card,hash,UiPhase::autoRequest).stale)return false;
+        auto observed=ui.observe(card,hash,UiPhase::displayed);
+        if(observed.popupAppeared!=(pass==1))return false;
+    }
+    if(!ui.hasArrival() || ui.arrivalGeneration()<=scan.ticket.capturedThrough || !scan.canPublish(state,rows,rows))return false;
+    if(spanning && ui.arrivalGeneration()!=scan.ticket.capturedThrough+2)return false;
+    scan.commit(state,rows,rows,card.rect(),fixture.start);
+    if(!scan.finish(state,rows,fixture.start))return false;
+    if(covered && !second){
+        for(int i=0;i<3;++i)
+            if(ui.observe(card,hash,UiPhase::displayed,false,fixture.start+i*100ms).popupAppeared)return false;
+        return !ui.hasArrival() && !ui.hasRejectedCard() && !state.popupPending() && !state.uiDue(fixture.start+1s) &&
+               state.manualTrigger(fixture.start+1s)==ManualTrigger::Ordinary;
+    }
+    auto missing=second?fixture.other:fixture.title;
+    if(!ui.hasArrival() || !ui.coversArrival({missing}) || !state.uiDue(fixture.start+115ms))return false;
+    if(covered && ui.coversArrival({fixture.body}))return false;
+    auto ticket=state.ticket(ManualTrigger::Popup,false);
+    return state.deferPopup(rows,fixture.start+115ms,ticket,&card) && state.popupRetried() &&
+           !state.uiDue(fixture.start+284ms) && state.uiDue(fixture.start+285ms);
+}
+}
+
 static_assert(!std::is_copy_assignable_v<ui::Paint> && !std::is_copy_assignable_v<ui::MemoryDC> &&
               !std::is_copy_assignable_v<ui::Selection> && !std::is_copy_assignable_v<ui::GdiObject> &&
               !std::is_copy_assignable_v<ui::SavedDC>);
 struct WorkerTestAccess {
+    static void partialPopupCommit(TestSuite& suite,bool vanished){
+        AppController app;
+        app.cfg.cache=(suite.scratch/(vanished?L"vanished-tooltip.json":L"live-tooltip.json")).wstring();
+        AppController::Worker worker(app,app.cfg,true);
+        worker.seen=app.generation;
+        auto& state=worker.s;
+        TooltipFixture fixture(state);
+        auto& ui=state.anchors.ui;
+        auto hash=fixture.card.hash(fixture.card.rect(),false);
+        for(int i=0;i<2;++i)state.anchors.changes=ui.observe(fixture.card,hash,UiPhase::displayed);
+        state.scheduleRefresh(fixture.start,false);
+        UiAttempt scan(state.ticket(ManualTrigger::Popup,false));
+        Blocks rows=fixture.guides;
+        rows.push_back(fixture.title);
+        rows.push_back(fixture.body);
+        require(state.uiDue(fixture.start+115ms) &&
+                !state.deferPopup(rows,fixture.start+115ms,scan.ticket,&fixture.card),"Expected two-row popup");
+        scan.candidate.begin(fixture.card,hash,rows,&ui);
+        PendingWrites writes;
+        bool withheld=false;
+        auto result=translateUi(rows,worker.cache,[&](const Str& text,const Cancel&){
+            if(text==fixture.body.ja)throw std::runtime_error("missing body");
+            return Str(L"보유 수");
+        },[]{return false;},[&](const Blocks& visible){
+            withheld=!scan.canPublish(state,rows,visible);
+        },1,true,{},{&worker.translations,{}},&writes);
+        // No poll occurred between the reply and the skipped replacement.
+        int captures=0;
+        bool accepted=worker.commitUi(writes,[&]{
+            ++captures;
+            const auto& live=vanished?fixture.blank:fixture.card;
+            return !scan.current(state).observe(live,live.hash(live.rect(),false),UiPhase::autoRequest).stale;
+        });
+        suite.test(!result && withheld && writes.size()==1 && captures==1 && accepted!=vanished &&
+                   worker.cache.get(L"ui|所持数")== (vanished?L"":L"보유 수") && worker.cache.get(L"ui|説明文").empty(),
+                   vanished?L"Vanished popup cannot cache a successful title when its sibling fails":
+                            L"Freshly verified popup keeps the successful title for its retry");
+    }
+
+    static void generationCommit(TestSuite& suite){
+        AppController app;
+        app.cfg.cache=(suite.scratch/L"generation-commit.json").wstring();
+        app.update({},false,false);
+        AppController::Worker worker(app,app.cfg,true);
+        worker.seen=app.generation;
+        worker.history={{L"前",L"이전"}};
+        const auto prior=worker.history;
+        History proposed{{L"新",L"새"}};
+        Blocks body{{BlockKind::Dialogue,{},L"新",L"새"}};
+        PendingWrites story{{L"story|新",L"새"}},uiWrites;
+        Blocks rows{{BlockKind::Ui,{},L"項目",{}},{BlockKind::Ui,{},L"失敗",{}}};
+        auto partial=translateUi(rows,worker.cache,[](const Str& text,const Cancel&){
+            if(text==L"失敗")throw std::runtime_error("missing");
+            return Str(L"항목");
+        },[]{return false;},{},1,true,{},{&worker.translations,{}},&uiWrites);
+        suite.test(!partial && uiWrites.size()==1 && worker.cache.get(L"ui|項目").empty() && !worker.stop(),
+                   L"Successful desktop UI siblings stay staged through the final cancellation check");
+        // Simulate a same-window update after validation, before either commit.
+        app.update({},false,true);
+        suite.test(!worker.commitUi(uiWrites,[]{return true;}) && !worker.commitStory(story,body,{},std::move(proposed)) &&
+                   worker.cache.get(L"ui|項目").empty() && worker.cache.get(L"story|新").empty() && worker.history==prior,
+                   L"Same-window generation change rejects staged UI, story cache and history together");
+        worker.seen=app.generation;
+        suite.test(worker.commitUi(uiWrites,[]{return true;}) && worker.commitStory(story,body,{},std::move(proposed)) &&
+                   worker.cache.get(L"ui|項目")==L"항목" && worker.cache.get(L"story|新")==L"새" &&
+                   worker.history.size()==1 && worker.history.front().first==L"新",
+                   L"Current generation accepts verified history and successful partial UI writes");
+    }
+
+    static void battleCommit(TestSuite& suite){
+        AppController app;
+        app.cfg.cache=(suite.scratch/L"battle-commit.json").wstring();
+        AppController::Worker worker(app,app.cfg,true);
+        worker.seen=app.generation;
+        auto& plate=worker.combat.title;
+        const Block source{BlockKind::Ui,{150,30,60,18},L"星の光",{}};
+        auto confirm=[&]{plate.label=source;plate.confirmed=true;};
+        confirm();
+        Blocks rows{source};
+        PendingWrites staged;
+        auto result=translateUi(rows,worker.cache,[](const Str&,const Cancel&){return Str(L"별빛");},
+                                []{return false;},{},1,true,{},{&worker.translations,{}},&staged);
+        bool sampled=false;
+        auto vanished=worker.commitBattle(plate,rows.front(),staged,[&]{
+            sampled=true;
+            plate={};
+            return true;
+        });
+        suite.test(result && sampled && !vanished && staged.size()==1 && worker.cache.get(L"ui|星の光").empty(),
+                   L"Immediate battle reply forces final observation and rejects a vanished plate");
+        confirm();
+        bool cleared=false;
+        auto departed=worker.commitBattle(plate,rows.front(),staged,[&]{
+            return worker.combat.validateScene(SceneKind::MenuPopup,[&]{cleared=true;});
+        });
+        suite.test(!departed && cleared && worker.cache.get(L"ui|星の光").empty(),
+                   L"Final battle scene change clears the layer without caching the reply");
+        confirm();
+        auto obsolete=worker.commitBattle(plate,rows.front(),staged,[&]{app.update({},false,false);return true;});
+        suite.test(!obsolete && plate.label.ko.empty() && worker.cache.get(L"ui|星の光").empty(),
+                   L"Generation change during battle observation cannot commit the reply");
+        worker.seen=app.generation;
+        suite.test(worker.commitBattle(plate,rows.front(),staged,[]{return true;}) &&
+                   plate.label.ko==L"별빛" && worker.cache.get(L"ui|星の光")==L"별빛",
+                   L"Verified battle reply updates the plate and cache together");
+    }
+
+    static void apartmentRetry(TestSuite& suite){
+        int attempts=0,requests=0;
+        std::thread::id lane;
+        TranslationExecutor pool;
+        pool.initializeApartment=[&](std::optional<Apartment>& apartment){
+            if(++attempts==1){
+                lane=std::this_thread::get_id();
+                throw winrt::hresult_error(E_FAIL);
+            }
+            require(lane==std::this_thread::get_id(),"Expected the same lane");
+            apartment.emplace();
+        };
+        auto run=[&]{
+            bool success=false;
+            pool.run(1,1,TranslationExecutor::Policy::Story,[&](size_t,const Cancel&){
+                ++requests;
+                return Str(L"ok");
+            },[]{return false;},{},[&](size_t,TranslationExecutor::Reply& reply){
+                success=!reply.failure && reply.text==L"ok";
+            });
+            return success;
+        };
+        suite.test(!run() && run() && run() && attempts==2 && requests==2,
+                   L"Single COM lane retries a transient initialization failure and reuses the successful apartment");
+    }
+
     static void modelKeys(TestSuite& suite){
         Config config;
         config.installed=InstalledServer{SetupBackend::Plamo3Fast,SetupModel::Eight,false,true};
@@ -424,7 +645,7 @@ void TestSuite::workerRegressions() {
         const bool held = skip && state.route == ScanRoute::Skills;
         fillBand({lower.x + 20, lower.y + 14, 125, 25}, 0xff141414);
         tick(now + 600ms);
-        test(seeded && held && !skip && state.scheduler.automatic.pending,
+        test(seeded && held && !skip && state.scheduler.automatic.isPending(),
              provisional ? L"Dismissed skills survive provisional Full and classifier settling"
                          : L"Dismissed skills seed both bright bands until a real change");
         if (provisional) {
@@ -437,7 +658,7 @@ void TestSuite::workerRegressions() {
             const bool heldDark = skip && state.anchors.skills.seeded && state.anchors.skills.baseline[1] == Frame::Hash{};
             fillBand({lower.x + 20, lower.y + 14, 125, 25}, 0xffffffff);
             tick(now + 800ms);
-            test(heldDark && !skip && state.scheduler.automatic.pending,
+            test(heldDark && !skip && state.scheduler.automatic.isPending(),
                  L"Zero ink is a valid baseline for a new skill during classifier settling");
         }
     }
@@ -452,6 +673,7 @@ void TestSuite::workerRegressions() {
         test(!foreground(modal,modal.rect()).toast,L"Parallel rules without text are not a notice");
         for(int x=600;x<1320;x+=12)for(int y=484;y<572;++y)
             std::fill_n(modal.data.begin()+y*modal.w+x,4,0xffeeeeee);
+        state.dialogue.observeStory({},now,true);
         bool waiting = true, cleared = false;
         auto result = attempt([&] {
             auto hud = SceneRouter::anchors(modal, modal.rect());
@@ -461,7 +683,8 @@ void TestSuite::workerRegressions() {
         waiting = false;
         auto handled = attempt([&] { return state.acceptStory(result); });
         test(!result && cleared && handled && !*handled && !state.acceptStory(Result<void>{}) &&
-                 !state.dialogue.display.inStory() && !state.dialogue.display.canAutoScan(now + 899ms) &&
+                 !state.dialogue.pendingLower() && !state.dialogue.pendingCenter() && !state.dialogue.display.inStory() &&
+                 !state.dialogue.display.canAutoScan(now + 899ms) &&
                  state.dialogue.display.canAutoScan(now + 900ms),
              L"In-flight modal clears immediately and rejects both cancellation errors and late subtitles");
         state.route = ScanRoute::Dialogue;
@@ -472,13 +695,13 @@ void TestSuite::workerRegressions() {
         state.route = ScanRoute::Skills;
         state.anchors.showingUi = true;
         state.anchors.skills.remember({{BlockKind::Ui, {550, 114, 200, 30}, L"ペネトランスサジッタ", L"기술"}}, {0, 0, 1280, 720});
-        bool held = !state.clearAfterScan(true, now) && state.anchors.showingUi && state.scheduler.automatic.pending;
-        state.scheduler.automatic.pending = false;
+        bool held = !state.clearAfterScan(true, now) && state.anchors.showingUi && state.scheduler.automatic.isPending();
+        state.scheduler.automatic.cancel();
         bool recovered = !state.clearAfterScan(false, now + 180ms) && state.anchors.showingUi;
         bool retry = !state.clearAfterScan(true, now + 360ms) && state.anchors.showingUi;
-        state.scheduler.automatic.changed(now + 460ms);
+        state.scheduler.automatic.request(now + 460ms);
         test(held && recovered && retry && state.clearAfterScan(true, now + 540ms) && !state.anchors.showingUi &&
-                 !state.anchors.skills.banner.displayed && !state.scheduler.automatic.pending,
+                 !state.anchors.skills.banner.displayed && !state.scheduler.automatic.isPending(),
              L"Skills clear on two consecutive empty refreshes, never on one miss");
     }
 }
@@ -504,7 +727,7 @@ void TestSuite::timing() {
         sig[1][11]=24;
         sig[1][12]=18;
         state.dialogue.observeStory(sig, t + 33ms, false);
-        test(state.dialogue.stable == t + 33ms && !state.dialogue.storyPass(t + 210ms, 210, false),
+        test(state.dialogue.stableSince() == t + 33ms && !state.dialogue.storyPass(t + 210ms, 210, false),
              L"Three faint first-glyph samples cannot inherit blank time");
         test(!state.dialogue.storyPass(t + 67ms, 210, true) && !state.dialogue.storyPass(t + 92ms, 210, false, true) &&
              !state.dialogue.storyPass(t + 242ms, 210, false) && state.dialogue.storyPass(t + 243ms, 210, false),
@@ -518,8 +741,7 @@ void TestSuite::timing() {
              !state.dialogue.storyPass(t + 102ms, 210, true) && !state.dialogue.storyPass(t + 102ms, 210, false, true) &&
              state.dialogue.storyPass(t + 103ms, 210, false, true), L"Empty confirmation retains its 70 ms guard");
         state.dialogue.display.emptyOnce = false;
-        state.dialogue.storyPending = false;
-        state.dialogue.lowerEmpty = true;
+        state.dialogue.staleCenter();
         test(state.dialogue.nextStoryWake(t + 60ms, cfg) == t + 210ms &&
              !state.dialogue.storyPass(t + 209ms, 210, false) &&
              state.dialogue.storyPass(t + 210ms, 210, false) == NarrationScan::Confirmed,
@@ -528,7 +750,7 @@ void TestSuite::timing() {
     {
         const auto t = Clock::time_point{} + 10s;
         ScanState state;
-        state.scheduler.automatic.changed(t);
+        state.scheduler.automatic.request(t);
         test(!state.uiDue(t + 114ms) && state.uiDue(t + 115ms), L"Steady full UI settles at 115 ms");
         state.route = ScanRoute::Map;
         state.anchors.panel = {1,1,120,60};
@@ -538,7 +760,7 @@ void TestSuite::timing() {
         state.anchors.banner.emplace();
         test(!state.uiDue(t + 169ms) && state.uiDue(t + 170ms), L"Banner still waits 170 ms");
         state.anchors.banner.reset();
-        state.scheduler.automatic.empty(t);
+        state.scheduler.automatic.scheduleEmptyFollowUp(t);
         test(!state.uiDue(t + 169ms) && state.uiDue(t + 170ms), L"Empty UI retry retains its original settle");
     }
     {
@@ -664,6 +886,18 @@ void TestSuite::timing() {
 }
 
 void TestSuite::controller() {
+    WorkerTestAccess::partialPopupCommit(*this,true);
+    WorkerTestAccess::partialPopupCommit(*this,false);
+    test(tooltipPublication(TooltipCase::Covered),L"Translated tooltip confirmed during publication needs no popup or manual suppression");
+    test(tooltipPublication(TooltipCase::Uncovered),L"Uncovered tooltip confirmed during publication retains its first read and retry");
+    test(tooltipPublication(TooltipCase::Distant),L"Only the uncovered tile survives simultaneous late tooltip arrivals");
+    test(tooltipPublication(TooltipCase::Spanning),L"Translated 160 px tooltip across two tiles leaves no phantom arrival or manual suppression");
+    test(tooltipPublication(TooltipCase::Adjacent),L"Separate ink beside a spanning tooltip keeps the right tile and its retry");
+    test(tooltipPublication(TooltipCase::Dense),L"Dense 250 px translated tooltip leaves unchanged background clear of phantom arrivals");
+    test(tooltipPublication(TooltipCase::DenseAdjacent),L"Separate ink beside a dense translated tooltip still gets its own retry");
+    WorkerTestAccess::generationCommit(*this);
+    WorkerTestAccess::battleCommit(*this);
+    WorkerTestAccess::apartmentRetry(*this);
     WorkerTestAccess::modelKeys(*this);
     WorkerTestAccess::speedGeneration(*this);
     WorkerTestAccess::probes(*this);
@@ -705,11 +939,11 @@ void TestSuite::controller() {
                  errors.failed(now + 600ms, false) && OcrFailures{}.failed(now, true),
              L"Transient OCR backoff / bounded retry / device loss");
         AutoScan timer;
-        timer.empty(now);
-        bool pending = timer.pending;
-        timer.pending = false;
-        timer.empty(now + 1s);
-        test(pending && !timer.pending, L"Empty auto scan has one bounded follow-up");
+        timer.scheduleEmptyFollowUp(now);
+        bool pending = timer.isPending();
+        timer.cancel();
+        timer.scheduleEmptyFollowUp(now + 1s);
+        test(pending && !timer.isPending(), L"Empty auto scan has one bounded follow-up");
         auto game = reinterpret_cast<HWND>(UINT_PTR(1)), pill = reinterpret_cast<HWND>(UINT_PTR(2));
         auto other = reinterpret_cast<HWND>(UINT_PTR(3));
         test(ownsEscape(game, game, pill, nullptr) && ownsEscape(pill, game, pill, nullptr) &&
@@ -803,14 +1037,14 @@ void TestSuite::snapshots() {
                             dest.data[(y + j) * dest.w + x + i] = light ? 0xff333333u : 0xffeeeeeeu;
             };
             type(start, box.x - 24, box.y);
-            UiSnapshot snap;
+            UiObserver snap;
             snap.begin(start, start.hash(start.rect(), false), {{BlockKind::Ui, box, L"記憶の", {}}});
             auto right = start, below = start;
             type(right, box.right() + 2, box.y);
             type(below, box.x, box.bottom() + 10);
-            test(!snap.grew(start) && !snap.grew(right) && !snap.grew(start) && !snap.grew(right) &&
-                     snap.stale(right, right.hash(right.rect(), false), UiPhase::autoRequest) && !snap.grew(start) &&
-                     !snap.grew(below) && snap.stale(below, below.hash(below.rect(), false), UiPhase::displayed),
+            test(!snap.observeGrowth(start) && !snap.observeGrowth(right) && !snap.observeGrowth(start) && !snap.observeGrowth(right) &&
+                     snap.observe(right, right.hash(right.rect(), false), UiPhase::autoRequest).stale && !snap.observeGrowth(start) &&
+                     !snap.observeGrowth(below) && snap.observe(below, below.hash(below.rect(), false), UiPhase::displayed).stale,
                  light ? L"Light speech panel grows right and below" : L"Dark result panel grows right and below");
         }
     }
@@ -822,7 +1056,7 @@ void TestSuite::snapshots() {
             for (int x = r.x; x < r.right(); ++x)
                 if ((x / 5 + y / 6) % 3 == 0) scene.data[y * scene.w + x] = 0xffeeeeee;
         Blocks items = {{BlockKind::Ui, r, L"倍速", L"배속"}};
-        UiSnapshot snapshot;
+        UiObserver snapshot;
         auto original = scene.hash(scene.rect(), false);
         snapshot.begin(scene, original, items);
         OwnedFrame animated = scene;
@@ -831,24 +1065,24 @@ void TestSuite::snapshots() {
         auto moving = animated.hash(animated.rect(), false);
         AutoScan timer;
         auto start = Clock::now();
-        timer.changed(start);
+        timer.request(start);
         for (int i = 1; i <= 3; ++i)
-            if (Frame::changed(original, moving, false)) timer.changed(start + 100ms * i);
-        test(timer.due(start + 400ms) && !snapshot.stale(animated, moving, UiPhase::manualRequest) &&
-                 !snapshot.stale(animated, moving, UiPhase::autoRequest) &&
-                 !snapshot.stale(animated, moving, UiPhase::displayed),
+            if (Frame::changed(original, moving, false)) timer.request(start + 100ms * i);
+        test(timer.due(start + 400ms) && !snapshot.observe(animated, moving, UiPhase::manualRequest).stale &&
+                 !snapshot.observe(animated, moving, UiPhase::autoRequest).stale &&
+                 !snapshot.observe(animated, moving, UiPhase::displayed).stale,
              L"15% center animation preserves Alt+A timer, requests and visible HUD");
         for (int y = r.y; y < r.bottom(); ++y)
             std::fill_n(animated.data.begin() + y * scene.w + r.x, r.w, 0xff202020);
         auto closed = animated.hash(animated.rect(), false);
-        timer.pending = false;
-        if (snapshot.stale(animated, closed, UiPhase::displayed)) timer.changed(start + 400ms);
-        test(timer.due(start + 800ms) && snapshot.stale(animated, closed, UiPhase::autoRequest) &&
-                 snapshot.stale(animated, closed, UiPhase::manualRequest),
+        timer.cancel();
+        if (snapshot.observe(animated, closed, UiPhase::displayed).stale) timer.request(start + 400ms);
+        test(timer.due(start + 800ms) && snapshot.observe(animated, closed, UiPhase::autoRequest).stale &&
+                 snapshot.observe(animated, closed, UiPhase::manualRequest).stale,
              L"Popup closes / rescan armed / stale manual translation rejected");
         for (int j = 0; j < 4; ++j) items.push_back({BlockKind::Ui, {50 + 100 * j, 40, 72, 20}, L"味方", {}});
         snapshot.begin(scene, original, items);
-        test(snapshot.stale(animated, closed, UiPhase::displayed),
+        test(snapshot.observe(animated, closed, UiPhase::displayed).stale,
              L"One changed label out of five invalidates the HUD");
         Rect firstLine{120, 140, 360, 24}, shortLine{120, 168, 72, 24};
         snapshot.begin(scene, original, {{BlockKind::Ui, {120, 140, 360, 52}, L"長い一行目\n短い", {}, {firstLine, shortLine}}});
@@ -856,13 +1090,13 @@ void TestSuite::snapshots() {
         for (int y = 168; y < 192; ++y)
             for (int x = 192; x < 284; ++x)
                 if ((x / 4 + y / 4) % 3 == 0) typed.data[y * scene.w + x] = 0xffeeeeee;
-        test(!snapshot.grew(typed) && snapshot.grew(typed),
+        test(!snapshot.observeGrowth(typed) && snapshot.observeGrowth(typed),
              L"Short second baseline grows inside original grouped box");
         std::fill(animated.data.begin(), animated.data.end(), 0xffeeeeee);
         auto cut = animated.hash(animated.rect(), false);
-        test(snapshot.stale(animated, cut, UiPhase::manualRequest) &&
-                 snapshot.stale(animated, cut, UiPhase::autoRequest) &&
-                 snapshot.stale(animated, cut, UiPhase::displayed),
+        test(snapshot.observe(animated, cut, UiPhase::manualRequest).stale &&
+                 snapshot.observe(animated, cut, UiPhase::autoRequest).stale &&
+                 snapshot.observe(animated, cut, UiPhase::displayed).stale,
              L"Full scene cut dismisses manual and automatic scans");
     }
     {
@@ -875,17 +1109,17 @@ void TestSuite::snapshots() {
                  d = third.hash(third.rect(), false);
             // The camera-motion expectations use Windows OCR's label bounds.
             auto& engine=preparedOcr(L"winrt");
-            UiSnapshot snapshot;
+            UiObserver snapshot;
             auto commands = engine.scan(first, first.rect(), cfg, true);
             auto hud = engine.scan(second, second.rect(), cfg, true);
             require(commands && !commands->empty() && hud && !hud->empty(), "Missing 4K battle labels");
             snapshot.begin(first, a, *commands);
-            test(!snapshot.stale(second, b, UiPhase::manualRequest) && snapshot.stale(second, b, UiPhase::displayed),
+            test(!snapshot.observe(second, b, UiPhase::manualRequest).stale && snapshot.observe(second, b, UiPhase::displayed).stale,
                  L"221050 to 221052: changed turn commands dismiss only after manual request");
             snapshot.begin(second, b, *hud);
-            test(!Frame::changed(b, d, false) && !snapshot.stale(third, d, UiPhase::autoRequest) &&
-                     !snapshot.stale(third, d, UiPhase::manualRequest) &&
-                     !snapshot.stale(third, d, UiPhase::displayed),
+            test(!Frame::changed(b, d, false) && !snapshot.observe(third, d, UiPhase::autoRequest).stale &&
+                     !snapshot.observe(third, d, UiPhase::manualRequest).stale &&
+                     !snapshot.observe(third, d, UiPhase::displayed).stale,
                  L"221052 to 221056: camera motion preserves detected battle labels");
         }
     }
@@ -912,9 +1146,9 @@ void TestSuite::overlay() {
          L"Cinematic edit preserves unchanged axes");
     AutoScan gate;
     auto t = Clock::now();
-    gate.changed(t);
+    gate.request(t);
     bool stable = !gate.due(t + 114ms) && gate.due(t + 115ms);
-    gate.lastStarted = t;
+    gate.start(t,AutoScan::Start::PreservePending);
     test(!cfg.autoUi && stable && !gate.due(t + 899ms) && gate.due(t + 900ms),
          L"Auto UI default off / stability / cooldown");
     Status info;

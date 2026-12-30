@@ -57,7 +57,7 @@ void textChecks(TestSuite& suite){
     for(Str line:{L"（ええっ!? どういうこと？",L"「ひょっとして"}){
         ScanState state;
         auto t=Clock::time_point{}+10s;
-        state.dialogue.stable=t-210ms;
+        state.dialogue.dirtyStory(t-210ms);
         Blocks rows{{BlockKind::Dialogue,{1253,1743,1111,105},line,{}}};
         suite.test(!state.dialogue.holdIncomplete(rows,false,t) && state.dialogue.holdIncomplete(rows,true,t) &&
                    !state.dialogue.storyPass(t+199ms,210,false) && state.dialogue.storyPass(t+200ms,210,false) &&
@@ -285,8 +285,7 @@ void replayTyping(TestSuite& suite,TimedOcr& engine,const Str& tier,const Path& 
             state.anchors.screen=hash;
             if(state.route!=ScanRoute::Map || !state.uiDue(now) || skip)continue;
             if(i>=20 && panel.w && eligible<0)eligible=i;
-            state.scheduler.automatic.pending=false;
-            state.scheduler.automatic.lastStarted=now;
+            state.scheduler.automatic.start(now);
             auto rows=engine.scan(f,v,suite.cfg,true).value();
             log+=L"\n"+std::to_wstring(i);
             bool body=false;
@@ -396,7 +395,7 @@ void TestSuite::soak(TimedOcr& engine,const Str& tier,ReplayFrames& replay){
         auto rows=scan(f,id);
         ScanState state;
         state.anchors.showingUi=true;
-        state.scheduler.automatic.lastStarted=now;
+        state.scheduler.automatic.start(now,AutoScan::Start::PreservePending);
         state.anchors.front=foreground(f,f.rect());
         bool reject=state.rejectMixedMenu(rows,f.rect(),now);
         bool mixed=id==38976 || id==39249 || id==53979;
@@ -474,13 +473,14 @@ void TestSuite::soak(TimedOcr& engine,const Str& tier,ReplayFrames& replay){
     {
         auto f=*load(19710);
         auto rows=scan(f,19710);
-        UiSnapshot state;
+        UiObserver state;
+        UiChangeSet stateChange;
         state.begin(f,f.hash(f.rect(),false),rows);
         auto title=std::ranges::find_if(rows,[&](const Block& b){return rankHeading(b,f.rect());});
         if(title!=rows.end())for(int y=title->box.y;y<title->box.bottom();++y)
             std::fill_n(f.data.begin()+size_t(y)*f.w+title->box.x,title->box.w,0xff24242au);
         test(title!=rows.end() && hasText(rows,L"クエストRankは") &&
-             state.stale(f,f.hash(f.rect(),false),UiPhase::displayed) && state.replaced,
+             (stateChange=state.observe(f,f.hash(f.rect(),false),UiPhase::displayed)).stale && stateChange.replaced,
              L"V6 soak rank description expires with heading "+tier);
     }
     saveFile(scratch/(L"soak-"+tier+L".txt"),log);

@@ -9,9 +9,9 @@ bool AppController::Worker::modalInterrupted(SceneKind hud) {
 }
 
 bool AppController::Worker::storyLayoutChanged(const Frame& fresh) {
-    if (!cfgNow.cinematic && !layout.subtitles && !fresh.movie(view)) return false;
-    bool film = storyLayout(cfgNow,fresh,view).subtitles, letterbox = cfgNow.cinematic && fresh.cinema(view);
-    if (film == layout.subtitles && (film || letterbox == cinema)) return false;
+    if (!cfgNow.cinematic && !frameContext.layout.subtitles && !fresh.movie(frameContext.view)) return false;
+    bool film = storyLayout(cfgNow,fresh,frameContext.view).subtitles, letterbox = cfgNow.cinematic && fresh.cinema(frameContext.view);
+    if (film == frameContext.layout.subtitles && (film || letterbox == frameContext.cinema)) return false;
     auto time = Clock::now();
     if (s.dialogue.expireStoryLayout(film, letterbox, time)) clear();
     s.dialogue.dirtyStory(time);
@@ -42,8 +42,8 @@ std::optional<BorrowedFrame> AppController::Worker::storyCurrent(const PendingTi
     if (stop()) return {};
     auto fresh = analysis.capture(region);
     if (!fresh || flash(*fresh)) return {};
-    if (storyMode) {
-        auto hud = SceneRouter::anchors(*fresh, view);
+    if (isStoryMode()) {
+        auto hud = SceneRouter::anchors(*fresh, frameContext.view);
         if (modalInterrupted(hud) || storyLayoutChanged(*fresh) || !storyAllowed(hud)) return {};
         auto stamp=Clock::now();
         if(retireHeading(*fresh,stamp))publishStory(*fresh,s.dialogue.display.layer);
@@ -51,9 +51,9 @@ std::optional<BorrowedFrame> AppController::Worker::storyCurrent(const PendingTi
             engine.clearTitle();
             if(proposed.empty())return {};
         }
-        auto live = storyLayout(cfgNow,*fresh,view);
-        auto sig = storyHashes(*fresh, view, live);
-        if (fresh->speechPanel(view) != panel || different(s.dialogue.story, sig, true, centered)) {
+        auto live = storyLayout(cfgNow,*fresh,frameContext.view);
+        auto sig = storyHashes(*fresh, frameContext.view, live);
+        if (fresh->speechPanel(frameContext.view) != frameContext.panel || different(s.dialogue.signature(), sig, true, centered)) {
             auto mode=centered ? NarrationScan::Confirmed : NarrationScan::Skip;
             auto verified=recognize(*fresh,live,false,mode);
             if (StoryDisplay::identity(*verified) != StoryDisplay::identity(proposed)) return {};
@@ -70,8 +70,8 @@ bool AppController::Worker::publishVerified(const PendingTitles& titles,Blocks& 
         s.initialized=false;
         return false;
     }
-    s.dialogue.display.publish(rows,layout.subtitles,cinema,Clock::now());
-    s.dialogue.display.rememberInk(*live,view);
+    s.dialogue.display.publish(rows,frameContext.layout.subtitles,frameContext.cinema,Clock::now());
+    s.dialogue.display.rememberInk(*live,frameContext.view);
     return true;
 }
 
@@ -87,12 +87,20 @@ void commitStoryWrites(Cache& cache,const PendingWrites& staged,const Blocks& vi
     }
 }
 
+bool AppController::Worker::commitStory(const PendingWrites& staged,const Blocks& rows,
+                                        const TranslationKeys& keys,History&& proposed){
+    return app.commitIfCurrent(seen,[&]{
+        commitStoryWrites(cache,staged,rows,keys);
+        history=std::move(proposed);
+    });
+}
+
 void AppController::Worker::processStory(const Frame& frame) {
-    if (auto pass=s.dialogue.storyPass(frame,view,layout,cinema,now)) {
-        auto found = recognize(frame, layout, false,*pass);
+    if (auto pass=s.dialogue.storyPass(frame,frameContext.view,frameContext.layout,frameContext.cinema,frameContext.now)) {
+        auto found = recognize(frame, frameContext.layout, false,*pass);
         if (stop()) return;
         bool centered=StoryDisplay::isCentered(*found);
-        if(!s.dialogue.confirmRead(*found,centered,*pass,frame,view,layout,cinema,now))return;
+        if(!s.dialogue.confirmRead(*found,centered,*pass,frame,frameContext.view,frameContext.layout,frameContext.cinema,frameContext.now))return;
         auto next = StoryDisplay::identity(*found);
         auto action = s.dialogue.display.inspect(next);
         if (action == StoryDisplay::Action::keep && !next.empty() && cfgNow.story && s.dialogue.display.moved(*found)) {
@@ -106,34 +114,35 @@ void AppController::Worker::processStory(const Frame& frame) {
             s.dialogue.display.commit({}, Clock::now());
         } else if (action == StoryDisplay::Action::replace) {
 
-            s.scheduler.automatic.pending = false;
+            s.scheduler.automatic.cancel();
             if (!cfgNow.story) {
                 if (s.anchors.showingUi) clear();
-                s.dialogue.display.commit(std::move(next), now);
+                s.dialogue.display.commit(std::move(next), frameContext.now);
                 return;
             }
-            // Even the first cancellation poll may recapture into the borrowed DIB.
+            // Even the first coordinator observation may recapture into the borrowed DIB.
             auto titles=snapshotTitles(frame,*found);
             History proposed = history;
             PendingWrites staged;
-            auto lastSceneCheck = now;
+            auto lastSceneCheck = frameContext.now;
             bool layoutChanged = false;
-            auto cancelled = [&] {
-                if (stop() || layoutChanged || s.flash.paused || s.route != ScanRoute::Dialogue) return true;
+            auto stopped=[&]{return stop() || layoutChanged || s.flash.paused || s.route!=ScanRoute::Dialogue;};
+            auto observe=[&]{
                 if (ms(lastSceneCheck) >= pollMs()) {
                     auto fresh = analysis.capture(region);
                     lastSceneCheck = Clock::now();
-                    if (fresh && (flash(*fresh) || modalInterrupted(SceneRouter::anchors(*fresh, view)))) return true;
+                    if (fresh && (flash(*fresh) || modalInterrupted(SceneRouter::anchors(*fresh, frameContext.view)))) return;
                     if (fresh) {
                         layoutChanged = storyLayoutChanged(*fresh) || retireLine(*fresh, lastSceneCheck);
                         if(!layoutChanged && retireHeading(*fresh,lastSceneCheck))publishStory(*fresh,s.dialogue.display.layer);
                         if(!layoutChanged)refreshVisible(&*fresh,lastSceneCheck);
                     }
                 }else refreshVisible(nullptr,Clock::now());
-                return layoutChanged;
             };
             const auto keys=server.cacheKeys();
-            auto result = translate(*found, server, cache, proposed, cfgNow.turns, cancelled, &staged);
+            auto result = translate(*found, server, cache, proposed, cfgNow.turns, stopped, &staged,
+                                    {&translations,observe},cfgNow.serverSlots);
+            if(stopped())return;
             if(!result){
                 auto failure=server.failure();
                 if(failure.blocked(Clock::now())){
@@ -143,10 +152,8 @@ void AppController::Worker::processStory(const Frame& frame) {
                 }
             }
             if (stop() || layoutChanged || !s.acceptStory(result)) return;
-            if(!publishVerified(titles,*found,centered) || stop())return;
-            commitStoryWrites(cache,staged,*found,keys);
+            if(!publishVerified(titles,*found,centered) || !commitStory(staged,*found,keys,std::move(proposed)))return;
             app.setSpeed(translationGeneration,server.speed.load());
-            history = std::move(proposed);
             return;
         }
     }

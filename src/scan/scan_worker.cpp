@@ -24,13 +24,13 @@ bool AppController::Worker::pauseFrame(bool paused, const Frame& frame) {
     bool entered=false;
     if (!s.flash.suppress(paused,[&] {
         entered=true;
-        if (task.skipUi && s.initialized && transition(frame,view)) task.skipUi=false;
+        if (task.skipUi && s.initialized && transition(frame,frameContext.view)) task.skipUi=false;
         router.reset();
         resetScan();
     })) return false;
     // Suppress OCR throughout a transition, but keep visible keyboard
     // prompts translated until the source strip itself disappears.
-    bool changed=s.dialogue.refreshGuides(frame,view,cfgNow.story && !task.manual && !frame.film(view),cache,time,server.cacheKeys());
+    bool changed=s.dialogue.refreshGuides(frame,frameContext.view,cfgNow.story && !task.manual && !frame.film(frameContext.view),cache,time,server.cacheKeys());
     if (entered || changed) {
         if (s.dialogue.guides.empty()) clear(task.manual);
         else publishStory(frame,{});
@@ -41,7 +41,7 @@ bool AppController::Worker::pauseFrame(bool paused, const Frame& frame) {
 void AppController::Worker::clear(bool dismiss) {
     engine.clearTitle();
     refreshLayer.clear();
-    if (s.anchors.showingUi && skills) s.anchors.skills.detached(Clock::now());
+    if (s.anchors.showingUi && isSkills()) s.anchors.skills.detached(Clock::now());
     app.publish({seen, {}, {}, dismiss});
     s.clearUi();
 }
@@ -49,80 +49,70 @@ void AppController::Worker::clear(bool dismiss) {
 bool AppController::Worker::classifyFrame(const Frame& frame) {
     // A replay seek or a new capture can reuse the same OCR engine.
     if (!s.initialized) engine.clearTitle();
-    scene = router.classify(frame, view);
-    bool switched = s.selectRoute(scene, router.provisional(), task.manual,&frame,now);
+    const auto scene = router.classify(frame, frameContext.view);
+    const bool hadDialogue=s.dialogue.display.inStory() || !s.dialogue.guides.empty();
+    const bool film=s.dialogue.display.showingFilm;
+    if(film)frameContext.layout=storyLayout(cfgNow,frame,frameContext.view);
+    bool switched=s.selectRoute(scene,router.provisional(),task.manual,&frame,frameContext.now,
+                                film && !frameContext.layout.subtitles);
     if (pauseFrame(s.route==ScanRoute::Pause, frame)) return false;
     if(s.routing.movieGap){
         if(s.routing.enteredMovieGap)clear();
         return false;
     }
-    skills = s.route == ScanRoute::Skills;
-    battle = skills || s.route == ScanRoute::Commands;
-    cinema = cfgNow.cinematic && frame.cinema(view);
-    layout = storyLayout(cfgNow,frame,view);
-    if (s.dialogue.expireStoryLayout(layout.subtitles, cinema, now)) clear();
-    autoUi = cfgNow.autoUi && !task.manual;
-    storyMode = s.route == ScanRoute::Dialogue && (cfgNow.story || autoUi);
-    screen = frame.hash(frame.rect(), false);
-    if(combat.active && !battle){
+    frameContext.cinema = cfgNow.cinematic && frame.cinema(frameContext.view);
+    if(!film)frameContext.layout=storyLayout(cfgNow,frame,frameContext.view);
+    if (s.dialogue.expireStoryLayout(frameContext.layout.subtitles, frameContext.cinema, frameContext.now)) clear();
+    frameContext.screen = frame.hash(frame.rect(), false);
+    if(combat.active && !isBattle()){
         combat={};
         clear();
     }
-    if(autoUi && battle && !task.skipUi && (combat.active || battleStrip(guideLayout(frame,view)))){
+    if(isAutoUi() && isBattle() && !task.skipUi && (combat.active || battleStrip(guideLayout(frame,frameContext.view)))){
         if(!combat.active){
             clear();
-            s.dialogue.cancelPending();
-            s.dialogue.guides.clear();
-            s.dialogue.display.commit({},now);
             combat.active=true;
         }
         s.initialized=true;
-        s.anchors.screen=screen;
+        s.anchors.screen=frameContext.screen;
         return true;
     }
-    panel = (battle && !task.skipUi) || gachaMenu(frame, view) ? Rect{} : frame.speechPanel(view);
-    bool panelChange = s.anchors.observePanel(frame, panel);
-    bool visual = s.observeUi(frame, view, screen, now, panelChange, task.skipUi);
-    bool interrupted = switched || (s.anchors.showingUi && s.discontinuity(frame, screen, false));
-    bool modalRefresh = s.anchors.showingUi && s.route == ScanRoute::Full && s.anchors.ui.newModal(frame);
+    frameContext.panel = (isBattle() && !task.skipUi) || gachaMenu(frame, frameContext.view) ? Rect{} : frame.speechPanel(frameContext.view);
+    bool panelChange = s.anchors.observePanel(frame, frameContext.panel);
+    bool visual = s.observeUi(frame, frameContext.view, frameContext.screen, frameContext.now, panelChange, task.skipUi);
+    bool interrupted = switched || (s.anchors.showingUi && s.discontinuity(frame, frameContext.screen, false));
+    bool modalRefresh = s.anchors.showingUi && s.route == ScanRoute::Full && s.anchors.ui.snapshot().newModal(frame);
     if(!interrupted && retireUiLabels(frame))s.scheduler.rearm();
     bool sceneChange = !s.initialized || interrupted || visual || modalRefresh;
-    if (!storyMode) {
-        s.dialogue.cancelPending();
-        if (s.dialogue.display.inStory() || !s.dialogue.guides.empty()) {
-            s.dialogue.guides.clear();
-            clear();
-            s.dialogue.display.commit({}, now);
-        }
-    }
-    if(storyMode){
-        s.scheduler.automatic.pending=false;
+    if(!isStoryMode() && hadDialogue)clear();
+    if(isStoryMode()){
+        s.scheduler.automatic.cancel();
         if(interrupted && s.anchors.showingUi)clear();
     }
-    if (sceneChange && !storyMode) {
-        if (modalRefresh || (!interrupted && (s.anchors.interiorRefresh || (s.anchors.showingUi && s.anchors.ui.isBanner()))))
+    if (sceneChange && !isStoryMode()) {
+        if (modalRefresh || (!interrupted && (s.anchors.interiorRefresh || (s.anchors.showingUi && s.anchors.ui.snapshot().isBanner()))))
             s.scheduler.rearm();
         bool popup=!interrupted && s.anchors.showingUi && s.route==ScanRoute::Full &&
-                   (s.anchors.ui.popupAppeared || s.popupPending());
-        if(s.anchors.showingUi && s.anchors.ui.speechReady)s.scheduler.rearm();
+                   (s.anchors.changes.popupAppeared || s.popupPending());
+        if(s.anchors.showingUi && s.anchors.changes.speechReady)s.scheduler.rearm();
         if (task.manual && s.scheduler.manualStarted() && !popup) {
-            if (!interrupted && s.anchors.showingUi && ((panelChange && panel.w) || s.anchors.ui.growth)) {
+            if (!interrupted && s.anchors.showingUi && ((panelChange && frameContext.panel.w) || s.anchors.changes.growth)) {
                 // Delay OCR, not capture. A speaker change must still clear the old panel.
-                s.scheduler.scheduleManual(now+400ms);
+                s.scheduler.scheduleManual(frameContext.now+400ms);
                 return false;
             }
             clear(true);
             return false;
         }
-        if (s.scheduleRefresh(now, interrupted, modalRefresh || s.anchors.front.toast)) clear();
+        if (s.scheduleRefresh(frameContext.now, interrupted, modalRefresh || s.anchors.front.toast)) clear();
     }
-    s.anchors.screen = screen;
-    if (storyMode) {
-        bool updateGuides=s.dialogue.refreshGuides(frame,view,cfgNow.story,cache,now,server.cacheKeys());
-        bool retired = retireLine(frame, now);
-        if (!retired && (retireHeading(frame,now) || updateGuides)) publishStory(frame, s.dialogue.display.layer);
-        const auto observation=s.dialogue.observeFrame(frame,view,layout,now,!s.initialized || switched || retired,
-                                                       s.dialogue.lowerEmpty,router.provisional(),s.routing.subtitleBar);
+    s.anchors.screen = frameContext.screen;
+    if (isStoryMode()) {
+        bool updateGuides=s.dialogue.refreshGuides(frame,frameContext.view,cfgNow.story,cache,frameContext.now,server.cacheKeys());
+        bool retired = retireLine(frame, frameContext.now);
+        if (!retired && (retireHeading(frame,frameContext.now) || updateGuides)) publishStory(frame, s.dialogue.display.layer);
+        const auto observation=s.dialogue.observeFrame(frame,frameContext.view,frameContext.layout,frameContext.now,!s.initialized || switched || retired,
+                                                       s.dialogue.emptyLower(),router.provisional(),s.routing.subtitleBar);
         if(observation.emptyBar && !retired)publishStory(frame,{});
     }
     s.initialized = true;
@@ -131,16 +121,16 @@ bool AppController::Worker::classifyFrame(const Frame& frame) {
 }
 
 Result<Blocks> AppController::Worker::recognize(const Frame& source, const RecognitionConfig& config, bool ui, NarrationScan mode) {
-    auto result = engine.scan(source, view, config, ui, ui && skills, mode);
+    auto result = engine.scan(source, frameContext.view, config, ui, ui && isSkills(), mode);
     if (!engine.notice.empty()) app.reportOcr(engine, seen);
     if (!result) throw std::runtime_error(utf(result.error().message));
     if(ui){
-        s.filterFadingNotice(*result,view,now);
-        if(!skills)splitResultLabels(source,view,*result);
-        if(s.anchors.showingUi && s.route==ScanRoute::Full)s.anchors.ui.stabilizeExchangeHeading(source,view,*result);
+        s.filterFadingNotice(*result,frameContext.view,frameContext.now);
+        if(!isSkills())splitResultLabels(source,frameContext.view,*result);
+        if(s.anchors.showingUi && s.route==ScanRoute::Full)s.anchors.ui.snapshot().stabilizeExchangeHeading(source,frameContext.view,*result);
     }else{
-        if(!config.subtitles)s.dialogue.display.filterFilmEcho(source,*result,now);
-        if(config.episode)s.dialogue.display.preserveTitle(source,*result,now);
+        if(!config.subtitles)s.dialogue.display.filterFilmEcho(source,*result,frameContext.now);
+        if(config.episode)s.dialogue.display.preserveTitle(source,*result,frameContext.now);
     }
     return result;
 }
@@ -148,16 +138,15 @@ Result<Blocks> AppController::Worker::recognize(const Frame& source, const Recog
 std::shared_ptr<const OwnedFrame> AppController::Worker::render(const Frame& frame, const Blocks& boxes, RefreshLayer* cached,
                                                           std::span<const Block> obstacles) {
     if (cached) {
-        require(drawCached(*cached, frame, boxes, layout, view, obstacles), "일부 글자를 표시할 공간이 부족합니다");
+        require(drawCached(*cached, frame, boxes, frameContext.layout, frameContext.view, obstacles), "일부 글자를 표시할 공간이 부족합니다");
         return cached->snapshot();
     }
     auto layer=std::make_shared<OwnedFrame>(frame.w,frame.h);
-    require(draw(*layer, frame, boxes, layout, view, obstacles), "일부 글자를 표시할 공간이 부족합니다");
+    require(draw(*layer, frame, boxes, frameContext.layout, frameContext.view, obstacles), "일부 글자를 표시할 공간이 부족합니다");
     return layer;
 }
 
-// Cancellation callbacks on the scan thread also service this clock.
-// Reuse their fresh DIB whenever possible and never run OCR on a paint wake.
+// The coordinator reuses its fresh DIB whenever possible. Paint wakes never run OCR.
 void AppController::Worker::refreshVisible(const Frame* captured,Clock::time_point started,Clock::time_point limit){
     if(cfgNow.bgRefresh<=0 || !refreshLayer.due(started) || stop())return;
     auto interval=refreshInterval(cfgNow.bgRefresh);
@@ -170,17 +159,17 @@ void AppController::Worker::refreshVisible(const Frame* captured,Clock::time_poi
     // Keep enough time for validation and one atomic repaint even when
     // BitBlt or classification consumed most of the foreground interval.
     auto deadline=liveRefreshDeadline(std::min(limit,started+interval),Clock::now(),captured->w,captured->h);
-    if(auto layer=s.refreshFrame(refreshLayer,*captured,storyMode,started,deadline))
+    if(auto layer=s.refreshFrame(refreshLayer,*captured,isStoryMode(),started,deadline))
         publishLayer(std::move(layer),refreshLayer,s.anchors.showingUi);
 }
 
 void AppController::Worker::tick(Clock::time_point started,CaptureCadence::Pass pass) {
     region = task.target.client;
     if(!pass.canCapture(started,paintReserve(region.w,region.h)))return;
-    view = viewport(region.w, region.h);
+    frameContext.view = viewport(region.w, region.h);
     auto grab = analysis.capture(region);
     if (!grab) throw std::runtime_error(utf(grab.error().message));
-    if(pass.analyze)now=Clock::now();
+    if(pass.analyze)frameContext.now=Clock::now();
     const bool scan=pass.analyze && classifyFrame(*grab);
     if(scan && combat.active){
         processBattle(*grab);
@@ -199,7 +188,7 @@ void AppController::Worker::tick(Clock::time_point started,CaptureCadence::Pass 
             return;
         }
     }
-    if(storyMode)processStory(*grab);
+    if(isStoryMode())processStory(*grab);
     else processUi(*grab);
 }
 
@@ -259,7 +248,7 @@ void AppController::Worker::iteration(CaptureCadence& cadence){
                 // clearing an already displayed layer on a single bad frame.
                 s.scheduler.retry = engine.retryAt();
                 s.scheduler.rearm();
-                if (task.manual || !s.dialogue.display.inStory()) s.scheduler.automatic.changed(Clock::now());
+                if (task.manual || !s.dialogue.display.inStory()) s.scheduler.automatic.request(Clock::now());
                 if (!task.manual) s.dialogue.dirtyStory(Clock::now());
                 app.warn(L"OCR 프레임 재시도 중…", seen);
             } else {
@@ -278,10 +267,10 @@ void AppController::Worker::iteration(CaptureCadence& cadence){
     std::unique_lock guard(app.lock);
     // A deadline crossed during frame analysis needs a fresh capture
     // immediately. Never count processing time as another observation.
-    if(pass.analyze && task.active && now>=s.scheduler.retry){
-        if(storyMode)cadence.analysisAt=std::min(cadence.analysisAt,s.dialogue.nextStoryWake(now,layout));
-        else if(s.route==ScanRoute::Skills && s.scheduler.automatic.pending)
-            cadence.analysisAt=s.anchors.skills.confirmationWake(now,cadence.analysisAt);
+    if(pass.analyze && task.active && frameContext.now>=s.scheduler.retry){
+        if(isStoryMode())cadence.analysisAt=std::min(cadence.analysisAt,s.dialogue.nextStoryWake(frameContext.now,frameContext.layout));
+        else if(s.route==ScanRoute::Skills && s.scheduler.automatic.isPending())
+            cadence.analysisAt=s.anchors.skills.confirmationWake(frameContext.now,cadence.analysisAt);
     }
     auto nextPoll=cadence.wake(started,cfgNow.bgRefresh,task.active && refreshLayer.ready(),refreshLayer.attemptedAt());
     app.wake.wait_until(guard, nextPoll, [&] { return stop() || connectionProbe.ready(); });

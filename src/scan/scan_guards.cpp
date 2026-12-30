@@ -74,8 +74,8 @@ bool freshCaption(const Frame& f,Rect r){
 bool ScanState::rejectMixedMenu(const Blocks& rows,Rect view,Clock::time_point now){
     if(route!=ScanRoute::Full || !mixedPages(rows,view,anchors.front))return false;
     clearUi();
-    scheduler.automatic={};
-    scheduler.automatic.changed(now);
+    scheduler.automatic.reset();
+    scheduler.automatic.request(now);
     scheduler.scheduleManual(now+AutoScan::settle);
     return true;
 }

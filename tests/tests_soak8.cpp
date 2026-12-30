@@ -21,7 +21,7 @@ void prime(ScanState& s,const Frame& f,const Blocks& rows){
     s.anchors.ui.published(rows);
     s.initialized=s.anchors.showingUi=true;
     s.scheduler.automatic={};
-    s.scheduler.automatic.lastStarted=start;
+    s.scheduler.automatic.start(start,AutoScan::Start::PreservePending);
 }
 bool observe(ScanState& s,const Frame& f,Clock::time_point t){
     auto h=screen8(f);
@@ -51,7 +51,7 @@ bool popup(Blocks before,Blocks rows,bool remote=true,bool simultaneous=false){
     observe(s,f,start+60ms);
     if(!s.popupPending() || !s.uiDue(start+175ms))return false;
     auto ticket=s.ticket(ManualTrigger::Popup,false);
-    s.anchors.ui.reconcile(f,rows);
+    s.anchors.ui.snapshot().reconcile(f,rows);
     if(simultaneous && !s.anchors.ui.coversArrival(rows))return false;
     if(s.deferPopup(rows,start+175ms,ticket,&f))return false;
     UiAttempt scan(ticket);
@@ -115,8 +115,8 @@ bool staggeredCards(bool duringValidation,bool exhaust,bool missFirstB=false){
         for(int i=0;i<2;++i){
             at+=20ms;
             auto h=screen8(f);
-            if(scan.current(s).stale(f,h,UiPhase::autoRequest))return false;
-            s.anchors.ui.stale(f,h,UiPhase::displayed);
+            if(scan.current(s).observe(f,h,UiPhase::autoRequest).stale)return false;
+            s.anchors.changes=s.anchors.ui.observe(f,h,UiPhase::displayed);
         }
     }
     if(!scan.canPublish(s,first,first))return false;
@@ -172,8 +172,8 @@ bool cornerArrival(bool publishA){
     draw(172,164);
     for(int i=0;i<2;++i){
         auto h=screen8(f);
-        if(scan.candidate.stale(f,h,UiPhase::autoRequest))return false;
-        s.anchors.ui.stale(f,h,UiPhase::displayed);
+        if(scan.candidate.observe(f,h,UiPhase::autoRequest).stale)return false;
+        s.anchors.changes=s.anchors.ui.observe(f,h,UiPhase::displayed);
     }
     Block second{BlockKind::Ui,{195,186,94,24},L"装備中",L"장착 중"};
     auto live=first;
@@ -237,7 +237,7 @@ void reconcileCases(TestSuite& suite){
         if((x/4+y/4)%3==0)ink.data[size_t(y)*ink.w+x]=0xfffafafa;
     Block menu{BlockKind::Ui,{500,230,226,39},L"リンクレイド",L"링크 레이드"};
     prime(*state,ink,{menu,next});
-    suite.test(state->anchors.ui.withdrawn({next},blank) && !state->anchors.ui.withdrawn({next},ink),
+    suite.test(state->anchors.ui.snapshot().withdrawn({next},blank) && !state->anchors.ui.snapshot().withdrawn({next},ink),
                L"M03 P1-09 absent menu requires vanished source strokes");
     Blocks warnings{{BlockKind::Ui,{421,86,118,18},L"SPが足りません",{}},{BlockKind::Ui,{433,101,94,12},L"通常攻撃",{}}};
     finishUi(blank,blank.rect(),warnings,true);
@@ -265,7 +265,7 @@ void refreshCases(TestSuite& suite){
         auto state=std::make_unique<ScanState>();
         auto& s=*state;
         s.dialogue.guides={{BlockKind::Ui,r,L"UI非表示",L"UI 숨기기",{r},true}};
-        s.dialogue.storyPending=true;
+        s.dialogue.dirtyStory(start);
         RefreshLayer layer;
         bool ok=drawCached(layer,base,s.dialogue.guides,cfg);
         auto at=layer.refreshedAt();
@@ -275,7 +275,8 @@ void refreshCases(TestSuite& suite){
         s.flash.paused=true;
         ok=ok && s.refreshFrame(layer,base,false,at+2*interval,limit)!=nullptr;
         s.dialogue.guides.clear();
-        s.anchors.showingUi=s.scheduler.automatic.pending=true;
+        s.anchors.showingUi=true;
+        s.scheduler.automatic.request(start);
         ok=ok && s.refreshFrame(layer,f,false,at+3*interval,limit)!=nullptr;
         layer.clear();
         suite.test(ok && !s.refreshFrame(layer,base,false,at+4*interval,limit),
@@ -293,16 +294,16 @@ void refreshCases(TestSuite& suite){
     state->anchors.skills.remember(rows,bright.rect(),layer.refreshedAt());
     auto clipped=dark;
     fill8(clipped,{box.x+box.w*5/6,box.y,box.w-box.w*5/6,box.h},0xff3f3f3f);
-    suite.test(!state->anchors.ui.canRepaint(clipped,box),L"R3 P2-4 declining flash does not hide a missing skill suffix");
+    suite.test(!state->anchors.ui.snapshot().canRepaint(clipped,box),L"R3 P2-4 declining flash does not hide a missing skill suffix");
     fill8(clipped,{3498,1816,18,1},0xfff5f5f5);
-    suite.test(!state->anchors.ui.canRepaint(clipped,box) &&
+    suite.test(!state->anchors.ui.snapshot().canRepaint(clipped,box) &&
                !state->refreshFrame(layer,clipped,false,layer.refreshedAt()+66ms,Clock::time_point::max()),
                L"R4 P2-5 highlights at x3498 and x3515 cannot replace directed suffix strokes");
     suite.test(drawn && state->refreshFrame(layer,dark,false,layer.refreshedAt()+132ms,Clock::time_point::max()),
                L"M06 F52474 to F52479 flash refreshes retained banner through worker validation");
     fill8(clipped,{box.x+box.w*5/6,box.y,box.w-box.w*5/6,box.h},0xff3f3f3f);
     fill8(clipped,{3412,1836,5,10},0xfff5f5f5);
-    suite.test(!state->anchors.ui.canRepaint(clipped,box) &&
+    suite.test(!state->anchors.ui.snapshot().canRepaint(clipped,box) &&
                !state->refreshFrame(layer,clipped,false,layer.refreshedAt()+66ms,Clock::time_point::max()),
                L"R5 P2-5 vertical highlight (3412,1836,5,10) cannot replace the missing suffix");
     for(int w:{3840,1920,1280,960,640,320}){
@@ -321,13 +322,13 @@ void refreshCases(TestSuite& suite){
         watch.remember(scaled,before.rect(),t);
         auto plate=watch.activePlate(after,after.rect(),t+66ms);
         auto name=std::to_wstring(w)+L"w plate="+std::to_wstring(plate.w);
-        suite.test(installed && !state->anchors.ui.canRepaint(erased,r) &&
+        suite.test(installed && !state->anchors.ui.snapshot().canRepaint(erased,r) &&
                    !state->refreshFrame(layer,erased,false,t+66ms,Clock::time_point::max()),
                    L"R5 P2-6 erased F52479 suffix blocked "+name);
         bool skip=false;
         state->observeUi(after,after.rect(),screen8(after),t+132ms,false,skip);
         suite.test(installed && plate==r && !watch.titleGone && watch.ultimate.displayed &&
-                   state->anchors.ui.canRepaint(after,r) &&
+                   state->anchors.ui.snapshot().canRepaint(after,r) &&
                    state->refreshFrame(layer,after,false,t+132ms,Clock::time_point::max()),
                    L"R5 P2-6 intact F52474 to F52479 survives analysis and repaints "+name);
     }
@@ -415,12 +416,12 @@ void scanCases(TestSuite& suite,TimedOcr& engine){
             const auto& f=*fOwner;
             auto t=start+elapsed*1ms;
             observe(*s,f,t);
-            premature|=s->anchors.ui.bodyArrived() || s->uiDue(t);
+            premature|=s->anchors.changes.bodyArrived || s->uiDue(t);
         }
         auto realOwner=load8(9640);
         const auto& real=*realOwner;
         observe(*s,real,start+475ms);
-        suite.test(!premature && s->anchors.ui.bodyArrived() && s->uiDue(start+475ms),
+        suite.test(!premature && s->anchors.changes.bodyArrived && s->uiDue(start+475ms),
                    L"R4 P1-1 native F9629, duplicate F9632 and F9635, F9638, F9640 stable for 100 ms");
         reset();
         int last=9629,eligible=0;
@@ -433,7 +434,7 @@ void scanCases(TestSuite& suite,TimedOcr& engine){
             observe(*s,capture,t);
             if(s->uiDue(t) && s->canScanUi(capture,capture.rect(),t))eligible=id;
         }
-        suite.test(eligible>=9638 && eligible<=9652 && s->anchors.ui.bodyArrived() &&
+        suite.test(eligible>=9638 && eligible<=9652 && s->anchors.changes.bodyArrived &&
                    has(readUi(engine,*live),L"敵情報"),L"R4 P1-1 continuous 25 ms poll on unmodified video eligible F"+std::to_wstring(eligible));
     }
     s->reset(false);
@@ -453,7 +454,7 @@ void scanCases(TestSuite& suite,TimedOcr& engine){
         auto at=start+(i-8005)*1000ms/30;
         observe(*s,f,at);
         if(!s->uiDue(at) || !s->canScanUi(f,v,at))continue;
-        s->scheduler.automatic.pending=false;
+        s->scheduler.automatic.cancel();
         auto rows=readUi(engine,f);
         translated=has(rows,L"気持ち") && has(rows,L"いっぱい");
         if(translated)suite.logLine(L"Completed Map turn F"+std::to_wstring(i));
@@ -469,7 +470,7 @@ void scanCases(TestSuite& suite,TimedOcr& engine){
         auto nextOwner=load8(30518);
         const auto& next=*nextOwner;
         bool cut=observe(*s,next,start+33ms);
-        auto kept=s->anchors.ui.retireChanged();
+        auto kept=s->anchors.ui.retireChanged(s->anchors.changes);
         suite.test(has(plate,L"鹿目まどか") && !cut && (!kept || has(*kept,L"鹿目まどか")),
                    L"M04 P1-1 reveal survives next publication F30518");
     }
@@ -484,7 +485,7 @@ void scanCases(TestSuite& suite,TimedOcr& engine){
             auto nextOwner=load8(i,L"seq-");
             const auto& next=*nextOwner;
             intact&=!observe(*s,next,start+(i-43530)*1000ms/30);
-            intact&=!s->anchors.ui.retireChanged().has_value();
+            intact&=!s->anchors.ui.retireChanged(s->anchors.changes).has_value();
         }
         suite.test(intact,L"M05 H12 all ten roster fields through F43542");
     }
@@ -495,12 +496,12 @@ void scanCases(TestSuite& suite,TimedOcr& engine){
         s->reset(false);
         prime(*s,f,rows);
         auto cut=observe(*s,next,start+33ms);
-        auto kept=s->anchors.ui.retireChanged();
+        auto kept=s->anchors.ui.retireChanged(s->anchors.changes);
         auto label=L"Visible strokes retained F"+std::to_wstring(a)+L" to "+std::to_wstring(b)+L" rows="+
             std::to_wstring(rows.size())+L" cut="+std::to_wstring(cut);
         if(kept)for(auto& row:rows)if(!has(*kept,row.ja))label+=L" -"+row.ja;
         if(cut)label+=L" hud="+std::to_wstring(s->anchors.hudChanged)+L" modal="+
-            std::to_wstring(s->anchors.ui.newModal(next))+L" replaced="+std::to_wstring(s->anchors.ui.replaced);
+            std::to_wstring(s->anchors.ui.snapshot().newModal(next))+L" replaced="+std::to_wstring(s->anchors.changes.replaced);
         suite.test(!rows.empty() && !cut && (!kept || kept->size()==rows.size()),label);
     }
 }

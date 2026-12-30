@@ -74,6 +74,7 @@ struct AppController::Worker {
     AppController& app;
     bool probe;
     Server server;
+    TranslationExecutor translations;
     std::function<void(const Config&,Cancel)> launchLocal=[this](const Config& cfg,Cancel stopLaunch){
         server.launchAfterFailedProbe(cfg,std::move(stopLaunch));
     };
@@ -93,9 +94,23 @@ struct AppController::Worker {
     ScanState s;
     BattleHud combat;
     void processBattle(const Frame&);
-    Clock::time_point nextHealth = Clock::now(), now{};
-    Rect region{}, view{}, panel{};
-    Config layout;
+    bool commitBattle(BattleHud::Plate&,const Block&,const PendingWrites&,const std::function<bool()>& validate);
+    bool commitUi(const PendingWrites&,const std::function<bool()>& validate);
+    bool commitStory(const PendingWrites&,const Blocks&,const TranslationKeys&,History&&);
+    Clock::time_point nextHealth = Clock::now();
+    Rect region{};
+    // Analysis facts only. A subsequent capture can reuse the DIB.
+    struct FrameContext {
+        Clock::time_point now{};
+        Rect view{},panel{};
+        Config layout;
+        bool cinema=false;
+        Frame::Hash screen{};
+    } frameContext;
+    bool isSkills()const{return s.route==ScanRoute::Skills;}
+    bool isBattle()const{return isSkills() || s.route==ScanRoute::Commands;}
+    bool isAutoUi()const{return cfgNow.autoUi && !task.manual;}
+    bool isStoryMode()const{return s.route==ScanRoute::Dialogue && (cfgNow.story || isAutoUi());}
     RefreshLayer refreshLayer;
     IdleRelease idle;
     uint64_t revision=0;
@@ -103,9 +118,6 @@ struct AppController::Worker {
         // Issue in publication order, including nested retirement during revalidation.
         return app.publish({seen,region,std::move(frame),false,ui,cacheEntry.publication(++revision)});
     }
-    SceneKind scene = SceneKind::Unknown;
-    bool skills = false, battle = false, cinema = false, autoUi = false, storyMode = false;
-    Frame::Hash screen{};
 
     Worker(AppController& owner, const Config& config, bool probing)
         : app(owner), probe(probing), server(config),
@@ -129,7 +141,7 @@ struct AppController::Worker {
     void serviceServer();
     bool prepareOcr();
     bool pauseFrame(bool paused, const Frame& frame);
-    bool flash(const Frame& source) { return pauseFrame(transition(source,view),source); }
+    bool flash(const Frame& source) { return pauseFrame(transition(source,frameContext.view),source); }
     bool modalInterrupted(SceneKind hud);
     bool storyLayoutChanged(const Frame& fresh);
     bool publishStory(const Frame& frame, const Blocks& text);
@@ -137,7 +149,7 @@ struct AppController::Worker {
     bool retireUiLabels(const Frame& frame);
     bool classifyFrame(const Frame& frame);
     Result<Blocks> recognize(const Frame& source, const RecognitionConfig& config, bool ui, NarrationScan mode=NarrationScan::Auto);
-    std::optional<BorrowedFrame> uiCurrent(UiSnapshot& snapshot, bool& interrupted);
+    std::optional<BorrowedFrame> uiCurrent(UiObserver& observer, bool& interrupted);
     void retryUi(bool interrupted,const ScanTicket&);
     std::optional<BorrowedFrame> storyCurrent(const PendingTitles& source, Blocks& proposed, bool centered);
     bool publishVerified(const PendingTitles& titles,Blocks& rows,bool centered);

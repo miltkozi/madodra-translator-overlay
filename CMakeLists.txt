@@ -107,6 +107,7 @@ add_library(MadodraCore STATIC
     src/translate/http_request.cpp
     src/translate/model.cpp
     src/translate/plamo.cpp
+    src/translate/translation_executor.cpp
     src/translate/story_translation.cpp
     src/translate/ui_translation.cpp
     src/render/caption_layout.cpp

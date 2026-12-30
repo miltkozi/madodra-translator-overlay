@@ -160,7 +160,7 @@ struct MobileEngine::State {
     StoryTracker tracker;
     AutoScan automatic;
     Frame::Hash screen{};
-    std::optional<UiSnapshot> snapshot;
+    std::unique_ptr<UiObserver> displayed;
     bool pendingClear=false;
     Rect area{},image{};
     bool initialized=false;
@@ -179,6 +179,7 @@ struct MobileEngine::State {
         NarrationScan pass=NarrationScan::Skip;
         bool ui=false,centered=false,awaitingReply=false;
         Blocks rows;
+        std::unique_ptr<UiObserver> candidate;
         StoryPlan story;
         PendingWrites writes;
         History nextHistory;
@@ -187,21 +188,26 @@ struct MobileEngine::State {
     };
     std::unique_ptr<Job> job;
     explicit State(std::unique_ptr<SceneModel> model):router(std::move(model)){}
+    void leaveRoute(){
+        // Route changes invalidate both staged replies and their evidence.
+        // History, cache and the monotonic ticket sequence survive.
+        job.reset();
+        displayed.reset();
+        tracker={};
+        automatic.reset();
+    }
     void resetCapture(RoutePolicy nextRoute={}){
         pendingClear|=initialized;
-        job.reset();
-        snapshot.reset();
-        tracker={};
-        automatic={};
+        leaveRoute();
         router.reset();
         routing=nextRoute;
         initialized=false;
     }
     void invalidateUi(const Frame::Hash& hash,Clock::time_point now){
         screen=hash;
-        automatic.changed(now);
+        automatic.request(now);
         job.reset();
-        snapshot.reset();
+        displayed.reset();
     }
     Job& pending(uint64_t ticket){
         if(!job || job->id!=ticket)throw StaleCapture("Stale mobile capture");
@@ -217,7 +223,8 @@ struct MobileEngine::State {
     }
     void commit(Job& j){
         require(j.staged,"Unprepared mobile commit");
-        if(!j.ui){
+        if(j.ui)displayed=std::move(j.candidate);
+        else{
             tracker.display.publish(j.rows,j.layout.subtitles,jobFrame.cinema(area),j.captured);
             history=std::move(j.nextHistory);
         }
@@ -280,9 +287,9 @@ struct MobileEngine::State {
         }
         // A Result heading may be the only detection before the labels
         // fade in. AutoScan allows one verification per settled screen.
-        if(partial)automatic.changed(now);
+        if(partial)automatic.request(now);
         else if(j.ui && options.mode==DisplayMode::AutoRoute && out.captions.empty())
-            automatic.empty(j.captured);
+            automatic.scheduleEmptyFollowUp(j.captured);
         out.nextDueMs=delay(now);
         j.staged=true;
         if(!options.deferCommit)commit(j);
@@ -377,11 +384,7 @@ FrameDecision MobileEngine::ingestFrame(FrameView source,Clock::time_point now,b
     const bool force=!s.initialized || s.scene!=detected;
     const bool wasDialogue=routeFor(s.scene)==ScanRoute::Dialogue;
     if(automatic && s.initialized && wasDialogue!=(route==ScanRoute::Dialogue)){
-        // Keep history, cache, sequence and classifier confidence across route changes.
-        s.job.reset();
-        s.snapshot.reset();
-        s.tracker={};
-        s.automatic={};
+        s.leaveRoute();
     }
     s.initialized=true;
     s.scene=detected;
@@ -390,9 +393,12 @@ FrameDecision MobileEngine::ingestFrame(FrameView source,Clock::time_point now,b
     if(ui){
         auto hash=frame.hash(v,false);
         const auto phase=s.job?UiPhase::autoRequest:UiPhase::displayed;
+        // While waiting for OCR only the displayed geometry is available.
+        // Once submitted, revalidate the candidate until commit accepts it.
+        auto* uiObserver=s.job && s.job->candidate?s.job->candidate.get():s.displayed.get();
         const UiMotion movement{s.screen,hash};
-        if(force || movement.interior() || movement.moved(automatic && !s.snapshot) ||
-           (s.snapshot && s.snapshot->stale(frame,hash,phase,false,now))){
+        if(force || movement.interior() || movement.moved(automatic && !uiObserver) ||
+           (uiObserver && uiObserver->observe(frame,hash,phase,false,now).stale)){
             s.invalidateUi(hash,now);
             decision.clear=true;
         }else if(s.job && !s.job->awaitingReply){
@@ -407,8 +413,7 @@ FrameDecision MobileEngine::ingestFrame(FrameView source,Clock::time_point now,b
             decision.nextDueMs=s.delay(now);
             return decision;
         }
-        s.automatic.pending=false;
-        s.automatic.lastStarted=now;
+        s.automatic.start(now);
     }else{
         layout=storyLayout(layout,frame,v);
         // Report the active strip even between tickets for capture diagnostics.
@@ -417,7 +422,7 @@ FrameDecision MobileEngine::ingestFrame(FrameView source,Clock::time_point now,b
             decision.subtitlePill=decision.ocrRegion==mobileSubtitlePill(frame,v);
         }
         // A lower-only ticket survives unrelated center changes.
-        const bool watchCenter=s.job?s.job->centered:s.tracker.lowerEmpty;
+        const bool watchCenter=s.job?s.job->centered:s.tracker.emptyLower();
         const auto observation=s.tracker.observeFrame(frame,v,layout,now,force,watchCenter,
                                                       automatic && provisional,s.routing.subtitleBar);
         if(observation.invalidated){
@@ -426,14 +431,14 @@ FrameDecision MobileEngine::ingestFrame(FrameView source,Clock::time_point now,b
         }
         // The desktop cap can expire between phone polls mid-typewriter.
         if(observation.emptyBar || (layout.subtitles && s.routing.subtitleBar &&
-                                    now-s.tracker.stable<subtitleSettle))return decision;
+                                    now-s.tracker.stableSince()<subtitleSettle))return decision;
         auto due=s.tracker.storyPass(frame,v,layout,frame.cinema(v),now);
         if(!ocrAvailable || !due || s.job)return decision;
         pass=*due;
     }
     auto j=std::make_unique<State::Job>();
     decision.ticket=j->id=++s.sequence;
-    j->centerGeneration=s.tracker.centerGeneration;
+    j->centerGeneration=s.tracker.centerVersion();
     std::swap(s.jobFrame,pixels);
     if(!ui && !layout.subtitles){
         decision.dialogue=layout.regions[1].pixels(v);
@@ -458,17 +463,17 @@ MobileBatch MobileEngine::ingestOcr(uint64_t ticket,std::span<const MobileBox> b
     MobileBatch out{ticket,{},{},false};
     if(j.ui){
         auto hash=s.jobFrame.hash(s.area,false);
-        UiSnapshot snapshot;
-        snapshot.begin(s.jobFrame,hash,j.rows);
+        auto candidate=std::make_unique<UiObserver>();
+        candidate->begin(s.jobFrame,hash,j.rows);
         if(j.hasLatest){
             auto current=s.latest.hash(s.area,false);
-            if(snapshot.stale(s.latest,current,UiPhase::autoRequest,false,j.latestAt)){
+            if(candidate->observe(s.latest,current,UiPhase::autoRequest).stale){
                 s.invalidateUi(current,j.latestAt);
                 throw StaleCapture("Stale UI detection");
             }
             j.hasLatest=false;
         }
-        s.snapshot=std::move(snapshot);
+        j.candidate=std::move(candidate);
         for(const auto& row:j.rows)out.identity.push_back(strToUtf8(row.ja));
         Blocks visible;
         for(auto& row:j.rows)if(row.ko.empty())row.ko=glossaryLabel(row.ja);
@@ -478,10 +483,9 @@ MobileBatch MobileEngine::ingestOcr(uint64_t ticket,std::span<const MobileBox> b
         j.centered=StoryDisplay::isCentered(j.rows);
         // A joint pass may still supply a valid lower dialogue after the
         // center changes. Never acknowledge the newer center with this pass.
-        if(j.centerGeneration!=s.tracker.centerGeneration){
+        if(j.centerGeneration!=s.tracker.centerVersion()){
             if(j.centered || j.rows.empty()){
-                s.tracker.storyPending=false;
-                s.tracker.lowerEmpty=true;
+                s.tracker.staleCenter();
                 s.job.reset();
                 throw StaleCapture("Stale centered narration");
             }

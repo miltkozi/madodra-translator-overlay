@@ -47,7 +47,7 @@ bool UiSnapshot::retainedInk(const Box& box,const Frame& f,const Samples& curren
 
 // Remember the detected label across replacement attempts. The fallback
 // rectangles cover the two Home layouts even before the first successful OCR.
-void UiSnapshot::seedCollection(const Frame& f,Rect view){
+void UiObserver::seedCollection(const Frame& f,Rect view){
     collectionProbes.clear();
     auto add=[&](Rect slot){
         collectionProbes.push_back({slot,sample(f,slot)});
@@ -62,7 +62,7 @@ void UiSnapshot::seedCollection(const Frame& f,Rect view){
     add(hud::rightAnchor.pixels(view));
 }
 
-bool UiSnapshot::collectionAppeared(const Frame& f,Rect view){
+bool UiObserver::collectionAppeared(const Frame& f,Rect view){
     // Area averaging attenuates both the cores and the edge contrast of
     // tiny glyphs. Keep two-axis detail and positional stability mandatory.
     int scale=std::clamp(view.h-180,0,270);
@@ -123,116 +123,109 @@ bool UiSnapshot::collectionAppeared(const Frame& f,Rect view){
     return arrived;
 }
 
-void UiSnapshot::clearPopups(){
-    popupAppeared=false;
+void UiObserver::clearPopups(){
     emptyTiles.clear();
     arrivals.clear();
     pendingCard={};
     collectionProbes.clear();
 }
 
-void UiSnapshot::begin(const Frame& f, const Frame::Hash& hash, const Blocks& found,const UiSnapshot* previous) {
-    screen=popupScreen=hash;
-    boxes.clear();
+void UiObserver::begin(const Frame& f, const Frame::Hash& hash, const Blocks& found,const UiObserver* previous) {
+    UiSnapshot next;
+    next.screen=popupScreen=hash;
+    neighbors.clear();
     clearPopups();
     if(previous){
         lastCollection=previous->lastCollection;
         generation=previous->generation;
     }
     lastScrollShift=0;
-    visible.clear();
-    changedLabels.clear();
-    growth = replaced = false;
     auto view = f.view();
-    sourceView=view;
-    front = foreground(f, view);
-    panel = front.close || gachaMenu(f,view) ? Rect{} : f.speechPanel(view);
-    enemyPanel=front.close && std::ranges::find(found,L"敵情報",&Block::ja)!=found.end();
+    next.sourceView=view;
+    next.front = foreground(f, view);
+    next.panel = next.front.close || gachaMenu(f,view) ? Rect{} : f.speechPanel(view);
+    next.enemyPanel=next.front.close && std::ranges::find(found,L"敵情報",&Block::ja)!=found.end();
     std::optional<MapHud> scratch;
-    map=FrameAnalysis::mapFor(f,view,scratch);
-    strip=guideLayout(f,view);
-    surface=battleSurface(f,view);
-    homeSpeaking=strip==GuideLayout::Home && homeSpeechVisible(f,view);
-    speechPending=speechReady=false;
-    if(homeSpeaking)homeInk=f.hash(hud::homeSpeech.pixels(view),true,false);
-    if(strip==GuideLayout::Corridor && panel.w){
-        auto writing=f.speechInkBounds(panel);
-        if(std::ranges::none_of(found,[&](const Block& b){return inside(b.box,writing);}))panel={};
-        else writingInk=speechSignature(f,panel,panel,f.dualBubble(view).w!=0,{});
+    next.map=FrameAnalysis::mapFor(f,view,scratch);
+    next.strip=guideLayout(f,view);
+    next.surface=battleSurface(f,view);
+    next.homeSpeaking=next.strip==GuideLayout::Home && homeSpeechVisible(f,view);
+    speechPending=speechSettled=false;
+    if(next.homeSpeaking)next.homeInk=f.hash(hud::homeSpeech.pixels(view),true,false);
+    if(next.strip==GuideLayout::Corridor && next.panel.w){
+        auto writing=f.speechInkBounds(next.panel);
+        if(std::ranges::none_of(found,[&](const Block& b){return inside(b.box,writing);}))next.panel={};
+        else next.writingInk=speechSignature(f,next.panel,next.panel,f.dualBubble(view).w!=0,{});
     }
-    guideOnly=!found.empty() && std::ranges::all_of(found,[&](const Block& b){return guideRow(b.box,view);});
-    banner.reset();
-    if (strip!=GuideLayout::Corridor && gachaMenu(f, view)){
+    next.guideOnly=!found.empty() && std::ranges::all_of(found,[&](const Block& b){return guideRow(b.box,view);});
+    if (next.strip!=GuideLayout::Corridor && gachaMenu(f, view)){
         std::optional<BannerPage> page;
-        banner=FrameAnalysis::bannerFor(f,view,page);
+        next.banner=FrameAnalysis::bannerFor(f,view,page);
     }
-    const bool equivalent=previous && previous->sourceView==view &&
-        previous->strip==strip && previous->front.close==front.close && previous->isBanner()==isBanner() &&
-        previous->front.reward==front.reward && (!banner || !previous->banner->headingChanged(*banner));
-    content.seed(f,view,found,front.close && guideOnly,banner.has_value(),equivalent?&previous->content:nullptr);
-    exchangeGrid=std::ranges::any_of(found,[](const Block& row){return row.ja==L"交換所";}) &&
+    const bool equivalent=previous && previous->baseline.sourceView==view &&
+        previous->baseline.strip==next.strip && previous->baseline.front.close==next.front.close && previous->baseline.isBanner()==next.isBanner() &&
+        previous->baseline.front.reward==next.front.reward && (!next.banner || !previous->baseline.banner->headingChanged(*next.banner));
+    content.seed(f,view,found,next.front.close && next.guideOnly,next.banner.has_value(),equivalent?&previous->content:nullptr);
+    next.exchangeGrid=std::ranges::any_of(found,[](const Block& row){return row.ja==L"交換所";}) &&
                  std::ranges::any_of(found,[](const Block& row){return row.ja==L"まとめて交換";});
-    rankTitle.reset();
     if(std::ranges::any_of(found,[&](const Block& b){return rankDescription(b,view);})){
         auto heading=std::ranges::find_if(found,[&](const Block& b){return rankHeading(b,view);});
         if(heading!=found.end()){
-            rankTitle=heading->box;
-            rankInk=sample(f,*rankTitle);
+            next.rankTitle=heading->box;
+            next.rankInk=sample(f,*next.rankTitle);
         }
     }
-    party.reset();
-    collection.reset();
     // The selected party may be English-only and omitted from translated boxes.
     for (const auto& b : found) {
-        if(strip==GuideLayout::Home && b.ja==L"受取"){
-            collection=b.box;
-            collectionInk=sample(f,b.box);
+        if(next.strip==GuideLayout::Home && b.ja==L"受取"){
+            next.collection=b.box;
+            next.collectionInk=sample(f,b.box);
         }
         if (!b.ja.contains(L"編成") && !b.ja.contains(L"パーテ") && !b.ja.contains(L"Party")) continue;
         auto r = b.box;
         if (r.y >= view.y + view.h * .40 && r.y < view.y + view.h * .46)
-            party = hud::partyIconLeft.pixels(view);
+            next.party = hud::partyIconLeft.pixels(view);
         if (r.y >= view.y + view.h * .50 && r.y < view.y + view.h * .56)
-            party = hud::partyIconRight.pixels(view);
+            next.party = hud::partyIconRight.pixels(view);
     }
-    if(strip!=GuideLayout::Home)lastCollection.reset();
-    else if(collection)lastCollection=Roi::ratio(*collection,view);
+    if(next.strip!=GuideLayout::Home)lastCollection.reset();
+    else if(next.collection)lastCollection=Roi::ratio(*next.collection,view);
     else seedCollection(f,view);
-    if (party) partyInk = sample(f, *party);
-    selected = commandSelection(f, view);
+    if (next.party) next.partyInk = sample(f, *next.party);
+    next.selected = commandSelection(f, view);
     // A guide-only overlay survives a Tab switch. Only a layer with
     // an actual moving action label needs to be dismissed immediately.
     bool hasAction=std::ranges::any_of(found,[&](const Block& row){return actionBanner(row.box,view);});
-    underline=hasAction && (strip==GuideLayout::Tab || strip==GuideLayout::SingleTab)?
+    next.underline=hasAction && (next.strip==GuideLayout::Tab || next.strip==GuideLayout::SingleTab)?
         underlinedCommand(f,view):CommandSelection::None;
-    selectionChanged = partyChanged = false;
     // Every visible label needs its own disappearance baseline. Bound
     // the cost of optional neighbor probes separately for busy inventories.
-    boxes.reserve(found.size());
+    next.boxes.reserve(found.size());
     for (size_t index=0;index<found.size();++index) {
         const auto& block = found[index];
         // Movie guides are fixed. Verify their keycaps independently of
         // the rapidly changing camera behind the translucent strip.
-        if(strip==GuideLayout::Cinema && guideRow(block.box,view))continue;
-        auto baseline = [&](Rect r) {
-            boxes.push_back({index, r, sample(f, r), {}});
+        if(next.strip==GuideLayout::Cinema && guideRow(block.box,view))continue;
+        auto addBox = [&](Rect r) {
+            next.boxes.push_back({index, r, sample(f, r)});
             if(index>=64)return;
-            auto& tiles = boxes.back().neighbors;
+            neighbors.push_back({index,{}});
+            auto& tiles=neighbors.back().tiles;
             int h = std::max({8, view.h / 55, r.h});
             // Keep the original box for disappearance. Tile empty space separately
             // so a single growing line isn't diluted by the rest of the panel.
-            auto watch = [&](Rect strip) {
+            auto watch = [&](Rect band) {
                 // Store only safe-area pixels for both the baseline and all
-                // later grew() samples. System bars can animate independently.
-                const int end=std::min(view.right(),strip.right());
-                const int bottom=std::min(view.bottom(),strip.bottom());
-                for (int y = std::max(view.y,strip.y); y < bottom && tiles.size() < 80; y += h)
-                    for (int x = std::max(view.x,strip.x); x < end && tiles.size() < 80; x += h) {
+                // later observeGrowth() samples. System bars can animate independently.
+                const int end=std::min(view.right(),band.right());
+                const int bottom=std::min(view.bottom(),band.bottom());
+                for (int y = std::max(view.y,band.y); y < bottom && tiles.size() < 80; y += h)
+                    for (int x = std::max(view.x,band.x); x < end && tiles.size() < 80; x += h) {
                         Rect tile{x, y, std::min(h, end - x), std::min(h, bottom - y)};
                         if (tile.w < h / 2 || tile.h < h / 2) continue;
-                        if(front.close){
-                            auto interior=front.bounds.w?front.bounds:hud::modalInterior.pixels(view);
-                            if(enemyPanel)interior=hud::enemyPanel.pixels(view);
+                        if(next.front.close){
+                            auto interior=next.front.bounds.w?next.front.bounds:hud::modalInterior.pixels(view);
+                            if(next.enemyPanel)interior=hud::enemyPanel.pixels(view);
                             if(!inside(tile,interior))continue;
                         }
                         int edges=f.strokeCount(tile);
@@ -245,14 +238,14 @@ void UiSnapshot::begin(const Frame& f, const Frame::Hash& hash, const Blocks& fo
             watch({left, r.y, r.x - left, r.h + 2 * h});
         };
         if (block.lines.empty())
-            baseline(block.box);
+            addBox(block.box);
         else
-            for (auto r : block.lines) baseline(r);
+            for (auto r : block.lines) addBox(r);
     }
     // Watch coarse empty-space tiles on static Full menus so localized hover
     // tooltip cards or late-sliding gacha nameplates trigger a smooth refresh.
-    if (!banner && !panel.w && !front.close && strip != GuideLayout::Home && strip != GuideLayout::Corridor &&
-        !battleStrip(strip) && supportedView(view.w, view.h)) {
+    if (!next.banner && !next.panel.w && !next.front.close && next.strip != GuideLayout::Home && next.strip != GuideLayout::Corridor &&
+        !battleStrip(next.strip) && supportedView(view.w, view.h)) {
         constexpr int cols = 6, rows = 4;
         int x0 = view.x + view.w * 2 / 100, y0 = view.y + view.h * 10 / 100;
         int tw = view.w * 96 / (100 * cols), th = view.h * 82 / (100 * rows);
@@ -260,8 +253,8 @@ void UiSnapshot::begin(const Frame& f, const Frame::Hash& hash, const Blocks& fo
             Rect tile{x0 + c * tw, y0 + r * th, tw, th};
             // The Exchange mascot occupies the left third. Only watch
             // unused space on the actual item grid for hover cards.
-            if(exchangeGrid && tile.x<view.x+view.w*2/5)continue;
-            bool overlaps = std::ranges::any_of(boxes, [&](const Box& b) {
+            if(next.exchangeGrid && tile.x<view.x+view.w*2/5)continue;
+            bool overlaps = std::ranges::any_of(next.boxes, [&](const Box& b) {
                 return b.region.x < tile.right() && tile.x < b.region.right() &&
                        b.region.y < tile.bottom() && tile.y < b.region.bottom();
             });
@@ -273,31 +266,44 @@ void UiSnapshot::begin(const Frame& f, const Frame::Hash& hash, const Blocks& fo
             probe.meanLum=probe.prevLum=lum;
         }
     }
+    baseline=std::move(next);
 }
 
-std::optional<Blocks> UiSnapshot::retirePlate(Rect plate){
-    // A cinematic cut can disturb every sampled label. Only the confirmed
-    // disappearance authorizes removal of a published combat caption.
-    changedLabels.clear();
+void UiObserver::published(const Blocks& rows){
+    auto next=baseline;
+    next.visible=rows;
+    baseline=std::move(next);
+}
+
+std::optional<Blocks> UiObserver::retirePlate(Rect plate){
+    UiChangeSet lost;
+    const auto& visible=baseline.visible;
     for(size_t i=0;i<visible.size();++i)
-        if(visible[i].box==plate && !visible[i].ko.empty())changedLabels.push_back(i);
-    return retireChanged();
+        if(visible[i].box==plate && !visible[i].ko.empty())lost.changedLabels.push_back(i);
+    return retireChanged(lost);
 }
 
-std::optional<Blocks> UiSnapshot::retireChanged(){
-    if(changedLabels.empty() || visible.empty())return {};
-    auto changed=[&](size_t index){return std::ranges::binary_search(changedLabels,index);};
-    if(collectionMoved)collection.reset();
-    std::erase_if(boxes,[&](const Box& box){return changed(box.index);});
-    for(auto index:changedLabels)visible.at(index).ko.clear();
-    changedLabels.clear();
+std::optional<Blocks> UiObserver::retireChanged(const UiChangeSet& change){
+    if(change.changedLabels.empty() || baseline.visible.empty())return {};
+    auto changed=[&](const auto& b){return std::ranges::binary_search(change.changedLabels,b.index);};
+    auto next=baseline;
+    if(change.collectionMoved)next.collection.reset();
+    std::erase_if(next.boxes,changed);
+    for(auto index:change.changedLabels)next.visible.at(index).ko.clear();
     Blocks kept;
-    for(const auto& row:visible)if(!row.ko.empty())kept.push_back(row);
+    for(const auto& row:next.visible)if(!row.ko.empty())kept.push_back(row);
+    std::erase_if(neighbors,changed);
+    baseline=std::move(next);
     return kept;
 }
 
-void UiSnapshot::retainTranslated(const Blocks& found) {
-    std::erase_if(boxes, [&](const Box& b) { return found[b.index].ko.empty(); });
+void UiObserver::retainTranslated(const Blocks& found) {
+    auto missing=[&](const auto& b){return found[b.index].ko.empty();};
+    if(std::ranges::none_of(baseline.boxes,missing))return;
+    auto next=baseline;
+    std::erase_if(next.boxes,missing);
+    std::erase_if(neighbors,missing);
+    baseline=std::move(next);
 }
 
 // Preserve an omission only with positive per-line evidence. A new or
@@ -332,15 +338,15 @@ bool UiSnapshot::withdrawn(const Blocks& rows,const Frame& f)const{
     return false;
 }
 
-bool UiSnapshot::grew(const Frame& f) {
+bool UiObserver::observeGrowth(const Frame& f) {
     auto view=f.view();
-    if(!front.close && !samePanel(panel,f.speechPanel(view),view))return true;
-    for (auto& b : boxes) {
+    if(!baseline.front.close && !samePanel(baseline.panel,f.speechPanel(view),view))return true;
+    for (auto& b : neighbors) {
         int hits = 0;
-        for (auto& tile : b.neighbors) {
+        for (auto& tile : b.tiles) {
             int cur = f.strokeCount(tile.region);
             int added = cur - tile.edges;
-            if(front.close){
+            if(baseline.front.close){
                 auto mask=added>=23?growthInk(f,tile.region):0;
                 bool stable=mask && tile.pending && std::popcount(mask^tile.lastInk)<=4;
                 tile.lastInk=mask;
@@ -348,8 +354,8 @@ bool UiSnapshot::grew(const Frame& f) {
                 if(!stable)continue;
             }
             bool sustained = std::exchange(tile.pending, added >= 23);
-            if (!sustained && !(panel.w && tile.region.x >= panel.x && tile.region.x < panel.right() &&
-                                tile.region.y >= panel.y && tile.region.y < panel.bottom()))
+            if (!sustained && !(baseline.panel.w && tile.region.x >= baseline.panel.x && tile.region.x < baseline.panel.right() &&
+                                tile.region.y >= baseline.panel.y && tile.region.y < baseline.panel.bottom()))
                 continue;
             if (added >= 45 || (added >= 23 && ++hits >= 2)) return true;
         }
@@ -677,27 +683,38 @@ bool UiSnapshot::canRepaint(const Frame& f,Rect plate)const{
     return true;
 }
 
-bool UiSnapshot::stale(const Frame& f,const Frame::Hash& hash,UiPhase phase,bool battle,
-                       std::optional<Clock::time_point> observed) {
-    growth = popupAppeared = selectionChanged = partyChanged = collectionMoved = replaced = false;
-    changedLabels.clear();
+UiChangeSet UiObserver::observe(const Frame& f,const Frame::Hash& hash,UiPhase phase,bool battle,
+                                std::optional<Clock::time_point> observed){
+    UiChangeSet change;
+    // Only timed displayed analysis spends content and speech deadlines.
+    if(phase!=UiPhase::displayed)observed.reset();
+    change.stale=compare(f,hash,phase,battle,observed,change);
+    change.speechReady=speechSettled;
+    change.bodyArrived=change.growth && content.triggered();
+    change.arrivalGeneration=generation;
+    change.hasArrival=hasArrival();
+    return change;
+}
+
+bool UiObserver::compare(const Frame& f,const Frame::Hash& hash,UiPhase phase,bool battle,
+                         std::optional<Clock::time_point> observed,UiChangeSet& change){
     auto view = f.view();
     // Only an analysis tick can schedule this request. A nested uiCurrent
     // validation must not consume it behind the scheduler's back.
-    if(phase==UiPhase::displayed && observed && content.settled(f,*observed))growth=true;
-    if (banner) {
+    if(phase==UiPhase::displayed && observed && content.settled(f,*observed))change.growth=true;
+    if (baseline.banner) {
         // Card art is translucent. Only a different heading or leaving the
         // page warrants a blank layer. Control and card updates swap in place.
         std::optional<BannerPage> page;
         const auto& next=FrameAnalysis::bannerFor(f,view,page);
-        replaced = !gachaMenu(f, view) || banner->headingChanged(next);
-        if (replaced) return true;
-        int shift=banner->scrollShift(next);
+        change.replaced = !gachaMenu(f, view) || baseline.banner->headingChanged(next);
+        if (change.replaced) return true;
+        int shift=baseline.banner->scrollShift(next);
         int previousShift=std::exchange(lastScrollShift,shift);
         if(abs(shift)>2 || (shift && previousShift==shift) ||
-           (phase==UiPhase::displayed && banner->contentChanged(next)))return true;
+           (phase==UiPhase::displayed && baseline.banner->contentChanged(next)))return true;
         auto controls = hud::panelControls.pixels(view);
-        for (const auto& box : boxes) {
+        for (const auto& box : baseline.boxes) {
             if (!inside(box.region,controls)) continue;
             // A flare can push the translucent fill above 218. Count only
             // crossings of the near-white cores of the control lettering.
@@ -708,49 +725,49 @@ bool UiSnapshot::stale(const Frame& f,const Frame::Hash& hash,UiPhase phase,bool
                     if (++crossings>=9) return true;
             }
         }
-        return growth;
+        return change.growth;
     }
-    if(rankTitle && strokesChanged(rankInk,sample(f,*rankTitle)) &&
-       !LabelInk::compare(rankInk,sample(f,*rankTitle)).stationary()){
-        replaced=true;
+    if(baseline.rankTitle && strokesChanged(baseline.rankInk,sample(f,*baseline.rankTitle)) &&
+       !LabelInk::compare(baseline.rankInk,sample(f,*baseline.rankTitle)).stationary()){
+        change.replaced=true;
         return true;
     }
-    if(changedHud(f,phase))return true;
+    if(baseline.changedHud(f,phase))return true;
     // A translucent notice can fade into a bright background without
     // crossing the usual luminance delta in any tracked character.
-    if(front.toast && !foreground(f,view).toast)return true;
+    if(baseline.front.toast && !foreground(f,view).toast)return true;
     // Portal effects and scrolling scenery cannot invalidate the independently
     // sampled pickup strips and speech bubble.
-    if(strip==GuideLayout::Corridor){
-        if(!panel.w)return false;
-        if(speakerChanged(f))return true;
-        auto writing=f.speechInkBounds(panel);
-        for(const auto& b:boxes)if(inside(b.region,writing)){
+    if(baseline.strip==GuideLayout::Corridor){
+        if(!baseline.panel.w)return false;
+        if(baseline.speakerChanged(f))return true;
+        auto writing=f.speechInkBounds(baseline.panel);
+        for(const auto& b:baseline.boxes)if(inside(b.region,writing)){
             auto current=sample(f,b.region);
             if((strokesChanged(b.samples,current) || LabelInk::compare(b.samples,current).vanished()) &&
-               !retainedInk(b,f,current)){
-                replaced=true;
+               !baseline.retainedInk(b,f,current)){
+                change.replaced=true;
                 return true;
             }
         }
         if(phase!=UiPhase::displayed){
-            auto ink=speechSignature(f,panel,f.speechPanel(view),f.dualBubble(view).w!=0,writingInk);
-            growth=Frame::changed(writingInk,ink,true);
+            auto ink=speechSignature(f,baseline.panel,f.speechPanel(view),f.dualBubble(view).w!=0,baseline.writingInk);
+            change.growth=Frame::changed(baseline.writingInk,ink,true);
         }
-        return growth;
+        return change.growth;
     }
     // changedHud already validated the battle surface on the fresh frame.
-    if(phase==UiPhase::manualRequest && battleStrip(strip))
+    if(phase==UiPhase::manualRequest && battleStrip(baseline.strip))
         return false;
-    bool anchoredHome=strip==GuideLayout::Home && guideLayout(f,view)==GuideLayout::Home;
-    if(!anchoredHome && observed)speechPending=speechReady=false;
-    if(anchoredHome && speechChanged(f)){
+    bool anchoredHome=baseline.strip==GuideLayout::Home && guideLayout(f,view)==GuideLayout::Home;
+    if(!anchoredHome && observed)speechPending=speechSettled=false;
+    if(anchoredHome && baseline.speechChanged(f)){
         // Retire occluded ink on the first observation. Only the analysis
         // clock can advance the settle timer or request a replacement.
         auto region=hud::homeSpeech.pixels(view);
         bool active=homeSpeechVisible(f,view);
-        for(size_t i=0;i<visible.size();++i)
-            if(!visible[i].ko.empty() && inside(visible[i].box,region))changedLabels.push_back(i);
+        for(size_t i=0;i<baseline.visible.size();++i)
+            if(!baseline.visible[i].ko.empty() && inside(baseline.visible[i].box,region))change.changedLabels.push_back(i);
         if(phase!=UiPhase::displayed)return true;
         if(observed){
             auto ink=active?f.hash(region,true,false):Frame::Hash{};
@@ -759,37 +776,37 @@ bool UiSnapshot::stale(const Frame& f,const Frame::Hash& hash,UiPhase phase,bool
                 speechSince=*observed;
             }
             speechPending=true;
-            speechReady=!active || *observed-speechSince>=85ms;
+            speechSettled=!active || *observed-speechSince>=85ms;
         }
-        return speechReady || !changedLabels.empty();
+        return speechSettled || !change.changedLabels.empty();
     }
     if(anchoredHome && observed && speechPending){
         // A very short tap can end before the scheduled read. Restore
         // the retired chapter link even when the original ink is back.
-        speechReady=true;
+        speechSettled=true;
         return true;
     }
-    if(collection){
-        auto cur=sample(f,*collection);
-        collectionMoved=strokesChanged(collectionInk,cur) && !(anchoredHome && collectionInkHeld(collectionInk,cur));
-        if(collectionMoved && !anchoredHome)return true;
-        if(collectionMoved)seedCollection(f,view);
+    if(baseline.collection){
+        auto cur=sample(f,*baseline.collection);
+        change.collectionMoved=strokesChanged(baseline.collectionInk,cur) && !(anchoredHome && collectionInkHeld(baseline.collectionInk,cur));
+        if(change.collectionMoved && !anchoredHome)return true;
+        if(change.collectionMoved)seedCollection(f,view);
     }
-    if (battle || selected != CommandSelection::None) {
+    if (battle || baseline.selected != CommandSelection::None) {
         auto next = commandSelection(f, view);
-        selectionChanged = next != CommandSelection::None && selected != next;
-        if(underline!=CommandSelection::None && underline!=underlinedCommand(f,view)){
-            replaced=selectionChanged=true;
+        change.selectionChanged = next != CommandSelection::None && baseline.selected != next;
+        if(baseline.underline!=CommandSelection::None && baseline.underline!=underlinedCommand(f,view)){
+            change.replaced=change.selectionChanged=true;
             return true;
         }
     }
-    const bool cut = !battle && strip!=GuideLayout::Corridor && Frame::sceneCut(screen, hash, sceneCutPercent(phase));
+    const bool cut = !battle && baseline.strip!=GuideLayout::Corridor && Frame::sceneCut(baseline.screen, hash, sceneCutPercent(phase));
 
     // Count logical labels once even if a paragraph has several baselines.
     size_t previous = SIZE_MAX;
     int tracked = 0, changed = 0;
     bool dirty = false;
-    for (auto& box : boxes) {
+    for (const auto& box : baseline.boxes) {
         // Home guide slots are fixed by the complete keyboard signature.
         // Their translucent backplates are not disappearance evidence.
         if(anchoredHome && guideRow(box.region,view))continue;
@@ -799,32 +816,32 @@ bool UiSnapshot::stale(const Frame& f,const Frame::Hash& hash,UiPhase phase,bool
             dirty = false;
         }
         if(dirty)continue;
-        if(anchoredHome && collection && box.region==*collection){
-            if(collectionMoved)changedLabels.push_back(box.index);
+        if(anchoredHome && baseline.collection && box.region==*baseline.collection){
+            if(change.collectionMoved)change.changedLabels.push_back(box.index);
             continue;
         }
         auto current=sample(f,box.region);
         if(box.samples==current)continue;
         const auto ink=LabelInk::compare(box.samples,current);
         if(!ink.lost() && !strokesChanged(box.samples,current))continue;
-        if(!battle && !exchangeGrid && retainedInk(box,f,current))continue;
-        if((!cut || front.close) && (((phase==UiPhase::displayed || phase==UiPhase::autoRequest) && !front.toast && !battle) ||
-           (exchangeGrid && inside(box.region,hud::exchangeGrid.pixels(view))))){
+        if(!battle && !baseline.exchangeGrid && baseline.retainedInk(box,f,current))continue;
+        if((!cut || baseline.front.close) && (((phase==UiPhase::displayed || phase==UiPhase::autoRequest) && !baseline.front.toast && !battle) ||
+           (baseline.exchangeGrid && inside(box.region,hud::exchangeGrid.pixels(view))))){
             auto y=scaledInt(box.region.y+box.region.h/2-view.y,2160,view.h);
-            bool product=exchangeGrid && box.region.x>=view.x+view.w*2/5 &&
+            bool product=baseline.exchangeGrid && box.region.x>=view.x+view.w*2/5 &&
                          std::ranges::any_of(hud::productRows,[&](int row){return abs(y-row)<=16;});
-            if(!ink.lost() && stableProductInk(box.samples,current,front.close,product))continue;
+            if(!ink.lost() && stableProductInk(box.samples,current,baseline.front.close,product))continue;
         }
         dirty=true;
-        changedLabels.push_back(box.index);
+        change.changedLabels.push_back(box.index);
         ++changed;
     }
-    replaced = changed > 0 && changed * 2 >= tracked;
-    partyChanged = party && strokesChanged(partyInk, sample(f, *party));
-    if (collectionMoved || (cut && (boxes.empty() || phase==UiPhase::manualRequest)) || selectionChanged || changed || partyChanged)
+    change.replaced = changed > 0 && changed * 2 >= tracked;
+    change.partyChanged = baseline.party && strokesChanged(baseline.partyInk, sample(f, *baseline.party));
+    if (change.collectionMoved || (cut && (baseline.boxes.empty() || phase==UiPhase::manualRequest)) || change.selectionChanged || changed || change.partyChanged)
         return true;
-    if(anchoredHome && !collection && phase==UiPhase::displayed && collectionAppeared(f,view)){
-        popupAppeared=true;
+    if(anchoredHome && !collectionProbes.empty() && phase==UiPhase::displayed && collectionAppeared(f,view)){
+        change.popupAppeared=true;
         return true;
     }
     // Detect settled hover tooltip cards or late-sliding gacha nameplates in
@@ -832,12 +849,12 @@ bool UiSnapshot::stale(const Frame& f,const Frame::Hash& hash,UiPhase phase,bool
     // Preserve the scan-time quiet anchor across small changes. A fade can
     // add less than one threshold of detail on every single observation.
     if (phase == UiPhase::displayed && !battle && !emptyTiles.empty()) {
-        observeTiles(f,Frame::sceneCut(popupScreen,hash,sceneCutPercent(phase)));
+        change.popupAppeared=observeTiles(f,Frame::sceneCut(popupScreen,hash,sceneCutPercent(phase)));
         popupScreen=hash;
     }
-    if(popupAppeared)return true;
+    if(change.popupAppeared)return true;
     // Bright, uniform cream panels can light every Home key sample.
-    growth=growth || (!battle && (strip!=GuideLayout::Home || panel.w) && grew(f));
-    return growth;
+    change.growth=change.growth || (!battle && (baseline.strip!=GuideLayout::Home || baseline.panel.w) && observeGrowth(f));
+    return change.growth;
 }
 }

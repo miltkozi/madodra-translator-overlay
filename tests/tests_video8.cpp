@@ -94,27 +94,28 @@ void TestSuite::video8Units(){
         auto dark=f;
         // Exactly 40/576 sampled pixels, balanced across the four quarters.
         for(int i=0;i<40;++i)fill8(f,{r.x+4*(i%4*12+i/4),r.y+4*(i/4),4,4},0xfffafafa);
-        UiSnapshot snap;
+        UiObserver snap;
+        UiChangeSet snapChange;
         snap.begin(f,screen8(f),{{BlockKind::Ui,r,L"美国織莉子",{}}});
         auto dust=f;
         fill8(dust,{r.x+40,r.y+40,8,4},0xffffffff);
-        check(!snap.stale(f,screen8(f),UiPhase::displayed) && !snap.stale(dust,screen8(dust),UiPhase::displayed),
+        check(!(snapChange=snap.observe(f,screen8(f),UiPhase::displayed)).stale && !(snapChange=snap.observe(dust,screen8(dust),UiPhase::displayed)).stale,
               L"18 stationary thin ink and dust");
-        check(snap.stale(dark,screen8(dark),UiPhase::displayed) && snap.replaced,L"18 dark-to-dark loss of 6.94% ink");
+        check((snapChange=snap.observe(dark,screen8(dark),UiPhase::displayed)).stale && snapChange.replaced,L"18 dark-to-dark loss of 6.94% ink");
         auto uniform=dark;
         fill8(uniform,r,0xff787878u);
-        check(snap.stale(uniform,screen8(uniform),UiPhase::displayed),L"P2-2 thin white text to uniform 120");
+        check((snapChange=snap.observe(uniform,screen8(uniform),UiPhase::displayed)).stale,L"P2-2 thin white text to uniform 120");
         auto glint=dark;
         fill8(glint,{r.x,r.y,12,16},0xfffafafau);
-        UiSnapshot spark;
+        UiObserver spark;
         spark.begin(glint,screen8(glint),{{BlockKind::Ui,r,L"小さな光",{}}});
-        check(!spark.stale(dark,screen8(dark),UiPhase::displayed),L"P2-2 localized sparkle is not distributed ink");
+        check(!spark.observe(dark,screen8(dark),UiPhase::displayed).stale,L"P2-2 localized sparkle is not distributed ink");
         auto state=std::make_unique<ScanState>();
         auto& s=*state;
         s.route=ScanRoute::Map;
         s.anchors.panel=r;
         s.anchors.dualPanel=true;
-        for(auto dt=0ms;dt<600ms;dt+=30ms)s.scheduler.automatic.changed(t+dt);
+        for(auto dt=0ms;dt<600ms;dt+=30ms)s.scheduler.automatic.request(t+dt);
         check(!s.uiDue(t+599ms) && s.uiDue(t+600ms),L"10 moving bubble deadline");
         s.anchors.dualPanel=false;
         check(!s.uiDue(t+600ms) && s.uiDue(t+735ms),L"10 single panel still waits for typing");
@@ -193,11 +194,11 @@ void TestSuite::video8Units(){
         RefreshLayer layer;
         bool ok=drawCached(layer,base,words,opt);
         auto now=layer.refreshedAt()+100ms;
-        s.scheduler.automatic.pending=true;
+        s.scheduler.automatic.request(t);
         auto shown=s.refreshFrame(layer,pan,true,now,Clock::now()+25ms);
         check(ok && Frame::changed(s.anchors.screen,hash,false) && !motion && shown &&
               !s.backgroundReady(false),L"P1-1 pan keeps unchanged story refreshed despite pending UI");
-        s.dialogue.storyPending=true;
+        s.dialogue.dirtyStory(t);
         check(!s.backgroundReady(true) && !refreshBackground(layer,base,now+100ms),
               L"P1-2 published buffer remains immutable during presentation");
         shown.reset();
@@ -399,11 +400,12 @@ void TestSuite::video8Units(){
         Rect name{1692,1458,552,84};
         Blocks grid{{BlockKind::Ui,name,L"エンハンスグロウ",L"인핸스 글로우",{name}},
                     {BlockKind::Ui,{260,33,218,80},L"交換所",{}},{BlockKind::Ui,{170,1833,483,96},L"まとめて交換",{}}};
-        UiSnapshot snap;
+        UiObserver snap;
+        UiChangeSet snapChange;
         snap.begin(*base,screen8(*base),grid);
-        bool stable=!snap.stale(next,screen8(next),UiPhase::displayed);
+        bool stable=!(snapChange=snap.observe(next,screen8(next),UiPhase::displayed)).stale;
         fill8(next,{name.x,name.y,name.w/4,name.h},0xff302820);
-        check(stable && snap.stale(next,screen8(next),UiPhase::displayed),
+        check(stable && (snapChange=snap.observe(next,screen8(next),UiPhase::displayed)).stale,
               L"11 exchange art shifts under fixed letters but missing glyphs still retire");
     }
     else recordSkip(L"V8 C07 Exchange timing fixtures");

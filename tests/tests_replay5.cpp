@@ -89,7 +89,7 @@ void TestSuite::replay5(TimedOcr& engine){
         state.observeUi(f,v,state.anchors.screen,t,false,skip);
         state.anchors.ui.begin(f,state.anchors.screen,rows);
         state.initialized=state.anchors.showingUi=true;
-        state.scheduler.automatic={};state.scheduler.automatic.lastStarted=t;
+        state.scheduler.automatic={};state.scheduler.automatic.start(t,AutoScan::Start::PreservePending);
     };
     auto urgent=[&](ScanState& state,const Frame& g){
         auto v=g.rect();
@@ -109,10 +109,10 @@ void TestSuite::replay5(TimedOcr& engine){
         auto moved=moving.hash(moving.rect(),false);
         for(auto& b:home)if(b.ko.empty())b.ko=L"번역";
         collection.anchors.ui.published(home);
-        bool changed=collection.anchors.ui.stale(moving,moved,UiPhase::displayed);
+        bool changed=(collection.anchors.changes=collection.anchors.ui.observe(moving,moved,UiPhase::displayed)).stale;
         bool cut=collection.discontinuity(moving,moved,false);
-        auto kept=collection.anchors.ui.retireChanged();
-        test(hasLabel(home,L"受取") && changed && collection.anchors.ui.collectionMoved && !cut && kept &&
+        auto kept=collection.anchors.ui.retireChanged(collection.anchors.changes);
+        test(hasLabel(home,L"受取") && changed && collection.anchors.changes.collectionMoved && !cut && kept &&
              !kept->empty() && !hasLabel(*kept,L"受取") &&
              !collection.scheduleRefresh(t+40ms,cut) && collection.uiDue(t+40ms),
              L"V5 C02 moving F key retires only the old collection box");
@@ -163,7 +163,7 @@ void TestSuite::replay5(TimedOcr& engine){
         auto hash=g.hash(g.rect(),false);
         test(underlinedCommand(f,f.rect())==CommandSelection::Attack &&
              underlinedCommand(g,g.rect())==CommandSelection::Skill &&
-             state.anchors.ui.stale(g,hash,UiPhase::displayed,true) && state.anchors.ui.replaced &&
+             (state.anchors.changes=state.anchors.ui.observe(g,hash,UiPhase::displayed,true)).stale && state.anchors.changes.replaced &&
              state.discontinuity(g,hash,false),L"V5 C03 switch on the first moved action underline");
         for(auto [prior,flip,rest]:std::initializer_list<std::tuple<Str,Str,Str>>{
             {L"c03_008",L"c03_016",L"c03_020"},{L"c03_035",L"c03_071",L"c03_074"},
@@ -186,7 +186,7 @@ void TestSuite::replay5(TimedOcr& engine){
             bool immediate=observe(moving,change);
             auto initial=scan(moving);
             live.anchors.ui.begin(moving,live.anchors.screen,initial);
-            live.scheduler.automatic.pending=false;live.scheduler.automatic.lastStarted=change;
+            live.scheduler.automatic.start(change);
             bool follow=observe(after,change+std::chrono::milliseconds(rest==L"c03_074"?100:133));
             auto rows=follow?scan(after):initial;
             bool skill=rest!=L"c03_074";
@@ -291,7 +291,7 @@ void TestSuite::replay5(TimedOcr& engine){
                 auto rows=scan(f);
                 bool ok=hasLabel(rows,L"A-Qチップ×300") && hasLabel(rows,L"メニュー");
                 if(id!=L"c05_055")ok&=hasLabel(rows,L"エンハンスグロウ×100") &&
-                    !state.anchors.ui.stale(f,f.hash(f.rect(),false),UiPhase::displayed);
+                    !(state.anchors.changes=state.anchors.ui.observe(f,f.hash(f.rect(),false),UiPhase::displayed)).stale;
                 auto layer=render(f,rows);
                 for(int i=0;i<(id==L"c05_055"?1:2);++i){
                     int y=300+155*i;
@@ -319,10 +319,11 @@ void TestSuite::replay5(TimedOcr& engine){
         auto hash=closed.hash(closed.rect(),false);
         ScanState manual;
         manual.route=ScanRoute::Full;
-        UiSnapshot candidate;
+        UiObserver candidate;
         candidate.begin(partial,partial.hash(partial.rect(),false),rows);
-        test(candidate.stale(closed,hash,UiPhase::manualRequest) &&
-             manual.discontinuity(closed,hash,false,UiPhase::manualRequest,&candidate),
+        auto change=candidate.observe(closed,hash,UiPhase::manualRequest);
+        test(change.stale &&
+             manual.discontinuity(closed,hash,false,UiPhase::manualRequest,&candidate,change),
              L"R3 manual request rejects departed map text");
         test(hasLabel(rows,L"現在のパーティ") && !hasLabel(rows,L"ゴールへ向かう") &&
              clearMask(layer,{1428,1675,67,62}) && clearMask(layer,{1428,1778,67,62}) &&
