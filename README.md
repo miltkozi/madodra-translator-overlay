@@ -2,7 +2,7 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20x64-0078D6.svg)](https://github.com/miltkozi/madodra-translator-overlay/releases/latest)
-[![Android](https://img.shields.io/badge/Android-12%2B-3DDC84.svg)](https://github.com/miltkozi/madodra-translator-overlay/blob/v8.2.1/android/README.md)
+[![Android](https://img.shields.io/badge/Android-12%2B%20Beta%20(Unstable)-f59e0b.svg)](https://github.com/miltkozi/madodra-translator-overlay/blob/v8.2.1/android/README.md)
 [![Release](https://img.shields.io/badge/Release-v8.2.1-2ea44f.svg)](https://github.com/miltkozi/madodra-translator-overlay/releases/latest)
 [![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-Support-FFDD00?logo=buy-me-a-coffee&logoColor=black)](https://buymeacoffee.com/miltkozir)
 
@@ -32,9 +32,11 @@
 
 </details>
 
-## Android Companion App
+## Android Companion App (베타 · 불안정 / Beta · Unstable)
 
-[GitHub Releases](https://github.com/miltkozi/madodra-translator-overlay/releases/latest)에서 **`MadodraOverlay-v8.2.1-android.apk`**를 설치하세요. 다른 앱 위에 표시를 허용하고 번역 서비스를 선택한 뒤 화면 공유를 시작합니다. 일본어 OCR은 기기에서 실행하며 번역할 문장과 관련 용어·문맥은 선택한 서버로 보냅니다.
+> **안내 (베타 · 불안정)**: Android 버전은 현재 **베타 (불안정)** 단계입니다. 기기·Android 버전·제조사 게임 최적화 기능(예: 삼성 GOS)과 발열 상태에 따라 프레임 지연, 오버레이 반응 속도, 인식·레이아웃 편차가 발생할 수 있습니다.
+
+[GitHub Releases](https://github.com/miltkozi/madodra-translator-overlay/releases/latest)에서 **`MadodraOverlay-v8.2.1-android.apk`**를 설치하세요. 다른 앱 위에 표시를 허용하고 번역 서비스를 선택한 뒤 화면 공유를 시작합니다. 일본어 OCR은 기기에서 실행하며(기본: **파인튜닝 모바일 OCR v6**, 저사양용 **ML Kit** 선택 및 자동 폴백 지원) 번역할 문장과 관련 용어·문맥은 선택한 서버로 보냅니다.
 
 - **Android 12 이상(API 31+) · 하이브리드** — 스토리 대사는 자동 자막으로 읽고 메뉴와 전투 화면은 **UI 스캔**을 눌러 번역합니다.
 - **Android 14 QPR2 이상 · 실시간 자동 모드** — **실시간 원본 치환**을 켜고 게임 한 개만 공유하세요. 오버레이 제외 검사에 통과하면 대사와 UI를 장면에 맞춰 자동으로 번역합니다. 전체 화면 공유 또는 검사 실패 시 하이브리드로 동작합니다.
