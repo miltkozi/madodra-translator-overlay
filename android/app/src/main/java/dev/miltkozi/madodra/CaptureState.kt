@@ -194,7 +194,9 @@ internal class OverlayExclusion(
 
 internal fun releaseAll(vararg actions: () -> Unit) {
     for (action in actions) {
-        try { action() } catch (_: Exception) {
+        try { action() } catch (_: LinkageError) {
+            // Continue cleanup even when native teardown is unavailable.
+        } catch (_: Exception) {
             // A revoked window or a stopped projection must not strand other resources.
         }
     }

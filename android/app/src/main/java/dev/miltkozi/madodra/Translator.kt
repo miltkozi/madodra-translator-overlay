@@ -11,7 +11,10 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.Closeable
 import java.io.IOException
+import java.util.concurrent.Executors
+import java.util.concurrent.ExecutionException
 import java.io.InterruptedIOException
 import java.net.InetSocketAddress
 import java.net.ProtocolException
@@ -38,9 +41,11 @@ data class Endpoint(val origin: String, val chat: String, val probe: String, val
 enum class Failure(val description: String) {
     Auth("인증 키 또는 리전을 확인하세요"), Quota("할당량 소진 · 번역 중지"),
     RateLimit("요청 한도 초과"), Input("입력 형식 또는 길이 오류"),
-    Endpoint("서버 주소 또는 모델 경로 확인"), Protocol("서버 응답 형식 오류"), Network("서버 연결 실패")
+    Endpoint("서버 주소 또는 모델 경로 확인"), Protocol("서버 응답 형식 오류"), Network("서버 연결 실패"),
+    BatchLimit("일부 항목은 다음 스캔에서 번역합니다")
 }
-class TranslationError(val kind: Failure, val suppressedRequest: Boolean = false) : Exception(kind.description)
+class TranslationError(val kind: Failure, val suppressedRequest: Boolean = false,
+                       internal val failedItem: String? = null) : Exception(kind.description)
 private fun fail(kind: Failure): Nothing = throw TranslationError(kind)
 
 fun String.utf8(): ByteArray {
@@ -82,8 +87,20 @@ private class Exchange : EventListener() {
 
 class Translator internal constructor(
     private val config: Configuration, private val ep: Endpoint, private val key: String,
-    private val gate: FailureGate = FailureGate(), private val probeMs: Long = 6000L
-) {
+    private val gate: FailureGate = FailureGate(), private val probeMs: Long = 6000L,
+    private val parallelism: Int = 3
+) : Closeable {
+    private val http = Executors.newFixedThreadPool(parallelism.also { require(it in 2..4) }) {
+        Thread(it, "ui-translation")
+    }
+
+    // Called from the tail of the serial OCR queue, after the last batch joins.
+    override fun close() {
+        http.shutdown()
+        if (!http.awaitTermination(35, TimeUnit.SECONDS)) http.shutdownNow()
+        client.connectionPool.evictAll()
+    }
+
     private val provider = config.provider
     private val client = OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
         .retryOnConnectionFailure(false).proxy(Proxy.NO_PROXY)
@@ -257,6 +274,58 @@ class Translator internal constructor(
         return value.trim()
     }
 
+    internal fun translateUi(
+        requests: JSONArray, identity: List<String>, generation: CaptureGeneration, ticket: Long,
+        publish: (List<IndexedReply>, UiStatus) -> Unit
+    ): TranslationError? {
+        val tasks = requests.mapObjects { it }
+        val inputs = tasks.mapIndexed { i, task ->
+            require(task.get("index") == i)
+            task.getString("input")
+        }
+        val batch = UiReplies(inputs)
+        fun worker() {
+            while (generation.valid(ticket)) {
+                val index = batch.claim() ?: return
+                try {
+                    val bytes = checked {
+                        val response = request(ep.chat, payload(tasks[index]), generation, ticket)
+                        parse(requireNotNull(response)).utf8()
+                    }
+                    batch.finish(index, bytes)
+                } catch (e: TranslationError) {
+                    batch.finish(index, null, e.kind)
+                } catch (_: CancellationException) {
+                    return
+                }
+            }
+        }
+        try {
+            gate.run(identity, inputs) {
+                val workers = List(minOf(parallelism, inputs.size)) { http.submit(::worker) }
+                var thrown: Throwable? = null
+                for (future in workers) {
+                    try { future.get() } catch (e: ExecutionException) { thrown = e.cause ?: e }
+                }
+                val failure = batch.failure
+                // A provider suspension applies to the configuration even when
+                // the frame became stale while the other workers drained.
+                if (failure?.kind?.suspends == true) throw failure
+                thrown?.let { throw it }
+                if (!generation.valid(ticket)) throw CancellationException()
+                if (failure != null) throw failure
+                publish(batch.values, if (batch.budgetFull) UiStatus.PARTIAL else UiStatus.COMPLETE)
+            }
+            return if (batch.budgetFull) TranslationError(Failure.BatchLimit) else null
+        } catch (e: TranslationError) {
+            if (!generation.valid(ticket)) throw CancellationException()
+            // FailureGate has already recorded the batch. A stale publication
+            // cannot undo it. Suppressed batches have no fresh replies.
+            publish(batch.values, UiStatus.PARTIAL)
+            return e
+        }
+    }
+
     internal fun translateBatch(
         requests: JSONArray, generation: CaptureGeneration, ticket: Long,
         publish: (Replies) -> Unit = {}
@@ -284,6 +353,10 @@ class Translator internal constructor(
             // Only reset the gate after the core accepts the entire batch.
             try {
                 publish(replies)
+            } catch (e: StaleTicket) {
+                throw e
+            } catch (e: InvalidCoreInput) {
+                throw e
             } catch (_: IllegalArgumentException) {
                 if (!generation.valid(ticket)) throw CancellationException()
                 fail(Failure.Protocol)

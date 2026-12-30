@@ -1,5 +1,6 @@
 package dev.miltkozi.madodra
 
+import java.nio.ByteBuffer
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -187,7 +188,21 @@ internal fun compensatedColor(background: Int, original: Int): Int {
     return (255 shl 24) or (component(16) shl 16) or (component(8) shl 8) or component(0)
 }
 
-internal fun interface Luma { fun at(x: Int, y: Int): Int }
+internal fun interface Luma {
+    fun at(x: Int, y: Int): Int
+    fun pixel(x: Int, y: Int): Int = at(x, y)
+}
+
+// A single image can have padded rows and gaps between pixels. Compare all
+// four bytes for OCR, including changes that would round to the same luma.
+internal class ScanPixels(buffer: ByteBuffer, private val row: Int, private val stride: Int) : Luma {
+    private val bytes = buffer.slice()
+    override fun pixel(x: Int, y: Int) = bytes.getInt(y * row + x * stride)
+    override fun at(x: Int, y: Int): Int {
+        val rgba = pixel(x, y)
+        return ((rgba ushr 24) * 77 + (rgba ushr 16 and 255) * 150 + (rgba ushr 8 and 255) * 29) shr 8
+    }
+}
 
 /** A sparse comparison against the clean scan. No OCR tickets, images or text leave this path. */
 internal class FrozenWatch(private val width: Int, private val height: Int, masks: List<Box>) {
@@ -205,6 +220,19 @@ internal class FrozenWatch(private val width: Int, private val height: Int, mask
             for (j in r.y / step until (r.bottom + step - 1) / step)
                 excluded.fill(true, j * cols + r.x / step, j * cols + (r.right + step - 1) / step)
         }
+    }
+
+    // Before publication there are no painted captions to mask. A replacement
+    // confined to one OCR line can be too small to trip the multi-tile watcher.
+    fun changedBeforeCommit(lines: List<Line>, pill: Box?, before: Luma, after: Luma): Boolean {
+        if (changed(pill, before, after)) return true
+        // Even a control covering an OCR box makes its contents unverifiable.
+        for (line in lines) {
+            val r = Box(line.x, line.y, line.width, line.height).expand(0, 0, width, height)
+            for (y in r.y until r.bottom) for (x in r.x until r.right)
+                if (before.pixel(x, y) != after.pixel(x, y)) return true
+        }
+        return false
     }
 
     // Tile counts catch a narrow moving scrollbar as well as broad panel transitions.

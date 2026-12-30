@@ -558,11 +558,11 @@ void healthRecovery(TestSuite& suite){
     auto config=mock.config(RemotePlamo);
     auto now=Clock::now();
     Server server(config,[&]{return now;});
-    RemoteProbe probe;
+    ConnectionProbe probe;
     for(unsigned i=0;i<3;++i){
         require(!server.failure().blocked(now),"Remote health polling stalled");
         probe.start(config,1);
-        std::optional<RemoteProbe::Outcome> outcome;
+        std::optional<ConnectionProbe::Outcome> outcome;
         auto deadline=Clock::now()+3s;
         while(!outcome && Clock::now()<deadline){Sleep(5);outcome=probe.take(1);}
         require(outcome.has_value(),"Remote health probe timed out");
@@ -592,11 +592,11 @@ void connections(TestSuite& suite){
     Config secure;secure.provider=OpenAiCompat;secure.externalEndpoint=L"https"+mock.url.substr(4);secure.externalModel=L"m";
     suite.test(Server(secure).isConfiguredReady(),L"HTTPS session accepts restricted TLS protocol flags");
     Mock slow({{404,"",{},1100ms},{200,"{}",{},2200ms}});
-    RemoteProbe probe;
+    ConnectionProbe probe;
     auto start=Clock::now();
     probe.start(slow.config(RemotePlamo),4);
     suite.test(ms(start)<500 && probe.running(),L"Remote probe returns without waiting for HTTP");
-    std::optional<RemoteProbe::Outcome> outcome;
+    std::optional<ConnectionProbe::Outcome> outcome;
     while(!outcome && ms(start)<3200){Sleep(10);outcome=probe.take(4);}
     suite.test(outcome && !outcome->online && outcome->failure && slow.count==2 && ms(start)<3200,
                L"Health and fallback share a 2.5-second deadline");

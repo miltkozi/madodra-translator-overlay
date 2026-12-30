@@ -1,6 +1,8 @@
 #pragma once
 #ifdef _WIN32
+#include <condition_variable>
 #include <filesystem>
+#include <thread>
 #endif
 #include "portable/unicode.h"
 #include <list>
@@ -33,12 +35,41 @@ class Cache{
     std::chrono::seconds retryDelay=5s;
     bool warnedFailure=false;
     void resetRetry(){nextRetry={};retryDelay=5s;warnedFailure=false;}
+#ifdef _WIN32
+    friend struct CacheTestAccess;
+    struct Snapshot {
+        Rows records;
+        uint64_t generation,cleared;
+        Clock::time_point requested;
+        bool asynchronous,done=false;
+        std::exception_ptr failure{};
+    };
+    uint64_t generation=0,cleared=0;
+    bool closing=false;
+    std::list<std::shared_ptr<Snapshot>> writes;
+    std::condition_variable changed;
+    std::exception_ptr backgroundFailure;
+    std::jthread writer;
+    void recordFailure(Clock::time_point requested) noexcept;
+    // Submission is synchronous. Report the exception immediately, once,
+    // and leave the current generation dirty for the same retry as a disk error.
+    template<class Submit> auto submitWrite(Clock::time_point requested,Submit&& submit){
+        try{return submit();}
+        catch(...){recordFailure(requested);throw;}
+    }
+    void writeLoop(std::stop_token);
+    void enqueue(std::unique_lock<std::mutex>&,Clock::time_point,bool);
+    void stopWriter();
+#endif
 public:
     bool recovered=false,writable=true;
     explicit Cache(size_t limit=20000,size_t maxBytes=defaultBytes):cap(limit),byteCap(maxBytes){}
     size_t bytes(){std::lock_guard guard(mutex);return usedBytes;}
 #ifdef _WIN32
     explicit Cache(std::filesystem::path,size_t=20000,bool readOnly=false);
+    ~Cache(){stopWriter();}
+    void flushAsync(Clock::time_point now=Clock::now());
+    void shutdown();
 #endif
     Str get(const Str&);
     void set(const Str&,const Str&);

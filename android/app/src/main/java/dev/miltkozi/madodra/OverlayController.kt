@@ -70,7 +70,8 @@ internal fun readCaptions(data: JSONArray, width: Int, height: Int, inPlace: Boo
             original ?: item.getJSONArray("erase").box(), lines)
     }.filterNotNull()
     var budget = width * height
-    return labels.map { label ->
+    // A partial UI batch keeps untranslated rows in labels for scanBounds.
+    return labels.filter { it.text.isNotEmpty() }.map { label ->
         if (subtitlePill && inPlace && story && crop != null) {
             // Cover even punctuation missed by OCR. At 79% window alpha
             // the minimum reproducible gray over a white stroke is 54.

@@ -81,11 +81,17 @@ struct AutoScan {
         }
     }
 
+    std::optional<Clock::time_point> nextDue(Clock::duration minimumQuiet={}) const {
+        if(!pending)return {};
+        const auto quiet=changedAt+minimumQuiet;
+        if(urgent)return quiet;
+        auto deadline=std::min(changedAt+(verified?170ms:settle),firstChange+600ms);
+        if(lastStarted!=Clock::time_point{})deadline=std::max(deadline,lastStarted+900ms);
+        return std::max(quiet,deadline);
+    }
     bool due(Clock::time_point t,Clock::duration minimumQuiet={}) const {
-        // A minimum quiet period takes precedence over the starvation cap.
-        if(minimumQuiet>Clock::duration{} && t-changedAt<minimumQuiet)return false;
-        return pending && (urgent || ((t - changedAt >= (verified ? 170ms : settle) || t - firstChange >= 600ms) &&
-                            (lastStarted == Clock::time_point{} || t - lastStarted >= 900ms)));
+        auto deadline=nextDue(minimumQuiet);
+        return deadline && t>=*deadline;
     }
 };
 

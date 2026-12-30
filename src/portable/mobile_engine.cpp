@@ -177,6 +177,9 @@ struct MobileEngine::State {
         bool ui=false,centered=false,awaitingReply=false;
         Blocks rows;
         StoryPlan story;
+        PendingWrites writes;
+        History nextHistory;
+        bool staged=false;
         std::vector<LabelTask> labels;
     };
     std::unique_ptr<Job> job;
@@ -198,7 +201,7 @@ struct MobileEngine::State {
         snapshot.reset();
     }
     Job& pending(uint64_t ticket){
-        require(job && job->id==ticket,"Stale mobile capture");
+        if(!job || job->id!=ticket)throw StaleCapture("Stale mobile capture");
         return *job;
     }
     MobileRequest request(const Str& input,bool dialogue)const{
@@ -212,33 +215,59 @@ struct MobileEngine::State {
             result.terms.push_back({strToUtf8(source),strToUtf8(target)});
         return result;
     }
-    MobileBatch publish(std::span<const std::string> translations){
+    int64_t delay(Clock::time_point now)const{
+        auto deadline=automatic.nextDue(options.mode==DisplayMode::AutoRoute?400ms:0ms);
+        if(!deadline)return -1;
+        return std::max<int64_t>(0,std::chrono::ceil<std::chrono::milliseconds>(*deadline-now).count());
+    }
+    void commit(Job& j){
+        require(j.staged,"Unprepared mobile commit");
+        if(!j.ui){
+            tracker.display.publish(j.rows,j.layout.subtitles,j.frame.cinema(area),j.captured);
+            history=std::move(j.nextHistory);
+        }
+        for(auto& [key,value]:j.writes)cache.set(key,value);
+        job.reset();
+    }
+    template<class Reply=IndexedReply>
+    MobileBatch publish(std::span<const Reply> replies,UiStatus status,Clock::time_point now){
         auto& j=*job;
-        require(translations.size()==(j.ui?j.labels.size():j.story.pending.size()),"Translation count mismatch");
+        require(j.awaitingReply && !j.staged,"Unexpected completion");
+        const size_t count=j.ui?j.labels.size():j.story.pending.size();
+        const bool partial=status==UiStatus::Partial;
+        require(partial?(j.ui && replies.size()<count):replies.size()==count,"Translation count mismatch");
+        // Borrow both ordered and indexed input. Check the whole byte budget
+        // before allocating answers, decoding UTF-8 or copying any reply.
+        auto replyAt=[&](size_t i)->std::pair<size_t,std::string_view>{
+            if constexpr(std::is_same_v<Reply,std::string>)return {i,replies[i]};
+            else return {replies[i].index,replies[i].text};
+        };
         size_t remaining=MobileLimits::replyBatch;
-        for(const auto& value:translations)consumeBytes(value.size(),MobileLimits::reply,remaining);
-        std::vector<Str> answers;
-        for(auto& value:translations){
-            answers.push_back(trim(utf8ToStr(value)));
-            require(!answers.back().empty(),"Empty translation");
+        for(size_t i=0;i<replies.size();++i)
+            consumeBytes(replyAt(i).second.size(),MobileLimits::reply,remaining);
+        std::vector<Str> answers(count);
+        for(size_t i=0;i<replies.size();++i){
+            const auto [index,value]=replyAt(i);
+            require(index<count && answers[index].empty(),"Invalid reply index");
+            answers[index]=trim(utf8ToStr(value));
+            require(!answers[index].empty(),"Empty translation");
         }
         if(j.ui){
-            for(size_t i=0;i<answers.size();++i){
+            for(size_t i=0;i<count;++i){
+                if(answers[i].empty())continue;
                 auto& task=j.labels[i];
                 for(auto dest:task.destinations)j.rows[dest].ko=answers[i];
-                cache.set(TranslationKeys{}.ui+task.text,answers[i]);
+                j.writes.emplace_back(TranslationKeys{}.ui+task.text,std::move(answers[i]));
             }
         }else{
-            for(size_t i=0;i<answers.size();++i)j.story.items[j.story.pending[i]].result=answers[i];
-            auto next=j.story.resolved(j.rows,history,options.contextTurns);
-            j.story.commit(j.rows,cache);
-            history=std::move(next);
-            tracker.display.publish(j.rows,j.layout.subtitles,j.frame.cinema(area),j.captured);
+            for(size_t i=0;i<count;++i)j.story.items[j.story.pending[i]].result=std::move(answers[i]);
+            j.nextHistory=j.story.resolved(j.rows,history,options.contextTurns);
+            j.story.commit(j.rows,cache,&j.writes);
         }
         MobileBatch out{j.id,{},{},true};
         const auto env=makeEraseEnv(j.frame,area);
         for(auto& row:j.rows){
-            if(row.ko.empty())continue;
+            if(row.ko.empty() && !partial)continue; // Untranslated rows still block erase padding.
             Rect placement,erase;
             if(j.ui){
                 placement=intersect(env.caption(j.frame,row,row.box),area);
@@ -256,9 +285,12 @@ struct MobileEngine::State {
         }
         // A Result heading may be the only detection before the labels
         // fade in. AutoScan allows one verification per settled screen.
-        if(j.ui && options.mode==DisplayMode::AutoRoute && out.captions.empty())
+        if(partial)automatic.changed(now);
+        else if(j.ui && options.mode==DisplayMode::AutoRoute && out.captions.empty())
             automatic.empty(j.captured);
-        job.reset();
+        out.nextDueMs=delay(now);
+        j.staged=true;
+        if(!options.deferCommit)commit(j);
         return out;
     }
 };
@@ -277,6 +309,10 @@ void MobileEngine::configure(MobileOptions options){
     std::lock_guard lock(state->mutex);
     state->options=options;
     while(state->history.size()>size_t(options.contextTurns))state->history.pop_front();
+    state->resetCapture();
+}
+void MobileEngine::resetCapture(){
+    std::lock_guard lock(state->mutex);
     state->resetCapture();
 }
 void MobileEngine::resetHistory(){
@@ -369,7 +405,10 @@ FrameDecision MobileEngine::ingestFrame(FrameView source,Clock::time_point now,b
         }
         // AutoScan's desktop starvation cap must not schedule full-frame
         // mobile OCR in the middle of continuous walking or scrolling.
-        if(!ocrAvailable || !s.automatic.due(now,automatic?400ms:0ms))return decision;
+        if(!ocrAvailable || s.job || !s.automatic.due(now,automatic?400ms:0ms)){
+            decision.nextDueMs=s.delay(now);
+            return decision;
+        }
         s.automatic.pending=false;
         s.automatic.lastStarted=now;
     }else{
@@ -411,7 +450,7 @@ FrameDecision MobileEngine::ingestFrame(FrameView source,Clock::time_point now,b
     s.job=std::move(j);
     return decision;
 }
-MobileBatch MobileEngine::ingestOcr(uint64_t ticket,std::span<const MobileBox> boxes){
+MobileBatch MobileEngine::ingestOcr(uint64_t ticket,std::span<const MobileBox> boxes,Clock::time_point now){
     auto& s=*state;
     std::lock_guard lock(s.mutex);
     GlossaryScope scope(s.glossary);
@@ -427,11 +466,12 @@ MobileBatch MobileEngine::ingestOcr(uint64_t ticket,std::span<const MobileBox> b
             auto current=j.latest->hash(s.area,false);
             if(snapshot.stale(*j.latest,current,UiPhase::autoRequest,false,j.latestAt)){
                 s.invalidateUi(current,j.latestAt);
-                throw std::runtime_error("Stale UI detection");
+                throw StaleCapture("Stale UI detection");
             }
             j.latest.reset();
         }
         s.snapshot=std::move(snapshot);
+        for(const auto& row:j.rows)out.identity.push_back(strToUtf8(row.ja));
         Blocks visible;
         for(auto& row:j.rows)if(row.ko.empty())row.ko=glossaryLabel(row.ja);
         j.labels=planLabels(j.rows,s.cache,{},visible);
@@ -445,7 +485,7 @@ MobileBatch MobileEngine::ingestOcr(uint64_t ticket,std::span<const MobileBox> b
                 s.tracker.storyPending=false;
                 s.tracker.lowerEmpty=true;
                 s.job.reset();
-                throw std::runtime_error("Stale centered narration");
+                throw StaleCapture("Stale centered narration");
             }
             j.pass=NarrationScan::Skip;
         }
@@ -458,14 +498,26 @@ MobileBatch MobileEngine::ingestOcr(uint64_t ticket,std::span<const MobileBox> b
         for(auto i:j.story.pending)out.requests.push_back(s.request(j.story.items[i].input,j.rows[i].kind==1));
     }
     j.awaitingReply=true;
-    if(out.requests.empty())return s.publish({});
+    if(out.requests.empty())return s.publish({},UiStatus::Complete,now);
+    out.nextDueMs=s.delay(now);
     return out;
 }
-MobileBatch MobileEngine::complete(uint64_t ticket,std::span<const std::string> translations){
+MobileBatch MobileEngine::complete(uint64_t ticket,std::span<const std::string> translations,Clock::time_point now){
     std::lock_guard lock(state->mutex);
-    require(state->pending(ticket).awaitingReply,"OCR missing");
+    state->pending(ticket);
     GlossaryScope scope(state->glossary);
-    return state->publish(translations);
+    return state->publish(translations,UiStatus::Complete,now);
+}
+MobileBatch MobileEngine::completeUi(uint64_t ticket,std::span<const IndexedReply> replies,UiStatus status,
+                                     Clock::time_point now){
+    std::lock_guard lock(state->mutex);
+    require(state->pending(ticket).ui,"Expected UI ticket");
+    GlossaryScope scope(state->glossary);
+    return state->publish(replies,status,now);
+}
+void MobileEngine::commit(uint64_t ticket){
+    std::lock_guard lock(state->mutex);
+    state->commit(state->pending(ticket));
 }
 void MobileEngine::cancel(uint64_t ticket){
     std::lock_guard lock(state->mutex);
@@ -508,8 +560,8 @@ std::string arrayJson(const auto& entries,auto encode){
 }
 }
 std::string MobileBatch::json()const{
-    auto request=[](const MobileRequest& r){
-        return "{\"input\":"+quote(r.input)+",\"dialogue\":"+(r.dialogue?"true":"false")+
+    auto request=[index=size_t{}](const MobileRequest& r)mutable{
+        return "{\"index\":"+std::to_string(index++)+",\"input\":"+quote(r.input)+",\"dialogue\":"+(r.dialogue?"true":"false")+
                ",\"context\":"+arrayJson(r.context,pairJson)+",\"terms\":"+arrayJson(r.terms,pairJson)+"}";
     };
     auto caption=[](const MobileCaption& c){
@@ -518,6 +570,7 @@ std::string MobileBatch::json()const{
                ",\"lines\":"+arrayJson(c.lines,rectJson)+",\"ruby\":"+arrayJson(c.ruby,rectJson)+"}";
     };
     return "{\"ticket\":"+std::to_string(ticket)+",\"replace\":"+(replace?"true":"false")+
+           ",\"nextDueMs\":"+std::to_string(nextDueMs)+",\"identity\":"+arrayJson(identity,quote)+
            ",\"requests\":"+arrayJson(requests,request)+",\"captions\":"+arrayJson(captions,caption)+"}";
 }
 }

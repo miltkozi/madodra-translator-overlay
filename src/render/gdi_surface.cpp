@@ -102,7 +102,10 @@ void present(HWND wnd,Rect r,const Frame& f,unsigned generation,const Damage& ch
     history.accepted(wnd,r,generation,change.revision);
 }
 bool compositeDisplayOver(Frame& bg) noexcept {
-    if(!displayDib || !displayDib->fits(bg.w,bg.h) || bg.data.size()!=size_t(bg.w)*bg.h)return false;
+    if(!displayDib || !displayDib->fits(bg.w,bg.h) || bg.data.size()!=size_t(bg.w)*bg.h){
+        for(auto& pixel:bg.data)pixel|=0xff000000u;
+        return false;
+    }
     const auto over=displayDib->pixels();
     for(size_t i=0;i<bg.data.size();++i){
         const UINT32 s=over[i];

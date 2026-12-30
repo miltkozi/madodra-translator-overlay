@@ -25,6 +25,10 @@ void rejects(auto fn,const char* label){
     try{fn();}catch(const std::runtime_error&){++passed;return;}
     throw std::runtime_error(label);
 }
+void rejectsStale(auto fn,const char* label){
+    try{fn();}catch(const StaleCapture&){++passed;return;}
+    throw std::runtime_error(label);
+}
 
 void unicode(){
     for(std::string s:{"ASCII","日本語 한국어","𠮷野 🚀","\x7f\xc2\x80\xdf\xbf\xe0\xa0\x80\xf4\x8f\xbf\xbf"})
@@ -488,12 +492,12 @@ void autoRoute(){
           narration.requests[0].context.size()==1,"auto narration retains dialogue history");
     auto cut=engine.ingestFrame(menu.view,t+3500ms);
     check(cut.clear && cut.ui,"switch cancels narration");
-    rejects([&]{engine.complete(next.ticket,{});},"stale reply after route switch");
+    rejectsStale([&]{engine.complete(next.ticket,{});},"stale reply after route switch");
     auto pending=engine.ingestFrame(menu.view,t+3900ms);
     paint(menu,{0,0,960,540},0);
     auto paused=engine.ingestFrame(menu.view,t+4s);
     check(paused.scene==SceneKind::Transition && paused.clear && !paused.ticket,"auto pauses on transition");
-    rejects([&]{engine.ingestOcr(pending.ticket,modalRows);},"stale UI after transition");
+    rejectsStale([&]{engine.ingestOcr(pending.ticket,modalRows);},"stale UI after transition");
     check(!engine.ingestFrame(menu.view,t+5s).needsOcr(),"no OCR during transition");
 }
 // Optional replay of 1158x540 RGBA frames 008,016,038. The default run
@@ -1160,8 +1164,133 @@ void budgets(){
     rejects([&]{engine.complete(id,answers);},"reply string budget");
     answers.assign(answers.size(),std::string(MobileLimits::reply,'a'));
     rejects([&]{engine.complete(id,answers);},"reply aggregate budget");
+    // Malformed first reply must not be decoded before validating later sizes.
+    auto preflight=[&](std::string_view reason){
+        try{engine.complete(id,answers);}
+        catch(const StaleCapture&){throw;}
+        catch(const std::runtime_error& e){
+            check(reason==e.what(),"ordered reply preflight before decoding");
+            return;
+        }
+        throw std::runtime_error("reply preflight missing");
+    };
+    answers.front().front()='\xff';
+    preflight("Mobile UTF-8 budget exceeded");
+    answers.front().resize(1);
+    answers.back().push_back('x');
+    preflight("Mobile UTF-8 budget exceeded");
+    answers.emplace_back();
+    preflight("Translation count mismatch");
+    answers.pop_back();
     answers.assign(answers.size(),"OK");
     check(engine.complete(id,answers).captions.size()==requests.size(),"valid reply retry after budget rejection");
+}
+void mobileDeadlines(){
+    Capture a,b;
+    const auto t=a.t;
+    AutoScan scan;
+    check(!scan.nextDue(),"idle has no deadline");
+    scan.changed(t,true);
+    check(scan.nextDue(400ms)==t+400ms && scan.due(t),"urgent respects only quiet");
+    scan.changed(t+550ms);
+    check(scan.nextDue()==t+600ms && scan.nextDue(400ms)==t+950ms,"cap before minimum quiet");
+    scan.lastStarted=t+500ms;
+    check(!scan.due(t+1399ms) && scan.due(t+1400ms),"last start floor inclusive");
+    scan={};
+    scan.empty(t);
+    check(scan.nextDue()==t+170ms,"verification settle");
+
+    MobileEngine engine({DisplayMode::AutoRoute});
+    check(engine.ingestFrame(a.view,t).nextDueMs==400,"initial auto quiet");
+    check(engine.ingestFrame(a.view,t+399ms+100us).nextDueMs==1,"ceil submillisecond");
+    check(engine.ingestFrame(a.view,t+400ms,false).nextDueMs==0,"due but busy");
+    auto empty=[&](Clock::time_point when,int64_t expected){
+        auto d=engine.ingestFrame(a.view,when);
+        check(d.ticket && d.nextDueMs==-1,"ticket consumes deadline");
+        auto batch=engine.ingestOcr(d.ticket,{},when);
+        check(batch.replace && batch.nextDueMs==expected &&
+              batch.json().contains("\"nextDueMs\":"+std::to_string(expected)),"empty batch deadline");
+    };
+    empty(t+400ms,900);
+    empty(t+1300ms,-1);
+    std::ranges::fill(b.data,uint8_t(180));
+    check(engine.ingestFrame(b.view,t+1500ms).clear,"transient B");
+    check(engine.ingestFrame(a.view,t+1700ms).clear,"return A");
+    empty(t+2500ms,900);
+    for(int ms:{2800,3100}){
+        auto d=engine.ingestFrame(a.view,t+std::chrono::milliseconds(ms));
+        check(!d.ticket && d.nextDueMs==3400-ms,"retained verification pending");
+    }
+    empty(t+3400ms,-1);
+}
+void stagedMobile(){
+    Capture f;
+    MobileOptions opts;
+    opts.deferCommit=true;
+    MobileEngine story(opts);
+    const MobileBox line[]={{"魔法少女です。",{230,442,300,24}}};
+    story.ingestFrame(f.view,f.t);
+    auto id=story.ingestFrame(f.view,f.t+250ms).ticket;
+    story.ingestOcr(id,line);
+    story.complete(id,std::array{std::string("stale")});
+    f.change();
+    check(story.ingestFrame(f.view,f.t+350ms,false).clear,"new frame supersedes staged history");
+    rejectsStale([&]{story.commit(id);},"stale commit rejected");
+    id=story.ingestFrame(f.view,f.t+650ms).ticket;
+    auto fresh=story.ingestOcr(id,line);
+    check(fresh.requests.size()==1 && fresh.requests.front().context.empty(),"no stale story cache or history");
+
+    Capture ui;
+    opts.mode=DisplayMode::InPlace;
+    MobileEngine engine(opts);
+    std::vector<MobileBox> boxes;
+    for(int i=0;i<10;++i)
+        boxes.push_back({"魔法少女"+std::to_string(i),{80.+(i%5)*134,90.+(i/5)*60,105.,18.}});
+    auto begin=[&](Clock::time_point when){
+        check(engine.ingestFrame(ui.view,when).nextDueMs==115,"manual settle");
+        id=engine.ingestFrame(ui.view,when+150ms).ticket;
+        return engine.ingestOcr(id,boxes,when+150ms);
+    };
+    auto first=begin(ui.t);
+    check(first.requests.size()==10 && first.identity.size()==10 &&
+          first.json().contains("\"index\":9"),"pre-cache UI identity and task indices");
+    auto partial=[&](std::vector<IndexedReply> replies){
+        return engine.completeUi(id,replies,UiStatus::Partial,ui.t+1200ms);
+    };
+    rejects([&]{partial({{0,"a"},{0,"b"}});},"duplicate index");
+    rejects([&]{partial({{10,"a"}});},"index out of range");
+    rejects([&]{partial({{2,"\xff"}});},"partial malformed UTF-8");
+    rejects([&]{partial({{3," "}});},"partial empty reply");
+    rejects([&]{partial({{3,std::string(MobileLimits::reply+1,'a')}});},"partial reply limit");
+    rejects([&]{engine.completeUi(id,{},UiStatus::Complete);},"incomplete final status");
+    std::vector<IndexedReply> replies;
+    for(size_t i=10;i--;)if(i!=4)replies.push_back({i,"ok"+std::to_string(i)});
+    partial(replies);
+    engine.resetCapture();
+    rejectsStale([&]{engine.commit(id);},"hidden releases staged UI");
+    auto again=begin(ui.t+1s);
+    check(again.requests.size()==10,"stale partial writes discarded");
+    auto batch=partial(replies);
+    check(batch.captions.size()==10 && batch.nextDueMs==850,"retry scheduled with obstacle");
+    for(auto& caption:batch.captions){
+        auto it=std::ranges::find(first.requests,caption.text.source,&MobileRequest::input);
+        auto index=it-first.requests.begin();
+        check(it!=first.requests.end() && caption.text.target==(index==4?"":"ok"+std::to_string(index)),
+              "out of order partial placement");
+    }
+    engine.commit(id);
+    rejectsStale([&]{engine.commit(id);},"ticket commits only once");
+    auto retry=engine.ingestFrame(ui.view,ui.t+2050ms);
+    auto missing=engine.ingestOcr(retry.ticket,boxes);
+    check(missing.identity==first.identity && missing.requests.size()==1 &&
+          missing.requests.front().input==first.requests[4].input,"only failed item remains");
+    auto done=engine.completeUi(retry.ticket,std::array{IndexedReply{0,"fixed"}},UiStatus::Complete);
+    check(done.nextDueMs==-1 && done.captions.size()==10,"complete retry retains nine successes");
+    engine.commit(retry.ticket);
+    engine.resetCapture();
+    check(begin(ui.t+3s).requests.empty(),"park preserves committed cache");
+    engine.resetCapture();
+    rejectsStale([&]{engine.commit(id);},"idle releases cached-only staged job");
 }
 void smallLabelChanges(){
     {
@@ -1192,9 +1321,9 @@ void smallLabelChanges(){
         auto a=f.view.copy().hash({0,0,960,540},false),b=blank.view.copy().hash({0,0,960,540},false);
         check(!Frame::changed(a,b,false) && !Frame::interiorChanged(a,b),"subthreshold label-only change");
         auto changed=engine.ingestFrame(blank.view,f.t+300ms);
-        if(stage==0)rejects([&]{engine.ingestOcr(id,label);},"late OCR detects label replacement");
+        if(stage==0)rejectsStale([&]{engine.ingestOcr(id,label);},"late OCR detects label replacement");
         else check(changed.clear,"old label invalidated");
-        if(stage==1)rejects([&]{engine.complete(id,std::array{std::string("late")});},"stale label translation");
+        if(stage==1)rejectsStale([&]{engine.complete(id,std::array{std::string("late")});},"stale label translation");
         check(engine.ingestFrame(blank.view,f.t+1200ms).needsOcr(),"small label schedules new OCR");
     }
 }
@@ -1207,7 +1336,7 @@ void centeredRace(){
     for(int y=240;y<280;++y)for(int x=310;x<650;x+=2)
         std::fill_n(&f.data[(y*960+x)*4],3,uint8_t(255));
     check(!engine.ingestFrame(f.view,f.t+300ms).needsOcr(),"center changes in flight");
-    rejects([&]{engine.ingestOcr(id,fragments);},"obsolete centered OCR");
+    rejectsStale([&]{engine.ingestOcr(id,fragments);},"obsolete centered OCR");
     check(!engine.ingestFrame(f.view,f.t+350ms).needsOcr(),"new center still settling");
     auto fresh=engine.ingestFrame(f.view,f.t+550ms);
     check(fresh.ticket && fresh.ticket!=id,"newer center remains pending");
@@ -1320,7 +1449,7 @@ void resizeHistory(){
     auto next=engine.ingestOcr(id,lines);
     check(next.requests.size()==1 && next.requests[0].context.size()==1,"capture reset keeps context");
     engine.resetHistory();
-    rejects([&]{engine.complete(id,{});},"explicit history reset cancels ticket");
+    rejectsStale([&]{engine.complete(id,{});},"explicit history reset cancels ticket");
     engine.ingestFrame(f.view,f.t+1s);
     id=engine.ingestFrame(f.view,f.t+1300ms).ticket;
     check(engine.ingestOcr(id,lines).requests.at(0).context.empty(),"explicit context reset");
@@ -1744,7 +1873,7 @@ void story(){
     batch=engine.ingestOcr(id,boxes);
     check(batch.requests.size()==1 && batch.requests[0].context.size()==1,"story history");
     engine.cancel(id);
-    rejects([&]{engine.complete(id,{});},"stale translation");
+    rejectsStale([&]{engine.complete(id,{});},"stale translation");
     engine.ingestFrame(f.view,f.t+1s);
     id=engine.ingestFrame(f.view,f.t+1300ms).ticket;
     MobileBox centered{"遠い記憶",{350,250,260,28}};
@@ -1767,7 +1896,7 @@ void cancellation(){
     check(request.requests.size()==1,"completed quote");
     f.change();
     check(engine.ingestFrame(f.view,f.t+650ms).clear,"clear on next line");
-    rejects([&]{engine.complete(retry.ticket,std::array{std::string("마법소녀")});},"late server response");
+    rejectsStale([&]{engine.complete(retry.ticket,std::array{std::string("마법소녀")});},"late server response");
     auto next=engine.ingestFrame(f.view,f.t+950ms);
     check(next.needsOcr() && engine.ingestOcr(next.ticket,boxes).requests.size()==1,"discarded reply never cached");
 }
@@ -1870,7 +1999,7 @@ void overlay(){
     auto cached=engine.ingestOcr(id,boxes);
     check(cached.requests.empty() && cached.replace && cached.captions.size()==3,"cache hit");
     engine.loadGlossary("魔法少女 => 다른 번역");
-    rejects([&]{engine.ingestOcr(id,boxes);},"obsolete ticket");
+    rejectsStale([&]{engine.ingestOcr(id,boxes);},"obsolete ticket");
     engine.ingestFrame(f.view,f.t+2s);
     id=engine.ingestFrame(f.view,f.t+2200ms).ticket;
     std::atomic_int accepted{};
@@ -1907,7 +2036,7 @@ int main(int argc,char** argv){
         if(option=="--opening"){
             opening(540,argv[2]);opening(720,argv[3]);
         }
-        shortDialogue();scalarRules();budgets();smallLabelChanges();centeredRace();resizeHistory();uiGeometry();
+        shortDialogue();scalarRules();budgets();mobileDeadlines();stagedMobile();smallLabelChanges();centeredRace();resizeHistory();uiGeometry();
         lowerAfterNarration();insetProbes();splitRuby();bannerParagraph();
         std::printf("madodra_portable_tests (wchar_t=%zu): %d passed, 0 failed, 0 skipped\n",sizeof(wchar_t),passed);
         return 0;

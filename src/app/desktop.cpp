@@ -257,6 +257,7 @@ struct Desktop {
             Frame shot(captured->w, captured->h);
             const auto src = captured->pixels();
             shot.data.assign(src.begin(), src.end());
+            // The compositor also normalizes capture alpha if the overlay resized.
             if (!info.hidden && IsWindowVisible(overlay.handle())) compositeDisplayOver(shot);
             else for (auto& px : shot.data) px |= 0xff000000u;
             SYSTEMTIME st{};

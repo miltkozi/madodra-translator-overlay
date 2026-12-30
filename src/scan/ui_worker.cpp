@@ -62,6 +62,18 @@ ScanState::ManualTrigger AppController::Worker::beginUiScan(const Frame& frame) 
     return s.popupPending()?Trigger::Popup:Trigger::Ordinary;
 }
 
+std::optional<Str> BattleHud::beginBatch(Server& server,Clock::time_point time)const{
+    const auto failure=server.failure();
+    if(!server.isConfiguredReady() || (failure.blocked(time) && !failure.waitingForInput()))return {};
+    // Per-plate cooldowns and translated labels must not change the batch.
+    // A second plate on the same screen cannot release the first one's gate.
+    Blocks visible;
+    for(auto plate:{&title,&ultimate,&action})
+        if(plate->confirmed && !plate->label.ja.empty())visible.push_back(plate->label);
+    auto batch=server.beginBatch(visible);
+    if(server.failure().blocked(time))return {};
+    return batch;
+}
 void AppController::Worker::processBattle(const Frame& frame){
     auto lookup=[&](const Str& text){
         auto label=cache.get(server.cacheKeys().ui+text);
@@ -114,10 +126,9 @@ void AppController::Worker::processBattle(const Frame& frame){
     for(auto plate:{&combat.title,&combat.ultimate,&combat.action}){
         if(!plate->confirmed || !plate->label.ko.empty() || plate->label.ja.empty() ||
            Clock::now()<plate->next)continue;
-        if(cfgNow.provider!=TranslateProvider::Local && (!server.isConfiguredReady() ||
-           server.failure().blocked(Clock::now())))return;
         Blocks request{plate->label};
-        auto batch=server.beginBatch(request);
+        auto batch=combat.beginBatch(server,Clock::now());
+        if(!batch)return;
         auto last=Clock::now();
         auto cancelled=[&]{
             if(stop() || plate->label.ja!=request.front().ja)return true;
@@ -130,7 +141,7 @@ void AppController::Worker::processBattle(const Frame& frame){
             return plate->label.ja!=request.front().ja;
         };
         auto result=translateUi(request,cache,[&](const Str& text,const Cancel& cancel){
-            return server.translate(text,{},cancel,true,batch);
+            return server.translate(text,{},cancel,true,*batch);
         },cancelled,{},1,true,server.cacheKeys());
         if(!stop() && plate->label.ja==request.front().ja){
             if(result)plate->label.ko=request.front().ko;
@@ -228,6 +239,6 @@ void AppController::Worker::processUi(const Frame& frame) {
         app.warn(result.error().message);
     }
     if(!retained && !s.anchors.holdingMenu)clear(task.manual);
-    app.speed = int(server.speed.load());
+    app.setSpeed(translationGeneration,server.speed.load());
 }
 }

@@ -152,13 +152,13 @@ class GameplayTest {
 
     @Test fun motionExtendsSettleChecksAndStoryImmediatelyResumes() {
         val cadence = LiveCadence(Mode.AUTO)
-        val change = Decision(0, true, emptyList(), ui = true)
+        val change = Decision(0, true, emptyList(), ui = true, nextDueMs = 400)
         for (t in 0L..2000L step 200L) {
             cadence.observe(change, t)
             assertEquals(200L, cadence.delay(0, t))
         }
-        cadence.observe(change.copy(clear = false), 2200)
-        assertEquals(200L, cadence.delay(0, 2399))
+        cadence.observe(change.copy(clear = false, nextDueMs = 200), 2200)
+        assertEquals(1L, cadence.delay(0, 2399))
         assertEquals(300L, cadence.delay(0, 2400))
         assertEquals(1000L, cadence.delay(3, 2400))
         cadence.observe(change, 2500)
@@ -183,13 +183,13 @@ class GameplayTest {
         cadence.observe(menu, 2100)
         assertTrue(cadence.shouldIngest(false, 1, true))
         assertEquals(300L, cadence.delay(0, 4500))
-        cadence.observe(menu.copy(clear = true), 4600)
+        cadence.observe(menu.copy(clear = true, nextDueMs = 400), 4600)
         assertEquals(200L, cadence.delay(0, 4600))
         assertEquals(250L, cadence.delay(1, 4600))
-        cadence.observe(menu.copy(clear = true), 4700, darkFrame = true)
-        cadence.observe(menu.copy(clear = true), 6700, darkFrame = true)
+        cadence.observe(menu.copy(clear = true, nextDueMs = 400), 4700, darkFrame = true)
+        cadence.observe(menu.copy(clear = true, nextDueMs = 400), 6700, darkFrame = true)
         assertEquals(400L, cadence.delay(0, 6700))
-        cadence.observe(menu.copy(clear = true), 7100)
+        cadence.observe(menu.copy(clear = true, nextDueMs = 400), 7100)
         assertEquals(200L, cadence.delay(0, 7100))
     }
 

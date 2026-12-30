@@ -2,11 +2,73 @@
 #include "portable/mobile_engine.h"
 #include "portable/unicode.h"
 #include "glossary.h"
+#include "translation_plan.h"
 
 namespace {
 using namespace md;
+namespace wire {
+#define FIELD(name, value) inline constexpr int name = value;
+#include "jni_schema.def"
+#undef FIELD
+}
+struct ProtocolError {};
+constexpr int sceneId(SceneKind scene) {
+    switch (scene) {
+        case SceneKind::Story: return wire::STORY;
+        case SceneKind::BattleCommand: return wire::BATTLE_COMMAND;
+        case SceneKind::BattleAction: return wire::BATTLE_ACTION;
+        case SceneKind::MapExplore: return wire::MAP_EXPLORE;
+        case SceneKind::MenuPopup: return wire::MENU_POPUP;
+        case SceneKind::Transition: return wire::TRANSITION;
+        case SceneKind::Unknown: return wire::UNKNOWN;
+    }
+    throw ProtocolError{};
+}
+constexpr void packDecision(std::span<jlong> fields, const FrameDecision& d, jint mode) {
+    if (fields.size() != wire::LENGTH || fields[wire::HEADER] != wire::VERSION) throw ProtocolError{};
+    auto box = [&](size_t offset, Rect r) {
+        fields[offset + wire::X] = r.x;
+        fields[offset + wire::Y] = r.y;
+        fields[offset + wire::WIDTH] = r.w;
+        fields[offset + wire::HEIGHT] = r.h;
+    };
+    fields[wire::TICKET] = jlong(d.ticket);
+    fields[wire::CLEAR] = d.clear;
+    box(wire::VIEWPORT, d.viewport);
+    fields[wire::UI] = d.ui;
+    box(wire::CROP, d.ocrRegion);
+    fields[wire::PILL] = d.subtitlePill;
+    box(wire::SECOND_LINE, d.secondLine);
+    box(wire::FIRST_LINE, d.firstLine);
+    box(wire::DIALOGUE, d.dialogue);
+    fields[wire::SCENE] = sceneId(d.scene);
+    fields[wire::NEXT_DUE_MS] = d.nextDueMs;
+    fields[wire::MODE] = mode;
+}
+
+// Same independent v2 golden vector as MobileContractTest. Exercise all box
+// offsets and the full ticket width on each target ABI during compilation.
+static_assert([] {
+    constexpr jlong ticket = (1LL << 48) + 7;
+    FrameDecision d{ticket, {3,4,500,600}, SceneKind::MenuPopup, true, true, {8,9,10,11},
+                    true, {17,18,19,20}, {13,14,15,16}, {21,22,23,24}, 875};
+    std::array<jlong, wire::LENGTH> fields{wire::VERSION};
+    packDecision(fields, d, wire::MODE_AUTO);
+    return fields == std::array<jlong, 28>{2, ticket, 1, 3, 4, 500, 600, 1, 8, 9, 10, 11, 1,
+        13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 5, 875, 2};
+}());
+
+DisplayMode displayMode(jint id) {
+    switch (id) {
+        case wire::MODE_STORY: return DisplayMode::StorySubtitle;
+        case wire::MODE_UI: return DisplayMode::InPlace;
+        case wire::MODE_AUTO: return DisplayMode::AutoRoute;
+        default: throw std::invalid_argument("Mode");
+    }
+}
 struct Session {
-    MobileEngine engine;
+    MobileEngine engine{MobileOptions{.deferCommit=true}};
+    jint mode=wire::MODE_STORY;
     std::string glossary;
 };
 Session& session(jlong handle) {
@@ -23,20 +85,26 @@ struct LocalRef {
     jobject value;
     ~LocalRef() { if (value) env->DeleteLocalRef(value); }
 };
+void raise(JNIEnv* env, const char* name) noexcept {
+    if (env->ExceptionCheck()) return;
+    auto type = env->FindClass(name);
+    if (!env->ExceptionCheck() && type) {
+        env->ThrowNew(type, "Mobile core");
+        env->DeleteLocalRef(type);
+    }
+}
 template<class T = jint, class F>
 T boundary(JNIEnv* env, F fn) noexcept {
     try { return fn(); }
-    catch (const Pending&) { return {}; }
-    catch (...) {
-        if (!env->ExceptionCheck()) {
-            auto type = env->FindClass("java/lang/IllegalArgumentException");
-            if (!env->ExceptionCheck() && type) {
-                env->ThrowNew(type, "Mobile core rejected input or stale ticket");
-                env->DeleteLocalRef(type);
-            }
-        }
-        return {};
-    }
+    catch (const Pending&) {}
+    catch (const StaleCapture&) { raise(env, "dev/miltkozi/madodra/StaleTicket"); }
+    catch (const TranslationFailure&) { raise(env, "dev/miltkozi/madodra/CoreProtocolError"); }
+    catch (const ProtocolError&) { raise(env, "dev/miltkozi/madodra/CoreProtocolError"); }
+    catch (const std::invalid_argument&) { raise(env, "dev/miltkozi/madodra/InvalidCoreInput"); }
+    // md::require and the UTF-8 decoder reject caller data with runtime_error.
+    catch (const std::runtime_error&) { raise(env, "dev/miltkozi/madodra/InvalidCoreInput"); }
+    catch (...) { raise(env, "dev/miltkozi/madodra/CoreInternalError"); }
+    return {};
 }
 jsize length(JNIEnv* env, jarray a) {
     require(a != nullptr, "Missing array");
@@ -110,8 +178,11 @@ int selfTest(const std::string& glossary) {
 
 #define NATIVE(type, name) extern "C" JNIEXPORT type JNICALL Java_dev_miltkozi_madodra_MobileCore_##name
 
-NATIVE(jlong, nativeCreate)(JNIEnv* env, jobject) {
-    return boundary<jlong>(env, [] { return reinterpret_cast<jlong>(std::make_unique<Session>().release()); });
+NATIVE(jlong, nativeCreateV2)(JNIEnv* env, jobject, jint version, jint count) {
+    return boundary<jlong>(env, [&] {
+        if (version != wire::VERSION || count != wire::LENGTH) throw ProtocolError{};
+        return reinterpret_cast<jlong>(std::make_unique<Session>().release());
+    });
 }
 NATIVE(void, nativeDestroy)(JNIEnv*, jobject, jlong h) {
     delete reinterpret_cast<Session*>(h);
@@ -129,15 +200,20 @@ NATIVE(void, nativeSetViewport)(JNIEnv* env, jobject, jlong h, jint mode,
                                jint l, jint t, jint r, jint b, jdouble aspect,
                                jint maskX, jint maskY, jint maskW, jint maskH) {
     boundary(env, [&] {
-        constexpr DisplayMode modes[]{DisplayMode::StorySubtitle, DisplayMode::InPlace, DisplayMode::AutoRoute};
-        require(mode >= 0 && size_t(mode) < std::size(modes), "Invalid routing mode");
-        session(h).engine.configure({modes[mode], {l, t, r, b}, aspect, 4, {maskX, maskY, maskW, maskH}});
+        auto& s = session(h);
+        s.engine.configure({displayMode(mode), {l, t, r, b}, aspect, 4, {maskX, maskY, maskW, maskH}, true});
+        s.mode = mode;
         return 0;
     });
 }
-NATIVE(jlongArray, nativeIngestFrameRgba)(JNIEnv* env, jobject, jlong h, jobject buffer,
-                                         jint w, jint height, jint stride, jint pixel, jboolean ocrAvailable) {
-    return boundary<jlongArray>(env, [&] {
+NATIVE(void, nativeIngestFrameRgbaV2)(JNIEnv* env, jobject, jlong h, jobject buffer, jint w, jint height,
+                                     jint stride, jint pixel, jboolean ocrAvailable, jlongArray result) {
+    boundary(env, [&] {
+        if (length(env, result) != wire::LENGTH) throw ProtocolError{};
+        std::array<jlong, wire::LENGTH> fields{};
+        env->GetLongArrayRegion(result, wire::HEADER, 1, fields.data() + wire::HEADER);
+        check(env);
+        if (fields[wire::HEADER] != wire::VERSION) throw ProtocolError{};
         require(buffer && stride > 0 && pixel >= 4, "Plane");
         auto size = env->GetDirectBufferCapacity(buffer);
         check(env);
@@ -147,36 +223,27 @@ NATIVE(jlongArray, nativeIngestFrameRgba)(JNIEnv* env, jobject, jlong h, jobject
         // FrameView::copy checks row padding and the final accessible byte before reading.
         auto d = session(h).engine.ingestFrame({{ptr, size_t(size)}, w, height, size_t(stride), size_t(pixel)},
                                                Clock::now(), ocrAvailable == JNI_TRUE);
-        auto v = d.viewport;
-        auto r = d.ocrRegion;
-        auto line = d.secondLine;
-        auto first = d.firstLine;
-        auto band = d.dialogue;
-        jlong fields[]{jlong(d.ticket), d.clear, v.x, v.y, v.w, v.h, d.ui, r.x, r.y, r.w, r.h, d.subtitlePill,
-                       line.x, line.y, line.w, line.h, first.x, first.y, first.w, first.h,
-                       band.x, band.y, band.w, band.h};
-        constexpr auto count = jsize(std::size(fields));
-        auto result = env->NewLongArray(count);
+        packDecision(fields, d, session(h).mode);
+        env->SetLongArrayRegion(result, 0, wire::LENGTH, fields.data());
         check(env);
-        require(result != nullptr, "Allocation failed");
-        env->SetLongArrayRegion(result, 0, count, fields);
-        check(env);
-        return result;
+        return 0;
     });
 }
 NATIVE(jbyteArray, nativeSubmitOcr)(JNIEnv* env, jobject, jlong h, jlong ticket,
                                    jobjectArray labels, jfloatArray geometry) {
     return boundary<jbyteArray>(env, [&] {
         auto n = length(env, labels);
-        require(n <= 4096 && length(env, geometry) == n * 5, "Geometry");
+        require(n <= 4096 && length(env, geometry) == n * wire::BOX_SIZE, "Geometry");
         auto text = strings(env, labels, MobileLimits::ocrBox, MobileLimits::ocrBatch);
-        std::vector<float> coords(n * 5);
-        if (n) env->GetFloatArrayRegion(geometry, 0, n * 5, coords.data());
+        std::vector<float> coords(n * wire::BOX_SIZE);
+        if (n) env->GetFloatArrayRegion(geometry, 0, n * wire::BOX_SIZE, coords.data());
         check(env);
         std::vector<MobileBox> boxes;
         for (int i = 0; i < n; ++i) {
-            auto p = coords.data() + i * 5;
-            boxes.push_back({std::move(text[i]), {p[0], p[1], p[2], p[3]}, p[4]});
+            auto p = coords.data() + i * wire::BOX_SIZE;
+            for (int k = 0; k < wire::BOX_SIZE; ++k) require(std::isfinite(p[k]), "Geometry");
+            boxes.push_back({std::move(text[i]), {p[wire::X], p[wire::Y], p[wire::WIDTH], p[wire::HEIGHT]},
+                             p[wire::CONFIDENCE]});
         }
         return encode(env, session(h).engine.ingestOcr(ticket, boxes).json());
     });
@@ -186,6 +253,28 @@ NATIVE(jbyteArray, nativeSubmitTranslations)(JNIEnv* env, jobject, jlong h, jlon
         auto values = strings(env, replies, MobileLimits::reply, MobileLimits::replyBatch);
         return encode(env, session(h).engine.complete(id, values).json());
     });
+}
+NATIVE(jbyteArray, nativeCompleteUi)(JNIEnv* env, jobject, jlong h, jlong id, jintArray indices,
+                                     jobjectArray replies, jint status) {
+    return boundary<jbyteArray>(env, [&] {
+        auto n = length(env, indices);
+        require(n == length(env, replies) && n <= 8192, "Reply indices");
+        require(status == wire::COMPLETE || status == wire::PARTIAL, "Reply status");
+        auto values = strings(env, replies, MobileLimits::reply, MobileLimits::replyBatch);
+        std::vector<jint> keys(n);
+        if (n) env->GetIntArrayRegion(indices, 0, n, keys.data());
+        check(env);
+        std::vector<IndexedReply> indexed;
+        for (int i = 0; i < n; ++i) indexed.push_back({size_t(keys[i]), std::move(values[i])});
+        auto finalStatus = status == wire::COMPLETE ? UiStatus::Complete : UiStatus::Partial;
+        return encode(env, session(h).engine.completeUi(id, indexed, finalStatus).json());
+    });
+}
+NATIVE(void, nativeCommit)(JNIEnv* env, jobject, jlong h, jlong id) {
+    boundary(env, [&] { session(h).engine.commit(id); return 0; });
+}
+NATIVE(void, nativeResetCapture)(JNIEnv* env, jobject, jlong h) {
+    boundary(env, [&] { session(h).engine.resetCapture(); return 0; });
 }
 NATIVE(jbyteArray, nativeValidateEndpoint)(JNIEnv* env, jobject, jbyteArray key, jbyteArray url, jbyteArray region) {
     return boundary<jbyteArray>(env, [&] {

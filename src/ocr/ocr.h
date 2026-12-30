@@ -13,6 +13,12 @@ Str previewOcrTier(const Config&,const Path& directory=root/L"ocr_gpu");
 void recoverFilmLine(const Frame&,Rect,Blocks&,const std::function<Blocks(const Frame&)>&);
 void recoverStoryHead(const Frame&,Rect,Rect,Blocks&,const std::function<Blocks(const Frame&,Rect)>&);
 class OcrGpu;
+inline bool gpuDeviceLost(std::wstring_view error) noexcept {
+    for(auto token:{L"DEVICE_REMOVED",L"DEVICE_HUNG",L"DEVICE_RESET",
+                    L"887A0005",L"887A0006",L"887A0007",L"887a0005",L"887a0006",L"887a0007"})
+        if(error.contains(token))return true;
+    return false;
+}
 struct OcrFailures{
     unsigned count=0;
     Clock::time_point retry{};

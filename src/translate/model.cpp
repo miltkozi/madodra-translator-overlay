@@ -223,6 +223,7 @@ void Config::save(const Path& f)const{
 }
 Cache::Cache(Path file,size_t limit,bool readOnly):cap(limit),writable(!readOnly){
     persist=[file](const Rows& records){
+        Apartment apartment;
         JsonArray data;
         for(auto& [k,v]:records){
             JsonArray a;a.Append(JsonValue::CreateStringValue(k));a.Append(JsonValue::CreateStringValue(v));data.Append(a);

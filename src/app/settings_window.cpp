@@ -201,8 +201,9 @@ void SettingsWindow::layout(unsigned requested,const RECT* previewWork){
         if(smallIcon)DestroyIcon(smallIcon);
         smallIcon=icon;
     }
-    auto old=editFont;
-    editFont=CreateFontW(-px(14),0,0,0,FW_NORMAL,0,0,0,DEFAULT_CHARSET,0,0,CLEARTYPE_QUALITY,0,L"Malgun Gothic");
+    auto next=CreateFontW(-px(14),0,0,0,FW_NORMAL,0,0,0,DEFAULT_CHARSET,0,0,CLEARTYPE_QUALITY,0,L"Malgun Gothic");
+    winrt::check_pointer(next);
+    auto old=std::exchange(editFont,next);
     int i=0;
     for(auto child:{src,dst}){
         auto r=fields[i++];
@@ -235,6 +236,7 @@ void SettingsWindow::createHidden(HINSTANCE instance){
         BOOL dark=TRUE;DwmSetWindowAttribute(window,DWMWA_USE_IMMERSIVE_DARK_MODE,&dark,sizeof(dark));
         SetWindowLongPtrW(window,GWLP_USERDATA,reinterpret_cast<LONG_PTR>(this));
         field=CreateSolidBrush(bg);
+        if(!field){DestroyWindow(window);window=nullptr;throw std::runtime_error("Settings brush allocation failed");}
         for(HWND* child:{&src,&dst}){
             *child=CreateWindowExW(0,L"EDIT",L"",WS_CHILD|WS_VISIBLE|WS_TABSTOP|ES_AUTOHSCROLL,
                 0,0,1,1,window,nullptr,instance,nullptr);
@@ -300,11 +302,13 @@ LRESULT CALLBACK SettingsWindow::proc(HWND h,UINT msg,WPARAM wp,LPARAM lp){
             auto dc=reinterpret_cast<HDC>(wp);SetTextColor(dc,ink);SetBkColor(dc,bg);
             return reinterpret_cast<LRESULT>(s->field);}
         case WM_PAINT:{
-            PAINTSTRUCT ps{};auto dc=BeginPaint(h,&ps);
-            RECT r{};GetClientRect(h,&r);auto mem=CreateCompatibleDC(dc);
-            auto bmp=CreateCompatibleBitmap(dc,r.right,r.bottom);auto old=SelectObject(mem,bmp);
-            s->paint(mem);BitBlt(dc,0,0,r.right,r.bottom,mem,0,0,SRCCOPY);
-            SelectObject(mem,old);DeleteObject(bmp);DeleteDC(mem);EndPaint(h,&ps);return 0;}
+            Paint target(h);
+            RECT r{};winrt::check_bool(GetClientRect(h,&r));
+            MemoryDC buffer(target.dc);
+            GdiObject bitmap(CreateCompatibleBitmap(target.dc,r.right,r.bottom));
+            Selection selected(buffer.dc,bitmap.handle);
+            s->paint(buffer.dc);BitBlt(target.dc,0,0,r.right,r.bottom,buffer.dc,0,0,SRCCOPY);
+            return 0;}
         case WM_DPICHANGED:{
             auto pos=reinterpret_cast<RECT*>(lp);
             SetWindowPos(h,nullptr,pos->left,pos->top,0,0,SWP_NOSIZE|SWP_NOZORDER);
@@ -329,12 +333,14 @@ void SettingsWindow::preview(const Path& path,unsigned scale,const RECT* work){
     if(work)layout(scale,work);
     else dpi=scale;
     Frame f(MulDiv(baseW,dpi,96),MulDiv(baseH,dpi,96));
-    auto dc=CreateCompatibleDC(nullptr);
+    MemoryDC buffer;
+    auto dc=buffer.dc;
     BITMAPINFO bi{};bi.bmiHeader={sizeof(BITMAPINFOHEADER),f.w,-f.h,1,32,BI_RGB};
     void* data{};auto bmp=CreateDIBSection(dc,&bi,DIB_RGB_COLORS,&data,nullptr,0);
-    if(!bmp){DeleteDC(dc);throw std::runtime_error("Preview allocation failed");}
-    auto old=SelectObject(dc,bmp);paint(dc);GdiFlush();memcpy(f.data.data(),data,4*f.data.size());
-    SelectObject(dc,old);DeleteObject(bmp);DeleteDC(dc);
+    GdiObject bitmap(bmp);
+    winrt::check_pointer(data);
+    Selection selected(dc,bmp);
+    paint(dc);GdiFlush();memcpy(f.data.data(),data,4*f.data.size());
     for(auto& c:f.data)c|=0xff000000;
     Painter p{nullptr,dpi};
     RECT client{0,0,f.w,f.h};
@@ -349,16 +355,16 @@ void SettingsWindow::preview(const Path& path,unsigned scale,const RECT* work){
         require(!IntersectRect(&hitBox,&a,&b),"Settings controls overlap");
     }
     auto font=CreateFontW(-p.px(13),0,0,0,FW_NORMAL,0,0,0,DEFAULT_CHARSET,0,0,CLEARTYPE_QUALITY,0,L"Malgun Gothic");
-    auto measure=CreateCompatibleDC(nullptr);
-    auto prior=SelectObject(measure,font);
-    bool fits=font && measure && prior;
+    GdiObject face(font);
+    MemoryDC measure;
+    Selection measuring(measure.dc,font);
+    bool fits=true;
     for(auto& action:actions){
         auto r=p.area(action.box);
         SIZE text{};
-        fits&=GetTextExtentPoint32W(measure,action.label,lstrlenW(action.label),&text) &&
+        fits&=GetTextExtentPoint32W(measure.dc,action.label,lstrlenW(action.label),&text) &&
               text.cx+4<=r.right-r.left && text.cy<=r.bottom-r.top && action.box.x>=fields[1].right();
     }
-    SelectObject(measure,prior);DeleteDC(measure);DeleteObject(font);
     require(fits,"Settings action text overflow");
     f.save(path);
 }

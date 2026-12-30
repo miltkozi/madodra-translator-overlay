@@ -48,7 +48,27 @@ val extractQnnAssets by tasks.registering(Sync::class) {
         }
     }
 }
-tasks.named("preBuild") { dependsOn(extractEmulatorOrt, extractQnnAssets) }
+val schemaDir = layout.buildDirectory.dir("generated/jniSchema")
+val generateJniSchema by tasks.registering {
+    val schema = file("src/main/cpp/jni_schema.def")
+    inputs.file(schema)
+    outputs.dir(schemaDir)
+    doLast {
+        val field = Regex("""FIELD\((\w+), (\d+)\)""")
+        val target = schemaDir.get().file("JniSchema.kt").asFile
+        target.parentFile.mkdirs()
+        target.printWriter().use { out ->
+            out.println("package dev.miltkozi.madodra")
+            out.println("internal object JniSchema {")
+            schema.readLines().filter { it.startsWith("FIELD") }.forEach { line ->
+                val (name, value) = requireNotNull(field.matchEntire(line)).destructured
+                out.println("    const val $name = $value")
+            }
+            out.println("}")
+        }
+    }
+}
+tasks.named("preBuild") { dependsOn(extractEmulatorOrt, extractQnnAssets, generateJniSchema) }
 
 android {
     namespace = "dev.miltkozi.madodra"
@@ -84,6 +104,7 @@ android {
     }
     buildFeatures { buildConfig = true }
     sourceSets["main"].apply {
+        java.srcDir(schemaDir)
         jniLibs.srcDir(layout.buildDirectory.dir("generated/ortJni"))
         assets.srcDir(layout.buildDirectory.dir("generated/qnnAssets"))
     }

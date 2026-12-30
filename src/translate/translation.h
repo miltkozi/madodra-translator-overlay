@@ -18,6 +18,8 @@ struct FastLaunch {
 };
 FastLaunch fastLaunchCommand(const Path& base,const Config&,const Path& legacy=runtime);
 Str parseResponse(const JsonObject&);
+std::optional<int> providerSpeed(double) noexcept;
+std::optional<int> providerSpeed(const JsonObject&) noexcept;
 JsonObject openAiPayload(const Str&,const History&,bool,const Str& model);
 JsonObject deepLPayload(const Str&,const History&,bool);
 JsonArray azurePayload(const Str&);
@@ -65,6 +67,7 @@ public:
 };
 class Server{
     friend struct ServerTestAccess;
+    friend struct WorkerTestAccess;
     HINTERNET session{},connection{};
     Endpoint endpoint;
     TranslationKeys keys;
@@ -76,6 +79,9 @@ class Server{
     void disconnect();
     winrt::handle job,launcher;
     std::optional<SetupBackend> launched;
+    std::optional<TranslationKeys> launchedKeys;
+    std::function<bool()> childActive;
+    void recordLaunch(const Config&,std::function<bool()>);
     Path launchedGlossary;
     std::string request(const Str&,std::string_view,const Cancel&,bool* missing=nullptr,
                         Clock::time_point limit=Clock::time_point::max());
@@ -84,18 +90,18 @@ public:
     explicit Server(const Config& cfg,TranslationGate::Now now=Clock::now):gate(std::move(now)){configure(cfg);}
     void configure(const Config&);
     bool isConfiguredReady()const{return connection!=nullptr;}
-    const TranslationKeys& cacheKeys()const{return keys;}
+    const TranslationKeys& cacheKeys()const{return launchedKeys && ownsJob()?*launchedKeys:keys;}
     FailureState failure()const{return gate.snapshot();}
     void reportFailure(const TranslationFailure& error){gate.failed(error);}
     Str testConnection(Cancel stop=[]{return false;},Clock::time_point limit=Clock::time_point::max());
     Server(const Server&)=delete;
     ~Server();
-    std::atomic<double> speed=0;
+    std::atomic_int speed=0;
     bool healthy(Cancel stop=[]{return false;});
-    void launch(const Config&,Cancel);
-    void reportExit();
+    void launchAfterFailedProbe(const Config&,Cancel);
+    std::optional<SetupBackend> refreshManagedChild();
     void shutdown();
-    bool ownsJob()const;
+    bool ownsJob()const{return childActive && childActive();}
     std::optional<SetupBackend> activeBackend()const{return ownsJob()?launched:std::nullopt;}
     const Path& activeGlossary()const{return launchedGlossary;}
     Str beginBatch(const Blocks&);
@@ -103,18 +109,25 @@ public:
     void reportProtocolFailure(std::wstring_view batch,std::wstring_view item);
     Str translate(const Str&,const History&,Cancel,bool ui=false,std::wstring_view batch={},bool deferAck=false);
 };
-class RemoteProbe {
+class ConnectionProbe {
 public:
     struct Outcome {
-        unsigned generation{};
+        unsigned generation{},launch{};
         bool online{};
         std::optional<TranslationFailure> failure;
     };
-    void start(const Config&,unsigned generation);
+    void start(const Config&,unsigned generation,unsigned launch=0,std::function<void()> wake={},
+               Clock::time_point limit=Clock::time_point::max());
     void cancel();
     bool running()const{return thread.joinable();}
-    std::optional<Outcome> take(unsigned generation);
+    bool ready()const{return complete.load();}
+    std::optional<Outcome> take(unsigned generation,unsigned launch=0);
 private:
+    friend struct WorkerTestAccess;
+    using Check=std::function<void(Cancel,Clock::time_point)>;
+    static void testServer(const Config&,Cancel,Clock::time_point);
+    std::function<void(const Config&,Cancel,Clock::time_point)> connect=testServer;
+    void dispatch(TranslateProvider,unsigned,unsigned,std::function<void()>,Clock::time_point,Check);
     Outcome result;
     std::atomic_bool complete=false;
     std::jthread thread; // destroyed first, before result and completion flag

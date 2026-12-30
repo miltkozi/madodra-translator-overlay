@@ -8,6 +8,24 @@
 #include "ui_ocr.h"
 
 namespace md {
+void commitStoryWrites(Cache&,const PendingWrites&,const Blocks&,const TranslationKeys&);
+
+struct LocalStartup {
+    enum class Phase { idle,preflight,starting,stopping };
+    enum class Step { launch,retry,failed,finish };
+    Phase phase=Phase::idle;
+    Clock::time_point deadline=Clock::time_point::max();
+    bool active()const{return phase!=Phase::idle;}
+    void launched(Clock::time_point time){phase=Phase::starting;deadline=time+60s;}
+    Step result(bool healthy,bool owned,Clock::time_point time)const{
+        if(phase==Phase::preflight && !healthy)return Step::launch;
+        if(phase==Phase::starting){
+            if(!owned || time>=deadline)return Step::failed;
+            if(!healthy)return Step::retry;
+        }
+        return Step::finish;
+    }
+};
 // Each capture invalidates the preceding DIB. Finish rendering before the
 // publication check captures again, even for a fully cached translation.
 template<class Current,class Render>
@@ -40,6 +58,7 @@ struct BattleHud {
     CommandSelection expanded=CommandSelection::None;
     using Lookup=std::function<Str(const Str&)>;
     Blocks observe(const Frame&,Rect,Clock::time_point,const ReadRegion&,const Lookup&);
+    std::optional<Str> beginBatch(Server&,Clock::time_point)const;
     bool different(const Blocks&)const;
     template<class Clear> bool validateScene(SceneKind scene,Clear clear){
         if(scene==SceneKind::BattleAction || scene==SceneKind::BattleCommand)return true;
@@ -55,9 +74,12 @@ struct AppController::Worker {
     AppController& app;
     bool probe;
     Server server;
-    Config activeTranslationCfg;
-    RemoteProbe remoteProbe;
-    unsigned translationGeneration=1;
+    std::function<void(const Config&,Cancel)> launchLocal=[this](const Config& cfg,Cancel stopLaunch){
+        server.launchAfterFailedProbe(cfg,std::move(stopLaunch));
+    };
+    ConnectionProbe connectionProbe;
+    LocalStartup local;
+    unsigned translationGeneration=1,launchGeneration=0;
     bool remoteOnline=false;
     Str reportedFailure;
     Cache cache;
@@ -86,7 +108,7 @@ struct AppController::Worker {
     Frame::Hash screen{};
 
     Worker(AppController& owner, const Config& config, bool probing)
-        : app(owner), probe(probing), server(config), activeTranslationCfg(config),
+        : app(owner), probe(probing), server(config),
           cache(root / config.cache, 20000, probing) {
         if (probe) return;
         router.open(root / L"ocr_gpu");
@@ -125,6 +147,9 @@ struct AppController::Worker {
     void processUi(const Frame& frame);
     void refreshVisible(const Frame* captured,Clock::time_point started,Clock::time_point limit=Clock::time_point::max());
     void tick(Clock::time_point started,CaptureCadence::Pass);
+    void drainClear();
+    void finishServices();
+    void iteration(CaptureCadence&);
     void runLoop();
 };
 }

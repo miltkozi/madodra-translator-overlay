@@ -294,8 +294,8 @@ LRESULT CALLBACK SetupWindow::proc(HWND h,UINT msg,WPARAM wp,LPARAM lp){
             return reinterpret_cast<LRESULT>(GetStockObject(DC_BRUSH));
         }
         case WM_PAINT:{
-            PAINTSTRUCT ps{};auto dc=BeginPaint(h,&ps);
-            self->paint(dc);EndPaint(h,&ps);return 0;
+            Paint target(h);
+            self->paint(target.dc);return 0;
         }
         case WM_DRAWITEM:{
             auto draw=reinterpret_cast<DRAWITEMSTRUCT*>(lp);
@@ -316,7 +316,10 @@ LRESULT CALLBACK SetupWindow::proc(HWND h,UINT msg,WPARAM wp,LPARAM lp){
         case WM_CLOSE:self->click(IDCANCEL);return 0;
         case WM_NCDESTROY:self->window=nullptr;SetWindowLongPtrW(h,GWLP_USERDATA,0);break;
         }
-    }catch(...){self->progress={errorText()};self->refresh();}
+    }catch(...){
+        if(ui::handlePaintFailure(h,msg))return msg==WM_DRAWITEM?TRUE:0;
+        self->progress={errorText()};self->refresh();
+    }
     return DefWindowProcW(h,msg,wp,lp);
 }
 void SetupWindow::preview(const Path& file,unsigned scale,const RECT* workArea){
@@ -324,11 +327,13 @@ void SetupWindow::preview(const Path& file,unsigned scale,const RECT* workArea){
     layout(scale,nullptr,workArea);
     RECT client{};GetClientRect(window,&client);
     Frame f(client.right,client.bottom);
-    auto dc=CreateCompatibleDC(nullptr);
+    MemoryDC buffer;
+    auto dc=buffer.dc;
     BITMAPINFO bi{};bi.bmiHeader={sizeof(BITMAPINFOHEADER),f.w,-f.h,1,32,BI_RGB};
     void* data{};auto bmp=CreateDIBSection(dc,&bi,DIB_RGB_COLORS,&data,nullptr,0);
-    if(!bmp){DeleteDC(dc);throw std::runtime_error("Setup preview allocation failed");}
-    auto old=SelectObject(dc,bmp);
+    GdiObject bitmap(bmp);
+    winrt::check_pointer(data);
+    Selection selected(dc,bmp);
     paint(dc);
     bool valid=true;
     std::vector<RECT> rects;
@@ -339,12 +344,11 @@ void SetupWindow::preview(const Path& file,unsigned scale,const RECT* workArea){
         RECT intersection{};
         for(auto& other:rects)valid&=!IntersectRect(&intersection,&r,&other);
         rects.push_back(r);
-        int state=SaveDC(dc);
+        SavedDC state(dc);
         IntersectClipRect(dc,r.left,r.top,r.right,r.bottom);SetViewportOrgEx(dc,r.left,r.top,nullptr);
-        drawControl(dc,c.id);RestoreDC(dc,state);
+        drawControl(dc,c.id);
     }
     GdiFlush();memcpy(f.data.data(),data,4*f.data.size());
-    SelectObject(dc,old);DeleteObject(bmp);DeleteDC(dc);
     require(valid,"Setup control overlap or overflow");
     for(auto& pixel:f.data)pixel|=0xff000000;
     f.save(file);

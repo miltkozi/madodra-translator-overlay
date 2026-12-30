@@ -310,10 +310,6 @@ bool Server::healthy(Cancel stop){
     if(provider!=TranslateProvider::Local && provider!=TranslateProvider::RemotePlamo)return isConfiguredReady();
     try{testConnection(std::move(stop));return true;}catch(...){return false;}
 }
-bool Server::ownsJob()const{
-    JOBOBJECT_BASIC_ACCOUNTING_INFORMATION info{};
-    return job && QueryInformationJobObject(job.get(),JobObjectBasicAccountingInformation,&info,sizeof(info),nullptr) && info.ActiveProcesses;
-}
 // Supply the verified CUDA runtime to this child only. No global PATH mutation.
 static Str cudaEnvironment(const Path& cuda){
     std::unique_ptr<wchar_t,decltype(&FreeEnvironmentStringsW)> env(GetEnvironmentStringsW(),FreeEnvironmentStringsW);
@@ -329,16 +325,21 @@ static Str cudaEnvironment(const Path& cuda){
     if(!added)add(L"CUDA_PATH="+cuda.wstring());
     block.push_back(0);return block;
 }
-void Server::reportExit(){
-    if(!launcher || ownsJob())return;
+std::optional<SetupBackend> Server::refreshManagedChild(){
+    if(!launched || ownsJob())return launched;
+    childActive={};
+    launchedKeys.reset();
+    launched.reset();
+    if(!launcher)return std::nullopt;
     DWORD code{};
     if(GetExitCodeProcess(launcher.get(),&code))
         diag::error(L"server",L"Premature exit code={} (0x{:08X})",code,code);
     launcher.close();
+    return std::nullopt;
 }
 void Server::shutdown(){
     if(job){
-        reportExit();
+        refreshManagedChild();
         job.close();
         if(launcher){
             // The job kills the whole group. Allow file handles to drain before a restart.
@@ -348,6 +349,8 @@ void Server::shutdown(){
         }
     }
     launched.reset();
+    launchedKeys.reset();
+    childActive={};
 }
 
 PROCESS_INFORMATION spawnServer(const Path& exe,Str& command,const Path& directory,
@@ -398,9 +401,22 @@ PROCESS_INFORMATION spawnServer(const Path& exe,Str& command,const Path& directo
     return pi;
 }
 
-void Server::launch(const Config& cfg,Cancel stop){
+void Server::recordLaunch(const Config& cfg,std::function<bool()> running){
+    childActive=std::move(running);
+    launched=cfg.configuredBackend();
+    launchedKeys.reset();
+    // The original launcher may choose its own model. Only namespace an
+    // explicit model that was actually passed on the child command line.
+    if(!cfg.installed)return;
+    const auto& installed=*cfg.installed;
+    const bool fast=installed.backend==SetupBackend::Plamo3Fast;
+    const auto primary=installed.model==SetupModel::Eight?L"8b":installed.model==SetupModel::Two?L"2b":L"0.8b";
+    launchedKeys.emplace(Str(L"local|plamo3|")+(fast?L"fast|":L"vulkan|")+primary+
+                         (fast && installed.draft?L"|draft-0.8b":L"")+L"|v1|");
+}
+void Server::launchAfterFailedProbe(const Config& cfg,Cancel stop){
     require(managedEndpoint(cfg) && provider==TranslateProvider::Local && isConfiguredReady(),"외부 주소는 연결만 가능합니다");
-    if(ownsJob() || healthy(stop) || stop())return;
+    if(ownsJob() || stop())return;
     shutdown();
     Path exe;
     Str line,env;
@@ -440,7 +456,12 @@ void Server::launch(const Config& cfg,Cancel stop){
     require(ResumeThread(thread.get())!=DWORD(-1),"Server start failed");
     launcher=std::move(child);
     job=std::move(group);
-    launched=cfg.configuredBackend();
+    // cmd.exe may exit before its server. Track the entire owned job.
+    recordLaunch(cfg,[this]{
+        JOBOBJECT_BASIC_ACCOUNTING_INFORMATION info{};
+        return job && QueryInformationJobObject(job.get(),JobObjectBasicAccountingInformation,&info,sizeof(info),nullptr)
+                   && info.ActiveProcesses;
+    });
 }
 
 Str Server::beginBatch(const Blocks& blocks){
@@ -461,6 +482,17 @@ void Server::reportProtocolFailure(std::wstring_view batch,std::wstring_view ite
     if(provider==TranslateProvider::Local)return;
     gate.failed(TranslationFailure(FailureKind::Protocol,"번역 응답이 비어 있거나 올바르지 않습니다."),
                 gate.current(),batch.empty()?item:batch,item);
+}
+std::optional<int> providerSpeed(double value) noexcept {
+    if(!std::isfinite(value) || value<0 || value>INT_MAX)return {};
+    return static_cast<int>(value);
+}
+std::optional<int> providerSpeed(const JsonObject& json) noexcept {
+    try{
+        if(json.HasKey(L"timings"))
+            return providerSpeed(json.GetNamedObject(L"timings").GetNamedNumber(L"predicted_per_second",-1));
+    }catch(...){/* Optional diagnostics cannot invalidate a translation. */}
+    return {};
 }
 Str Server::translate(const Str& ja,const History& h,Cancel cancel,bool ui,std::wstring_view batch,bool deferAck)try{
     using enum TranslateProvider;
@@ -494,6 +526,9 @@ Str Server::translate(const Str& ja,const History& h,Cancel cancel,bool ui,std::
         body=utf(json.Stringify());
     }
     auto reply=request(endpoint.chatRoute,body,cancel);
+    // A translation may span a child exit and a replacement on the same
+    // port. Never return that response to a plan holding the managed keys.
+    require(!launchedKeys || ownsJob(),"관리 서버가 종료되어 번역을 취소했습니다.");
     try{
         Str text;
         if(provider==AzureTranslator)text=parseAzure(responseText(reply));
@@ -504,8 +539,8 @@ Str Server::translate(const Str& ja,const History& h,Cancel cancel,bool ui,std::
             else if(provider==DeepL)text=parseDeepL(json);
             else if(provider==GoogleTranslate)text=parseGoogle(json);
             else{
-                if(json.HasKey(L"timings"))speed=json.GetNamedObject(L"timings").GetNamedNumber(L"predicted_per_second",0);
                 text=parseResponse(json);
+                if(auto reading=providerSpeed(json))speed=*reading;
             }
         }
         if(provider!=Local && !deferAck)gate.succeeded(gate.current(),ja);

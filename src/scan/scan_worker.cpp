@@ -203,81 +203,123 @@ void AppController::Worker::tick(Clock::time_point started,CaptureCadence::Pass 
     else processUi(*grab);
 }
 
-void AppController::Worker::runLoop() {
-    CaptureCadence cadence;
-    auto flushCache=[&](bool force){
-        auto saved=attempt([&]{cache.flush(force);});
-        if(!saved && cache.takeFailureWarning())app.warn(saved.error().message);
-    };
-    while (!app.closing) {
-        if (app.clearRequested.exchange(false)) {
-            auto cleared = attempt([&] { cache.clear(); });
-            if(cleared)app.warn(L"번역 캐시를 비웠습니다.");
-            else if(!cache.writable || cache.takeFailureWarning())app.warn(cleared.error().message);
-            history.clear();
-            resetScan();
-            app.publish({seen, {}, {}, task.manual});
-        }
-        flushCache(false);
-        app.count = cache.size();
-        if (seen != app.generation) {
-            router.reset();
-            std::lock_guard guard(app.lock);
-            if (app.state.target.window != task.target.window) history.clear();
-            resetScan(app.state.target.window == task.target.window);
-            seen = app.generation;
-            task = app.state;
-            cadence={};
-        }
+void AppController::Worker::drainClear(){
+    if(!app.clearRequested.exchange(false))return;
+    auto cleared=attempt([&]{cache.clear();});
+    app.count=cache.size();
+    if(cleared)app.warn(L"번역 캐시를 비웠습니다.");
+    else if(!cache.writable || cache.takeFailureWarning())app.warn(cleared.error().message);
+    if(app.closing)return;
+    history.clear();
+    resetScan();
+    app.publish({seen,{}, {},task.manual});
+}
 
-        serviceServer();
-        if (!prepareOcr()) continue;
-        auto started=Clock::now();
-        trimIdleCanvases(started);
-        if(idle.due(!task.active,started)){
-            releaseCaptureSurface();
-            releaseRenderScratch();
-        }
-        auto pass=cadence.begin(started,task.active?pollMs():500,cfgNow.bgRefresh);
-        pass.analyze&=started>=s.scheduler.retry;
-        if (task.active && !stop() && (started>=s.scheduler.retry || refreshLayer.ready())) {
-            auto run = attempt([&] { tick(started,pass); });
-            if (!run && !stop()) {
-                if (engine.retryAt() != Clock::time_point{}) {
-                    // Retry the same mode without dismissing a manual request or
-                    // clearing an already displayed layer on a single bad frame.
-                    s.scheduler.retry = engine.retryAt();
-                    s.scheduler.rearm();
-                    if (task.manual || !s.dialogue.display.inStory()) s.scheduler.automatic.changed(Clock::now());
-                    if (!task.manual) s.dialogue.dirtyStory(Clock::now());
-                    app.warn(L"OCR 프레임 재시도 중…", seen);
-                } else {
-                    app.warn(run.error().message, seen);
-                    if (s.dialogue.display.inStory())
-                        s.initialized = false;
-                    else {
-                        app.publish({seen, {}, {}, task.manual});
-                        resetScan();
-                    }
-                    diag::warn(L"scan",L"Worker recovery scheduled in 1500 ms");
-                    s.scheduler.retry = Clock::now() + 1500ms;
+void AppController::Worker::iteration(CaptureCadence& cadence){
+    drainClear();
+    auto saved=attempt([&]{cache.flushAsync();});
+    if(!saved && cache.takeFailureWarning())app.warn(saved.error().message);
+    app.count = cache.size();
+    if (seen != app.generation) {
+        router.reset();
+        std::lock_guard guard(app.lock);
+        if (app.state.target.window != task.target.window) history.clear();
+        resetScan(app.state.target.window == task.target.window);
+        task = app.state;
+        seen = app.generation;
+        cadence={};
+    }
+
+    serviceServer();
+    // A pending intent interrupts OCR, but it is not itself a reason to
+    // wake repeatedly while waiting for the startup probe.
+    if(local.active()){
+        std::unique_lock guard(app.lock);
+        auto deadline=connectionProbe.running()?local.deadline:std::min(nextHealth,local.deadline);
+        app.wake.wait_until(guard,deadline,[&]{
+            return app.closing || app.generation!=seen || app.clearRequested || !app.busy() || connectionProbe.ready();
+        });
+        return;
+    }
+    if (!prepareOcr()) return;
+    auto started=Clock::now();
+    trimIdleCanvases(started);
+    if(idle.due(!task.active,started)){
+        releaseCaptureSurface();
+        releaseRenderScratch();
+    }
+    auto pass=cadence.begin(started,task.active?pollMs():500,cfgNow.bgRefresh);
+    pass.analyze&=started>=s.scheduler.retry;
+    if (task.active && !stop() && (started>=s.scheduler.retry || refreshLayer.ready())) {
+        auto run = attempt([&] { tick(started,pass); });
+        if (!run && !stop()) {
+            if (engine.retryAt() != Clock::time_point{}) {
+                // Retry the same mode without dismissing a manual request or
+                // clearing an already displayed layer on a single bad frame.
+                s.scheduler.retry = engine.retryAt();
+                s.scheduler.rearm();
+                if (task.manual || !s.dialogue.display.inStory()) s.scheduler.automatic.changed(Clock::now());
+                if (!task.manual) s.dialogue.dirtyStory(Clock::now());
+                app.warn(L"OCR 프레임 재시도 중…", seen);
+            } else {
+                app.warn(run.error().message, seen);
+                if (s.dialogue.display.inStory())
+                    s.initialized = false;
+                else {
+                    app.publish({seen, {}, {}, task.manual});
+                    resetScan();
                 }
+                diag::warn(L"scan",L"Worker recovery scheduled in 1500 ms");
+                s.scheduler.retry = Clock::now() + 1500ms;
             }
         }
-        std::unique_lock guard(app.lock);
-        // A deadline crossed during frame analysis needs a fresh capture
-        // immediately. Never count processing time as another observation.
-        if(pass.analyze && task.active && now>=s.scheduler.retry){
-            if(storyMode)cadence.analysisAt=std::min(cadence.analysisAt,s.dialogue.nextStoryWake(now,layout));
-            else if(s.route==ScanRoute::Skills && s.scheduler.automatic.pending)
-                cadence.analysisAt=s.anchors.skills.confirmationWake(now,cadence.analysisAt);
-        }
-        auto nextPoll=cadence.wake(started,cfgNow.bgRefresh,task.active && refreshLayer.ready(),refreshLayer.attemptedAt());
-        app.wake.wait_until(guard, nextPoll, [&] { return stop(); });
     }
-    remoteProbe.cancel();
+    std::unique_lock guard(app.lock);
+    // A deadline crossed during frame analysis needs a fresh capture
+    // immediately. Never count processing time as another observation.
+    if(pass.analyze && task.active && now>=s.scheduler.retry){
+        if(storyMode)cadence.analysisAt=std::min(cadence.analysisAt,s.dialogue.nextStoryWake(now,layout));
+        else if(s.route==ScanRoute::Skills && s.scheduler.automatic.pending)
+            cadence.analysisAt=s.anchors.skills.confirmationWake(now,cadence.analysisAt);
+    }
+    auto nextPoll=cadence.wake(started,cfgNow.bgRefresh,task.active && refreshLayer.ready(),refreshLayer.attemptedAt());
+    app.wake.wait_until(guard, nextPoll, [&] { return stop() || connectionProbe.ready(); });
+}
+
+void AppController::Worker::runLoop() {
+    CaptureCadence cadence;
+    unsigned failures=0;
+    std::exception_ptr terminal;
+    while(!app.closing){
+        try{
+            iteration(cadence);
+            failures=0;
+        }catch(...){
+            diag::exception(L"scan",L"Worker service");
+            if(++failures>3){terminal=std::current_exception();break;}
+            app.warn(L"작업 오류 · 잠시 후 다시 시도합니다. "+errorText());
+            cadence={};
+            std::unique_lock guard(app.lock);
+            const auto current=app.generation.load();
+            app.wake.wait_for(guard,250ms*(1u<<(failures-1)),[&]{
+                return app.closing || app.generation!=current || app.clearRequested;
+            });
+        }
+    }
+    finishServices();
+    if(terminal)std::rethrow_exception(terminal);
+}
+
+void AppController::Worker::finishServices(){
+    // A terminal worker failure can get here before shutdown() sets closing.
+    // Fence clearCache() first so every accepted request precedes this drain.
+    {std::lock_guard guard(app.lock);app.acceptingClears=false;}
+    connectionProbe.cancel();
     server.shutdown();
-    flushCache(true);
+    setActiveGlossary(std::nullopt);
+    drainClear();
+    auto saved=attempt([&]{cache.shutdown();});
+    if(!saved && cache.takeFailureWarning())app.warn(saved.error().message);
 }
 void AppController::loop(Config initial, bool probe) {
     Worker worker(*this, initial, probe);

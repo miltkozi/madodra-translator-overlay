@@ -6,11 +6,365 @@
 #include "app_controller.h"
 #include "ui_ocr.h"
 #include "test_frames.h"
+#include "worker.h"
+#include "window_painter.h"
 
 namespace md {
+static_assert(!std::is_copy_assignable_v<ui::Paint> && !std::is_copy_assignable_v<ui::MemoryDC> &&
+              !std::is_copy_assignable_v<ui::Selection> && !std::is_copy_assignable_v<ui::GdiObject> &&
+              !std::is_copy_assignable_v<ui::SavedDC>);
+struct WorkerTestAccess {
+    static void modelKeys(TestSuite& suite){
+        Config config;
+        config.installed=InstalledServer{SetupBackend::Plamo3Fast,SetupModel::Eight,false,true};
+        Server server(config);
+        const auto path=suite.scratch/L"managed-model.json";
+        Cache cache(path);
+        cache.set(L"ui|注文",L"기존");
+        cache.set(L"story|注文",L"기존");
+        suite.test(server.cacheKeys().ui==L"ui|" && server.cacheKeys().story==L"story|",
+                   L"An installed model alone cannot identify an independent local server");
+        bool running=true;
+        auto launch=[&]{server.recordLaunch(config,[&]{return running;});};
+        launch();
+        auto eight=server.cacheKeys();
+        cache.set(eight.ui+L"注文",L"주문");
+        cache.set(eight.story+L"注文",L"주문");
+        config.installed=InstalledServer{SetupBackend::Plamo3Fast,SetupModel::Two};
+        suite.test(server.cacheKeys().ui==eight.ui && server.cacheKeys().story==eight.story &&
+                   eight.ui.starts_with(L"local|plamo3|") && eight.story.ends_with(L"|v1|story|"),
+                   L"Saving a different model preserves the active launch namespace");
+        launch();
+        auto two=server.cacheKeys();
+        suite.test(cache.get(two.ui+L"注文").empty() && cache.get(two.story+L"注文").empty(),
+                   L"Managed model change cannot read another model or legacy rows");
+        config.installed->model=SetupModel::Small;
+        launch();
+        const auto smallKeys=server.cacheKeys();
+        config.installed->model=SetupModel::Eight;
+        launch();
+        auto noDraft=server.cacheKeys();
+        config.installed->backend=SetupBackend::LlamaCppVulkan;
+        launch();
+        suite.test(two.ui!=smallKeys.ui && two.ui!=noDraft.ui && smallKeys.ui!=noDraft.ui &&
+                   eight.ui!=noDraft.ui && noDraft.story!=server.cacheKeys().story,
+                   L"Managed 8B, 2B and 0.8B namespaces distinguish draft mode and backend");
+        const auto managed=server.cacheKeys();
+        PendingWrites staged={{managed.ui+L"序章",L"서장"},{managed.story+L"始まり",L"시작"}};
+        running=false;
+        commitStoryWrites(cache,staged,{{1,{},L"始まり",L"시작"}},managed);
+        suite.test(server.cacheKeys().ui==L"ui|" && cache.get(managed.ui+L"序章").empty() &&
+                   cache.get(managed.story+L"始まり")==L"시작",
+                   L"Child exit during validation drops the expired managed title and keeps its verified body");
+        cache.set(server.cacheKeys().ui+L"交代",L"독립");
+        suite.test(cache.get(managed.ui+L"交代").empty() && cache.get(L"ui|交代")==L"독립" &&
+                   server.cacheKeys().story==L"story|",L"Replacement server loses managed keys before the next probe");
+        server.shutdown();
+        cache.shutdown();
+        Cache saved(path);
+        suite.test(saved.get(server.cacheKeys().ui+L"注文")==L"기존" && saved.get(L"story|注文")==L"기존" &&
+                   saved.get(eight.story+L"注文")==L"주문",L"Unmanaged local cache keys survive a managed launch");
+    }
+
+    static void speedGeneration(TestSuite& suite){
+        AppController app;
+        const auto original=app.state.translationGeneration;
+        app.update({},false,true);
+        app.setSpeed(original,37);
+        bool retained=app.speed==37;
+        app.cfg.provider=TranslateProvider::RemotePlamo;
+        app.update({},false,false);
+        app.setSpeed(original,93);
+        bool rejected=app.speed==0;
+        app.setSpeed(app.state.translationGeneration,26);
+        suite.test(retained && rejected && app.speed==26,
+                   L"Speed survives focus changes and rejects late readings from the previous provider");
+    }
+
+    static void probes(TestSuite& suite){
+        using enum LocalStartup::Step;
+        const auto start=Clock::now();
+        LocalStartup startup;
+        startup.phase=LocalStartup::Phase::preflight;
+        suite.test(startup.result(true,false,start)==finish && startup.result(false,false,start)==launch,
+                   L"Preflight launches only when no healthy server is running");
+        startup.launched(start);
+        suite.test(startup.result(false,true,start+59s)==retry && startup.result(true,true,start+59s)==finish &&
+                   startup.result(false,true,start+60s)==failed && startup.result(true,false,start+1s)==failed,
+                   L"Incremental startup requires an owned job and enforces the 60 second deadline");
+
+        winrt::handle entered(CreateEventW(nullptr,TRUE,FALSE,nullptr));
+        winrt::handle release(CreateEventW(nullptr,TRUE,FALSE,nullptr));
+        winrt::handle wake(CreateEventW(nullptr,TRUE,FALSE,nullptr));
+        AppController app;
+        app.cfg.cache=(suite.scratch/L"probe-only.json").wstring();
+        AppController::Worker worker(app,app.cfg,true);
+        worker.probe=false;
+        worker.seen=app.generation;
+        auto& probe=worker.connectionProbe;
+        auto before=Clock::now();
+        Clock::time_point limit{};
+        probe.dispatch(TranslateProvider::Local,1,0,[&]{SetEvent(wake.get());},Clock::time_point::max(),
+            [&](Cancel,Clock::time_point deadline){
+                limit=deadline;
+                SetEvent(entered.get());
+                WaitForSingleObject(release.get(),3000);
+            });
+        bool started=WaitForSingleObject(entered.get(),2000)==WAIT_OBJECT_0;
+        worker.serviceServer();
+        worker.serviceServer();
+        bool pending=probe.running() && !probe.ready() && !worker.stop() && !app.online;
+        SetEvent(release.get());
+        bool woke=WaitForSingleObject(wake.get(),2000)==WAIT_OBJECT_0;
+        auto oldLaunch=probe.take(1,1);
+        suite.test(started && pending && woke && !oldLaunch && !probe.running() &&
+                   limit>=before+2s && limit<=Clock::now()+2s,
+                   L"Blocked local health leaves scanning available, wakes once and rejects an obsolete launch");
+        ResetEvent(wake.get());
+        probe.start(app.cfg,1,1,[&]{SetEvent(wake.get());},Clock::now());
+        suite.test(WaitForSingleObject(wake.get(),2000)==WAIT_OBJECT_0 && !probe.take(2,1) && !probe.running(),
+                   L"Local probe cannot publish across a translation generation");
+        app.toggleServer();
+        app.cfg.installed=InstalledServer{SetupBackend::Plamo3Fast,SetupModel::Two};
+        app.update({},false,true);
+        bool retained=app.busy() && app.state.translationGeneration==worker.translationGeneration;
+        app.cfg.provider=TranslateProvider::RemotePlamo;
+        app.update({},false,false);
+        app.cfg.provider=TranslateProvider::Local;
+        app.update({},false,false);
+        suite.test(retained && !app.busy() && app.state.translationGeneration!=worker.translationGeneration,
+                   L"Focus and installation edits preserve launch intent, switching away and back revokes it");
+    }
+
+    static void stalePublication(TestSuite& suite,TranslateProvider provider){
+        AppController app;
+        app.cfg.provider=provider;
+        app.cfg.externalEndpoint=L"http://127.0.0.1:18083";
+        app.cfg.cache=(suite.scratch/L"stale-probe.json").wstring();
+        app.state.config=app.cfg;
+        bool changed=false;
+        winrt::handle completing(CreateEventW(nullptr,TRUE,FALSE,nullptr));
+        AppController::Worker worker(app,app.cfg,true);
+        worker.probe=false;
+        worker.task=app.state;
+        worker.seen=app.generation;
+        auto& probe=worker.connectionProbe;
+        probe.dispatch(provider,1,0,[&]{
+            SetEvent(completing.get());
+            // take() consumes ready before joining this callback. Change the
+            // live provider in that exact interval, leaving the worker snapshot intact.
+            auto deadline=Clock::now()+3s;
+            while(probe.ready() && Clock::now()<deadline)Sleep(1);
+            if(probe.ready())return;
+            app.cfg.provider=TranslateProvider::OpenAiCompat;
+            app.update({},false,false);
+            changed=true;
+        },Clock::time_point::max(),[](Cancel,Clock::time_point){});
+        require(WaitForSingleObject(completing.get(),2000)==WAIT_OBJECT_0,"No probe completion");
+        worker.serviceServer();
+        suite.test(!probe.running() && changed && !app.online && !worker.remoteOnline && !app.activeServer.load(),
+                   provider==TranslateProvider::Local?L"Local join rejects a stale online result":
+                                                      L"Remote join rejects a stale online result");
+    }
+
+    static void startupFlow(TestSuite& suite){
+        AppController app;
+        app.cfg.cache=(suite.scratch/L"startup-flow.json").wstring();
+        app.cfg.installed=InstalledServer{SetupBackend::Plamo3Fast,SetupModel::Eight,false,true};
+        app.state.config=app.cfg;
+        bool running=false;
+        int launches=0;
+        std::atomic_int checks=0;
+        winrt::handle entered(CreateEventW(nullptr,TRUE,FALSE,nullptr));
+        winrt::handle release(CreateEventW(nullptr,TRUE,FALSE,nullptr));
+        AppController::Worker worker(app,app.cfg,true);
+        worker.probe=false;
+        worker.task=app.state;
+        worker.seen=app.generation;
+        auto& probe=worker.connectionProbe;
+        // Substitute only the OS process and HTTP call. Intent selection,
+        // probe dispatch, waits, retries and status publication all run normally.
+        worker.launchLocal=[&](const Config& config,Cancel cancelled){
+            require(!cancelled(),"Unexpected cancellation");
+            if(++launches==1)throw std::runtime_error("simulated launch failure");
+            running=true;
+            worker.server.recordLaunch(config,[&]{return running;});
+        };
+        probe.connect=[&](const Config&,Cancel,Clock::time_point){
+            int check=++checks;
+            if(check==3){
+                SetEvent(entered.get());
+                WaitForSingleObject(release.get(),3000);
+            }
+            if(check<=3)throw std::runtime_error("not ready");
+        };
+        auto awaitProbe=[&]{
+            std::unique_lock guard(app.lock);
+            require(app.wake.wait_for(guard,3s,[&]{return probe.ready();}),"Startup probe timeout");
+        };
+        auto preflight=[&]{
+            app.toggleServer();
+            worker.serviceServer();
+            awaitProbe();
+            worker.serviceServer();
+        };
+        preflight();
+        suite.test(launches==1 && checks==1 && !app.busy() && !app.online && !worker.local.active() &&
+                   !app.activeServer.load() && app.message.contains(L"simulated launch failure"),
+                   L"Failed launch after unhealthy preflight reports failure and completes the intent");
+        preflight();
+        require(WaitForSingleObject(entered.get(),2000)==WAIT_OBJECT_0,"Startup did not probe the child");
+        CaptureCadence cadence;
+        auto before=Clock::now();
+        std::jthread focus([&]{
+            Sleep(80);
+            app.update({},false,true);
+        });
+        worker.iteration(cadence);
+        bool slept=Clock::now()-before>=50ms;
+        focus.join();
+        bool retained=app.busy() && !app.online && worker.local.active() &&
+                      worker.seen!=app.generation && checks==3 && launches==2;
+        SetEvent(release.get());
+        awaitProbe();
+        before=Clock::now();
+        worker.iteration(cadence);
+        suite.test(slept && retained && Clock::now()-before>=75ms && worker.seen==app.generation &&
+                   app.busy() && !probe.running() && checks==3,
+                   L"Startup sleeps through pending intent, tolerates focus change and waits before retry");
+        worker.serviceServer();
+        awaitProbe();
+        worker.serviceServer();
+        suite.test(!app.busy() && app.online && app.activeServer.load()==SetupBackend::Plamo3Fast &&
+                   !worker.local.active() && launches==2 && checks==4 && worker.server.cacheKeys().ui!=L"ui|",
+                   L"Successful retry publishes the owned server once");
+        worker.nextHealth=Clock::now();
+        worker.serviceServer();
+        awaitProbe();
+        worker.history.emplace_back(L"文脈",L"맥락");
+        worker.s.initialized=true;
+        int samples=0;
+        worker.server.childActive=[&]{return ++samples==1;};
+        worker.serviceServer();
+        bool consistent=samples==1 && app.activeServer.load() && !worker.history.empty() && worker.s.initialized;
+        worker.serviceServer();
+        bool retired=!app.activeServer.load() && !app.online && !worker.server.launchedKeys;
+        suite.test(consistent && samples==2 && retired && worker.history.empty() && !worker.s.initialized,
+                   L"One ownership snapshot retires backend, scan state and dialogue history together");
+        awaitProbe();
+        worker.serviceServer();
+        suite.test(retired && app.online && !app.activeServer.load() && checks==6 &&
+                   worker.server.cacheKeys().ui==L"ui|",L"Child exit forces immediate unowned health and key refresh");
+        worker.finishServices();
+    }
+
+    static void terminalClear(TestSuite& suite){
+        AppController app;
+        auto file=suite.scratch/L"terminal-clear.json";
+        saveFile(file,LR"([["ui|old","previous"]])");
+        app.cfg.cache=file.wstring();
+        AppController::Worker worker(app,app.cfg,false);
+        app.acceptingClears=true;
+        app.startup=AppController::Startup::ready;
+        app.clearCache();
+        worker.finishServices();
+        // The controller's outer catch has not yet marked startup failed.
+        app.clearCache();
+        suite.test(!app.closing && !app.clearRequested && !app.acceptingClears && readFile(file)==L"[]",
+                   L"Terminal worker drains admitted clears and closes admission before the controller catch");
+    }
+
+    static void serviceFailures(TestSuite& suite){
+        AppController app;
+        app.cfg.cache=(suite.scratch/L"service-worker.json").wstring();
+        app.cfg.ocrBackend=L"winrt";
+        app.cfg.provider=TranslateProvider::OpenAiCompat;
+        app.cfg.externalEndpoint=L"http://127.0.0.1:18083";
+        app.cfg.externalModel=L"offline-test";
+        const Config valid=app.cfg;
+        app.startThread(nullptr,false);
+        app.waitForStartup();
+        auto wait=[](auto done){
+            auto limit=Clock::now()+5s;
+            while(!done() && Clock::now()<limit)Sleep(5);
+            return done();
+        };
+        require(wait([&]{return app.online.load();}),"Passive worker ready");
+        auto invalidate=[&]{
+            app.cfg.provider=TranslateProvider::Local;
+            app.cfg.host=L"invalid";
+            app.update({},false,false);
+        };
+        invalidate();
+        bool retry=wait([&]{
+            std::lock_guard guard(app.lock);
+            return app.message.contains(L"다시 시도");
+        });
+        app.cfg=valid;
+        app.update({},false,false);
+        suite.test(retry && wait([&]{return app.online.load();}),L"Service exception retries with corrected settings");
+        invalidate();
+        bool failed=wait([&]{return app.startup==AppController::Startup::failed;});
+        app.shutdown();
+        Str message,tier,status;
+        auto reply=app.take(message,tier,status);
+        suite.test(failed && !app.online && !app.busy() && !app.activeServer.load() && reply && reply->dismiss &&
+                   message.contains(L"중지") && status.empty(),L"Repeated service failures retire ready and busy state");
+    }
+};
+
 void TestSuite::workerRegressions() {
     using enum SceneKind;
     const auto now = Clock::time_point{} + 10s;
+    {
+        Config config;
+        config.provider=TranslateProvider::RemotePlamo;
+        config.externalEndpoint=L"http://127.0.0.1:18083";
+        auto time=now;
+        Server server(config,[&]{return time;});
+        BattleHud hud;
+        hud.title.confirmed=hud.action.confirmed=true;
+        hud.title.label.ja=L"攻撃";
+        hud.action.label.ja=L"防御";
+        auto batch=hud.beginBatch(server,time).value();
+        server.reportProtocolFailure(batch,hud.title.label.ja);
+        hud.title.next=time+3s;
+        time+=2s;
+        auto second=hud.beginBatch(server,time).value();
+        server.reportProtocolFailure(second,hud.action.label.ja);
+        bool suppressed=batch==second && server.failure().waitingForInput();
+        for(int i=0;i<6;++i){
+            time+=2s;
+            (i%2?hud.title:hud.action).next=time+1s;
+            suppressed&=!hud.beginBatch(server,time);
+        }
+        test(suppressed,L"Stable A+B battle plates cannot release one another's suppression across cooldowns");
+        hud.action.label.ja=L"回復";
+        test(hud.beginBatch(server,time).has_value() && !server.failure().blocked(time),
+             L"Changed battle text releases the combined input gate");
+        for(auto kind:{FailureKind::Auth,FailureKind::Quota}){
+            server.configure(config);
+            server.reportFailure(TranslationFailure(kind,"suspended"));
+            test(!hud.beginBatch(server,time) && server.failure().suspended(),
+                 L"Changed battle input cannot release provider suspension");
+        }
+    }
+    {
+        Frame shot(2,1);
+        shot.data={0x00123456u,0x80765432u};
+        releaseDisplaySurface();
+        test(!compositeDisplayOver(shot) && shot.data[0]==0xff123456u && shot.data[1]==0xff765432u,
+             L"Missing overlay preserves screenshot RGB with opaque alpha");
+        test(gpuDeviceLost(L"DXGI_ERROR_DEVICE_RESET") && gpuDeviceLost(L"DEVICE_HUNG") &&
+             gpuDeviceLost(L"DEVICE_REMOVED") && gpuDeviceLost(L"0x887a0005") &&
+             gpuDeviceLost(L"887A0007") && !gpuDeviceLost(L"ordinary inference failure"),
+             L"Full and battle OCR share device reset and removal classification");
+        test(!providerSpeed(NAN) && !providerSpeed(INFINITY) && !providerSpeed(-0.1) &&
+             !providerSpeed(double(INT_MAX)+1) && providerSpeed(12.9)==12 && providerSpeed(0.)==0 &&
+             !providerSpeed(JsonObject::Parse(LR"({"timings":"oops"})")) &&
+             !providerSpeed(JsonObject::Parse(LR"({"timings":{"predicted_per_second":"NaN"}})")),
+             L"Malformed and out-of-range optional provider speeds are ignored");
+    }
     for (bool provisional : {false, true}) {
         Frame frame(1280, 720);
         const auto view = frame.rect();
@@ -284,6 +638,14 @@ void TestSuite::timing() {
 }
 
 void TestSuite::controller() {
+    WorkerTestAccess::modelKeys(*this);
+    WorkerTestAccess::speedGeneration(*this);
+    WorkerTestAccess::probes(*this);
+    WorkerTestAccess::stalePublication(*this,TranslateProvider::Local);
+    WorkerTestAccess::stalePublication(*this,TranslateProvider::RemotePlamo);
+    WorkerTestAccess::startupFlow(*this);
+    WorkerTestAccess::terminalClear(*this);
+    WorkerTestAccess::serviceFailures(*this);
     {
         GlossaryMatcher matcher(
             L"美樹さやか => 미키 사야카\n暁美ほむら => 아케미 호무라\n鹿目まどか => 카나메 마도카\n"

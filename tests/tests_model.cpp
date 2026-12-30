@@ -120,7 +120,112 @@ void TestSuite::workerModelSwitch(){
     test(first && invalidated && switched,L"Worker replaces v5 with 5S on the same backend and drops the old badge");
 }
 
+struct CacheTestAccess {
+    static void failedSubmission(TestSuite& suite){
+        const auto file=suite.scratch/L"snapshot-retry.json";
+        Cache cache(file);
+        cache.set(L"pending",L"still dirty");
+        auto now=Clock::now()+1h;
+        auto fail=[&](Clock::time_point time){
+            std::lock_guard guard(cache.mutex);
+            return !attempt([&]{cache.submitWrite(time,[]{throw std::bad_alloc();});});
+        };
+        bool warned=fail(now) && cache.takeFailureWarning() && !cache.takeFailureWarning();
+        cache.flushAsync(now+4999ms);
+        bool deferred=!cache.writer.joinable() && fail(now+5s) && !cache.takeFailureWarning();
+        cache.flushAsync(now+14999ms);
+        deferred&=!cache.writer.joinable();
+        cache.flushAsync(now+15s);
+        bool retried=cache.writer.joinable();
+        cache.shutdown();
+        suite.test(warned && deferred && retried && Cache(file).get(L"pending")==L"still dirty",
+                   L"Submission errors warn once, back off 5 then 10 seconds and retain the dirty snapshot");
+    }
+    static void retry(TestSuite& suite){
+        auto directory=suite.scratch/L"async-retry";
+        auto file=directory/L"cache.json";
+        Cache cache(file);
+        cache.set(L"pending",L"retry");
+        auto now=Clock::now()+1h;
+        auto wait=[&]{
+            std::unique_lock guard(cache.mutex);
+            return cache.changed.wait_for(guard,3s,[&]{return cache.writes.empty();});
+        };
+        cache.flushAsync(now);
+        bool failed=wait() && !attempt([&]{cache.flushAsync(now+1ms);}) &&
+                    cache.takeFailureWarning() && !cache.takeFailureWarning();
+        fs::create_directory(directory);
+        cache.flushAsync(now+4999ms);
+        bool deferred=wait() && !fs::exists(file);
+        cache.flushAsync(now+5s);
+        suite.test(failed && deferred && wait() && Cache(file).get(L"pending")==L"retry" &&
+                   !cache.takeFailureWarning(),L"Async persistence retries dirty data after a single failure warning");
+    }
+    static void ordering(TestSuite& suite,bool clearing){
+        const auto file=suite.scratch/(clearing?L"async-clear.json":L"async-shutdown.json");
+        winrt::handle writing(CreateEventW(nullptr,TRUE,FALSE,nullptr));
+        winrt::handle release(CreateEventW(nullptr,TRUE,FALSE,nullptr));
+        std::atomic_uint count=0;
+        Cache cache(file);
+        auto persist=std::move(cache.persist);
+        cache.persist=[&,persist=std::move(persist)](const Cache::Rows& rows){
+            if(++count==1){
+                SetEvent(writing.get());
+                require(WaitForSingleObject(release.get(),5000)==WAIT_OBJECT_0,"Cache test barrier timed out");
+            }
+            persist(rows);
+        };
+        auto now=Clock::now();
+        cache.set(L"old",L"first");
+        cache.flushAsync(now+1199ms);
+        suite.test(!cache.writer.joinable(),L"Cache debounce avoids an early snapshot");
+        cache.flushAsync(now+2s);
+        require(WaitForSingleObject(writing.get(),3000)==WAIT_OBJECT_0,"Writer did not start");
+        cache.set(L"new",L"second");
+        cache.flushAsync(now+4s);
+        bool coalesced=cache.get(L"new")==L"second" && count==1;
+        if(clearing){
+            bool cleared=false;
+            std::jthread barrier([&]{cleared=attempt([&]{cache.clear();}).has_value();});
+            {
+                std::unique_lock guard(cache.mutex);
+                coalesced&=cache.changed.wait_for(guard,2s,[&]{return cache.writes.size()==2 && cache.rows.empty();});
+            }
+            SetEvent(release.get());
+            barrier.join();
+            cache.shutdown();
+            suite.test(coalesced && cleared && count==2 && readFile(file)==L"[]" && Cache(file).size()==0,
+                       L"An in-flight cache snapshot cannot overwrite a completed clear");
+        }else{
+            SetEvent(release.get());
+            cache.shutdown();
+            Cache saved(file);
+            suite.test(coalesced && count==2 && !cache.writer.joinable() && saved.get(L"old")==L"first" &&
+                       saved.get(L"new")==L"second",L"Shutdown waits for new rows added during a snapshot");
+        }
+    }
+};
+
 void TestSuite::storage() {
+    CacheTestAccess::failedSubmission(*this);
+    CacheTestAccess::retry(*this);
+    CacheTestAccess::ordering(*this,true);
+    CacheTestAccess::ordering(*this,false);
+    {
+        auto file=scratch/L"queued-clear.json";
+        saveFile(file,LR"([["ui|old","previous"]])");
+        AppController app;
+        app.cfg.cache=file.wstring();
+        app.cfg.ocrBackend=L"winrt";
+        app.cfg.provider=TranslateProvider::OpenAiCompat;
+        app.cfg.externalEndpoint=L"http://127.0.0.1:18083";
+        app.cfg.externalModel=L"offline-test";
+        app.startThread(nullptr,false);
+        app.clearCache();
+        app.shutdown();
+        test(readFile(file)==L"[]" && Cache(file).size()==0 && app.count==0,
+             L"Queued cache clear survives immediate worker shutdown");
+    }
     {
         auto base = scratch / L"tiers", mobile = base / L"models", medium = base / L"models_v6_medium";
         test(ocrModels(base, 0, 16384) == mobile, L"Missing v6 directory selects v5");

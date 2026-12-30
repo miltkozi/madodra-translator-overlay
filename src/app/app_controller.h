@@ -14,6 +14,7 @@ struct State{
     Target target;
     bool active=false,manual=false,skipUi=false;
     Clock::time_point prepareAfter{};
+    unsigned translationGeneration=1;
 };
 struct Reply{
     unsigned id{};
@@ -36,6 +37,7 @@ private:
     std::atomic<Action> action=Action::idle;
 };
 class AppController{
+    friend struct WorkerTestAccess;
     struct Worker;
     HWND receiver{};
     std::mutex lock;
@@ -50,12 +52,14 @@ class AppController{
     std::atomic_bool closing=false,clearRequested=false;
     using Intent=ServerIntent::Action;
     ServerIntent pending;
+    bool idleProbe=false,acceptingClears=false;
     std::jthread thread;
     enum class Startup { pending,ready,failed };
     std::atomic<Startup> startup=Startup::pending;
     void loop(Config,bool);
     void warn(Str,unsigned id=0);
     void reportOcr(Ocr&,unsigned);
+    void setSpeed(unsigned translationGeneration,int tokensPerSecond);
     bool publish(Reply);
 public:
     Config cfg;

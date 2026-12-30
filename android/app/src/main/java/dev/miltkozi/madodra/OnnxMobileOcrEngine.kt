@@ -279,6 +279,15 @@ internal class DetectorSessions<O : AutoCloseable, S : AutoCloseable>(
         throw OcrInitException(cause).also { terminal = it }
     }
 
+    fun recognize(run: (S) -> FloatArray): FloatArray {
+        terminal?.let { throw it }
+        return try {
+            run(pair.recognizer)
+        } catch (failure: LinkageError) {
+            stop(failure)
+        }
+    }
+
     fun detect(width: Int, height: Int, run: (S, Int, Int) -> FloatArray): FloatArray {
         terminal?.let { throw it }
         val dynamic = active != OcrAccelerator.CPU && (width != QNN_WIDTH || height != QNN_HEIGHT)
@@ -456,8 +465,10 @@ internal class MobilePaddleOcr(
             val steps = pitch / 8
             val shape = longArrayOf(batch.toLong(), steps.toLong(), ctc.classes.toLong())
             val recStart = System.nanoTime()
-            val result = infer(sessions.recognizer, pitch, 48, shape) { slot ->
-                input.resize(argb, w, boxes[i + slot], sizes[i + slot].first, 48, pitch, detect = false)
+            val result = sessions.recognize { recognizer ->
+                infer(recognizer, pitch, 48, shape) { slot ->
+                    input.resize(argb, w, boxes[i + slot], sizes[i + slot].first, 48, pitch, detect = false)
+                }
             }
             stats.recNs += System.nanoTime() - recStart
             repeat(batch) { slot ->

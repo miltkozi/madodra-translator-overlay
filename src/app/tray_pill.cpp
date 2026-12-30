@@ -1,4 +1,5 @@
 #include "tray_pill.h"
+#include "window_painter.h"
 #include "core/log.h"
 
 namespace md {
@@ -13,20 +14,21 @@ void TrayPill::expand(bool on) {
     int w = unit(on ? 524 : 24), h = unit(on ? 70 : 24);
     SetWindowPos(window, HWND_TOPMOST, 0, 0, w, h, SWP_NOACTIVATE | SWP_NOMOVE);
     auto shape = CreateRoundRectRgn(0, 0, w + 1, h + 1, unit(24), unit(24));
-    if (!SetWindowRgn(window, shape, TRUE)) DeleteObject(shape);
+    if (shape && !SetWindowRgn(window, shape, TRUE)) DeleteObject(shape);
     SetLayeredWindowAttributes(window, 0, on ? 235 : 52, LWA_ALPHA);
     refresh();
 }
 
 void TrayPill::paint() {
-    PAINTSTRUCT ps{};
-    auto dc = BeginPaint(window, &ps);
+    ui::Paint target(window);
+    auto dc = target.dc;
     SetDCBrushColor(dc, RGB(23, 24, 34));
-    FillRect(dc, &ps.rcPaint, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
+    FillRect(dc, &target.ps.rcPaint, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
     SetBkMode(dc, TRANSPARENT);
     auto font = CreateFontW(-unit(13), 0, 0, 0, FW_SEMIBOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, ANTIALIASED_QUALITY, 0,
                             L"Malgun Gothic");
-    auto prev = SelectObject(dc, font);
+    ui::GdiObject face(font);
+    ui::Selection selected(dc,font);
     auto print = [&](Rect r, const Str& label, bool highlight) {
         auto a = nativeRect(r);
         SetTextColor(dc, highlight ? RGB(163, 235, 213) : RGB(243, 238, 251));
@@ -44,9 +46,6 @@ void TrayPill::paint() {
         bool states[] = {cfg.story, info.scanning, false, !info.hidden, cfg.original, false, cfg.autoUi, false, false};
         for (int i = 0; i < 9; ++i) print({unit(1 + 58 * i), unit(32), unit(58), unit(32)}, items[i], states[i]);
     }
-    SelectObject(dc, prev);
-    DeleteObject(font);
-    EndPaint(window, &ps);
 }
 
 void TrayPill::menu() {
@@ -118,15 +117,16 @@ LRESULT CALLBACK TrayPill::menuProc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
     if (!p) return DefWindowProcW(w, m, wp, lp);
     auto& items = p->rows;
     switch (m) {
-    case WM_PAINT: {
-        PAINTSTRUCT ps{};
-        HDC dc = BeginPaint(w, &ps);
+    case WM_PAINT: try {
+        ui::Paint target(w);
+        HDC dc = target.dc;
         RECT client{};
         GetClientRect(w, &client);
         int h = p->rowHeight;
         auto font = CreateFontW(-h * 7 / 16, 0, 0, 0, FW_MEDIUM, 0, 0, 0, DEFAULT_CHARSET, 0, 0, ANTIALIASED_QUALITY,
                                 0, L"Malgun Gothic");
-        auto old = SelectObject(dc, font);
+        ui::GdiObject face(font);
+        ui::Selection selected(dc,font);
         SetBkMode(dc, TRANSPARENT);
         for (int i = 0; i < int(items.size()); ++i) {
             RECT r{0, i * h, client.right, (i + 1) * h};
@@ -135,11 +135,8 @@ LRESULT CALLBACK TrayPill::menuProc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
             SetTextColor(dc, i == p->hot ? RGB(201, 250, 235) : RGB(243, 238, 251));
             DrawTextW(dc, items[i].second.c_str(), -1, &r, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_EXPANDTABS);
         }
-        SelectObject(dc, old);
-        DeleteObject(font);
-        EndPaint(w, &ps);
         return 0;
-    }
+    }catch(...){ui::handlePaintFailure(w,m);return 0;}
     case WM_KILLFOCUS:
     case WM_CLOSE:
         ShowWindow(w, SW_HIDE);
@@ -255,6 +252,7 @@ LRESULT CALLBACK TrayPill::proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
     try {
         return self->handle(msg, wp, lp);
     } catch (...) {
+        if(ui::handlePaintFailure(w,msg))return msg==WM_DRAWITEM?TRUE:0;
         self->notice(errorText());
         return 0;
     }

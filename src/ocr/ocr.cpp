@@ -335,8 +335,7 @@ Result<Blocks> Ocr::scanRaw(const Frame& f,Rect view,const Config& cfg,bool ui,b
         auto result=attempt([&]{return scanGpu(f,view,cfg,ui,skills,mode);});
         if(result){failure={};return result;}
         auto& error=result.error().message;
-        if(failure.failed(Clock::now(),error.contains(L"DEVICE_REMOVED") || error.contains(L"DEVICE_HUNG") ||
-            error.contains(L"DEVICE_RESET") || error.contains(L"887A0005"))){
+        if(failure.failed(Clock::now(),gpuDeviceLost(error))){
             diag::error(L"ocr",L"Recognition failed, falling back to WinRT: {}",diag::detail(error));
             fallback();
         }else{

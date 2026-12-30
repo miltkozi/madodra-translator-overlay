@@ -15,6 +15,22 @@ internal class CaptureGeneration {
 
     fun valid(ticket: Long) = active && current == ticket
 
+    // Serialize the final validity check and native mutation against restart/stop.
+    // Slow frame acquisition and network I/O must stay outside this monitor.
+    @Synchronized fun <T> withTicket(ticket: Long, action: () -> T): T {
+        if (!valid(ticket)) throw CancellationException()
+        return action()
+    }
+
+    fun commit(ticket: Long, verify: () -> Boolean, publish: () -> Unit): Boolean {
+        if (!valid(ticket) || !verify()) return false
+        return synchronized(this) {
+            if (!valid(ticket)) return false
+            publish()
+            true
+        }
+    }
+
     @Synchronized fun select(ticket: Long): Boolean {
         if (!active) return false
         if (current != ticket) {
@@ -52,18 +68,22 @@ internal val Failure.suspends get() = this == Failure.Auth || this == Failure.Qu
 internal class FailureGate(private val nowMs: () -> Long = { System.nanoTime() / 1_000_000 }) {
     private var kind: Failure? = null
     private var failedInput: List<String>? = null
+    private var failedItem: String? = null
     private var retryAt = 0L
     private var delay = 0L
 
     fun reset() {
         kind = null
         failedInput = null
+        failedItem = null
         retryAt = 0
         delay = 0
     }
 
-    fun <T> run(input: List<String>?, action: () -> T): T {
-        if (failedInput != null && failedInput != input) reset()
+    fun <T> run(input: List<String>?, pending: Collection<String>? = null, action: () -> T): T {
+        // A partial retry can shrink the pending set without changing OCR identity.
+        if (failedInput != null && (failedInput != input ||
+                failedItem != null && pending != null && failedItem !in pending)) reset()
         val previous = kind
         if (previous != null && (previous.suspends || nowMs() < retryAt))
             throw TranslationError(previous, suppressedRequest = true)
@@ -72,9 +92,11 @@ internal class FailureGate(private val nowMs: () -> Long = { System.nanoTime() /
         } catch (e: TranslationError) {
             val failure = e.kind
             val specific = failure == Failure.Protocol || failure == Failure.Input
-            val exhausted = failure == Failure.Protocol && previous == failure && input != null && failedInput == input
+            val exhausted = failure == Failure.Protocol && previous == failure &&
+                input != null && failedInput == input && failedItem == e.failedItem
             delay = if (specific || delay == 0L) 2000L else minOf(delay * 2, 30000L)
             failedInput = if (specific) input else null
+            failedItem = if (specific) e.failedItem else null
             retryAt = if (failure.suspends || failure == Failure.Input && input != null || exhausted)
                 Long.MAX_VALUE else nowMs() + delay
             kind = failure
@@ -83,17 +105,76 @@ internal class FailureGate(private val nowMs: () -> Long = { System.nanoTime() /
     }
 }
 
+internal data class IndexedReply(val index: Int, val bytes: ByteArray)
+internal enum class UiStatus(val id: Int) { COMPLETE(JniSchema.COMPLETE), PARTIAL(JniSchema.PARTIAL) }
+
+internal const val REPLY_LIMIT = 16 * 1024
+internal const val BATCH_LIMIT = 512 * 1024
+
+// Each worker claims one task at a time. A claim owns a full reply reservation
+// until its result is charged. Only the serial caller touches FailureGate.
+internal class UiReplies(private val inputs: List<String>) {
+    private var next = 0
+    private var available = BATCH_LIMIT
+    private var reserved = 0
+    private var failedIndex = Int.MAX_VALUE
+    var budgetFull = false
+        private set
+    var failure: TranslationError? = null
+        private set
+    val values = mutableListOf<IndexedReply>()
+
+    @Synchronized fun claim(): Int? {
+        if (failure != null || next == inputs.size) return null
+        if (available - reserved < REPLY_LIMIT) {
+            // The last outstanding worker can continue once actual sizes are known.
+            // No request was made for this label. The cached prefix frees
+            // space on the next scan, so there is no input error to gate.
+            if (reserved == 0) budgetFull = true
+            return null
+        }
+        reserved += REPLY_LIMIT
+        return next++
+    }
+
+    @Synchronized fun finish(i: Int, reply: ByteArray?, error: Failure? = null) {
+        reserved -= REPLY_LIMIT
+        when {
+            error != null -> reject(i, error)
+            reply == null || reply.isEmpty() || reply.size > REPLY_LIMIT -> reject(i, Failure.Input)
+            else -> {
+                available -= reply.size
+                values.add(IndexedReply(i, reply))
+            }
+        }
+    }
+
+    private fun reject(index: Int, kind: Failure) {
+        fun rank(f: Failure) = when {
+            f.suspends -> 3
+            f == Failure.Input || f == Failure.Protocol -> 2
+            else -> 1
+        }
+        val previous = failure?.kind
+        if (previous == null || rank(kind) > rank(previous) ||
+            rank(kind) == rank(previous) && index < failedIndex) {
+            failure = TranslationError(kind, failedItem = inputs[index])
+            failedIndex = index
+        }
+    }
+}
+
 // Enforce MobileLimits before retaining a reply or advancing to another paid request.
 internal class Replies {
     private val values = mutableListOf<ByteArray>()
-    private var remaining = 512 * 1024
+    private var remaining = BATCH_LIMIT
     fun ensureRoom(count: Int) {
         // Every translation must contain at least one nonzero byte.
         if (remaining < count) throw TranslationError(Failure.Input)
     }
     fun add(text: String) {
         val bytes = text.utf8()
-        if (bytes.size > 16 * 1024 || bytes.size > remaining) throw TranslationError(Failure.Input)
+        if (bytes.size > REPLY_LIMIT || bytes.size > remaining) throw TranslationError(Failure.Input)
         remaining -= bytes.size
         values.add(bytes)
     }

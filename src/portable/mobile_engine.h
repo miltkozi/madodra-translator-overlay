@@ -15,6 +15,7 @@ struct MobileOptions {
     // Exact rectangle already masked by the hybrid StorySubtitle caller.
     // Empty for unmasked capture, including live story and automatic mode.
     Rect hybridSubtitleMask{};
+    bool deferCommit=false; // Validate the latest projection before committing.
 };
 // Standard UTF-8 bytes, checked before conversion or batch processing.
 struct MobileLimits {
@@ -38,6 +39,7 @@ struct FrameDecision {
     bool subtitlePill=false; // Crop is the measured dark interior, including text margins.
     Rect firstLine{},secondLine{}; // Paired ink only. Keep full-frame OCR for the speaker and narration.
     Rect dialogue{}; // Exact selection bounds for the optional second-line retry.
+    int64_t nextDueMs=-1; // Relative, rounded up. -1 means no pending UI pass.
     bool needsOcr()const{return ticket!=0;}
 };
 struct TextPair { std::string source,target; };
@@ -54,11 +56,16 @@ struct MobileCaption {
     Rect placement{},erase{};
     std::vector<Rect> lines,ruby;
 };
+struct StaleCapture:std::runtime_error { using std::runtime_error::runtime_error; };
+enum class UiStatus { Complete, Partial };
+struct IndexedReply { size_t index; std::string text; };
 struct MobileBatch {
     uint64_t ticket{};
     std::vector<MobileRequest> requests;
     std::vector<MobileCaption> captions;
     bool replace=false; // replace the complete layer, including when empty
+    int64_t nextDueMs=-1;
+    std::vector<std::string> identity{}; // UI sources before cache filtering
     std::string json()const;
 };
 class MobileEngine {
@@ -69,13 +76,18 @@ public:
     ~MobileEngine();
     void configure(MobileOptions);
     void resetHistory();
+    void resetCapture(); // Discard frames and staged results, preserving history and cache.
     void loadGlossary(std::string_view);
     // Use monotonic capture times. A changed scene invalidates outstanding tickets.
     // A busy worker can still observe clears without consuming a pending OCR pass.
     FrameDecision ingestFrame(FrameView,Clock::time_point now=Clock::now(),bool ocrAvailable=true);
-    MobileBatch ingestOcr(uint64_t ticket,std::span<const MobileBox>);
+    MobileBatch ingestOcr(uint64_t ticket,std::span<const MobileBox>,Clock::time_point now=Clock::now());
     // One translation per request in the original order. Invalid batches can be retried.
-    MobileBatch complete(uint64_t ticket,std::span<const std::string> translations);
+    MobileBatch complete(uint64_t ticket,std::span<const std::string> translations,
+                         Clock::time_point now=Clock::now());
+    MobileBatch completeUi(uint64_t ticket,std::span<const IndexedReply>,UiStatus,
+                           Clock::time_point now=Clock::now());
+    void commit(uint64_t ticket);
     void cancel(uint64_t ticket);
     static Endpoint validateEndpoint(TranslateProvider,std::string_view url,std::string_view region={});
 };

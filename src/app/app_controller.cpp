@@ -43,7 +43,8 @@ void AppController::startThread(HWND handle,bool probe,bool restoreManaged){
     startup=Startup::pending;
     {
         std::lock_guard guard(lock);
-        receiver=handle;state.config=cfg;
+        receiver=handle;state.config=cfg;state.translationGeneration=1;idleProbe=probe;
+        acceptingClears=!probe;
         activeServer=std::nullopt;online=false;
         pending.finish(generation);
         if(!probe && (restoreManaged || cfg.autostart) && managedEndpoint(cfg))pending.queue(Intent::start,generation);
@@ -54,8 +55,18 @@ void AppController::startThread(HWND handle,bool probe,bool restoreManaged){
             apartment.emplace();
             loop(initial,probe);
         }catch(...){
-            startup=Startup::failed;startup.notify_all();
-            diag::exception(L"app",L"Scan worker");warn(errorText());
+            {
+                std::lock_guard guard(lock);
+                online=false;activeServer=std::nullopt;speed=0;
+                activeBackend.clear();activeModel.clear();activeTier.clear();activeStatus.clear();
+                pending.finish(generation);
+                acceptingClears=false;
+                reply=Reply{generation,{}, {},true};
+                startup=Startup::failed;
+            }
+            startup.notify_all();
+            diag::exception(L"app",L"Scan worker");
+            warn(L"작업 스레드가 중지되었습니다. 앱을 다시 시작하세요. "+errorText());
         }
     });
 }
@@ -65,7 +76,7 @@ void AppController::waitForStartup(){
 }
 AppController::~AppController(){shutdown();}
 void AppController::shutdown(){
-    if(closing.exchange(true))return;
+    {std::lock_guard guard(lock);if(closing.exchange(true))return;}
     wake.notify_all();
     if(thread.joinable())thread.join();
 }
@@ -79,17 +90,34 @@ void AppController::update(Target game,bool active,bool manual,bool skipUi){
     if(active && (!state.active || game.window!=state.target.window))
         diag::info(L"capture",L"Start {}x{} DPI={}",game.client.w,game.client.h,game.dpi);
     auto prepareAfter=!cfg.sameOcr(state.config)?Clock::now()+300ms:state.prepareAfter;
-    if(!cfg.sameTranslation(state.config))pending.finish(generation);
-    state={cfg,game,active,manual,skipUi,prepareAfter};++generation;reply.reset();wake.notify_all();
+    // Keep the revision even if a provider changes twice between worker
+    // snapshots. Focus, target, and next-launch installation edits leave it intact.
+    auto translationGeneration=state.translationGeneration;
+    if(!cfg.sameTranslation(state.config)){
+        pending.finish(generation);
+        online=false;activeServer=std::nullopt;speed=0;
+        ++translationGeneration;
+    }
+    state={cfg,game,active,manual,skipUi,prepareAfter,translationGeneration};
+    ++generation;reply.reset();wake.notify_all();
+}
+void AppController::setSpeed(unsigned translationGeneration,int tokensPerSecond){
+    std::lock_guard guard(lock);
+    if(!closing && state.translationGeneration==translationGeneration)speed=tokensPerSecond;
 }
 void AppController::toggleServer(){
     std::lock_guard guard(lock);
-    if(!closing && !pending.busy() && managedEndpoint(state.config)){
+    if(!closing && !idleProbe && startup!=Startup::failed && !pending.busy() && managedEndpoint(state.config)){
         pending.queue(activeServer.load()?Intent::stop:Intent::start,generation);
         wake.notify_one();
     }
 }
-void AppController::clearCache(){clearRequested=true;wake.notify_one();}
+void AppController::clearCache(){
+    std::lock_guard guard(lock);
+    if(closing || !acceptingClears)return;
+    clearRequested=true;
+    wake.notify_one();
+}
 bool AppController::publish(Reply r){
     std::lock_guard guard(lock);
     if(generation!=r.id || closing || !PostMessageW(receiver,ready,0,0))return false;

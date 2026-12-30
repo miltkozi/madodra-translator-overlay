@@ -88,6 +88,8 @@ class CaptureService : Service() {
                 }
             }
             restart()
+        } catch (_: LinkageError) {
+            finishWith(NATIVE_FAILURE)
         } catch (_: Exception) { finishWith("화면 공유 시작 실패 · 권한과 설정을 확인하세요") }
         return START_NOT_STICKY
     }

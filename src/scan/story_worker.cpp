@@ -75,6 +75,18 @@ bool AppController::Worker::publishVerified(const PendingTitles& titles,Blocks& 
     return true;
 }
 
+void commitStoryWrites(Cache& cache,const PendingWrites& staged,const Blocks& visible,const TranslationKeys& keys){
+    // Validation may retire a title or outlive the managed process. Keep the
+    // batch namespace fixed and commit only rows belonging to this batch.
+    for(const auto& [key,value]:staged){
+        if(key.starts_with(keys.ui)){
+            auto source=std::wstring_view(key).substr(keys.ui.size());
+            if(std::ranges::none_of(visible,[&](const Block& b){return b.kind!=1 && source==b.ja;}))continue;
+        }else if(!key.starts_with(keys.story))continue;
+        cache.set(key,value);
+    }
+}
+
 void AppController::Worker::processStory(const Frame& frame) {
     if (auto pass=s.dialogue.storyPass(frame,view,layout,cinema,now)) {
         auto found = recognize(frame, layout, false,*pass);
@@ -120,6 +132,7 @@ void AppController::Worker::processStory(const Frame& frame) {
                 }else refreshVisible(nullptr,Clock::now());
                 return layoutChanged;
             };
+            const auto keys=server.cacheKeys();
             auto result = translate(*found, server, cache, proposed, cfgNow.turns, cancelled, &staged);
             if(!result){
                 auto failure=server.failure();
@@ -131,16 +144,8 @@ void AppController::Worker::processStory(const Frame& frame) {
             }
             if (stop() || layoutChanged || !s.acceptStory(result)) return;
             if(!publishVerified(titles,*found,centered) || stop())return;
-            // Only a rendered, generation-accepted layer can populate the
-            // cache. A title may have expired while its body was in flight.
-            const auto& uiPrefix=server.cacheKeys().ui;
-            for(const auto& [key,value]:staged){
-                if(key.starts_with(uiPrefix) && std::ranges::none_of(*found,[&](const Block& b){
-                    return b.kind!=1 && std::wstring_view(key).substr(uiPrefix.size())==b.ja;
-                }))continue;
-                cache.set(key,value);
-            }
-            app.speed = int(server.speed.load());
+            commitStoryWrites(cache,staged,*found,keys);
+            app.setSpeed(translationGeneration,server.speed.load());
             history = std::move(proposed);
             return;
         }

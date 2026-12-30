@@ -150,6 +150,7 @@ void UpdateWindow::layout(unsigned requested,const RECT* work){
     for(auto& c:controls)place(GetDlgItem(window,c.id),c.rect);
     place(notes,{38,98,508,137});
     auto next=CreateFontW(-p.px(14),0,0,0,FW_NORMAL,0,0,0,DEFAULT_CHARSET,0,0,CLEARTYPE_QUALITY,0,L"Malgun Gothic");
+    winrt::check_pointer(next);
     SendMessageW(notes,WM_SETFONT,reinterpret_cast<WPARAM>(next),TRUE);
     if(font)DeleteObject(font);
     font=next;InvalidateRect(window,nullptr,TRUE);
@@ -190,7 +191,7 @@ LRESULT CALLBACK UpdateWindow::proc(HWND h,UINT msg,WPARAM wp,LPARAM lp){
             return reinterpret_cast<LRESULT>(GetStockObject(DC_BRUSH));
         }
         case WM_PAINT:{
-            PAINTSTRUCT ps{};auto dc=BeginPaint(h,&ps);self->paint(dc);EndPaint(h,&ps);return 0;
+            Paint target(h);self->paint(target.dc);return 0;
         }
         case WM_DRAWITEM:{
             auto& item=*reinterpret_cast<DRAWITEMSTRUCT*>(lp);
@@ -218,7 +219,10 @@ LRESULT CALLBACK UpdateWindow::proc(HWND h,UINT msg,WPARAM wp,LPARAM lp){
         case WM_NCDESTROY:
             self->cancel();self->window=self->notes=nullptr;SetWindowLongPtrW(h,GWLP_USERDATA,0);break;
         }
-    }catch(...){self->progress={errorText()};self->refresh();}
+    }catch(...){
+        if(ui::handlePaintFailure(h,msg))return msg==WM_DRAWITEM?TRUE:0;
+        self->progress={errorText()};self->refresh();
+    }
     return DefWindowProcW(h,msg,wp,lp);
 }
 }

@@ -468,7 +468,7 @@ Blocks Ocr::battleCrop(const Frame& f,Rect r){
         auto result=attempt([&]{return gpu->read(f,r,false,*this,true);});
         if(!result){
             auto& error=result.error().message;
-            if(failure.failed(Clock::now(),error.contains(L"DEVICE_REMOVED") || error.contains(L"DEVICE_HUNG")))fallback();
+            if(failure.failed(Clock::now(),gpuDeviceLost(error)))fallback();
             return {};
         }
         failure={};

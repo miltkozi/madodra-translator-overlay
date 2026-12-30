@@ -10,10 +10,42 @@ internal fun nativeConfidence(score: Float): Float {
     require(score.isFinite() && score in 0f..1f) { "Invalid OCR confidence" }
     return if (score == 0f) 1f else score
 }
-enum class CoreMode(val id: Int) { STORY(0), UI(1), AUTO(2) }
+internal class StaleTicket(message: String) : IllegalArgumentException(message)
+internal class InvalidCoreInput(message: String) : IllegalArgumentException(message)
+internal class CoreProtocolError(message: String) : IllegalArgumentException(message)
+internal class CoreInternalError(message: String) : IllegalStateException(message)
+
+enum class CoreMode(val id: Int) {
+    STORY(JniSchema.MODE_STORY), UI(JniSchema.MODE_UI), AUTO(JniSchema.MODE_AUTO)
+}
+enum class CoreScene(val id: Int) {
+    STORY(JniSchema.STORY), BATTLE_COMMAND(JniSchema.BATTLE_COMMAND), BATTLE_ACTION(JniSchema.BATTLE_ACTION),
+    MAP_EXPLORE(JniSchema.MAP_EXPLORE), MENU_POPUP(JniSchema.MENU_POPUP), TRANSITION(JniSchema.TRANSITION),
+    UNKNOWN(JniSchema.UNKNOWN)
+}
 data class Decision(val ticket: Long, val clear: Boolean, val viewport: List<Int>, val ui: Boolean,
                     val crop: Box? = null, val subtitlePill: Boolean = false, val secondLine: Box? = null,
-                    val firstLine: Box? = null, val dialogue: Box? = null)
+                    val firstLine: Box? = null, val dialogue: Box? = null, val scene: CoreScene = CoreScene.UNKNOWN,
+                    val nextDueMs: Long = -1)
+
+internal fun decodeDecision(d: LongArray, mode: CoreMode): Decision = with(JniSchema) {
+    fun expect(ok: Boolean) { if (!ok) throw CoreProtocolError("Invalid frame schema") }
+    expect(d.size == LENGTH && d[HEADER] == VERSION.toLong())
+    expect(d[MODE] == mode.id.toLong() && d[NEXT_DUE_MS] >= -1 && d[TICKET] >= 0)
+    val scene = CoreScene.entries.firstOrNull { it.id.toLong() == d[SCENE] }
+        ?: throw CoreProtocolError("Unknown scene")
+    fun flag(i: Int) = d[i].also { expect(it in 0L..1L) } == 1L
+    fun coord(i: Int) = d[i].also { expect(it in 0..Int.MAX_VALUE.toLong()) }.toInt()
+    fun box(i: Int): Box? {
+        val r = Box(coord(i + X), coord(i + Y), coord(i + WIDTH), coord(i + HEIGHT))
+        if (r == Box(0, 0, 0, 0)) return null
+        expect(r.w > 0 && r.h > 0 && r.right > 0 && r.bottom > 0)
+        return r
+    }
+    val view = box(VIEWPORT) ?: throw CoreProtocolError("Missing viewport")
+    Decision(d[TICKET], flag(CLEAR), listOf(view.x, view.y, view.w, view.h), flag(UI),
+        box(CROP), flag(PILL), box(SECOND_LINE), box(FIRST_LINE), box(DIALOGUE), scene, d[NEXT_DUE_MS])
+}
 
 internal fun decodeEndpoint(provider: Provider, data: ByteArray): Endpoint {
     val fields = data.strictText().split('\n')
@@ -29,7 +61,9 @@ class MobileCore : Closeable {
         fun bundled(context: Context) = context.assets.open("glossaries/madoka_exedra.txt").use { it.readBytes() }
     }
 
-    private var handle = nativeCreate()
+    private val fields = LongArray(JniSchema.LENGTH).apply { this[JniSchema.HEADER] = JniSchema.VERSION.toLong() }
+    private var mode = CoreMode.STORY
+    private var handle = nativeCreateV2(JniSchema.VERSION, JniSchema.LENGTH)
     private fun open() = handle.also { check(it != 0L) }
 
     @Synchronized override fun close() {
@@ -38,57 +72,85 @@ class MobileCore : Closeable {
     }
     @Synchronized fun load(data: ByteArray) = nativeLoadGlossary(open(), data)
     @Synchronized fun configure(mode: CoreMode, safe: SafeArea = SafeArea(), aspect: Double = 0.0,
-                                hybridMask: Box? = null) =
+                                hybridMask: Box? = null) {
+        require(aspect.isFinite() && aspect >= 0)
         nativeSetViewport(open(), mode.id, safe.left, safe.top, safe.right, safe.bottom, aspect,
             hybridMask?.x ?: 0, hybridMask?.y ?: 0, hybridMask?.w ?: 0, hybridMask?.h ?: 0)
+        this.mode = mode
+    }
 
     @Synchronized fun ingest(buffer: ByteBuffer, w: Int, h: Int, rowStride: Int, pixelStride: Int,
                              ocrAvailable: Boolean = true): Decision {
         // JNI reads the direct buffer's address and capacity. The retained plane
         // already spans the entire buffer, including on repeated debounce polls.
         val input = if (buffer.remaining() == buffer.capacity()) buffer else buffer.slice()
-        val d = nativeIngestFrameRgba(open(), input, w, h, rowStride, pixelStride, ocrAvailable)
-        fun box(i: Int) = if (d[i + 2] > 0)
-            Box(d[i].toInt(), d[i + 1].toInt(), d[i + 2].toInt(), d[i + 3].toInt()) else null
-        return Decision(d[0], d[1] != 0L, List(4) { d[it + 2].toInt() }, d[6] != 0L,
-            box(7), d[11] != 0L, box(12), box(16), box(20))
+        nativeIngestFrameRgbaV2(open(), input, w, h, rowStride, pixelStride, ocrAvailable, fields)
+        return decodeDecision(fields, mode)
     }
 
-    @Synchronized fun submit(id: Long, lines: List<Line>): JSONObject {
+    // Standalone callers own a synchronous capture. The pipeline explicitly stages
+    // both cached OCR hits and HTTP replies until the projection queue validates them.
+    @Synchronized fun submit(id: Long, lines: List<Line>) = stageOcr(id, lines).also {
+        if (it.getBoolean("replace")) commit(id)
+    }
+
+    @Synchronized internal fun stageOcr(id: Long, lines: List<Line>): JSONObject {
         require(lines.size <= 4096)
-        val bounds = FloatArray(lines.size * 5)
+        val bounds = FloatArray(lines.size * JniSchema.BOX_SIZE)
         val labels = Array(lines.size) { i ->
             val line = lines[i]
-            bounds[i * 5] = line.x.toFloat()
-            bounds[i * 5 + 1] = line.y.toFloat()
-            bounds[i * 5 + 2] = line.width.toFloat()
-            bounds[i * 5 + 3] = line.height.toFloat()
+            bounds[i * JniSchema.BOX_SIZE + JniSchema.X] = line.x.toFloat()
+            bounds[i * JniSchema.BOX_SIZE + JniSchema.Y] = line.y.toFloat()
+            bounds[i * JniSchema.BOX_SIZE + JniSchema.WIDTH] = line.width.toFloat()
+            bounds[i * JniSchema.BOX_SIZE + JniSchema.HEIGHT] = line.height.toFloat()
             // ML Kit uses zero for unavailable confidence. Preserve the raw
             // score for pass selection and diagnostics until the JNI boundary.
-            bounds[i * 5 + 4] = nativeConfidence(line.confidence)
+            bounds[i * JniSchema.BOX_SIZE + JniSchema.CONFIDENCE] = nativeConfidence(line.confidence)
             line.text.utf8()
         }
         return JSONObject(nativeSubmitOcr(open(), id, labels, bounds).strictText())
     }
-    fun complete(id: Long, answers: List<String>) =
-        complete(id, Replies().apply { answers.forEach(::add) })
-    @Synchronized internal fun complete(id: Long, answers: Replies) =
+    @Synchronized fun complete(id: Long, answers: List<String>) =
+        stageStory(id, Replies().apply { answers.forEach(::add) }).also { commit(id) }
+    @Synchronized internal fun stageStory(id: Long, answers: Replies) =
         JSONObject(nativeSubmitTranslations(open(), id, answers.array()).strictText())
+    @Synchronized internal fun completeUi(id: Long, answers: List<IndexedReply>, status: UiStatus) =
+        JSONObject(nativeCompleteUi(open(), id, answers.map { it.index }.toIntArray(),
+            answers.map { it.bytes }.toTypedArray(), status.id).strictText())
+    @Synchronized internal fun commit(ticket: Long) = nativeCommit(open(), ticket)
+    @Synchronized internal fun resetCapture() = nativeResetCapture(open())
     fun validate(config: Configuration): Endpoint = decodeEndpoint(config.provider,
         nativeValidateEndpoint(config.provider.key.utf8(), config.url.utf8(), config.region.utf8()))
     @Synchronized fun reset(ticket: Long = 0) = nativeReset(open(), ticket)
     @Synchronized fun clearCache() = nativeClearCache(open())
-    fun selfTest(data: ByteArray) = nativeSelfTest(data)
+    @Synchronized fun selfTest(data: ByteArray): Int {
+        // Exercise the real JNI boundary in the bundled device self-test. A
+        // zero ticket can never own a job. Bad geometry fails before lookup.
+        val h = open()
+        try {
+            nativeSubmitOcr(h, 0, emptyArray(), FloatArray(0))
+            error("Accepted stale ticket")
+        } catch (_: StaleTicket) { /* expected */ }
+        try {
+            nativeSubmitOcr(h, 0, emptyArray(), FloatArray(1))
+            error("Accepted invalid geometry")
+        } catch (_: InvalidCoreInput) { /* expected */ }
+        return nativeSelfTest(data)
+    }
 
-    private external fun nativeCreate(): Long
+    private external fun nativeCreateV2(version: Int, count: Int): Long
     private external fun nativeDestroy(h: Long)
     private external fun nativeLoadGlossary(h: Long, data: ByteArray)
     private external fun nativeSetViewport(h: Long, mode: Int, l: Int, t: Int, r: Int, b: Int, aspect: Double,
                                            maskX: Int, maskY: Int, maskW: Int, maskH: Int)
-    private external fun nativeIngestFrameRgba(h: Long, plane: ByteBuffer, w: Int, height: Int, row: Int,
-                                              pixel: Int, ocrAvailable: Boolean): LongArray
+    private external fun nativeIngestFrameRgbaV2(h: Long, plane: ByteBuffer, w: Int, height: Int, row: Int,
+                                              pixel: Int, ocrAvailable: Boolean, fields: LongArray)
     private external fun nativeSubmitOcr(h: Long, id: Long, labels: Array<ByteArray>, bounds: FloatArray): ByteArray
     private external fun nativeSubmitTranslations(h: Long, id: Long, answers: Array<ByteArray>): ByteArray
+    private external fun nativeCompleteUi(h: Long, id: Long, indices: IntArray, answers: Array<ByteArray>,
+                                         status: Int): ByteArray
+    private external fun nativeCommit(h: Long, id: Long)
+    private external fun nativeResetCapture(h: Long)
     private external fun nativeValidateEndpoint(key: ByteArray, url: ByteArray, region: ByteArray): ByteArray
     private external fun nativeReset(h: Long, ticket: Long)
     private external fun nativeClearCache(h: Long)
