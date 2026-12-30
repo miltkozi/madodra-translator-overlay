@@ -28,6 +28,7 @@ adb -s $env:ANDROID_SERIAL install -r app/build/outputs/apk/debug/app-debug.apk
 | `app/src/main/cpp/{CMakeLists.txt,jni_bridge.cpp}` | 루트 MadodraPortableCore 링크, MobileEngine JNI 어댑터 |
 | `app/src/main/java/dev/miltkozi/madodra/` | 아래 Kotlin 파일 |
 | `Activities.kt` | MainActivity, DiagnosticActivity, 화면 공유 동의 |
+| `AppUpdater.kt`, `res/xml/updater_paths.xml` | GitHub 릴리스 확인, APK 검증과 설치 파일 공유 범위 |
 | `CaptureService.kt`, `CaptureState.kt` | 서비스 수명, 알림, 모드 전환과 세대 관리 |
 | `ProjectionSession.kt` | 화면 공유, 회전·크기 변경, 가상 디스플레이와 프레임 버퍼 관리 |
 | `ExclusionProbe.kt`, `ExclusionVerifier.kt` | 두 프레임으로 오버레이 제외 확인, 조작 버튼 유입 감시 |
@@ -35,7 +36,7 @@ adb -s $env:ANDROID_SERIAL install -r app/build/outputs/apk/debug/app-debug.apk
 | `OverlayController.kt`, `Geometry.kt`, `ScanLayout.kt` | 좌표 변환, 자막과 UI 표시 |
 | `MobileCore.kt`, `OcrEngine.kt`, `OcrBuffers.kt` | 동기화된 JNI 수명 관리, ML Kit 일본어 OCR과 버퍼 재사용 |
 | `Settings.kt`, `TranslationPolicy.kt`, `Translator.kt` | 사용자 설정, Keystore, 제공자별 통신 |
-| `app/src/test/java/dev/miltkozi/madodra/{CaptureComponentsTest,CaptureStateTest,ExclusionProbeTest,FailureGateTest,GameplayTest,GeometryTest,OcrBuffersTest,ScanLayoutTest,SubtitleTest,TranslatorTest}.kt` | JVM 단위 테스트 |
+| `app/src/test/java/dev/miltkozi/madodra/*Test.kt` | 번역, 업데이트, 캡처 및 화면 처리 JVM 단위 테스트 |
 | `app/src/androidTest/java/dev/miltkozi/madodra/DeviceTest.kt` | 기기 통합 테스트 |
 
 ## 처음 사용하기
@@ -59,6 +60,22 @@ adb -s $env:ANDROID_SERIAL install -r app/build/outputs/apk/debug/app-debug.apk
 네트워크와 요청 한도 오류는 2초부터 최대 30초까지 대기 시간을 늘립니다. 같은 입력의 형식 오류는 다시 보내지 않으며 서버 응답 형식 오류는 2초 뒤 한 번만 재시도합니다. 인증, 할당량, 서버 경로 오류가 발생하면 공유가 중지됩니다. 설정을 확인하고 공유를 다시 시작하세요. OCR이 8초 안에 끝나지 않아도 공유를 중지합니다.
 
 화면 이미지는 로컬에서 처리합니다. 일본어 OCR 텍스트, 일치 용어와 문맥은 설정한 서버로 전송될 수 있습니다. 전체 화면 공유 중에는 다른 앱의 내용도 인식할 수 있습니다. 결제, 계정, 개인 메시지 화면을 열기 전에 공유를 중지하세요.
+
+## PFN PLaMo API
+
+번역 서버에서 **PFN PLaMo API**를 선택하고 API 키를 입력한 뒤 **설정 저장 후 연결 테스트**를 누르세요. 기본 주소는 `https://api.platform.preferredai.jp/v1/chat/completions`입니다. 연결 테스트도 짧은 일본어 문장 한 건을 번역합니다.
+
+기본 모델 `plamo-3.0-translate-trial`은 [PFN의 안내](https://docs.plamo.preferredai.jp/en/api)에 따라 **2027-01-31에 종료**됩니다. 이후에도 사용하려면 요금을 확인하고 모델 칸에 `plamo-3.0-translate`를 직접 입력한 뒤 설정을 저장하세요. 앱은 유료 모델로 자동 전환하지 않습니다.
+
+API 키는 Android Keystore의 AES-256-GCM 키로 암호화하고 제공자와 서버 주소(프로토콜, 호스트, 포트)에 연결해 저장합니다. 주소를 바꿀 때는 신뢰하는 HTTPS 서버인지 확인하세요.
+
+## GitHub 업데이트
+
+1. 메인 화면 아래에서 **업데이트 확인**을 누릅니다. 공식 저장소의 최신 정식 릴리스와 새 버전의 `SHA256SUMS.txt`를 확인합니다.
+2. **업데이트 다운로드 및 설치**를 누릅니다. 설치 권한이 필요하면 **설정 열기**에서 이 앱을 허용하고 돌아와 버튼을 다시 누르세요.
+3. 앱이 APK의 크기, SHA-256, 앱 ID와 버전을 확인하면 Android 설치 화면에서 설치를 승인합니다. 설치 후에는 권한을 꺼도 됩니다.
+
+배포할 때는 릴리스 태그와 APK의 `versionName`을 맞추고 `versionCode`를 올리세요. 기존 앱과 같은 키로 서명한 APK 한 개(예: `MadodraOverlay-8.1.0-android.apk`)를 올리고 `SHA256SUMS.txt`에 64자리 SHA-256, 공백 두 칸, 정확한 APK 파일명을 한 줄로 추가하세요. Windows ZIP 항목은 그대로 둡니다.
 
 ## 단일 앱 오버레이 제외 검사
 

@@ -32,6 +32,7 @@ class TranslatorTest {
     private fun client(p: Provider, region: String = "", pro: Boolean = false, probeMs: Long = 6000): Translator {
         val (path, probe) = when (p) {
             Provider.PLAMO -> "/v1/chat/completions" to "/health"
+            Provider.PFN_PLAMO -> "/v1/chat/completions".let { it to it }
             Provider.OPENAI -> "/api/v1/chat/completions" to "/api/v1/key"
             Provider.GOOGLE -> "/language/translate/v2" to "/language/translate/v2/languages?target=ko"
             Provider.AZURE -> "/translate?api-version=3.0&from=ja&to=ko".let { it to it }
@@ -52,6 +53,112 @@ class TranslatorTest {
     private fun interruptedError(code: Int) {
         server.enqueue(MockResponse().setResponseCode(code)
             .setBody("x".repeat(8192)).setSocketPolicy(SocketPolicy.DISCONNECT_DURING_RESPONSE_BODY))
+    }
+
+    private fun pfnRequest(probe: Boolean = false): JSONObject {
+        val request = server.takeRequest(2, TimeUnit.SECONDS)!!
+        assertEquals("POST", request.method)
+        assertEquals("/v1/chat/completions", request.path)
+        assertEquals("Bearer fake", request.getHeader("Authorization"))
+        assertEquals("application/json", request.getHeader("Content-Type"))
+        val body = JSONObject(request.body.readUtf8())
+        val fields = setOf("model", "temperature", "messages", "chat_template_kwargs")
+        assertEquals(if (probe) fields + "max_tokens" else fields, body.keys().asSequence().toSet())
+        assertEquals("plamo-3.0-translate-trial", body.getString("model"))
+        assertEquals(0, body.getInt("temperature"))
+        if (probe) assertEquals(16, body.getInt("max_tokens"))
+        else assertFalse(body.has("max_tokens"))
+        val kwargs = body.getJSONObject("chat_template_kwargs")
+        assertEquals("ja", kwargs.getString("source_lang"))
+        assertEquals("ko", kwargs.getString("target_lang"))
+        return body
+    }
+
+    @Test fun pfnDialogueUsesOnlyPairedHistoryAndGlossary() {
+        reply(chat)
+        assertEquals("번역", client(Provider.PFN_PLAMO).translate(task))
+        val body = pfnRequest()
+        val expected = (1..4).flatMap { listOf("user" to "ja$it", "assistant" to "ko$it") } + ("user" to "魔法少女")
+        assertEquals(expected, body.getJSONArray("messages").mapObjects { it.getString("role") to it.getString("content") })
+        val terms = body.getJSONObject("chat_template_kwargs").getJSONArray("glossary")
+        assertEquals(listOf("魔法" to "마법"), terms.mapObjects { it.getString("source") to it.getString("target") })
+    }
+
+    @Test fun pfnUiAndProbeOmitGlossaryAndHistory() {
+        val c = client(Provider.PFN_PLAMO)
+        reply(chat)
+        c.translate(task.put("dialogue", false).put("terms", JSONArray()))
+        reply(chat)
+        c.probe()
+        for ((probe, input) in listOf(false to "魔法少女", true to "こんにちは。")) {
+            val body = pfnRequest(probe)
+            assertEquals(setOf("source_lang", "target_lang"), body.getJSONObject("chat_template_kwargs").keys().asSequence().toSet())
+            assertEquals(listOf("user" to input),
+                body.getJSONArray("messages").mapObjects { it.getString("role") to it.getString("content") })
+        }
+        reply("""{"data":[{"id":"model"}]}""")
+        failure(Failure.Protocol) { c.probe() }
+    }
+
+    @Test fun pfnRequiresExplicitStopForTranslationAndProbe() {
+        for (reason in listOf(null, "", JSONObject.NULL, "length")) {
+            val body = JSONObject(chat)
+            body.getJSONArray("choices").getJSONObject(0).put("finish_reason", reason)
+            reply(body.toString())
+            failure(Failure.Protocol) { client(Provider.PFN_PLAMO).translate(task) }
+            reply(body.toString())
+            failure(Failure.Protocol) { client(Provider.PFN_PLAMO).probe() }
+        }
+        assertEquals(8, server.requestCount)
+    }
+
+    @Test fun pfnIncompatibleModelSuspendsAcrossDifferentInputs() {
+        val c = client(Provider.PFN_PLAMO)
+        reply("""{"error":{"message":"Model does not support chat_template_kwargs","param":"model"}}""", 400)
+        reply(chat)
+        failure(Failure.Endpoint) { c.translate(task) }
+        val next = assertThrows(TranslationError::class.java) {
+            c.translate(JSONObject().put("input", "別の台詞"))
+        }
+        assertEquals(Failure.Endpoint, next.kind)
+        assertTrue(next.suppressedRequest)
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test fun pfnExplicitTextErrorAllowsDifferentInputWhileUnknownBadRequestSuspends() {
+        val c = client(Provider.PFN_PLAMO)
+        reply("""{"error":{"param":"messages[0].content"}}""", 400)
+        failure(Failure.Input) { c.translate(task) }
+        reply(chat)
+        assertEquals("번역", c.translate(JSONObject().put("input", "別の台詞")))
+        assertEquals(Failure.Endpoint, classify(Provider.PFN_PLAMO, 400, ""))
+        assertEquals(Failure.Endpoint, classify(Provider.PFN_PLAMO, 400, """{"error":{"param":"chat_template_kwargs"}}"""))
+    }
+
+    @Test fun pfnEndpointRequiresKeyAndChatProbe() {
+        val p = Provider.PFN_PLAMO
+        assertEquals("pfn_plamo", p.key)
+        assertEquals("https://api.platform.preferredai.jp/v1/chat/completions", p.defaultUrl)
+        val path = "/v1/chat/completions"
+        fun endpoint(probe: String, key: Int) =
+            decodeEndpoint(p, "https://api.platform.preferredai.jp:443\n$path\n$probe\n$key\n/v1/models".utf8())
+        assertThrows(IllegalArgumentException::class.java) { endpoint(path, 0) }
+        assertThrows(IllegalArgumentException::class.java) { endpoint("/health", 1) }
+        failure(Failure.Auth) { Translator(Configuration(p), endpoint(path, 1), "") }
+        assertEquals(0, server.requestCount)
+        reply("{}", 422)
+        failure(Failure.Input) { client(p).translate(task) }
+    }
+
+    @Test fun pfnCredentialsAreAuthenticatedPerOriginAndProvider() {
+        val cipher = SecretCipher(javax.crypto.KeyGenerator.getInstance("AES").apply { init(256) }.generateKey())
+        val origin = "https://api.platform.preferredai.jp:443"
+        val p = Provider.PFN_PLAMO
+        val data = cipher.encrypt(p, origin, "synthetic-test")
+        assertEquals("synthetic-test", cipher.decrypt(p, origin, data))
+        assertFalse(data.contentEquals(cipher.encrypt(p, origin, "synthetic-test")))
+        assertThrows(javax.crypto.AEADBadTagException::class.java) { cipher.decrypt(Provider.PLAMO, origin, data) }
+        assertThrows(javax.crypto.AEADBadTagException::class.java) { cipher.decrypt(p, "https://example.com:443", data) }
     }
 
     @Test fun interruptedStatusOnlyErrorsStillSuspend() {

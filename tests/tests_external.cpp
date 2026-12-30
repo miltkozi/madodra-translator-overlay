@@ -98,9 +98,9 @@ struct Mock {
         c.apiKeyDpapi=protectApiKey(secret,provider,c.apiKeyOrigin);
         return c;
     }
-    JsonObject body()const{
-        require(count.load()>0,"No mock POST");
-        auto& r=requests.front();
+    JsonObject body(size_t index=0)const{
+        require(count.load()>index,"No mock POST");
+        auto& r=requests[index];
         return JsonObject::Parse(wide(r.substr(r.find("\r\n\r\n")+4)));
     }
 };
@@ -338,7 +338,7 @@ void isolation(TestSuite& suite){
     run(local,L"로컬",false);
     run(first,L"첫 모델",false);
     for(auto cfg:{cloudConfig(DeepL),cloudConfig(AzureTranslator),cloudConfig(AzureTranslator,L"koreacentral"),
-                  cloudConfig(GoogleTranslate)}){
+                  cloudConfig(GoogleTranslate),cloudConfig(PfnPlamo)}){
         client.configure(cfg);
         run(client.cacheKeys(),Str(providerKey(cfg.provider))+cfg.azureRegion,false);
     }
@@ -816,6 +816,98 @@ void cloudTransport(TestSuite& suite,const History& h){
         !log.contains(source) && !log.contains(translated) && !log.contains(L"Ocp-Apim-") && !log.contains(L"X-Goog-"),
         L"Cloud logs exclude keys, headers, queries and text");
 }
+void pfnTransport(TestSuite& suite,const History& h){
+    auto file=suite.scratch/L"pfn.json";
+    saveFile(file,LR"({"translation_provider":"pfn_plamo"})");
+    Config cfg;cfg.load(file);
+    suite.test(cfg.provider==PfnPlamo && cfg.externalEndpoint==pfnPlamoUrl &&
+        cfg.externalModel==L"plamo-3.0-translate-trial" && !Server(cfg).isConfiguredReady() &&
+        !attempt([]{authorization(PfnPlamo,L"");}),L"PFN defaults and mandatory API key");
+    cfg.apiKeyOrigin=translationEndpoint(cfg).origin;
+    cfg.apiKeyDpapi=protectApiKey(secret,cfg.provider,cfg.apiKeyOrigin);
+    cfg.externalModel=L"plamo-3.0-translate";
+    cfg.save(file);
+    Config saved;saved.load(file);
+    auto key=unprotectApiKey(saved.apiKeyDpapi,PfnPlamo,saved.apiKeyOrigin);
+    suite.test(saved.sameTranslation(cfg) && key && key->view()==secret && !readFile(file).contains(secret) &&
+        !unprotectApiKey(saved.apiKeyDpapi,OpenAiCompat,saved.apiKeyOrigin) &&
+        !unprotectApiKey(saved.apiKeyDpapi,PfnPlamo,L"https://other.example:443"),
+        L"PFN model and ciphertext round trip, isolated by origin and provider");
+    const Reply ok{200,R"({"choices":[{"message":{"content":"비밀 마법"},"finish_reason":"stop"}]})",{}};
+    Mock mock({ok,ok,ok,{200,R"({"choices":[{"message":{"content":"こんにちは。"},"finish_reason":"stop"}]})",{}},
+               {401,utf(secret),{}}});
+    Server server(saved);
+    ServerTestAccess::loopback(server,mock.url);
+    suite.test(server.healthy() && mock.count==0 && server.cacheKeys().story.ends_with(L"|plamo-3.0-translate|story|"),
+               L"PFN health is passive and cache includes selected model");
+    suite.test(server.translate(source,h,running)==translated,L"PFN story completion");
+    auto body=mock.body();
+    auto messages=body.GetNamedArray(L"messages");
+    auto languages=body.GetNamedObject(L"chat_template_kwargs");
+    auto entries=languages.GetNamedArray(L"glossary");
+    const wchar_t* expected[]={L"昨日",L"어제",L"今日",L"오늘",source};
+    bool ordered=messages.Size()==std::size(expected);
+    for(unsigned i=0;ordered && i<messages.Size();++i){
+        auto item=messages.GetObjectAt(i);
+        ordered=item.Size()==2 && str(item,L"role")==((i%2)?L"assistant":L"user") && str(item,L"content")==expected[i];
+    }
+    suite.test(ordered && body.Size()==4 && str(body,L"model")==saved.externalModel &&
+        body.GetNamedNumber(L"temperature")==0 && !body.HasKey(L"max_tokens") &&
+        languages.Size()==3 && str(languages,L"source_lang")==L"ja" && str(languages,L"target_lang")==L"ko" &&
+        entries.Size()==2 && str(entries.GetObjectAt(0),L"source")==L"魔法" &&
+        str(entries.GetObjectAt(0),L"target")==L"마법" && str(entries.GetObjectAt(1),L"source")==L"昨日",
+        L"PFN pairs and final user only, template languages and matched glossary without local options");
+    auto trial=cloudConfig(PfnPlamo);
+    server.configure(trial);ServerTestAccess::loopback(server,mock.url);
+    const Str longUi=L"あまどか"+Str(512,L'文');
+    suite.test(server.translate(longUi,h,running,true)==translated &&
+               server.testConnection().contains(L"PFN PLaMo"),L"PFN UI and explicit translation probe");
+    for(size_t i:{1u,2u}){
+        auto request=mock.body(i);
+        auto inputs=request.GetNamedArray(L"messages");
+        auto args=request.GetNamedObject(L"chat_template_kwargs");
+        suite.test(str(request,L"model")==pfnPlamoModel && inputs.Size()==1 &&
+            str(inputs.GetObjectAt(0),L"role")==L"user" &&
+            str(inputs.GetObjectAt(0),L"content")== (i==1?longUi:L"こんにちは。") &&
+            (i==1?!request.HasKey(L"max_tokens"):request.GetNamedNumber(L"max_tokens")==32) &&
+            args.Size()==2 && str(args,L"source_lang")==L"ja" && str(args,L"target_lang")==L"ko" &&
+            !args.HasKey(L"glossary"),L"PFN UI/probe omit history and unmatched kana substring");
+    }
+    suite.test(!attempt([&]{server.testConnection();}) && !attempt([&]{server.testConnection();}) &&
+        server.failure().suspended() && mock.count==5 && std::ranges::all_of(mock.requests,[](const auto& r){
+            return r.starts_with("POST /v1/chat/completions ") && r.contains("Content-Type: application/json\r\n") &&
+                   r.contains("Authorization: Bearer mock-api-key-A926\r\n");
+        }),L"PFN authenticated POST only, reject echo and suspend on failed authentication");
+    for(auto data:{R"({"choices":[{"message":{"content":"미완성"}}]})",
+                   R"({"choices":[{"finish_reason":"","message":{"content":"미완성"}}]})",
+                   R"({"choices":[{"finish_reason":"length","message":{"content":"미완성"}}]})"}){
+        Reply bad{200,data,{}};
+        Mock malformed({bad,bad});
+        server.configure(trial);ServerTestAccess::loopback(server,malformed.url);
+        Cache cache;
+        History history;
+        Blocks rows{{1,{},source,{}}};
+        suite.test(!attempt([&]{server.testConnection();}) && !translate(rows,server,cache,history,4,running) &&
+            server.failure().kind==FailureKind::Protocol && malformed.count==2 && !cache.size() &&
+            history.empty() && rows.front().ko.empty(),L"PFN probe and story require stop before cache or history commit");
+    }
+    Mock invalid({{400,R"({"detail":"Provide source/translation pairs followed by one user message."})",{}},ok});
+    auto now=Clock::now();
+    Server gated(trial,[&]{return now;});
+    ServerTestAccess::loopback(gated,invalid.url);
+    auto ask=[&](const Str& text){return attempt([&]{return gated.translate(text,h,running);});};
+    suite.test(!ask(source) && gated.failure().kind==FailureKind::Input && gated.failure().waitingForInput(),
+               L"PFN 400 immediately blocks this input");
+    now+=24h;
+    suite.test(!ask(source) && invalid.count==1 && ask(L"次の文").value_or(L"")==translated &&
+               invalid.count==2 && gated.failure().kind==FailureKind::None,
+               L"PFN 400 cannot retry on a timer and changed input releases the gate");
+    diag::stop();
+    auto log=readFile(suite.scratch/L"logs/overlay.log");
+    suite.test(log.contains(L"pfn_plamo") && !log.contains(secret) && !log.contains(saved.apiKeyDpapi) &&
+        !log.contains(trial.apiKeyDpapi) && !log.contains(L"Authorization") && !log.contains(source) &&
+        !log.contains(translated),L"PFN logs exclude credentials, headers, requests and replies");
+}
 void transport(TestSuite& suite,const History& h){
     Reply ok{200,R"({"choices":[{"message":{"content":"비밀 마법"},"finish_reason":"stop"}]})",{}};
     Reply models{200,R"({"data":[{"id":"model-id"}]})",{}};
@@ -1000,6 +1092,19 @@ void providerFields(TestSuite& suite){
     chat.apiKeyDpapi=protectApiKey(secret,GoogleTranslate,chat.apiKeyOrigin);
     dialog.createHidden(GetModuleHandleW(nullptr),nullptr,chat);h=dialog.handle();
     suite.test(!IsWindowEnabled(button(L"키 삭제")),L"Provider-mismatched DPAPI key is not deletable");
+    dialog.createHidden(GetModuleHandleW(nullptr),nullptr,Config{},[&](const Config& update){saved=update;});
+    h=dialog.handle();click(L"PFN PLaMo API");
+    url=FindWindowExW(h,nullptr,L"EDIT",nullptr);
+    model=FindWindowExW(h,url,L"EDIT",nullptr);
+    key=FindWindowExW(h,model,L"EDIT",nullptr);
+    SendDlgItemMessageW(h,IDOK,BM_CLICK,0,0);
+    suite.test(dialog.handle()==h && fieldText(url)==pfnPlamoUrl && fieldText(model)==pfnPlamoModel &&
+        IsWindowEnabled(url) && IsWindowEnabled(model) && IsWindowEnabled(key),L"PFN editable preset blocks keyless save");
+    SetWindowTextW(model,L"plamo-3.0-translate");SetWindowTextW(key,secret);
+    SendDlgItemMessageW(h,IDOK,BM_CLICK,0,0);
+    suite.test(!dialog.handle() && saved.provider==PfnPlamo && saved.externalModel==L"plamo-3.0-translate" &&
+        saved.apiKeyOrigin==translationEndpoint(saved).origin && Server(saved).isConfiguredReady() &&
+        info.serverName(saved).starts_with(L"PFN PLaMo API"),L"PFN editor applies model and protected key");
 }
 void anonymousSwitch(TestSuite& suite){
     Config account;account.provider=OpenAiCompat;account.externalEndpoint=defaultChatUrl;account.externalModel=defaultChatModel;
@@ -1071,7 +1176,25 @@ void windows(TestSuite& suite){
     }
     for(unsigned dpi:{96u,120u,144u,168u,192u})
         settings.preview(suite.scratch/(L"external-"+std::to_wstring(dpi)+L".png"),dpi);
-    for(auto choice:{L"로컬 서버",L"OpenAI 호환",L"원격 PLaMo-3",L"Azure 번역",L"Google 번역",L"DeepL API"})
+    Config pfn;pfn.provider=PfnPlamo;
+    auto badge=info.serverName(pfn);
+    pfn.externalEndpoint=L"https://proxy.example/v1";
+    suite.test(badge==L"PFN PLaMo API" && info.serverName(pfn)==badge+L" · proxy.example",
+               L"Only the official PFN origin uses the short label");
+    for(unsigned dpi:{96u,120u,144u}){
+        auto dc=CreateCompatibleDC(nullptr);
+        auto font=CreateFontW(-MulDiv(12,dpi,96),0,0,0,FW_NORMAL,0,0,0,DEFAULT_CHARSET,
+                              0,0,CLEARTYPE_QUALITY,0,L"Malgun Gothic");
+        auto old=SelectObject(dc,font);
+        SIZE extent{};
+        auto available=MulDiv(578+221-4,dpi,96)-MulDiv(578+26,dpi,96);
+        bool fits=old && GetTextExtentPoint32W(dc,badge.c_str(),int(badge.size()),&extent) &&
+                  extent.cx>0 && extent.cx<available;
+        SelectObject(dc,old);DeleteObject(font);DeleteDC(dc);
+        suite.test(fits,std::format(L"PFN status badge at {} DPI fits without ellipsis, {} of {} px",dpi,extent.cx,available));
+    }
+    constexpr auto grid=std::array{L"로컬 서버",L"원격 PLaMo-3",L"PFN PLaMo API",L"OpenAI 호환",L"Azure 번역",L"Google 번역",L"DeepL API"};
+    for(auto choice:grid)
     for(unsigned dpi:{96u,120u,144u,168u,192u})for(RECT work:{RECT{0,0,1920,1080},RECT{0,0,1366,728},RECT{0,0,1366,672}}){
         SendMessageW(FindWindowExW(hwnd,nullptr,L"BUTTON",choice),BM_CLICK,0,0);
         dialog.layout(dpi,nullptr,&work);
@@ -1112,17 +1235,17 @@ void windows(TestSuite& suite){
         }
         DeleteDC(dc);
         int i=0;
-        for(auto name:{L"로컬 서버",L"OpenAI 호환",L"원격 PLaMo-3",L"Azure 번역",L"Google 번역",L"DeepL API"}){
+        for(auto name:grid){
             RECT box{};
             fits&=GetWindowRect(FindWindowExW(hwnd,nullptr,L"BUTTON",name),&box)!=0;
             MapWindowPoints(nullptr,hwnd,reinterpret_cast<POINT*>(&box),2);
-            fits&=box.left==MulDiv(24+186*(i%3),scale,96) && box.top==MulDiv(54+42*(i/3),scale,96);
-            fits&=box.top==rects.at(i<3?0:3).top && box.left==rects.at(i%3).left;
+            fits&=box.left==MulDiv(24+(i<4?139*i:186*(i-4)),scale,96) && box.top==MulDiv(i<4?54:96,scale,96);
+            fits&=box.top==rects.at(i<4?0:4).top && box.left==rects.at(i).left;
             ++i;
         }
         std::wstring_view providerName=choice;
         int hidden=providerName==L"Azure 번역"?1:providerName==L"Google 번역"?2:0;
-        auto expected=providerName==L"DeepL API"?15u:13u-hidden;
+        auto expected=providerName==L"DeepL API"?16u:14u-hidden;
         fits&=bounds.bottom==MulDiv(496-64*hidden,scale,96);
         suite.test(fits && password && rects.size()==expected,
             std::format(L"External grid and text fit / {} / {} DPI / {}x{}",choice,dpi,work.right,work.bottom));
@@ -1209,6 +1332,8 @@ void TestSuite::external(){
     deepL(*this,h);
     diag::start(scratch);
     cloudTransport(*this,h);
+    diag::start(scratch);
+    pfnTransport(*this,h);
     diag::start(scratch);
     transport(*this,h);
     windows(*this);

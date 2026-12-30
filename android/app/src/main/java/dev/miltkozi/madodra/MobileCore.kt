@@ -14,6 +14,14 @@ enum class CoreMode(val id: Int) { STORY(0), UI(1), AUTO(2) }
 data class Decision(val ticket: Long, val clear: Boolean, val viewport: List<Int>, val ui: Boolean,
                     val crop: Box? = null, val subtitlePill: Boolean = false)
 
+internal fun decodeEndpoint(provider: Provider, data: ByteArray): Endpoint {
+    val fields = data.strictText().split('\n')
+    require(fields.size == 5 && fields[3] in listOf("0", "1"))
+    val ep = Endpoint(fields[0], fields[1], fields[2], fields[3] == "1", fields[4])
+    if (provider == Provider.PFN_PLAMO) require(ep.needsKey && ep.chat == ep.probe && ep.chat.isNotBlank())
+    return ep
+}
+
 class MobileCore : Closeable {
     companion object {
         init { System.loadLibrary("madodra_android") }
@@ -62,11 +70,8 @@ class MobileCore : Closeable {
         complete(id, Replies().apply { answers.forEach(::add) })
     @Synchronized internal fun complete(id: Long, answers: Replies) =
         JSONObject(nativeSubmitTranslations(open(), id, answers.array()).strictText())
-    fun validate(config: Configuration): Endpoint {
-        val fields = nativeValidateEndpoint(config.provider.key.utf8(), config.url.utf8(), config.region.utf8())
-            .strictText().split('\n')
-        return Endpoint(fields[0], fields[1], fields[2], fields[3] == "1", fields[4])
-    }
+    fun validate(config: Configuration): Endpoint = decodeEndpoint(config.provider,
+        nativeValidateEndpoint(config.provider.key.utf8(), config.url.utf8(), config.region.utf8()))
     @Synchronized fun reset(ticket: Long = 0) = nativeReset(open(), ticket)
     @Synchronized fun clearCache() = nativeClearCache(open())
     fun selfTest(data: ByteArray) = nativeSelfTest(data)

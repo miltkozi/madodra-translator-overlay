@@ -154,6 +154,65 @@ static int confirmationInset(const Frame& f,Rect v,const Blocks& rows){
     }
     return 0;
 }
+// Inspect English anchors before UI grouping discards non-Japanese lines.
+// On loading frames the start prompt and English wordmark can both disappear.
+// A partial credit needs corroboration from another title-screen landmark.
+static void filterTitleLogo(const Frame& f,Rect view,Blocks& lines){
+    const auto logo=Roi{.20,.18,.60,.52}.pixels(view);
+    const auto start=Roi{.34,.75,.32,.18}.pixels(view);
+    const auto footer=Roi{.25,.92,.50,.08}.pixels(view);
+    const auto heading=Roi{.35,.06,.30,.12}.pixels(view);
+    const auto version=Roi{0,0,.25,.10}.pixels(view);
+    auto compact=[](std::wstring_view text){
+        Str out;
+        for(auto c:text){
+            if(c==L' ' || c==L'　' || c==L'\t')continue;
+            out+=c>=L'a' && c<=L'z'?wchar_t(c-32):c;
+        }
+        return out;
+    };
+    bool tap=false,wordmark=false,credit=false,fullCredit=false,ver=false;
+    for(const auto& b:lines){
+        auto r=b.box;
+        // A dialog can have no close icon and still leave title anchors visible.
+        if(inside(r,heading))return;
+        if(b.ja.size()>128)continue;
+        auto s=compact(b.ja);
+        if(s==L"OK" || s==L"キャンセル" || s==L"閉じる" || s==L"はい" || s==L"いいえ" ||
+           s.contains(L"アップデート") || s.contains(L"エラー") || s.contains(L"確認"))return;
+        if(inside(r,start) && s==L"TAPTOSTART")tap=true;
+        if(inside(r,logo) && (s==L"MAGIAEXEDRA" || s==L"PUELLAMAGIMADOKAMAGICA"))wordmark=true;
+        if(inside(r,footer)){
+            const bool quartet=s.contains(L"2024MAGICAQUARTET"),aniplex=s.contains(L"ANIPLEX");
+            credit|=quartet || aniplex;
+            fullCredit|=quartet && aniplex;
+        }
+        if(inside(r,version) && s.starts_with(L"VER."))ver=true;
+    }
+    const bool title=tap || fullCredit || (wordmark && (credit || ver)) || (ver && credit);
+    if(!title || pairedModal(f,view))return;
+    std::erase_if(lines,[&](const Block& b){
+        auto r=b.box;
+        if(b.ja.size()>32 || b.noErase)return false;
+        auto s=compact(b.ja);
+        // Hybrid 5S and v5 sometimes box the entire artwork including its
+        // margins. Scale by height so the same box fits a centered 16:9 crop.
+        // The stylized star changes recognition between frames, but both
+        // detectors retain the opening kana and the final 力 or マギカ.
+        if(s.size()<=8 && s.starts_with(L"まど") && (s.ends_with(L"力") || s.ends_with(L"マギカ"))){
+            const int top=r.y-view.y,bottom=r.bottom()-view.y;
+            if(abs(2*(r.x-view.x)+r.w-view.w)<=view.h/6 &&
+               r.w>=view.h*115/100 && r.w<=view.h*145/100 &&
+               top>=view.h*21/100 && top<=view.h*30/100 &&
+               bottom>=view.h*65/100 && bottom<=view.h*77/100)return true;
+        }
+        // Small fragments must remain entirely inside the logo.
+        if(r.x<logo.x || r.y<logo.y || r.right()>logo.right() || r.bottom()>logo.bottom())return false;
+        return s==L"廃法" || s==L"廃法少女" || s==L"魔法少女" || s==L"魔法" || s==L"少女" ||
+               s==L"魔" || s==L"法" || s==L"少" || s==L"女" || s==L"まどか" || s==L"マギカ" ||
+               s==L"まどか☆マギカ" || s==L"まどかマギカ";
+    });
+}
 void filterForeground(const Frame& f,Rect view,Blocks& lines){
     // The history viewport clips rows independently of the outer modal.
     // Identify it from the close control, narrow right scroll rail and
@@ -291,6 +350,7 @@ void filterForeground(const Frame& f,Rect view,Blocks& lines){
         std::erase_if(lines,[&](auto& b){return !guideRow(b.box,view) && !inside(b.box,active);});
         return;
     }
+    if(!modal.close && !modal.toast)filterTitleLogo(f,view,lines);
     // Compare matching dialogue surfaces, never two arbitrary labels on a menu.
     auto left=hud::tabLeft.pixels(view),right=hud::tabRight.pixels(view);
     int a=mean(f,left),b=mean(f,right);

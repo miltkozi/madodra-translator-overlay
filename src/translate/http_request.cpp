@@ -56,6 +56,8 @@ static FailureKind cloudError(TranslateProvider provider,std::string_view data)t
 static TranslationFailure httpError(TranslateProvider provider,DWORD code,bool openRouter,std::string_view data){
     using enum FailureKind;
     if(openRouter && code==402)return {Quota,"OpenRouter 크레딧이 부족합니다. 잔액을 확인하세요."};
+    if(provider==TranslateProvider::PfnPlamo && code==400)
+        return {Input,"PFN PLaMo 번역 모델과 입력 내용을 확인하세요."};
     if((provider==TranslateProvider::AzureTranslator || provider==TranslateProvider::GoogleTranslate) &&
        (code==400 || code==401 || code==403)){
         auto kind=cloudError(provider,data);
@@ -112,8 +114,11 @@ std::string Server::request(const Str& route,std::string_view body,const Cancel&
             state->wait(stage,stop,deadline);
             if(Clock::now()>=deadline)winrt::throw_hresult(HRESULT_FROM_WIN32(ERROR_WINHTTP_TIMEOUT));
         };
-        if(!body.empty())winrt::check_bool(WinHttpAddRequestHeaders(r,L"Content-Type: application/json; charset=utf-8\r\n",
-                                                                     DWORD(-1),WINHTTP_ADDREQ_FLAG_ADD));
+        if(!body.empty()){
+            auto type=provider==TranslateProvider::PfnPlamo?L"Content-Type: application/json\r\n":
+                                                          L"Content-Type: application/json; charset=utf-8\r\n";
+            winrt::check_bool(WinHttpAddRequestHeaders(r,type,DWORD(-1),WINHTTP_ADDREQ_FLAG_ADD));
+        }
         auto auth=headers();
         require(!stop(),"Request cancelled");
         if(Clock::now()>=deadline)winrt::throw_hresult(HRESULT_FROM_WIN32(ERROR_WINHTTP_TIMEOUT));

@@ -62,7 +62,10 @@ Str Status::serverName(const Config& cfg)const{
     if(cfg.provider==TranslateProvider::GoogleTranslate)return L"Google 번역";
     if(cfg.provider!=TranslateProvider::Local){
         auto ep=attempt([&]{return translationEndpoint(cfg);});
-        Str name=cfg.provider==TranslateProvider::DeepL?L"DeepL":cfg.provider==TranslateProvider::RemotePlamo?L"원격 PLaMo":L"OpenAI";
+        Str name=cfg.provider==TranslateProvider::DeepL?L"DeepL":cfg.provider==TranslateProvider::RemotePlamo?L"원격 PLaMo":
+                 cfg.provider==TranslateProvider::PfnPlamo?L"PFN PLaMo API":L"OpenAI";
+        if(cfg.provider==TranslateProvider::PfnPlamo && ep && ep->origin==L"https://api.platform.preferredai.jp:443")
+            return name;
         return name+L" · "+(ep?ep->displayHost:L"주소 확인");
     }
     if(online && !activeServer)return L"외부 서버";
@@ -72,7 +75,7 @@ const wchar_t* Status::glossaryNotice(const Config& cfg)const{
     using enum TranslateProvider;
     if(cfg.provider==DeepL || cfg.provider==AzureTranslator || cfg.provider==GoogleTranslate)
         return L"이 PC에서 화자와 원문이 정확히 일치하는 UI 문구에만 적용됩니다.";
-    if(cfg.provider==OpenAiCompat || cfg.provider==RemotePlamo)
+    if(editableChat(cfg.provider))
         return L"다음 번역부터 일치하는 용어를 프롬프트에도 보냅니다.";
     if(online && !activeServer)return L"직접 실행한 로컬 서버의 용어집은 서버에서 관리하세요.";
     return activeServer.value_or(cfg.configuredBackend())==SetupBackend::LlamaCppVulkan?

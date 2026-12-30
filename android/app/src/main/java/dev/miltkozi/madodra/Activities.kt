@@ -18,8 +18,12 @@ import android.view.*
 import android.widget.*
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.appcompat.app.AlertDialog
+import androidx.core.content.FileProvider
+import androidx.lifecycle.Lifecycle
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.materialswitch.MaterialSwitch
+import java.io.File
 import java.util.concurrent.Executors
 import kotlin.math.roundToInt
 
@@ -145,7 +149,7 @@ abstract class Screen : AppCompatActivity() {
         worker.execute {
             val answer = runCatching(action)
             runOnUiThread {
-                if (!isDestroyed) {
+                if (!isDestroyed && !isFinishing) {
                     result.text = answer.getOrElse {
                         "FAIL · " + ((it as? TranslationError)?.kind?.description ?: "주소, 키, 용어 형식 또는 기기 상태를 확인하세요")
                     }
@@ -165,6 +169,8 @@ internal fun liveSwitchChecked(api: Int, saved: Boolean?) = api >= 34 && saved !
 
 class MainActivity : Screen() {
     private lateinit var place: MaterialSwitch
+    private val updateWorker = Executors.newSingleThreadExecutor()
+    private lateinit var updater: AppUpdater
     override fun onSaveInstanceState(out: Bundle) {
         out.putBoolean("liveChecked", place.isChecked)
         super.onSaveInstanceState(out)
@@ -216,7 +222,7 @@ class MainActivity : Screen() {
             importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
             imeOptions = imeOptions or android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
         }
-        label("사설망 HTTP는 암호화되지 않습니다. 신뢰하는 네트워크만 사용하세요.", 13f)
+        val serverHint = label("", 13f)
         fun provider() = Provider.entries[picker.selectedItemPosition]
         fun showProvider(p: Provider) {
             val c = settings.configuration(p)
@@ -227,8 +233,13 @@ class MainActivity : Screen() {
             region.setText(c.region)
             pro.isChecked = c.url == DEEPL_PRO
             pro.visibility = if (p == Provider.DEEPL) View.VISIBLE else View.GONE
-            url.visibility = if (p == Provider.PLAMO || p == Provider.OPENAI) View.VISIBLE else View.GONE
+            url.visibility = if (p.defaultModel.isNotEmpty()) View.VISIBLE else View.GONE
             model.visibility = url.visibility
+            serverHint.text = if (p == Provider.PFN_PLAMO)
+                "API 키 필수 · HTTPS를 사용하세요. 연결 테스트는 짧은 문장을 번역합니다.\n" +
+                    "plamo-3.0-translate-trial은 2027-01-31에 종료됩니다. 이후에는 요금을 확인하고 " +
+                    "모델을 plamo-3.0-translate로 직접 변경하세요. 유료 모델로 자동 전환하지 않습니다."
+            else "사설망 HTTP는 암호화되지 않습니다. 신뢰하는 네트워크만 사용하세요."
             region.visibility = if (p == Provider.AZURE) View.VISIBLE else View.GONE
         }
         picker.setSelection(settings.selected.ordinal)
@@ -240,7 +251,10 @@ class MainActivity : Screen() {
         fun config(): Configuration {
             val p = provider()
             val address = if (p == Provider.DEEPL) (if (pro.isChecked) DEEPL_PRO else p.defaultUrl) else url.text.toString().trim()
-            return Configuration(p, address, model.text.toString().trim(), region.text.toString().trim())
+            val selectedModel = model.text.toString().trim()
+            return if (p == Provider.PFN_PLAMO)
+                Configuration(p, address.ifBlank { p.defaultUrl }, selectedModel.ifBlank { p.defaultModel })
+            else Configuration(p, address, selectedModel, region.text.toString().trim())
         }
         button("이 서버의 저장 키 삭제") {
             val c = config()
@@ -255,23 +269,122 @@ class MainActivity : Screen() {
             setText(settings.overrides)
         }
         checkSettings()
-        fun save(begin: Boolean) {
+        fun save(begin: Boolean = false, test: Boolean = false) {
             val c = config()
             val secret = key.text.toString().trim()
             val custom = terms.text.toString()
             key.text.clear()
             (panel.parent as ScrollView).smoothScrollTo(0, 0)
-            runTask({ settings.save(c, secret, custom); "저장 완료 · 다음 공유부터 적용" }) {
+            runTask({
+                settings.save(c, secret, custom)
+                if (test) {
+                    MobileCore().use { settings.backend(it).probe() }
+                    "연결 성공 · ${c.provider.title}"
+                } else "저장 완료 · 다음 공유부터 적용"
+            }) {
                 checkSettings()
                 if (begin) capture(place.isChecked)
             }
         }
-        start.setOnClickListener { save(true) }
-        button("설정 저장") { save(false) }
+        start.setOnClickListener { save(begin = true) }
+        button("설정 저장") { save() }
+        button("설정 저장 후 연결 테스트") { save(test = true) }
+        updateSection()
         runTask({
             MobileCore().use { it.load(settings.glossary()) }
             CaptureReceiver.channel(false).value ?: "스토리 자막 준비 완료"
         })
+    }
+
+    private fun updateSection() {
+        updater = AppUpdater(File(cacheDir, "updates"))
+        label("업데이트", 20f)
+        label("현재 버전 v${BuildConfig.VERSION_NAME}", 14f)
+        val check = button("업데이트 확인") {}
+        val status = label("GitHub 정식 릴리스를 확인합니다.", 14f).apply {
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+        }
+        val install = button("업데이트 다운로드 및 설치") {}.apply { isEnabled = false }
+        var available: VerifiedRelease? = null
+
+        fun runUpdate(message: String, work: () -> (() -> Unit)) {
+            status.text = message
+            check.isEnabled = false
+            install.isEnabled = false
+            updateWorker.execute {
+                val result = runCatching(work)
+                runOnUiThread {
+                    if (isDestroyed || isFinishing) {
+                        updater.discardPending()
+                        return@runOnUiThread
+                    }
+                    result.mapCatching { it() }.onFailure {
+                        updater.discardPending()
+                        // Never expose server text, exception messages or signed redirect URLs.
+                        status.text = (it as? UpdateError)?.message ?: "업데이트 실패 · 네트워크와 저장 공간을 확인하세요."
+                    }
+                    check.isEnabled = true
+                    install.isEnabled = available != null
+                }
+            }
+        }
+        check.setOnClickListener {
+            available = null
+            runUpdate("릴리스 및 SHA-256 확인 중…") {
+                val found = updater.check()
+                return@runUpdate {
+                    available = found
+                    status.text = if (found == null) "최신 버전입니다 (v${BuildConfig.VERSION_NAME})"
+                    else "새 버전 v${found.release.tag.removePrefix("v")} 있음"
+                }
+            }
+        }
+        install.setOnClickListener {
+            val update = available ?: return@setOnClickListener
+            if (!packageManager.canRequestPackageInstalls()) {
+                status.text = "설치를 허용한 뒤 돌아와 다운로드 및 설치를 다시 누르세요."
+                AlertDialog.Builder(this).setTitle("업데이트 설치 허용")
+                    .setMessage("GitHub에서 받은 APK를 설치하려면 설정에서 이 앱의 ‘출처를 알 수 없는 앱 설치’를 허용하세요. 돌아와 다운로드 및 설치를 다시 누르세요. 설치 후 권한을 꺼도 됩니다.")
+                    .setNegativeButton("취소", null)
+                    .setPositiveButton("설정 열기") { _, _ ->
+                        runCatching {
+                            startActivity(Intent(SystemSettings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")))
+                        }.onFailure { status.text = "설치 권한 설정을 열 수 없습니다." }
+                    }.show()
+                return@setOnClickListener
+            }
+            runUpdate("APK 다운로드 중…") {
+                val apk = updater.download(update) { percent ->
+                    runOnUiThread {
+                        if (!isDestroyed && !isFinishing)
+                            status.text = if (percent < 100) "다운로드 중 · $percent%" else "APK 검증 중…"
+                    }
+                }
+                @Suppress("DEPRECATION")
+                val info = packageManager.getPackageArchiveInfo(apk.absolutePath, 0)
+                if (info == null || info.packageName != packageName || info.longVersionCode <= BuildConfig.VERSION_CODE ||
+                    info.versionName?.removePrefix("v") != update.release.tag.removePrefix("v"))
+                    throw UpdateError("APK의 앱 ID 또는 버전이 일치하지 않습니다.")
+                return@runUpdate {
+                    updater.handOff(apk) {
+                        if (!lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) || !packageManager.canRequestPackageInstalls())
+                            throw UpdateError("앱으로 돌아와 다운로드 및 설치를 다시 누르세요.")
+                        val uri = FileProvider.getUriForFile(this, "$packageName.updater", apk)
+                        val intent = Intent(Intent.ACTION_VIEW)
+                            .setDataAndType(uri, "application/vnd.android.package-archive")
+                            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                        runCatching { startActivity(intent) }.onFailure { throw UpdateError("Android 설치 화면을 열 수 없습니다.") }
+                    }
+                    status.text = "검증 완료 · Android 설치 화면에서 확인하세요."
+                }
+            }
+        }
+    }
+
+    override fun onDestroy() {
+        updater.close()
+        updateWorker.shutdownNow()
+        super.onDestroy()
     }
 }
 
@@ -320,7 +433,7 @@ class DiagnosticActivity : Screen() {
         button("현재 번역 서버 연결 테스트") {
             runTask({ MobileCore().use { settings.backend(it).probe() }; "PASS · ${settings.selected.title}" })
         }
-        label("Azure 검사는 일본어 한 글자를 번역합니다.", 13f)
+        label("Azure와 PFN PLaMo 검사는 짧은 일본어를 번역합니다.", 13f)
         button("뒤로") { finish() }
     }
 

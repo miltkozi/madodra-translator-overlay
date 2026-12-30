@@ -16,6 +16,7 @@ std::wstring_view providerKey(TranslateProvider provider){
     case AzureTranslator:return L"azure_translator";
     case GoogleTranslate:return L"google_translate";
     case RemotePlamo:return L"remote_plamo";
+    case PfnPlamo:return L"pfn_plamo";
     case Unconfigured:break;
     }
     throw std::runtime_error("Unknown translation provider");
@@ -65,6 +66,7 @@ bool privateOrLoopback(Str& host){
 Endpoint parseEndpoint(TranslateProvider provider,std::wstring_view url){
     using enum TranslateProvider;
     require(provider!=Unconfigured,invalid);
+    if(provider==PfnPlamo && url.empty())url=pfnPlamoUrl;
     if(provider==Local)validateEndpoint(Str(url));
     require(!url.empty() && url.size()<=2048 && url.find_first_of(L"\\@?#%")==url.npos &&
             std::ranges::all_of(url,[](wchar_t c){return c>32 && c<127;}),invalid);
@@ -120,7 +122,7 @@ Endpoint parseEndpoint(TranslateProvider provider,std::wstring_view url){
     }
     if(base.ends_with(L'/'))base.pop_back();
     Str api=base;
-    if(provider==OpenAiCompat){
+    if(provider==OpenAiCompat || provider==PfnPlamo){
         constexpr std::wstring_view suffix=L"/chat/completions";
         if(api.ends_with(suffix))api.resize(api.size()-suffix.size());
         else if(!api.ends_with(L"/v1") && !api.ends_with(L"/openai"))api+=L"/v1";
@@ -131,6 +133,7 @@ Endpoint parseEndpoint(TranslateProvider provider,std::wstring_view url){
     }
     e.chatRoute=api+L"/chat/completions";
     e.modelsRoute=api+L"/models";
+    if(provider==PfnPlamo)e.testRoute=e.chatRoute;
     if(provider==OpenAiCompat){
         e.openRouter=e.origin==L"https://openrouter.ai:443" && api==L"/api/v1";
         e.testRoute=e.openRouter?L"/api/v1/key":e.modelsRoute;

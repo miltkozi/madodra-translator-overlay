@@ -10,6 +10,8 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
+private fun slot(provider: Provider, origin: String) = provider.key + "|" + origin
+
 class KeyStoreSecretStore(context: Context) {
     private val prefs = context.getSharedPreferences("credentials", Context.MODE_PRIVATE)
     private val alias = "madodra.translation.v1"
@@ -24,24 +26,11 @@ class KeyStoreSecretStore(context: Context) {
         }
     }
 
-    private fun slot(provider: Provider, origin: String) = provider.key + "|" + origin
+    internal fun encrypt(provider: Provider, origin: String, value: String) =
+        SecretCipher(key()).encrypt(provider, origin, value)
 
-    internal fun encrypt(provider: Provider, origin: String, value: String): ByteArray {
-        require(value.all { it.code in 33..126 } && value.length in 1..4096)
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.ENCRYPT_MODE, key())
-        cipher.updateAAD(slot(provider, origin).utf8())
-        check(cipher.iv.size == 12)
-        return cipher.iv + cipher.doFinal(value.utf8())
-    }
-
-    internal fun decrypt(provider: Provider, origin: String, value: ByteArray): String {
-        require(value.size > 28)
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, value, 0, 12))
-        cipher.updateAAD(slot(provider, origin).utf8())
-        return cipher.doFinal(value, 12, value.size - 12).strictText()
-    }
+    internal fun decrypt(provider: Provider, origin: String, value: ByteArray) =
+        SecretCipher(key()).decrypt(provider, origin, value)
 
     fun save(provider: Provider, origin: String, value: String) {
         val encoded = Base64.encodeToString(encrypt(provider, origin, value), Base64.NO_WRAP)
@@ -55,6 +44,26 @@ class KeyStoreSecretStore(context: Context) {
     fun remove(provider: Provider, origin: String) {
         check(prefs.edit().remove(slot(provider, origin)).commit())
     }
+}
+
+internal class SecretCipher(private val key: SecretKey) {
+    fun encrypt(provider: Provider, origin: String, value: String): ByteArray {
+        require(value.all { it.code in 33..126 } && value.length in 1..4096)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, key)
+        cipher.updateAAD(slot(provider, origin).utf8())
+        check(cipher.iv.size == 12)
+        return cipher.iv + cipher.doFinal(value.utf8())
+    }
+
+    fun decrypt(provider: Provider, origin: String, value: ByteArray): String {
+        require(value.size > 28)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, value, 0, 12))
+        cipher.updateAAD(slot(provider, origin).utf8())
+        return cipher.doFinal(value, 12, value.size - 12).strictText()
+    }
+
 }
 
 internal class PreferenceReader(private val values: () -> Map<String, *>) {
@@ -96,9 +105,9 @@ class Settings(private val context: Context) {
         val ep = core.validate(config)
         core.load(glossary(terms))
         val p = config.provider
-        if (p == Provider.OPENAI) require(config.model.isNotBlank())
+        if (p == Provider.OPENAI || p == Provider.PFN_PLAMO) require(config.model.isNotBlank())
         if (key.isNotEmpty()) secrets.save(p, ep.origin, key)
-        else require(!ep.needsKey || secrets.read(p, ep.origin).isNotEmpty())
+        else if (ep.needsKey && secrets.read(p, ep.origin).isEmpty()) throw TranslationError(Failure.Auth)
         val edit = prefs.edit().putString("provider", p.key).putString(p.key + ".url", config.url)
             .putString(p.key + ".model", config.model).putString("terms", terms)
         if (p == Provider.AZURE) edit.putString("region", config.region)

@@ -63,7 +63,7 @@ Result<SecretString> unprotectApiKey(std::wstring_view encoded,TranslateProvider
 }
 SecretString authorization(TranslateProvider provider,std::wstring_view key,std::wstring_view region){
     using enum TranslateProvider;
-    if(provider==AzureTranslator || provider==GoogleTranslate)require(!key.empty(),"API 키를 입력하세요.");
+    if(provider==AzureTranslator || provider==GoogleTranslate || provider==PfnPlamo)require(!key.empty(),"API 키를 입력하세요.");
     if(key.empty())return SecretString{};
     checkKey(key);
     std::wstring_view prefix=L"Authorization: Bearer ",regionPrefix;

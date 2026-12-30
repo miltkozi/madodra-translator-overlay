@@ -12,8 +12,8 @@ android {
         applicationId = "dev.miltkozi.madodra"
         minSdk = 31
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.2.0"
+        versionCode = 80100
+        versionName = "8.1.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
         externalNativeBuild.cmake {
@@ -21,6 +21,7 @@ android {
             targets += "madodra_android"
         }
     }
+    buildFeatures { buildConfig = true }
     externalNativeBuild.cmake {
         path = file("src/main/cpp/CMakeLists.txt")
         version = "3.31.6"

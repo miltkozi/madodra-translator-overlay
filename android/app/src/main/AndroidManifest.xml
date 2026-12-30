@@ -4,6 +4,7 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <!-- Only native-validated private origins can use HTTP. -->
     <application android:allowBackup="false" android:usesCleartextTraffic="true"
         android:icon="@drawable/ic_madodra" android:dataExtractionRules="@xml/data_rules"
@@ -15,6 +16,11 @@
             </intent-filter>
         </activity>
         <activity android:name=".DiagnosticActivity" android:exported="false" />
+        <provider android:name=".UpdateFileProvider"
+            android:authorities="${applicationId}.updater" android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/updater_paths" />
+        </provider>
         <service android:name=".CaptureService" android:exported="false"
             android:foregroundServiceType="mediaProjection" />
     </application>

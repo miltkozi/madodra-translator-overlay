@@ -120,9 +120,19 @@ private fun googleFailure(error: JSONObject): Failure {
     return googleReason(error.opt("message")) ?: googleReason(error.opt("status")) ?: Failure.Auth
 }
 
+private val pfnTextField = Regex("""messages\[[0-9]+\]\.content|chat_template_kwargs\.glossary\[[0-9]+\]\.(source|target)""")
+
 internal fun classify(provider: Provider, status: Int, text: String): Failure {
+    if (provider == Provider.PFN_PLAMO && status == 422) return Failure.Input
     if (status in listOf(400, 401, 403)) {
         val error = runCatching { JSONObject(text).optJSONObject("error") }.getOrNull()
+        if (provider == Provider.PFN_PLAMO && status == 400) {
+            // Incompatible models and templates also return 400. Suspend unless the server
+            // specifically identifies a variable text field or an input length error.
+            val param = error?.opt("param") as? String
+            return if (error?.opt("code") == "context_length_exceeded" || param != null && pfnTextField.matches(param))
+                Failure.Input else Failure.Endpoint
+        }
         if (provider == Provider.GOOGLE) return error?.let(::googleFailure) ?: Failure.Auth
         if (provider == Provider.AZURE) {
             // optInt silently accepts quoted codes and truncates fractional numbers.

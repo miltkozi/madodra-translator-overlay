@@ -19,7 +19,8 @@ bool transition(const Frame& f,Rect v){
 // Touch layouts can put the close glyph outside the centered 16:9 view.
 // Two separate light action buttons on a dim panel are not story text, even
 // when the left caption sits entirely inside the dialogue ROI.
-static bool pairedModal(const Hud& h){
+bool pairedModal(const Frame& f,Rect v){
+    Hud h{f,v};
     if(h.lum(960,860)>100)return false;
     for(int x:{725,1195}){
         if(h.bright(x-160,830,320,60,120)<48 ||
@@ -78,7 +79,7 @@ SceneKind SceneRouter::anchors(const Frame& f,Rect v){
         bool cinema=f.cinema(v);
         // A bright footer button can contain an isolated diamond-like glint.
         if(!cinema && h.key(key::pause) && !h.key(key::autoPlay) && h.key(key::footerLeft) && h.key(key::footerRight))return MenuPopup;
-        if(!storyKeys(f,v) && pairedModal(h))return MenuPopup;
+        if(!storyKeys(f,v) && pairedModal(f,v))return MenuPopup;
         if(letterboxMovie(f,v) || mobileSubtitlePill(f,v).w || f.hasAdvanceDiamond(v,cinema) || f.film(v))return Story;
         if(h.key(key::autoPlay) && h.key(key::fastForward) && ((h.key(key::space) && h.key(key::log)) || cinema))return Story;
         // In a controller layout the keyboard strip can be hidden.

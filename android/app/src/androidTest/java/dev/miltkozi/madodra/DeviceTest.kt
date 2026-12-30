@@ -125,10 +125,18 @@ class DeviceTest {
     @Test fun nativeProviderPolicies() = MobileCore().use { core ->
         for (provider in Provider.entries) assertTrue(core.validate(Configuration(provider)).chat.startsWith("/"))
         assertEquals("/api/v1/key", core.validate(Configuration(Provider.OPENAI)).probe)
+        val pfn = core.validate(Configuration(Provider.PFN_PLAMO))
+        assertEquals("https://api.platform.preferredai.jp:443", pfn.origin)
+        assertEquals("/v1/chat/completions", pfn.chat)
+        assertEquals(pfn.chat, pfn.probe)
+        assertTrue(pfn.needsKey)
+        assertEquals(pfn, core.validate(Configuration(Provider.PFN_PLAMO, "")))
         assertEquals("/v2/usage", core.validate(Configuration(Provider.DEEPL, DEEPL_PRO)).probe)
         assertEquals("http://100.127.255.255:80", core.validate(Configuration(Provider.PLAMO, "http://100.127.255.255")).origin)
         for (bad in listOf(Configuration(Provider.PLAMO, "http://100.128.0.1"),
             Configuration(Provider.OPENAI, "http://openrouter.ai"),
+            Configuration(Provider.PFN_PLAMO, "http://api.platform.preferredai.jp"),
+            Configuration(Provider.PFN_PLAMO, "https://api.platform.preferredai.jp/v1?key=bad"),
             Configuration(Provider.AZURE, region = "bad\r\n"),
             Configuration(Provider.GOOGLE, "https://other.com"))) {
             assertThrows(IllegalArgumentException::class.java) { core.validate(bad) }
@@ -139,6 +147,9 @@ class DeviceTest {
         val store = KeyStoreSecretStore(context)
         val origin = "https://example.org:443"
         val data = store.encrypt(Provider.OPENAI, origin, "synthetic-test")
+        val pfn = store.encrypt(Provider.PFN_PLAMO, origin, "pfn-test")
+        assertEquals("pfn-test", store.decrypt(Provider.PFN_PLAMO, origin, pfn))
+        assertThrows(AEADBadTagException::class.java) { store.decrypt(Provider.OPENAI, origin, pfn) }
         assertEquals("synthetic-test", store.decrypt(Provider.OPENAI, origin, data))
         assertFalse(data.contentEquals(store.encrypt(Provider.OPENAI, origin, "synthetic-test")))
         assertThrows(AEADBadTagException::class.java) { store.decrypt(Provider.PLAMO, origin, data) }

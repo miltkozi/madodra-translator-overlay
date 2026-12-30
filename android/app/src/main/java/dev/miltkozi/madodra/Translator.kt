@@ -14,6 +14,8 @@ import java.util.concurrent.CancellationException
 
 enum class Provider(val key: String, val title: String, val defaultUrl: String, val defaultModel: String = "") {
     PLAMO("remote_plamo", "원격 PLaMo-3 서버", "http://127.0.0.1:18082", "plamo-3-translate"),
+    PFN_PLAMO("pfn_plamo", "PFN PLaMo API", "https://api.platform.preferredai.jp/v1/chat/completions",
+        "plamo-3.0-translate-trial"),
     OPENAI("openai_compat", "OpenAI 호환 API", "https://openrouter.ai/api/v1", "qwen/qwen3-30b-a3b-instruct-2507"),
     AZURE("azure_translator", "Azure AI Translator", "https://api.cognitive.microsofttranslator.com"),
     GOOGLE("google_translate", "Google Cloud Translation", "https://translation.googleapis.com"),
@@ -77,17 +79,20 @@ class Translator internal constructor(
     private fun history(task: JSONObject) = if (task.optBoolean("dialogue"))
         task.optJSONArray("context")?.mapObjects { it }?.takeLast(4).orEmpty() else emptyList()
 
-    private fun chat(task: JSONObject, input: String): JSONObject {
+    private fun chat(task: JSONObject, input: String, probe: Boolean = false): JSONObject {
         val terms = task.optJSONArray("terms") ?: JSONArray()
         val messages = JSONArray()
         fun add(role: String, value: String) {
             messages.put(JSONObject().put("role", role).put("content", value))
         }
-        val body = JSONObject().put("model", config.model).put("temperature", 0).put("stream", false)
-        if (provider == Provider.PLAMO) {
+        val pfn = provider == Provider.PFN_PLAMO
+        val body = JSONObject().put("model", config.model).put("temperature", 0)
+        if (!pfn) body.put("stream", false)
+        if (pfn || provider == Provider.PLAMO) {
             val kwargs = JSONObject().put("source_lang", "ja").put("target_lang", "ko")
             if (terms.length() > 0) kwargs.put("glossary", terms)
-            body.put("chat_template_kwargs", kwargs).put("cache_prompt", true)
+            body.put("chat_template_kwargs", kwargs)
+            if (!pfn) body.put("cache_prompt", true)
                 .put("stop", JSONArray().put("<|plamo:tag|>").put("<|plamo:bos|>"))
         } else {
             val glossary = terms.mapObjects { it.getString("source") + " => " + it.getString("target") }
@@ -96,7 +101,10 @@ class Translator internal constructor(
         }
         history(task).forEach { add("user", it.getString("source")); add("assistant", it.getString("target")) }
         add("user", input)
-        return body.put("messages", messages).put("max_tokens", (input.length * 3 + 32).coerceIn(64, 4096))
+        // PFN sizes normal translations from the input token count.
+        if (probe) body.put("max_tokens", 16)
+        else if (!pfn) body.put("max_tokens", (input.length * 3 + 32).coerceIn(64, 4096))
+        return body.put("messages", messages)
     }
 
     private fun request(
@@ -113,7 +121,10 @@ class Translator internal constructor(
             Provider.DEEPL -> builder.header("Authorization", "DeepL-Auth-Key $key")
             else -> if (key.isNotEmpty()) builder.header("Authorization", "Bearer $key")
         }
-        if (payload != null) builder.post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
+        if (payload != null) {
+            val type = if (provider == Provider.PFN_PLAMO) "application/json" else "application/json; charset=utf-8"
+            builder.post(payload.toRequestBody(type.toMediaType()))
+        }
         val call = client.newCall(builder.build())
         if (deadline != null) {
             val remaining = deadline - System.nanoTime()
@@ -125,8 +136,11 @@ class Translator internal constructor(
             if (response.code in 300..399) fail(Failure.Protocol)
             if (!response.isSuccessful) {
                 // Only these cloud responses can refine the status with provider-specific codes.
-                val refine = (provider == Provider.GOOGLE || provider == Provider.AZURE) &&
-                    (response.code == 400 || response.code == 403)
+                val refine = when (provider) {
+                    Provider.GOOGLE, Provider.AZURE -> response.code == 400 || response.code == 403
+                    Provider.PFN_PLAMO -> response.code == 400
+                    else -> false
+                }
                 if (!refine) fail(classify(provider, response.code, ""))
                 val detail = try {
                     val body = response.body
@@ -169,9 +183,10 @@ class Translator internal constructor(
     private fun parse(text: String): String {
         val obj = if (provider == Provider.AZURE) JSONArray(text).singleObject() else JSONObject(text)
         val value = when (provider) {
-            Provider.PLAMO, Provider.OPENAI -> {
+            Provider.PLAMO, Provider.PFN_PLAMO, Provider.OPENAI -> {
                 val choice = obj.getJSONArray("choices").getJSONObject(0)
-                require(choice.optString("finish_reason") in listOf("", "stop"))
+                if (provider == Provider.PFN_PLAMO) require(choice.opt("finish_reason") == "stop")
+                else require(choice.optString("finish_reason") in listOf("", "stop"))
                 choice.getJSONObject("message").get("content")
             }
             Provider.GOOGLE -> obj.getJSONObject("data").getJSONArray("translations").singleObject().get("translatedText")
@@ -236,9 +251,13 @@ class Translator internal constructor(
     private fun checkProbe() = checked {
         val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(probeMs)
         val generation = CaptureGeneration()
-        val body = if (provider == Provider.AZURE) payload(JSONObject().put("input", "あ")) else null
+        val body = when (provider) {
+            Provider.AZURE -> payload(JSONObject().put("input", "あ"))
+            Provider.PFN_PLAMO -> chat(JSONObject(), "こんにちは。", probe = true).toString().utf8()
+            else -> null
+        }
         val text = request(ep.probe, body, generation, 0, deadline, allowMissing = provider == Provider.PLAMO)
-        if (provider == Provider.AZURE) {
+        if (provider == Provider.AZURE || provider == Provider.PFN_PLAMO) {
             require(parse(requireNotNull(text)).any { it in '가'..'힣' })
         } else {
             val response = text ?: run {

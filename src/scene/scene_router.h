@@ -42,6 +42,7 @@ struct Foreground {
     }
 };
 Foreground foreground(const Frame&,Rect);
+bool pairedModal(const Frame&,Rect);
 bool transition(const Frame&,Rect);
 bool rewardToast(const Frame&, Rect);
 bool gachaMenu(const Frame&, Rect);

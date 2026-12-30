@@ -17,7 +17,7 @@ struct InstalledServer {
     bool blackwell=false,draft=false;
     bool operator==(const InstalledServer&)const=default;
 };
-enum class TranslateProvider { Local, OpenAiCompat, DeepL, AzureTranslator, GoogleTranslate, RemotePlamo, Unconfigured };
+enum class TranslateProvider { Local, OpenAiCompat, DeepL, AzureTranslator, GoogleTranslate, RemotePlamo, Unconfigured, PfnPlamo };
 std::wstring_view providerKey(TranslateProvider);
 struct Config {
     TranslateProvider provider=TranslateProvider::Local;

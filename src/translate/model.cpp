@@ -116,15 +116,12 @@ void Config::load(const Path& f){
     using enum TranslateProvider;
     translationIssue.clear();
     provider=Unconfigured;
-    for(auto candidate:{Local,OpenAiCompat,DeepL,AzureTranslator,GoogleTranslate,RemotePlamo})
+    for(auto candidate:{Local,OpenAiCompat,DeepL,AzureTranslator,GoogleTranslate,RemotePlamo,PfnPlamo})
         if(key==providerKey(candidate))provider=candidate;
     if(provider==Unconfigured)translationIssue=L"알 수 없는 번역 서비스입니다. 외부 API / 서버에서 다시 선택하세요.";
     externalEndpoint=str(o,L"external_endpoint");
     externalModel=str(o,L"external_model");
-    if(provider==OpenAiCompat){
-        if(externalEndpoint.empty())externalEndpoint=defaultChatUrl;
-        if(externalModel.empty())externalModel=defaultChatModel;
-    }
+    applyChatDefaults(*this);
     azureRegion.clear();
     if(o.HasKey(L"azure_region") && !attempt([&]{
         auto region=Str(o.GetNamedString(L"azure_region"));

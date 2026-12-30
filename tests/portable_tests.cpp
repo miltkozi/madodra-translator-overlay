@@ -399,6 +399,20 @@ void endpoints(){
     check(MobileEngine::validateEndpoint(DeepL,"https://api-free.deepl.com").secure,"DeepL");
     check(MobileEngine::validateEndpoint(OpenAiCompat,"https://openrouter.ai/api/v1").openRouter,"OpenRouter");
     check(!MobileEngine::validateEndpoint(OpenAiCompat,"https://openrouter.ai.example/api/v1").openRouter,"lookalike");
+    static_assert(int(Local)==0 && int(OpenAiCompat)==1 && int(DeepL)==2 && int(AzureTranslator)==3 &&
+                  int(GoogleTranslate)==4 && int(RemotePlamo)==5 && int(Unconfigured)==6);
+    check(providerKey(PfnPlamo)==L"pfn_plamo","PFN serialized provider");
+    for(auto url:{"","https://api.platform.preferredai.jp","https://api.platform.preferredai.jp/v1/",
+                  "https://api.platform.preferredai.jp/v1/chat/completions"}){
+        auto ep=MobileEngine::validateEndpoint(PfnPlamo,url);
+        check(ep.secure && ep.origin==L"https://api.platform.preferredai.jp:443" && requiresKey(PfnPlamo,ep) &&
+              ep.chatRoute==L"/v1/chat/completions" && ep.testRoute==ep.chatRoute && !ep.openRouter,
+              "PFN translation and probe routes");
+    }
+    rejects([]{MobileEngine::validateEndpoint(PfnPlamo,"http://api.platform.preferredai.jp/v1/chat/completions");},
+            "PFN rejects public HTTP");
+    auto proxy=MobileEngine::validateEndpoint(PfnPlamo,"http://127.0.0.1:8080/base/v1/chat/completions/");
+    check(requiresKey(PfnPlamo,proxy) && proxy.testRoute==L"/base/v1/chat/completions","PFN proxy still requires key");
 }
 struct Capture {
     std::vector<uint8_t> data=std::vector<uint8_t>(960*540*4,64);
@@ -425,6 +439,10 @@ void autoRoute(){
     paint(menu,{260,408,205,45},176);
     paint(menu,{495,408,205,45},190);
     check(SceneRouter::anchors(menu.view.copy(),{0,0,960,540})==SceneKind::MenuPopup,"paired modal anchors");
+    Blocks overTitle{{3,{400,460,160,20},L"TAP TO START",{}},{3,{398,210,142,24},L"魔法少女",{}}};
+    auto panel=menu.view.copy();
+    filterForeground(panel,panel.rect(),overTitle);
+    check(pairedModal(panel,panel.rect()) && overTitle.size()==2,"paired action buttons protect dialog without OCR heading");
     MobileEngine only;
     auto t=story.t;
     only.ingestFrame(menu.view,t);
@@ -492,6 +510,12 @@ void gameplay(const char* raw){
         read();
         MobileEngine modal(opts);
         check(modal.ingestFrame(frame,t).ui,"008 update stays UI");
+        auto ticket=modal.ingestFrame(frame,t+500ms).ticket;
+        const MobileBox dialog[]={{"<アップデート>",{510,65,138,20}},{"ダウンロードを開始しますか？",{420,204,318,24}},
+                                  {"キャンセル",{406,434,110,21}},{"OK",{675,434,40,21}}};
+        auto batch=modal.ingestOcr(ticket,dialog);
+        check(std::ranges::any_of(batch.requests,[](auto& r){return r.input.contains("ダウンロード");}),
+              "real 008 update prompt survives OCR filtering");
         read();
     }else{
         paint({0,72,1158,396},90);
@@ -1432,6 +1456,80 @@ void cancellation(){
     auto next=engine.ingestFrame(f.view,f.t+950ms);
     check(next.needsOcr() && engine.ingestOcr(next.ticket,boxes).requests.size()==1,"discarded reply never cached");
 }
+void titleLogo(){
+    Frame frame(1158,540);
+    std::ranges::fill(frame.data,0xff141414u);
+    auto view=frame.rect();
+    Blocks title{{3,{73,15,80,17},L"Ver.3.27.1",{}},{3,{995,14,88,23},L"サポート",{}},
+                 {3,{815,14,141,23},L"動画配信設定",{}},{3,{488,460,183,20},L"TAP TO START",{}},
+                 {3,{466,486,190,20},L"お知らせ",{}},{3,{402,130,99,20},L"廃法",{}},
+                 {3,{404,130,96,20},L"魔 法",{}},{3,{671,130,95,20},L"少女",{}},
+                 {3,{292,205,220,41},L"まどか",{}},{3,{475,260,120,28},L"魔法少女",{}},
+                 {3,{205,180,91,21},L"魔法少女",{}}};
+    auto clean=title;
+    filterForeground(frame,view,clean);
+    check(clean.size()==6 && clean[0].ja==L"Ver.3.27.1" && clean[1].ja==L"サポート" &&
+          clean[2].ja==L"動画配信設定" && clean[3].ja==L"TAP TO START" && clean[4].ja==L"お知らせ" &&
+          clean.back().ja==L"魔法少女" && clean.back().box.x==205,"003 remove only fully contained logo fragments");
+
+    const Block tap=title[3],version=title[0],wordmark{3,{399,312,369,47},L"Magia Exedra",{}},
+        series{3,{504,310,150,12},L"PUELLA MAGI MADOKA MAGICA",{}},
+        credit{3,{428,511,302,15},L"©2024 Magica Quartet",{}},
+        publisher{3,{548,511,80,15},L"Aniplex",{}},
+        fullCredit{3,{428,511,302,15},L"©2024 Magica Quartet/Aniplex",{}};
+    // Bundled Hybrid 5S (003 and 007) and v5 (003), in original S23 pixels.
+    const Blocks artwork{{3,{204,134,717,261},L"まどかA力",{}},{3,{217,140,695,238},L"まど力",{}},
+                         {3,{204,134,717,261},L"まどかAマギカ",{}},{3,{209,138,710,250},L"まどA力",{}},
+                         {3,{209,138,710,250},L"まどか人マギカ",{}},{3,{217,140,695,240},L"まどガマギカ",{}},
+                         {3,{205,136,719,258},L"まどかマギカ",{}},title[5],title[8],title[9]};
+    auto replay=[&](Blocks anchors,bool suppress,const char* label){
+        auto expected=anchors.size()+(suppress?0:artwork.size());
+        anchors.insert(anchors.end(),artwork.begin(),artwork.end());
+        filterForeground(frame,view,anchors);
+        check(anchors.size()==expected,label);
+    };
+    replay({tap},true,"003 prompt alone identifies centered title artwork");
+    replay({wordmark,credit},true,"wordmark plus copyright without version");
+    replay({series,version},true,"series plus version without footer");
+    replay({fullCredit},true,"complete copyright alone without version or wordmark");
+    replay({version,credit},true,"007 version and credit without prompt or wordmark");
+    replay({version,publisher},true,"version and publisher fragment without prompt or wordmark");
+    replay({},false,"unanchored artwork and character names stay visible");
+    replay({version},false,"version alone is insufficient");
+    replay({wordmark},false,"wordmark alone is insufficient");
+    replay({publisher},false,"publisher alone is insufficient");
+    replay({credit},false,"partial copyright alone is insufficient");
+    replay({{3,{470,300,211,23},L"TAP TO START",{}}},false,"misplaced prompt is insufficient");
+    replay({version,{3,{428,275,302,15},L"©2024 Magica Quartet/Aniplex",{}}},false,"misplaced credit is insufficient");
+    replay({{3,{470,300,211,23},L"ガチャ",{}}},false,"non-title gacha labels stay visible");
+    // Exercise each dialog veto in isolation, including a heading whose text
+    // isn't recognized and dialog keywords away from the heading region.
+    replay({tap,{3,{522,65,114,21},L"お知らせ",{}}},false,"centered dialog heading alone");
+    for(auto text:{L"<アップデート>",L"エラー",L"確認"})
+        replay({tap,{3,{425,178,308,21},text,{}}},false,"dialog text alone protects central labels");
+    for(auto text:{L"キャンセル",L"OK",L"閉じる",L"はい",L"いいえ"})
+        replay({version,credit,{3,{421,435,88,20},text,{}}},false,"single modal action vetoes loading artwork filter");
+    Blocks unrelated{tap,{3,{204,134,717,261},L"魔法少女のデータが必要です",{}},
+                     {3,{217,140,95,22},L"まど力",{}},{3,{1,134,717,261},L"まどかA力",{}}};
+    filterForeground(frame,view,unrelated);
+    check(unrelated.size()==4,"oversized filtering requires matching text, size and alignment");
+
+    MobileEngine engine({DisplayMode::InPlace});
+    FrameView pixels{std::span(reinterpret_cast<const uint8_t*>(frame.data.data()),size_t(1158*540*4)),1158,540,1158*4};
+    auto t=Clock::now();
+    engine.ingestFrame(pixels,t);
+    auto ticket=engine.ingestFrame(pixels,t+500ms).ticket;
+    const MobileBox boxes[]={{"サポート",{995,14,88,23}},{"廃法",{402,130,99,20}},{"まどかA力",{204,134,717,261}},
+                             {"少女",{671,130,95,20}},{"まどか",{292,205,220,41}},{"TAP TO START",{488,460,183,20}}};
+    auto batch=engine.ingestOcr(ticket,boxes);
+    check(batch.requests.size()==1 && batch.requests.front().input=="サポート","003 logo never reaches translator");
+    engine.configure({DisplayMode::InPlace,{47,0,47,0},16./9});
+    engine.ingestFrame(pixels,t+1s);
+    ticket=engine.ingestFrame(pixels,t+1500ms).ticket;
+    const MobileBox loading[]={{"Ver.3.27.1",{73,15,80,17}},{"まど力",{217,140,695,238}},
+                               {"©2024 Magica Quartet",{428,511,302,15}}};
+    check(engine.ingestOcr(ticket,loading).requests.empty(),"007 cropped viewport suppresses oversized artwork");
+}
 void overlay(){
     Capture f;
     MobileOptions options{DisplayMode::InPlace,{20,10,20,10}};
@@ -1484,7 +1582,7 @@ int main(int argc,char** argv){
         }
         copyParity();eraseParity();projectionParity();motionParity();hashParity();
         unicode();glossaryBoundaries();images();routing();endpoints();atejiRuby();story();cancellation();overlay();autoRoute();
-        gameplay(nullptr);movieRegressions();platformParity();vacancyGrowth();
+        gameplay(nullptr);titleLogo();movieRegressions();platformParity();vacancyGrowth();
         if(argc==2)gameplay(argv[1]);
         opening(540);opening(720);
         fullHeightMovie(540);fullHeightMovie(720);

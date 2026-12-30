@@ -185,7 +185,7 @@ NATIVE(jbyteArray, nativeValidateEndpoint)(JNIEnv* env, jobject, jbyteArray key,
     return boundary<jbyteArray>(env, [&] {
         using enum TranslateProvider;
         auto name = utf8ToStr(bytes(env, key, 32));
-        for (auto provider : {RemotePlamo, OpenAiCompat, AzureTranslator, GoogleTranslate, DeepL}) {
+        for (auto provider : {RemotePlamo, PfnPlamo, OpenAiCompat, AzureTranslator, GoogleTranslate, DeepL}) {
             if (providerKey(provider) != name) continue;
             auto ep = MobileEngine::validateEndpoint(provider, bytes(env, url, 2048), bytes(env, region, 32));
             // Native policy restricts these fields to printable ASCII without newlines.
