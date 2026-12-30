@@ -43,7 +43,7 @@ void unicode(){
     }
     check(japanese(L"𠮷") && scalarCount(L"𠮷野")==2,"supplementary CJK");
     check(hasRubyBase(L"𠮷",{0,20,60,32},{0,5,60,14}),"supplementary ruby base");
-    Blocks rows{{1,{0,5,60,14},L"よし",{}},{1,{0,20,60,32},L"𠮷",{}}};
+    Blocks rows{{BlockKind::Dialogue,{0,5,60,14},L"よし",{}},{BlockKind::Dialogue,{0,20,60,32},L"𠮷",{}}};
     removeRuby(rows);
     check(rows.size()==1 && rows.front().ruby.size()==1,"ruby erasure");
     GlossaryMatcher glossary(L"まどか => first\n鹿目まどか => full\nまどか => second\n𠮷野 => 길야\n");
@@ -139,7 +139,7 @@ void copyParity(){
             FrameView src{bytes,w+2,h,pitch,stride,format};
             for(Rect r:{Rect{2,0,w,h},Rect{1,1,w,h-1}}){
                 auto out=src.copy(r);
-                Frame ref(r.w,r.h);
+                OwnedFrame ref(r.w,r.h);
                 for(int y=0;y<r.h;++y)for(int x=0;x<r.w;++x){
                     auto p=bytes.data()+(r.y+y)*pitch+(r.x+x)*stride;
                     auto c=[&](int k){return format==PixelFormat::PBGRA8888?p[k]:(p[3]*p[k]+127)/255;};
@@ -154,9 +154,9 @@ void copyParity(){
 
 // Independent tight-mask reference. These fixtures have dark donors, so
 // every BFS pixel has a usable predecessor, including on the image border.
-void eraseReference(Frame& dst,const Frame& src,double opacity){
+void eraseReference(OwnedFrame& dst,const Frame& src,double opacity){
     const int w=src.w,h=src.h,n=w*h,radius=std::clamp(h/12,2,7)+2;
-    auto colors=src.data;
+    auto colors=std::vector<uint32_t>(src.pixels().begin(),src.pixels().end());
     std::vector<int> dist(n,w+h),wave;
     std::vector<bool> known(n);
     auto neighbours=[&](int i,auto visit){
@@ -208,7 +208,7 @@ void eraseReference(Frame& dst,const Frame& src,double opacity){
 
 void eraseParity(){
     for(int width:{29,53})for(int density:{2,5,9})for(double opacity:{.0,.49,.86,1.}){
-        Frame src(width,23),dst(width,23);
+        OwnedFrame src(width,23),dst(width,23);
         for(int y=0;y<src.h;++y)for(int x=0;x<width;++x){
             int i=y*width+x;
             // With no exterior samples the top-left pixel supplies the backdrop.
@@ -216,11 +216,11 @@ void eraseParity(){
             src.data[i]=ink?0xffffffffu:0xff000000u|((i*74831u)&0x7f7f7f);
             dst.data[i]=0x80000000u|(0x007f7f7fu&uint32_t(i*1664525u));
         }
-        Frame ref=dst;
+        OwnedFrame ref=dst;
         eraseReference(ref,src,opacity);
-        Blocks rows{{3,src.rect(),L"表示",L"표시"}};
+        Blocks rows{{BlockKind::Ui,src.rect(),L"表示",L"표시"}};
         rows[0].clipped=true;
-        Config config;
+        EraseStyle config;
         config.opacity=opacity;
         CaptionInk ink;
         EraseEnv env{src.h,false,{},0,src.rect()};
@@ -232,7 +232,7 @@ void projectionParity(){
     FrameAnalysis analysis;
     PlateProjection projection;
     for(int width:{317,960,1544,3840}){
-        Frame f(width+6,width*9/16+4);
+        OwnedFrame f(width+6,width*9/16+4);
         uint32_t seed=5;
         for(auto& p:f.data)p=seed=seed*1664525u+1013904223u;
         Rect view{3,2,width,f.h-4};
@@ -301,7 +301,7 @@ Frame::Hash scalarHash(const Frame& f,Rect r,bool text,bool outline,bool color,b
         int value=0;
         for(int dy:{1,3})for(int dx:{1,3}){
             int x=r.x+(4*i+dx)*r.w/384,y=r.y+(4*j+dy)*r.h/96;
-            auto p=f.data.data()+y*f.w+x;
+            auto p=f.pixels().data()+y*f.w+x;
             int lum=luminance(*p);
             if(!text)value+=lum/4;
             else if(!outline)value+=lum>175?60:0;
@@ -326,7 +326,7 @@ Frame::Hash scalarHash(const Frame& f,Rect r,bool text,bool outline,bool color,b
 }
 
 void hashParity(){
-    Frame frame(1545,721);
+    OwnedFrame frame(1545,721);
     uint32_t seed=9;
     for(auto& p:frame.data)p=seed=seed*1664525u+1013904223u;
     for(Rect r:{frame.rect(),Rect{0,0,1,1},Rect{1542,719,3,2},Rect{1,0,1544,57},Rect{0,610,577,111}})
@@ -361,11 +361,11 @@ void images(){
     uint32_t reduced[5]{};
     halfRow(top,bottom,reduced);
     check(std::ranges::all_of(reduced,[](auto p){return p==0x80010204u;}),"SIMD and tail rounding");
-    Frame f(960,540),dst(960,540);
+    OwnedFrame f(960,540),dst(960,540);
     std::ranges::fill(f.data,0xff444444u);
-    Blocks blocks{{3,{200,200,140,25},L"クエスト",L"퀘스트"}};
+    Blocks blocks{{BlockKind::Ui,{200,200,140,25},L"クエスト",L"퀘스트"}};
     CaptionInk ink;
-    check(eraseBlock(dst,f,blocks[0],blocks,Config{},makeEraseEnv(f,f.rect()),ink) &&
+    check(eraseBlock(dst,f,blocks[0],blocks,EraseStyle{},makeEraseEnv(f,f.rect()),ink) &&
           dst.data[210*960+240]!=0,"portable erase");
 }
 struct BrokenModel final:SceneModel {
@@ -374,7 +374,7 @@ struct BrokenModel final:SceneModel {
 };
 void routing(){
     SceneRouter router(std::make_unique<BrokenModel>());
-    Frame frame(320,180);
+    OwnedFrame frame(320,180);
     check(router.inputSize()==std::pair{224,128},"model interface");
     check(!router.infer(frame,frame.rect()) && router.diagnostic.contains(L"Non-finite") &&
           router.inputSize()==std::pair{0,0},"model fallback reason");
@@ -437,6 +437,67 @@ struct Capture {
             std::fill_n(&data[(960*y+x)*4],3,uint8_t(255));
     }
 };
+void frameOwnership(){
+    static_assert(sizeof(BlockKind)==1 && !std::is_copy_constructible_v<BorrowedFrame> &&
+                  !std::is_constructible_v<OwnedFrame,BorrowedFrame>);
+    MobileBatch wire;
+    int value=0;
+    for(auto kind:{BlockKind::Speaker,BlockKind::Dialogue,BlockKind::Choice,BlockKind::Ui,BlockKind::EpisodeTitle}){
+        wire.captions={{kind,{"source","target"},{},{},{},{}}};
+        check(wire.json().contains("\"kind\":"+std::to_string(value++)+","),"numeric block kind wire value");
+    }
+    Capture input;
+    auto owned=input.view.copy();
+    auto address=owned.data.data();
+    owned.content={1,1,958,538};
+    owned.hybridSubtitleMask={2,3,4,5};
+    auto replay=[&]{FrameAnalysis analysis;return analysis.borrow(owned);}();
+    int calls=0;
+    for(int i=0;i<2;++i)FrameAnalysis::get(replay,owned.view(),&FrameAnalysis::film,[&]{++calls;return false;});
+    auto clone=replay.clone();
+    input.data[0]=255;
+    check(calls==2 && clone.content==owned.content && clone.hybridSubtitleMask==owned.hybridSubtitleMask &&
+          clone.data==owned.data && clone.data.data()!=address,"replay outlives observations and clones pixels");
+    {
+        FrameView self{{reinterpret_cast<const uint8_t*>(address),owned.pixels().size_bytes()},
+                       owned.w,owned.h,size_t(owned.w)*4,4,PixelFormat::PBGRA8888};
+        rejects([&]{self.copyInto(owned,Rect{1,1,480,270});},"reject overlapping self-crop before resize");
+        self.bytes=self.bytes.subspan(4);
+        --self.width;
+        rejects([&]{self.copyInto(owned);},"reject interior frame storage alias");
+        check(owned.data.data()==address && owned.rect()==clone.rect() && owned.data==clone.data &&
+              owned.content==clone.content && owned.hybridSubtitleMask==clone.hybridSubtitleMask,
+              "rejected self-copy leaves the destination untouched");
+    }
+    input.view.copyInto(owned,Rect{0,0,480,270});
+    check(owned.data.data()==address && owned.data.size()==480*270 && owned.rect()==Rect{0,0,480,270} &&
+          owned.content==Rect{} && owned.hybridSubtitleMask==Rect{} && owned.data.front()!=clone.data.front(),
+          "copyInto reuses capacity and clears capture metadata");
+
+    struct Record final:SceneModel {
+        std::vector<const uint32_t*> addresses;
+        Prediction predict(const Frame& f,Rect)override{
+            auto p=f.pixels().data();
+            if(std::ranges::find(addresses,p)==addresses.end())addresses.push_back(p);
+            return {};
+        }
+        std::pair<int,int> inputSize()const override{return {1,1};}
+    };
+    auto model=std::make_unique<Record>();
+    auto& addresses=model->addresses;
+    MobileEngine engine({DisplayMode::InPlace},std::move(model));
+    for(int i=0;i<5;++i){
+        auto t=input.t+i*1s;
+        engine.ingestFrame(input.view,t);
+        auto ticket=engine.ingestFrame(input.view,t+200ms).ticket;
+        engine.ingestFrame(input.view,t+250ms,false);
+        engine.ingestFrame(input.view,t+300ms,false);
+        engine.cancel(ticket);
+    }
+    check(addresses.size()==3 && std::ranges::none_of(addresses,[&](const auto* p){
+        return reinterpret_cast<const uint8_t*>(p)==input.data.data();
+    }),"scratch, job and latest native storage recycled across job cancellation");
+}
 void autoRoute(){
     Capture story,menu;
     auto paint=[](Capture& f,Rect r,uint8_t level){
@@ -450,7 +511,7 @@ void autoRoute(){
     paint(menu,{260,408,205,45},176);
     paint(menu,{495,408,205,45},190);
     check(SceneRouter::anchors(menu.view.copy(),{0,0,960,540})==SceneKind::MenuPopup,"paired modal anchors");
-    Blocks overTitle{{3,{400,460,160,20},L"TAP TO START",{}},{3,{398,210,142,24},L"魔法少女",{}}};
+    Blocks overTitle{{BlockKind::Ui,{400,460,160,20},L"TAP TO START",{}},{BlockKind::Ui,{398,210,142,24},L"魔法少女",{}}};
     auto panel=menu.view.copy();
     filterForeground(panel,panel.rect(),overTitle);
     check(pairedModal(panel,panel.rect()) && overTitle.size()==2,"paired action buttons protect dialog without OCR heading");
@@ -600,17 +661,17 @@ void gameplay(const char* raw){
     }
 }
 void vacancyGrowth(){
-    Frame blank(960,540);
+    OwnedFrame blank(960,540);
     std::ranges::fill(blank.data,0xff3c3c3cu);
     UiSnapshot ui;
     const Rect view=blank.rect(),probe{148,78,24,24};
     // The first empty tile ends at x=172. The adjacent label's leftmost
     // probes see the vacant texture after the rejected popup is gone.
-    ui.begin(blank,blank.hash(view,false),{{3,{172,78,82,24},L"項目",L"항목"}});
+    ui.begin(blank,blank.hash(view,false),{{BlockKind::Ui,{172,78,82,24},L"項目",L"항목"}});
     auto sample=[](UiSnapshot& state,const Frame& f){
         return state.stale(f,f.hash(f.rect(),false),UiPhase::displayed);
     };
-    Frame card=blank;
+    OwnedFrame card=blank;
     for(int y=62;y<152;++y)for(int x=26;x<96;++x)
         if((x/7+y/6)%3==0)card.data[y*card.w+x]=0xfff4f4f4u;
     sample(ui,card);
@@ -618,7 +679,7 @@ void vacancyGrowth(){
           !ui.retryArrivals(UINT64_MAX) && ui.hasRejectedCard(),"neighbor popup rejected");
     for(bool twoAxes:{false,true}){
         auto state=ui;
-        Frame f=blank;
+        OwnedFrame f=blank;
         for(int y=0;y<24;++y)for(int x=0;x<24;++x)
             if((x/2+(twoAxes?y/2:0))%2)f.data[(probe.y+y)*f.w+probe.x+x]=0xffbebebeu;
         check(spatialInk(f,probe) && (twoAxes?growthInk(f,probe)!=0:
@@ -678,7 +739,7 @@ void platformParity(){
     check(waiting.scene==SceneKind::Story && !waiting.ui && !waiting.clear && !waiting.ticket &&
           mobile.complete(line.ticket,std::array{std::string("번역")}).replace,
           "provisional menu retains first dialogue translation before publication");
-    desktop->dialogue.display.publish({{1,{269,443,422,27},L"魔法少女です。",L"번역"}},false,false,sample.t+300ms);
+    desktop->dialogue.display.publish({{BlockKind::Dialogue,{269,443,422,27},L"魔法少女です。",L"번역"}},false,false,sample.t+300ms);
     paint(view,64);
     auto held=step(350ms,ScanRoute::Dialogue);
     check(router.provisional() && !held.clear && !held.ticket,"provisional frame keeps visible dialogue");
@@ -694,7 +755,7 @@ void platformParity(){
                                              true,false,false,desktop->routing.subtitleBar);
     check(empty.emptyBar && !desktop->dialogue.storyPending && !start.ticket &&
           !step(850ms,ScanRoute::Dialogue).ticket,"blank movie gutter suppresses OCR on both platforms");
-    desktop->dialogue.display.publish({{1,{269,443,422,27},L"残像",L"잔상"}},true,false,sample.t+850ms);
+    desktop->dialogue.display.publish({{BlockKind::Dialogue,{269,443,422,27},L"残像",L"잔상"}},true,false,sample.t+850ms);
     desktop->initialized=false; // a newer layer failed verification
     paint(view,64);
     auto gap=step(1s,ScanRoute::Dialogue);
@@ -717,7 +778,7 @@ void platformParity(){
     step(4s,ScanRoute::Dialogue);
     line=step(4300ms,ScanRoute::Dialogue);
     check(mobile.ingestOcr(line.ticket,boxes).replace,"cached dialogue republished");
-    desktop->dialogue.display.publish({{1,{269,443,422,27},L"魔法少女です。",L"번역"}},false,false,sample.t+4300ms);
+    desktop->dialogue.display.publish({{BlockKind::Dialogue,{269,443,422,27},L"魔法少女です。",L"번역"}},false,false,sample.t+4300ms);
     paint(view,64);
     step(4400ms,ScanRoute::Dialogue);
     auto blank=sample.view.copy();
@@ -725,7 +786,7 @@ void platformParity(){
         auto retry=step(elapsed,ScanRoute::Dialogue);
         check(retry.ticket!=0,"provisional recheck issued");
         auto result=mobile.ingestOcr(retry.ticket,{});
-        auto accepted=desktop->dialogue.confirmRead({},false,NarrationScan::Skip,blank,view,Config{},false,sample.t+elapsed);
+        auto accepted=desktop->dialogue.confirmRead({},false,NarrationScan::Skip,blank,view,ScanPolicy{},false,sample.t+elapsed);
         check(accepted==(elapsed==4800ms) && accepted==result.replace && result.captions.empty(),
               "two-read story exit parity");
         if(accepted)desktop->dialogue.display.commit({},sample.t+elapsed);
@@ -743,7 +804,7 @@ void movieRegressions(){
     {
         // Two upper seam hits and otherwise black BI_RGB pixels used to
         // activate the mobile exception on ordinary desktop captures.
-        Frame desktop(v.w,v.h);
+        OwnedFrame desktop(v.w,v.h);
         for(int y=130;y<468;++y)std::fill_n(desktop.data.data()+y*v.w,v.w,0x00606060u);
         for(int x:{12,36})desktop.data[82*v.w+x]=0x00606060u;
         check(!letterboxMovie(desktop,v),"zero high byte is not a desktop mask");
@@ -859,7 +920,7 @@ void opening(int h,const char* raw=nullptr){
         check(due.needsOcr()==spoken && (!spoken || due.ocrRegion==band),"one settled ticket for visible ink");
         if(spoken){
             const auto* line=text[i-13];
-            Block candidate{1,r,utf8ToStr(line),{},{r}};
+            Block candidate{BlockKind::Dialogue,r,utf8ToStr(line),{},{r}};
             check(subtitleCandidate(f,v,candidate),"pink subtitle candidate");
             if(i==15){
                 candidate.ja=L"はっ…";
@@ -1014,7 +1075,7 @@ void shortDialogue(){
     check(stripSpeaker(L"유키 짱님 : 냥",L"雪ちゃん：",L"にゃん",L"유키짱")==L"유키 짱님 : 냥","different name");
     check(stripSpeaker(L"유키 짱 : 냥",L"雪ちゃん：",L"猫：にゃん",L"유키짱")==L"유키 짱 : 냥","literal label");
     rejects([]{stripSpeaker(L"유키 짱 : 　",L"雪ちゃん：",L"にゃん",L"유키짱");},"empty after echo");
-    Blocks reply{{0,{},L"雪ちゃん",{}},{1,{},L"にゃん",{}}};
+    Blocks reply{{BlockKind::Speaker,{},L"雪ちゃん",{}},{BlockKind::Dialogue,{},L"にゃん",{}}};
     StoryPlan plan;
     plan.items={{L"",L"雪ちゃん",L"",L"유키짱",false},{L"雪ちゃん：",L"雪ちゃん：にゃん",L"",L"유키 짱 : 냥",false}};
     auto history=plan.resolved(reply,{},4);
@@ -1044,15 +1105,15 @@ void shortDialogue(){
     reply.back().ko.clear();
     check(plan.prepare(reply,cache,{},[]{return false;}) && plan.pending.empty(),"validated replacement is reused");
 
-    Frame f(2000,1125);
-    Config cfg;
+    OwnedFrame f(2000,1125);
+    LayoutConfig cfg;
     auto select=[&](Blocks rows){
         std::optional<Block> name,body;
         check(selectStory(f,f.rect(),cfg,cfg.regions[0].pixels(f.rect()),rows,name,body) && body.has_value(),
               "expected dialogue");
         return body->ja;
     };
-    auto row=[](Rect r,Str text){return Block{1,r,std::move(text),{},{r}};};
+    auto row=[](Rect r,Str text){return Block{BlockKind::Dialogue,r,std::move(text),{},{r}};};
     auto first=row({760,906,480,60},L"マーケットのためにも");
     auto last=row({752,989,165,61},L"ねっ？");
     auto middle=row({1244,918,267,89},L"交");
@@ -1092,17 +1153,17 @@ void shortDialogue(){
 }
 
 void scalarRules(){
-    Frame frame(960,540);
+    OwnedFrame frame(960,540);
     const auto view=frame.rect();
     const Str three=L"𠮷野へ";
-    Block shortLine{1,{390,445,180,22},three,{}};
+    Block shortLine{BlockKind::Dialogue,{390,445,180,22},three,{}};
     check(!subtitleCandidate(frame,view,shortLine),"three-scalar subtitle requires ink");
     check(speakerCaption(frame,view,{360,400,240,20},three).w==66,"speaker width counts scalars");
     StoryTracker tracker;
     shortLine.ja=L"本文\n"+three;
     check(tracker.holdIncomplete({shortLine},true,Clock::time_point{}+5s),"short supplemental-plane tail");
     Cache cache;
-    Blocks inputs{{3,{},three,{}},{3,{},L"魔法少女",{}}},visible;
+    Blocks inputs{{BlockKind::Ui,{},three,{}},{BlockKind::Ui,{},L"魔法少女",{}}},visible;
     auto tasks=planLabels(inputs,cache,{},visible);
     check(tasks.size()==2 && tasks[0].text==L"魔法少女","scalar length ordering");
     Str text=Str(139,L'a')+L"𠮷野へ";
@@ -1118,13 +1179,13 @@ void scalarRules(){
     SceneRouter router(std::make_unique<Failure>());
     check(!router.infer(frame,view) && router.diagnostic.ends_with(L"𠮷") &&
           validTranslationText(router.diagnostic),"scene failure diagnostic");
-    Block inset{3,{100,555,100,18},L"Enter次",{}};
+    Block inset{BlockKind::Ui,{100,555,100,18},L"Enter次",{}};
     normalizeLabel(inset,{0,100,960,540});
     check(inset.ja==L"次" && inset.box.w==18,"inset does not create a footer");
-    Block footer{3,{100,615,100,18},L"Enter次",{}};
+    Block footer{BlockKind::Ui,{100,615,100,18},L"Enter次",{}};
     normalizeLabel(footer,{0,100,960,540});
     check(footer.ja==L"次へ" && footer.box.w==28,"footer relative to safe area");
-    Block huge{3,{20,100,120,16384},L"Enter"+Str(150000,L'日'),{}};
+    Block huge{BlockKind::Ui,{20,100,120,16384},L"Enter"+Str(150000,L'日'),{}};
     normalizeLabel(huge,view);
     check(huge.box.w==120,"glyph width saturates before narrowing");
 }
@@ -1360,10 +1421,10 @@ void lowerAfterNarration(){
     auto pending=engine.ingestOcr(id,lower);
     check(pending.requests.size()==1 && pending.requests[0].input=="また明日。","accepted lower dialogue");
     auto frame=f.view.copy();
-    auto before=storyHashes(frame,frame.view(),Config{});
+    auto before=storyHashes(frame,frame.view(),ScanPolicy{});
     for(int y=240;y<280;++y)for(int x=310;x<650;x+=2)
         std::fill_n(&f.data[(y*960+x)*4],3,uint8_t(255));
-    auto after=storyHashes(f.view.copy(),frame.view(),Config{});
+    auto after=storyHashes(f.view.copy(),frame.view(),ScanPolicy{});
     check(different(before,after,true,true) && !different(before,after,true,false),"only center ink changed");
     auto tick=engine.ingestFrame(f.view,f.t+900ms);
     check(!tick.clear && !tick.needsOcr(),"center motion preserves pending lower dialogue");
@@ -1372,13 +1433,13 @@ void lowerAfterNarration(){
           "lower translation completes after centered publication");
 }
 void insetProbes(){
-    Frame frame(960,540);
+    OwnedFrame frame(960,540);
     std::ranges::fill(frame.data,0xff404040u);
     const Rect v{60,30,840,480};
     frame.content=v;
-    Blocks rows{{3,{v.x,210,96,24},L"魔法少女",{}},
-                {3,{v.right()-96,270,96,24},L"クエスト",{}},
-                {3,{350,v.bottom()-24,96,24},L"お知らせ",{}}};
+    Blocks rows{{BlockKind::Ui,{v.x,210,96,24},L"魔法少女",{}},
+                {BlockKind::Ui,{v.right()-96,270,96,24},L"クエスト",{}},
+                {BlockKind::Ui,{350,v.bottom()-24,96,24},L"お知らせ",{}}};
     UiSnapshot snapshot;
     const auto hash=frame.hash(v,false);
     snapshot.begin(frame,hash,rows);
@@ -1397,10 +1458,10 @@ void insetProbes(){
     check(!snapshot.grew(frame) && snapshot.grew(frame),"in-viewport neighbor growth still detected");
 }
 void splitRuby(){
-    Frame frame(960,540);
+    OwnedFrame frame(960,540);
     std::ranges::fill(frame.data,0xff303030u);
     const Rect condition{552,410,23,8},party{601,411,41,8};
-    Blocks rows{{3,{550,420,185,18},L"条件パーティ12345",{}}};
+    Blocks rows{{BlockKind::Ui,{550,420,185,18},L"条件パーティ12345",{}}};
     rows[0].ruby={party,condition};
     splitResultLabels(frame,frame.rect(),rows);
     check(rows.size()==2 && rows[0].ruby==std::vector{condition} && rows[1].ruby==std::vector{party},
@@ -1410,21 +1471,21 @@ void splitRuby(){
     for(int y=title.y+4;y<title.bottom()-4;++y)
         for(int x=title.x+6;x<title.right()-6;x+=3)frame.data[size_t(y)*frame.w+x]=0xffffdd70u;
     const Rect first{589,149,45,9},second{630,185,55,8},more{656,150,47,8};
-    rows={{3,united(title,name),L"魔法少女\n鹿目まどか",{},{title,name}}};
+    rows={{BlockKind::Ui,united(title,name),L"魔法少女\n鹿目まどか",{},{title,name}}};
     rows[0].ruby={second,first,more};
     splitResultLabels(frame,frame.rect(),rows);
     check(rows.size()==2 && rows[0].ruby==std::vector{first,more} && rows[1].ruby==std::vector{second},
           "roster readings follow the nearest baseline without loss or duplication");
 }
 void bannerParagraph(){
-    Frame frame(1920,1080);
+    OwnedFrame frame(1920,1080);
     std::ranges::fill(frame.data,0xff404040u);
     for(int x:{86,108})for(int y:{929,949,969})frame.data[size_t(y)*frame.w+x]=0xffffffffu;
     for(int y=1030;y<1060;++y)std::fill_n(frame.data.begin()+y*frame.w+1080,24,0xffffffffu);
     check(gachaMenu(frame,frame.rect()),"banner HUD fixture");
-    Blocks rows{{3,{1100,295,280,26},L"魔法少女",{}},
-                {3,{1100,330,210,26},L"𠮷野へ",{}},
-                {3,{1100,365,280,26},L"明日の世界",{}}};
+    Blocks rows{{BlockKind::Ui,{1100,295,280,26},L"魔法少女",{}},
+                {BlockKind::Ui,{1100,330,210,26},L"𠮷野へ",{}},
+                {BlockKind::Ui,{1100,365,280,26},L"明日の世界",{}}};
     arrangeUi(frame,frame.rect(),rows);
     check(rows.size()==1 && rows[0].ja==L"魔法少女𠮷野へ\n明日の世界" && rows[0].lines.size()==3,
           "three-scalar banner continuation and longer paragraph break");
@@ -1479,7 +1540,7 @@ void uiGeometry(){
 }
 void atejiRuby(){
     const Rect box{100,78,64,18};
-    auto verify=[&](Str base,Str ruby,Str expected,float score=.95f,int kind=1,RubyMode mode=RubyMode::Story){
+    auto verify=[&](Str base,Str ruby,Str expected,float score=.95f,BlockKind kind=BlockKind::Dialogue,RubyMode mode=RubyMode::Story){
         Blocks rows{{kind,box,ruby,{}},{kind,{100,100,int(scalarCount(base))*32,40},base,{}}};
         rows[0].confidence=score;
         removeRuby(rows,mode);
@@ -1491,15 +1552,15 @@ void atejiRuby(){
     verify(L"天柱計画",L"スカイポール",L"天柱(スカイポール)計画");
     {
         Rect second{164,78,64,18};
-        Blocks adjacent{{1,second,L"プラン",{}},{1,box,L"スカイポール",{}},
-                        {1,{100,100,128,40},L"天柱計画",{}}};
+        Blocks adjacent{{BlockKind::Dialogue,second,L"プラン",{}},{BlockKind::Dialogue,box,L"スカイポール",{}},
+                        {BlockKind::Dialogue,{100,100,128,40},L"天柱計画",{}}};
         adjacent[0].confidence=adjacent[1].confidence=.95f;
         removeRuby(adjacent);
         check(adjacent.size()==1 && adjacent[0].ja==L"天柱(スカイポール)計画(プラン)" &&
               adjacent[0].ruby.size()==2,"adjacent kanji readings retain distinct offsets");
-        Block body{1,{100,50,150,90},L"「台詞\n天柱計画です",{},{{100,50,100,40},{100,100,150,40}}};
+        Block body{BlockKind::Dialogue,{100,50,150,90},L"「台詞\n天柱計画です",{},{{100,50,100,40},{100,100,150,40}}};
         body.ruby={box};
-        Block wide{1,{100,100,180,40},L"天柱計画(プラン)です」",{}};
+        Block wide{BlockKind::Dialogue,{100,100,180,40},L"天柱計画(プラン)です」",{}};
         wide.ruby={box,second,second};
         check(completeDialogueTail(body,wide) && body.ruby==std::vector{box,second} &&
               body.ja==L"「台詞\n天柱計画(プラン)です」" && body.lines.back()==wide.box && body.box.w==180,
@@ -1510,9 +1571,9 @@ void atejiRuby(){
         wide.ja=L"𠮷野計画です」";
         check(completeDialogueTail(body,wide) && body.ja==L"「台詞\n𠮷野(ヨシノ)計画です」",
               "wide retry restores a missing reading after supplementary kanji");
-        Block narrow{1,{100,50,150,90},L"「台詞\n天柱(スカイ)",{},{{100,50,100,40},{100,100,150,40}}};
+        Block narrow{BlockKind::Dialogue,{100,50,150,90},L"「台詞\n天柱(スカイ)",{},{{100,50,100,40},{100,100,150,40}}};
         narrow.ruby={box};
-        Block expanded{1,{100,100,180,40},L"天柱はスカイ」",{}};
+        Block expanded{BlockKind::Dialogue,{100,100,180,40},L"天柱はスカイ」",{}};
         check(completeDialogueTail(narrow,expanded) && narrow.ja==L"「台詞\n天柱はスカイ」" &&
               narrow.ruby==std::vector{box},"wide retry keeps the erase rectangle without repeating spoken kana");
         check(restoreRuby(L"天柱(タワー)計画です」",{L"天柱(スカイ)計画(プラン)です"})==
@@ -1522,20 +1583,20 @@ void atejiRuby(){
         check(restoreRuby(L"計算です」",{L"計画(プラン)です"})==L"計算です」" &&
               restoreRuby(L"計画と計画",{L"計画(プラン)"})==L"計画と計画",
               "changed or ambiguous glyphs do not inherit a reading");
-        Block left{1,{100,100,64,40},L"天柱(タワー)",{}};
-        Block right{1,{164,100,64,40},L"計画(プラン)",{}};
+        Block left{BlockKind::Dialogue,{100,100,64,40},L"天柱(タワー)",{}};
+        Block right{BlockKind::Dialogue,{164,100,64,40},L"計画(プラン)",{}};
         left.ruby={box};
         right.ruby={second};
-        Blocks wider{{1,{100,100,128,40},L"天柱(タワー)計画",{}}};
+        Blocks wider{{BlockKind::Dialogue,{100,100,128,40},L"天柱(タワー)計画",{}}};
         wider[0].ruby={box};
         auto originalLeft=left;
         check(recoverSplitDialogue(left,right,wider) && left.ruby==std::vector{box,second} &&
               left.ja==L"天柱(タワー)計画(プラン)","split retry preserves both readings and erase rectangles");
-        Blocks bare{{1,{100,100,128,40},L"天柱計画",{}}};
+        Blocks bare{{BlockKind::Dialogue,{100,100,128,40},L"天柱計画",{}}};
         check(recoverSplitDialogue(originalLeft,right,bare) && originalLeft.ja==left.ja &&
               originalLeft.ruby==left.ruby,"matching split retry restores both omitted readings");
         for(auto mode:{RubyMode::Story,RubyMode::WinrtStory,RubyMode::EraseOnly}){
-            Blocks plate{{1,box,L"フタバ",{}},{1,{100,100,128,40},L"二葉さな",{}}};
+            Blocks plate{{BlockKind::Dialogue,box,L"フタバ",{}},{BlockKind::Dialogue,{100,100,128,40},L"二葉さな",{}}};
             plate.front().confidence=.97f;
             removeRuby(plate,mode,{80,98,180,44});
             check(plate.size()==1 && plate.front().ja==L"二葉さな" && plate.front().ruby==std::vector{box},
@@ -1543,45 +1604,45 @@ void atejiRuby(){
         }
         for(auto mode:{RubyMode::Story,RubyMode::Speaker}){
             Rect reading{411,396,40,11},base{411,408,138,19};
-            Blocks name{{1,reading,L"ミキ",{}},{1,base,L"美樹さやか",{}}};
+            Blocks name{{BlockKind::Dialogue,reading,L"ミキ",{}},{BlockKind::Dialogue,base,L"美樹さやか",{}}};
             if(mode==RubyMode::Story)name.front().confidence=.97f;
             removeRuby(name,mode,mode==RubyMode::Story?base:Rect{});
             check(name.size()==1 && name[0].ja==L"美樹さやか" && name[0].ruby==std::vector{reading},
                   "padded two-kana surname removed before speaker selection");
         }
     }
-    verify(L"天柱",L"スカイポール",L"天柱(スカイポール)",0,1,RubyMode::WinrtStory);
+    verify(L"天柱",L"スカイポール",L"天柱(スカイポール)",0,BlockKind::Dialogue,RubyMode::WinrtStory);
     verify(L"天柱",L"ス",L"天柱");
     verify(L"天柱",L"スー・",L"天柱");
     verify(L"天柱",L"ス・・カ",L"天柱");
     verify(L"天柱",L"スカい",L"天柱");
     verify(L"天柱",L"スカイ",L"天柱",.55f);
     verify(L"天柱",L"スカイ",L"天柱",0);
-    verify(L"条件パーティ",L"ボーナス",L"条件パーティ",.99f,3);
-    verify(L"条件パーティ",L"ボーナス",L"条件パーティ",.99f,1,RubyMode::EraseOnly);
+    verify(L"条件パーティ",L"ボーナス",L"条件パーティ",.99f,BlockKind::Ui);
+    verify(L"条件パーティ",L"ボーナス",L"条件パーティ",.99f,BlockKind::Dialogue,RubyMode::EraseOnly);
     verify(L"天柱(スカイ)",L"スカイ",L"天柱(スカイ)");
     verify(L"天柱はスカイ",L"スカイ",L"天柱はスカイ");
     verify(L"ABCDの光",L"エー・ビー",L"ABCD(エー・ビー)の光");
-    Blocks rows{{1,{264,78,60,18},L"タワー",{}},{1,{164,78,50,18},L"ソラ",{}},
-                {1,{100,100,256,40},L"あの𠮷野に天柱が",{}}};
+    Blocks rows{{BlockKind::Dialogue,{264,78,60,18},L"タワー",{}},{BlockKind::Dialogue,{164,78,50,18},L"ソラ",{}},
+                {BlockKind::Dialogue,{100,100,256,40},L"あの𠮷野に天柱が",{}}};
     rows[0].confidence=rows[1].confidence=.98f;
     removeRuby(rows);
     check(rows.size()==1 && rows[0].ja==L"あの𠮷野(ソラ)に天柱(タワー)が" && rows[0].ruby.size()==2,
           "mid-line ruby uses original scalar offsets for multiple spans");
-    Blocks padded{{1,{100,72,64,24},L"ソラ",{}},{1,{100,100,160,40},L"天柱がある",{}}};
+    Blocks padded{{BlockKind::Dialogue,{100,72,64,24},L"ソラ",{}},{BlockKind::Dialogue,{100,100,160,40},L"天柱がある",{}}};
     padded[0].confidence=.97f;
     removeRuby(padded);
     check(padded.size()==1 && padded[0].ja==L"天柱(ソラ)がある","padded two-katakana reading");
-    Blocks shifted{{1,{72,78,64,18},L"タワー",{}},{1,{100,100,256,40},L"天柱がある",{}}};
+    Blocks shifted{{BlockKind::Dialogue,{72,78,64,18},L"タワー",{}},{BlockKind::Dialogue,{100,100,256,40},L"天柱がある",{}}};
     shifted[0].confidence=.95f;
     removeRuby(shifted);
     check(shifted.size()==1 && shifted[0].ja==L"天柱がある" && shifted[0].ruby.size()==1,
           "poorly aligned reading is erased only");
-    Frame frame(640,240);
-    Blocks retry{{1,{100,100,256,40},L"天柱(タワー)！～ん！",{}}};
+    OwnedFrame frame(640,240);
+    Blocks retry{{BlockKind::Dialogue,{100,100,256,40},L"天柱(タワー)！～ん！",{}}};
     retry[0].ruby={box};
     recoverRubyKana(frame,frame.rect(),retry,[](const Frame&,Rect region){
-        return Blocks{{1,region,L"天柱！どど～ん！",{}}};
+        return Blocks{{BlockKind::Dialogue,region,L"天柱！どど～ん！",{}}};
     });
     check(retry[0].ja==L"天柱(タワー)！どど～ん！" && retry[0].ruby==std::vector{box},
           "baseline recovery preserves ateji");
@@ -1706,15 +1767,15 @@ void resultFade(){
     Capture menu;
     const auto t=menu.t;
     {
-        Frame f(1280,720);
+        OwnedFrame f(1280,720);
         std::ranges::fill(f.data,0xff303030u);
-        Blocks paragraph{{3,{315,210,110,20},L"ある程度",{}},
-                         {3,{315,238,290,26},L"記憶の光が集まったみたいだね",{}}};
+        Blocks paragraph{{BlockKind::Ui,{315,210,110,20},L"ある程度",{}},
+                         {BlockKind::Ui,{315,238,290,26},L"記憶の光が集まったみたいだね",{}}};
         arrangeUi(f,f.rect(),paragraph);
         check(paragraph.size()==1 && paragraph[0].lines.size()==2 &&
               paragraph[0].ja==L"ある程度\n記憶の光が集まったみたいだね","ordinary description stays one paragraph");
-        Blocks result{{3,{315,210,110,20},L"記憶の光（物語）",{}},
-                      {3,{315,238,290,26},L"夢の中で逢った、ような…… Episode1",{}}};
+        Blocks result{{BlockKind::Ui,{315,210,110,20},L"記憶の光（物語）",{}},
+                      {BlockKind::Ui,{315,238,290,26},L"夢の中で逢った、ような…… Episode1",{}}};
         arrangeUi(f,f.rect(),result);
         check(result.size()==2 && result[0].lines.size()==1 && result[1].lines.size()==1,
               "Result heading stays separate at the same size ratio and gap");
@@ -1901,31 +1962,31 @@ void cancellation(){
     check(next.needsOcr() && engine.ingestOcr(next.ticket,boxes).requests.size()==1,"discarded reply never cached");
 }
 void titleLogo(){
-    Frame frame(1158,540);
+    OwnedFrame frame(1158,540);
     std::ranges::fill(frame.data,0xff141414u);
     auto view=frame.rect();
-    Blocks title{{3,{73,15,80,17},L"Ver.3.27.1",{}},{3,{995,14,88,23},L"サポート",{}},
-                 {3,{815,14,141,23},L"動画配信設定",{}},{3,{488,460,183,20},L"TAP TO START",{}},
-                 {3,{466,486,190,20},L"お知らせ",{}},{3,{402,130,99,20},L"廃法",{}},
-                 {3,{404,130,96,20},L"魔 法",{}},{3,{671,130,95,20},L"少女",{}},
-                 {3,{292,205,220,41},L"まどか",{}},{3,{475,260,120,28},L"魔法少女",{}},
-                 {3,{205,180,91,21},L"魔法少女",{}}};
+    Blocks title{{BlockKind::Ui,{73,15,80,17},L"Ver.3.27.1",{}},{BlockKind::Ui,{995,14,88,23},L"サポート",{}},
+                 {BlockKind::Ui,{815,14,141,23},L"動画配信設定",{}},{BlockKind::Ui,{488,460,183,20},L"TAP TO START",{}},
+                 {BlockKind::Ui,{466,486,190,20},L"お知らせ",{}},{BlockKind::Ui,{402,130,99,20},L"廃法",{}},
+                 {BlockKind::Ui,{404,130,96,20},L"魔 法",{}},{BlockKind::Ui,{671,130,95,20},L"少女",{}},
+                 {BlockKind::Ui,{292,205,220,41},L"まどか",{}},{BlockKind::Ui,{475,260,120,28},L"魔法少女",{}},
+                 {BlockKind::Ui,{205,180,91,21},L"魔法少女",{}}};
     auto clean=title;
     filterForeground(frame,view,clean);
     check(clean.size()==6 && clean[0].ja==L"Ver.3.27.1" && clean[1].ja==L"サポート" &&
           clean[2].ja==L"動画配信設定" && clean[3].ja==L"TAP TO START" && clean[4].ja==L"お知らせ" &&
           clean.back().ja==L"魔法少女" && clean.back().box.x==205,"003 remove only fully contained logo fragments");
 
-    const Block tap=title[3],version=title[0],wordmark{3,{399,312,369,47},L"Magia Exedra",{}},
-        series{3,{504,310,150,12},L"PUELLA MAGI MADOKA MAGICA",{}},
-        credit{3,{428,511,302,15},L"©2024 Magica Quartet",{}},
-        publisher{3,{548,511,80,15},L"Aniplex",{}},
-        fullCredit{3,{428,511,302,15},L"©2024 Magica Quartet/Aniplex",{}};
+    const Block tap=title[3],version=title[0],wordmark{BlockKind::Ui,{399,312,369,47},L"Magia Exedra",{}},
+        series{BlockKind::Ui,{504,310,150,12},L"PUELLA MAGI MADOKA MAGICA",{}},
+        credit{BlockKind::Ui,{428,511,302,15},L"©2024 Magica Quartet",{}},
+        publisher{BlockKind::Ui,{548,511,80,15},L"Aniplex",{}},
+        fullCredit{BlockKind::Ui,{428,511,302,15},L"©2024 Magica Quartet/Aniplex",{}};
     // Bundled Hybrid 5S (003 and 007) and v5 (003), in original S23 pixels.
-    const Blocks artwork{{3,{204,134,717,261},L"まどかA力",{}},{3,{217,140,695,238},L"まど力",{}},
-                         {3,{204,134,717,261},L"まどかAマギカ",{}},{3,{209,138,710,250},L"まどA力",{}},
-                         {3,{209,138,710,250},L"まどか人マギカ",{}},{3,{217,140,695,240},L"まどガマギカ",{}},
-                         {3,{205,136,719,258},L"まどかマギカ",{}},title[5],title[8],title[9]};
+    const Blocks artwork{{BlockKind::Ui,{204,134,717,261},L"まどかA力",{}},{BlockKind::Ui,{217,140,695,238},L"まど力",{}},
+                         {BlockKind::Ui,{204,134,717,261},L"まどかAマギカ",{}},{BlockKind::Ui,{209,138,710,250},L"まどA力",{}},
+                         {BlockKind::Ui,{209,138,710,250},L"まどか人マギカ",{}},{BlockKind::Ui,{217,140,695,240},L"まどガマギカ",{}},
+                         {BlockKind::Ui,{205,136,719,258},L"まどかマギカ",{}},title[5],title[8],title[9]};
     auto replay=[&](Blocks anchors,bool suppress,const char* label){
         auto expected=anchors.size()+(suppress?0:artwork.size());
         anchors.insert(anchors.end(),artwork.begin(),artwork.end());
@@ -1943,18 +2004,18 @@ void titleLogo(){
     replay({wordmark},false,"wordmark alone is insufficient");
     replay({publisher},false,"publisher alone is insufficient");
     replay({credit},false,"partial copyright alone is insufficient");
-    replay({{3,{470,300,211,23},L"TAP TO START",{}}},false,"misplaced prompt is insufficient");
-    replay({version,{3,{428,275,302,15},L"©2024 Magica Quartet/Aniplex",{}}},false,"misplaced credit is insufficient");
-    replay({{3,{470,300,211,23},L"ガチャ",{}}},false,"non-title gacha labels stay visible");
+    replay({{BlockKind::Ui,{470,300,211,23},L"TAP TO START",{}}},false,"misplaced prompt is insufficient");
+    replay({version,{BlockKind::Ui,{428,275,302,15},L"©2024 Magica Quartet/Aniplex",{}}},false,"misplaced credit is insufficient");
+    replay({{BlockKind::Ui,{470,300,211,23},L"ガチャ",{}}},false,"non-title gacha labels stay visible");
     // Exercise each dialog veto in isolation, including a heading whose text
     // isn't recognized and dialog keywords away from the heading region.
-    replay({tap,{3,{522,65,114,21},L"お知らせ",{}}},false,"centered dialog heading alone");
+    replay({tap,{BlockKind::Ui,{522,65,114,21},L"お知らせ",{}}},false,"centered dialog heading alone");
     for(auto text:{L"<アップデート>",L"エラー",L"確認"})
-        replay({tap,{3,{425,178,308,21},text,{}}},false,"dialog text alone protects central labels");
+        replay({tap,{BlockKind::Ui,{425,178,308,21},text,{}}},false,"dialog text alone protects central labels");
     for(auto text:{L"キャンセル",L"OK",L"閉じる",L"はい",L"いいえ"})
-        replay({version,credit,{3,{421,435,88,20},text,{}}},false,"single modal action vetoes loading artwork filter");
-    Blocks unrelated{tap,{3,{204,134,717,261},L"魔法少女のデータが必要です",{}},
-                     {3,{217,140,95,22},L"まど力",{}},{3,{1,134,717,261},L"まどかA力",{}}};
+        replay({version,credit,{BlockKind::Ui,{421,435,88,20},text,{}}},false,"single modal action vetoes loading artwork filter");
+    Blocks unrelated{tap,{BlockKind::Ui,{204,134,717,261},L"魔法少女のデータが必要です",{}},
+                     {BlockKind::Ui,{217,140,95,22},L"まど力",{}},{BlockKind::Ui,{1,134,717,261},L"まどかA力",{}}};
     filterForeground(frame,view,unrelated);
     check(unrelated.size()==4,"oversized filtering requires matching text, size and alignment");
 
@@ -2024,7 +2085,7 @@ int main(int argc,char** argv){
                                 "--opening 540.rgba 720.rgba | --play2 540.rgba 720.rgba]\n");
             return 2;
         }
-        copyParity();eraseParity();projectionParity();motionParity();hashParity();
+        frameOwnership();copyParity();eraseParity();projectionParity();motionParity();hashParity();
         unicode();glossaryBoundaries();images();routing();endpoints();atejiRuby();story();cinemaDialogue();cancellation();overlay();autoRoute();
         gameplay(nullptr);titleLogo();movieRegressions();touchDialogue();resultFade();platformParity();vacancyGrowth();
         if(argc==2)gameplay(argv[1]);

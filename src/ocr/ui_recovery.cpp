@@ -17,7 +17,7 @@ void recoverBook(const Frame& f,Rect v,Blocks& rows,const ReadRegion& read){
     if(hit==rows.end())return;
     auto panel=foreground(f,v).reward;
     if(panel!=RewardPanel::Limit && panel!=RewardPanel::Result)return;
-    Frame mask(area.w,area.h);
+    OwnedFrame mask(area.w,area.h);
     for(int y=0;y<area.h;++y)for(int x=0;x<area.w;++x){
         auto px=f.pixels()[size_t(area.y+y)*f.w+area.x+x];
         auto value=std::clamp((luminance(px)-150)*5,0,255);
@@ -27,7 +27,7 @@ void recoverBook(const Frame& f,Rect v,Blocks& rows,const ReadRegion& read){
         repairEpisode(row.ja);
         if(row.confidence<.9f || !numberedEpisode(row.ja) || !japanese(row.ja) ||
            !hit->ja.contains(row.ja.substr(0,3)))continue;
-        row.kind=3;
+        row.kind=BlockKind::Ui;
         row.box.x+=area.x;
         row.box.y+=area.y;
         row.lines={row.box};
@@ -53,7 +53,7 @@ void recoverFormation(const Frame& f,Rect v,Blocks& rows,const ReadRegion& read)
         for(auto& row:read(f,area)){
             if(!uiLabel(row.ja) || row.box.h<area.h/4)continue;
             if(std::ranges::any_of(rows,[&](const Block& b){return b.ja==row.ja && inside(b.box,area);}))continue;
-            row.kind=3;
+            row.kind=BlockKind::Ui;
             row.clipped=true;
             row.singleLine=true;
             rows.push_back(std::move(row));
@@ -171,7 +171,7 @@ void recoverBarriers(const Frame& f,Rect v,Blocks& rows,const ReadRegion& read){
         for(auto& row:read(f,skill)){
             if(row.ja!=L"バリア")continue;
             std::erase_if(rows,[&](const Block& b){return inside(b.box,skill);});
-            row.kind=3;
+            row.kind=BlockKind::Ui;
             rows.push_back(std::move(row));
             break;
         }
@@ -210,7 +210,7 @@ void recoverBarriers(const Frame& f,Rect v,Blocks& rows,const ReadRegion& read){
             Rect wider{crop.x-margin,crop.y-margin,crop.w+2*margin,crop.h+2*margin};
             if(wider.x>=0 && wider.y>=0 && wider.right()<=f.w && wider.bottom()<=f.h)found=readable(wider);
         }
-        if(found)recovered.push_back({3,slot,L"バリア付与",{},{slot},true});
+        if(found)recovered.push_back({BlockKind::Ui,slot,L"バリア付与",{},{slot},true});
     }
     replaceBarriers(rows,recovered);
 }
@@ -272,7 +272,7 @@ static void recoverCardTitles(const Frame& f,Blocks& rows,const ReadRegion& read
         if(crop.x<0 || crop.y<0 || crop.right()>f.w || crop.bottom()>f.h)continue;
         for(auto& hit:read(f,crop)){
             if(!title(hit) || abs(hit.box.bottom()-r.y)>r.h/3)continue;
-            hit.kind=3;
+            hit.kind=BlockKind::Ui;
             added.push_back(std::move(hit));
             break;
         }
@@ -285,7 +285,7 @@ void recoverUiRegions(const Frame& f,Rect v,Blocks& rows,const ReadRegion& read,
     if(homeSpeechVisible(f,v)){
         auto crop=hud::homeSpeech.pixels(v);
         // Suppress the translucent Latin wordmark underneath the speech.
-        Frame mask(crop.w,crop.h);
+        OwnedFrame mask(crop.w,crop.h);
         for(int y=0;y<crop.h;++y)for(int x=0;x<crop.w;++x){
             auto p=f.pixels()[size_t(y+crop.y)*f.w+x+crop.x];
             int value=std::clamp((luminance(p)-100)*2,0,255);
@@ -306,14 +306,14 @@ void recoverUiRegions(const Frame& f,Rect v,Blocks& rows,const ReadRegion& read,
         if(std::ranges::any_of(native,speech)){
             std::erase_if(rows,[&](const Block& b){return inside(b.box,crop);});
             for(auto& row:native)if(speech(row)){
-                row.kind=3;
+                row.kind=BlockKind::Ui;
                 rows.push_back(std::move(row));
             }
         }
     }else if(guideLayout(f,v)==GuideLayout::Home && !has(rows,L"章スタ")){
         for(auto& row:read(f,hud::chapterLink.pixels(v))){
             if(!row.ja.contains(L"章スタ"))continue;
-            row.kind=3;
+            row.kind=BlockKind::Ui;
             rows.push_back(std::move(row));
             break;
         }
@@ -332,7 +332,7 @@ void recoverUiRegions(const Frame& f,Rect v,Blocks& rows,const ReadRegion& read,
             if(!challenge(hit))continue;
             hit.ja=L"チャレンジ";
             std::erase_if(rows,[&](const Block& b){return inside(b.box,area);});
-            hit.kind=3;
+            hit.kind=BlockKind::Ui;
             hit.clipped=hit.singleLine=true;
             rows.push_back(std::move(hit));
             break;
@@ -351,7 +351,7 @@ void recoverUiRegions(const Frame& f,Rect v,Blocks& rows,const ReadRegion& read,
         for(auto& hit:read(f,crop)){
             if(hit.ja.size()!=row.ja.size()+1 || !hit.ja.starts_with(row.ja))continue;
             row=std::move(hit);
-            row.kind=3;
+            row.kind=BlockKind::Ui;
             break;
         }
     }

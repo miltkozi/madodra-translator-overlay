@@ -49,14 +49,14 @@ public:
         std::optional<LeadingLayout> leading;
     };
 private:
-    friend bool composeCaptions(Frame&,const Frame&,const Blocks&,const Config&,Rect,RefreshLayer&,bool,
+    friend bool composeCaptions(OwnedFrame&,const Frame&,const Blocks&,const Config&,Rect,RefreshLayer&,bool,
                                 std::span<const Block>);
     TextRaster textLayer;
     // The scan thread is the sole writer and the sole issuer of read
     // leases. Dropped replies, replaced messages and completed displays
     // all release their lease through the same lifetime boundary.
     struct Surface {
-        Frame pixels;
+        OwnedFrame pixels;
         std::atomic<unsigned> readers{};
         Surface(int width,int height):pixels(width,height){}
     };
@@ -77,14 +77,14 @@ public:
     RefreshLayer()=default;
     RefreshLayer(RefreshLayer&&)=default;
     RefreshLayer& operator=(RefreshLayer&&)=default;
-    const Frame* image()const{return composite?&composite->pixels:nullptr;}
+    const OwnedFrame* image()const{return composite?&composite->pixels:nullptr;}
     // Valid only until the layer changes or is destroyed. Use copyText()
     // when pixels must survive a refresh, replacement or clear.
     RasterView text()const & noexcept{return textLayer.view();}
     RasterView text()const &&=delete;
-    [[nodiscard]] Frame copyText()const;
+    [[nodiscard]] OwnedFrame copyText()const;
     bool mappedText()const noexcept{return textLayer.mapped();}
-    std::shared_ptr<const Frame> snapshot()const{
+    std::shared_ptr<const OwnedFrame> snapshot()const{
         if(!composite)return {};
         return {std::make_shared<ReadLease>(composite),image()};
     }

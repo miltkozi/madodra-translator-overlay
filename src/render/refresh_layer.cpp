@@ -123,7 +123,7 @@ static void measureLines(RefreshLayer::Patch& patch,RasterView text,Rect erase,i
 // Evaluate the visible background after erasure, not the source glyphs.
 // Hysteresis is per rendered line. Only a material contrast loss warrants
 // extra opacity, even if a low-opacity theme crosses a luma bucket.
-static void protectText(Frame& dst,const Frame& src,RefreshLayer::Patch& patch,double opacity,int ceiling){
+static void protectText(OwnedFrame& dst,const Frame& src,RefreshLayer::Patch& patch,double opacity,int ceiling){
     int ink=luminance(patch.ink.color);
     bool light=ink>=145;
     auto px=src.pixels();
@@ -175,7 +175,7 @@ static void protectText(Frame& dst,const Frame& src,RefreshLayer::Patch& patch,d
 
 }
 
-void compositeOverRect(Frame& dst,RasterView over,Rect r){
+void compositeOverRect(OwnedFrame& dst,RasterView over,Rect r){
     int x0=std::max(0,r.x),y0=std::max(0,r.y);
     int x1=std::min({dst.w,over.w,r.right()}),y1=std::min({dst.h,over.h,r.bottom()});
     if(x1<=x0 || y1<=y0)return;
@@ -217,11 +217,11 @@ void compositeOverRect(Frame& dst,RasterView over,Rect r){
     }
 }
 
-Frame RefreshLayer::copyText()const{
+OwnedFrame RefreshLayer::copyText()const{
     const auto source=text();
     const auto pixels=source.pixels();
     if(pixels.empty())return {};
-    Frame owned;
+    OwnedFrame owned;
     owned.w=source.w;
     owned.h=source.h;
     owned.data.assign(pixels.begin(),pixels.end());
@@ -230,7 +230,7 @@ Frame RefreshLayer::copyText()const{
 
 // Use the same post-erasure, pre-composite contrast decision on the first
 // presentation as on every subsequent refresh, including static previews.
-bool composeCaptions(Frame& dst,const Frame& src,const Blocks& blocks,const Config& cfg,Rect view,
+bool composeCaptions(OwnedFrame& dst,const Frame& src,const Blocks& blocks,const Config& cfg,Rect view,
                             RefreshLayer& cache,bool retain,std::span<const Block> obstacles){
     auto env=makeEraseEnv(src,view);
     std::vector<CaptionInk> inks(blocks.size());
@@ -256,7 +256,7 @@ bool composeCaptions(Frame& dst,const Frame& src,const Blocks& blocks,const Conf
     return true;
 }
 
-bool draw(Frame& dst,const Frame& src,const Blocks& blocks,const Config& cfg,Rect view,std::span<const Block> obstacles){
+bool draw(OwnedFrame& dst,const Frame& src,const Blocks& blocks,const Config& cfg,Rect view,std::span<const Block> obstacles){
     if(blocks.empty())return true;
     if(!view.w)view=viewport(src.w,src.h);
     RefreshLayer temporary;
@@ -308,7 +308,7 @@ bool refreshBackground(RefreshLayer& cache,const Frame& src,Clock::time_point no
         if(old.leading){
             layouts[i]=leadingLayout(src,cache.view,b,*old.leading);
             current[i]=united(current[i],layouts[i]);
-        }else if(b.kind==0)layouts[i]=current[i];
+        }else if(b.kind==BlockKind::Speaker)layouts[i]=current[i];
         else for(auto& line:old.lines)current[i]=current[i].w?united(current[i],line.box):line.box;
         bounds[i]=united(old.bounds,current[i]);
         dirty[i]=layouts[i]!=old.layout || current[i]!=old.bounds || colorsChanged(src,b,env,old);

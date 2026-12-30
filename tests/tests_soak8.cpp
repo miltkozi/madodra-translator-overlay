@@ -38,7 +38,7 @@ bool observe(ScanState& s,const Frame& f,Clock::time_point t){
 // A tile in the upper left schedules the full read. The modified label
 // sits outside its cluster. Drive the same ticket and publication gates.
 bool popup(Blocks before,Blocks rows,bool remote=true,bool simultaneous=false){
-    Frame f(960,540);
+    OwnedFrame f(960,540);
     fill8(f,f.rect(),0xff333333);
     auto state=std::make_unique<ScanState>();
     auto& s=*state;
@@ -63,14 +63,14 @@ bool popup(Blocks before,Blocks rows,bool remote=true,bool simultaneous=false){
     if(!scan.finish(s,rows,finish) || !s.anchors.showingUi)return false;
     if(!remote)return !s.popupPending();
     if(!s.popupRetried() || !s.anchors.ui.hasArrival())return false;
-    if(simultaneous && s.anchors.ui.coversArrival({{3,{802,82,96,22},L"別の項目",L"다른 항목"}}))return false;
+    if(simultaneous && s.anchors.ui.coversArrival({{BlockKind::Ui,{802,82,96,22},L"別の項目",L"다른 항목"}}))return false;
     // The distant update is now displayed. Its source must not become
     // the vacant baseline of the still unexplained, upper-left tile.
     auto retry=finish+170ms;
     observe(s,f,finish+30ms);
     if(s.uiDue(retry-1ms) || !s.uiDue(retry))return false;
     auto card=rows;
-    card.push_back({3,{41,78,94,24},L"所持数",L"보유 수"});
+    card.push_back({BlockKind::Ui,{41,78,94,24},L"所持数",L"보유 수"});
     auto next=s.ticket(ManualTrigger::Popup,false);
     if(s.deferPopup(card,retry,next,&f))return false;
     UiAttempt second(next);
@@ -84,11 +84,11 @@ bool popup(Blocks before,Blocks rows,bool remote=true,bool simultaneous=false){
 // The second tooltip arrives either while A is waiting for its retry or
 // while the worker is validating A's OCR result against fresher captures.
 bool staggeredCards(bool duringValidation,bool exhaust,bool missFirstB=false){
-    Frame f(960,540);
+    OwnedFrame f(960,540);
     fill8(f,f.rect(),0xff333333);
     auto state=std::make_unique<ScanState>();
     auto& s=*state;
-    Blocks guides{{3,{800,514,72,20},L"次へ",L"다음"}};
+    Blocks guides{{BlockKind::Ui,{800,514,72,20},L"次へ",L"다음"}};
     prime(s,f,guides);
     auto draw=[&](int offset){
         for(int y=62;y<152;++y)for(int x=26+offset;x<163+offset;++x)
@@ -106,7 +106,7 @@ bool staggeredCards(bool duringValidation,bool exhaust,bool missFirstB=false){
     }
     auto at=start+345ms;
     auto first=guides;
-    first.push_back({3,{41,78,94,24},L"所持数",L"보유 수"});
+    first.push_back({BlockKind::Ui,{41,78,94,24},L"所持数",L"보유 수"});
     UiAttempt scan(s.ticket(ManualTrigger::Popup,false));
     if(!s.uiDue(at) || s.deferPopup(first,at,scan.ticket,&f))return false;
     scan.candidate.begin(f,screen8(f),first,&s.anchors.ui);
@@ -129,7 +129,7 @@ bool staggeredCards(bool duringValidation,bool exhaust,bool missFirstB=false){
         if(at!=start+555ms || ticket.capturedThrough<=scan.ticket.capturedThrough ||
            !s.deferPopup(first,at,ticket,&f) || s.anchors.ui.hasRejectedCard() ||
            s.uiDue(start+724ms) || !s.uiDue(start+725ms))return false;
-        if(s.anchors.ui.coversArrival({{3,{41,78,94,24},L"別の項目",L"다른 항목"}}))return false;
+        if(s.anchors.ui.coversArrival({{BlockKind::Ui,{41,78,94,24},L"別の項目",L"다른 항목"}}))return false;
         at+=170ms;
     }
     UiAttempt second(s.ticket(ManualTrigger::Popup,false));
@@ -139,7 +139,7 @@ bool staggeredCards(bool duringValidation,bool exhaust,bool missFirstB=false){
         return !s.popupPending() && !s.anchors.ui.hasArrival();
     }
     auto both=first;
-    both.push_back({3,{802,82,96,22},L"装備中",L"장착 중"});
+    both.push_back({BlockKind::Ui,{802,82,96,22},L"装備中",L"장착 중"});
     if(s.deferPopup(both,at,second.ticket,&f) || second.canPublish(s,both,first) || !second.canPublish(s,both,both))return false;
     second.candidate.begin(f,screen8(f),both,&s.anchors.ui);
     second.commit(s);
@@ -152,9 +152,9 @@ bool staggeredCards(bool duringValidation,bool exhaust,bool missFirstB=false){
 bool cornerArrival(bool publishA){
     auto state=std::make_unique<ScanState>();
     auto& s=*state;
-    Frame f(960,540);
+    OwnedFrame f(960,540);
     fill8(f,f.rect(),0xff333333);
-    Blocks visible{{3,{800,514,72,20},L"次へ",L"다음"}};
+    Blocks visible{{BlockKind::Ui,{800,514,72,20},L"次へ",L"다음"}};
     prime(s,f,visible);
     auto draw=[&](int x0,int y0){
         for(int y=y0+8;y<y0+98;++y)for(int x=x0+7;x<x0+144;++x)
@@ -165,7 +165,7 @@ bool cornerArrival(bool publishA){
     observe(s,f,start+60ms);
     if(!s.uiDue(start+175ms) || !s.deferPopup(visible,start+175ms,s.ticket(ManualTrigger::Popup,false),&f))return false;
     auto first=visible;
-    first.push_back({3,{41,78,94,24},L"所持数",L"보유 수"});
+    first.push_back({BlockKind::Ui,{41,78,94,24},L"所持数",L"보유 수"});
     UiAttempt scan(s.ticket(ManualTrigger::Popup,false));
     if(!s.uiDue(start+345ms) || s.deferPopup(first,start+345ms,scan.ticket,&f))return false;
     scan.candidate.begin(f,screen8(f),first,&s.anchors.ui);
@@ -175,7 +175,7 @@ bool cornerArrival(bool publishA){
         if(scan.candidate.stale(f,h,UiPhase::autoRequest))return false;
         s.anchors.ui.stale(f,h,UiPhase::displayed);
     }
-    Block second{3,{195,186,94,24},L"装備中",L"장착 중"};
+    Block second{BlockKind::Ui,{195,186,94,24},L"装備中",L"장착 중"};
     auto live=first;
     live.push_back(second);
     if(s.anchors.ui.coversArrival(live,&first) || !s.anchors.ui.coversArrival(live,&first,scan.ticket.capturedThrough))return false;
@@ -206,44 +206,44 @@ void reconcileCases(TestSuite& suite){
     suite.test(staggeredCards(true,false,true),L"R4 P1-2 B absent at +345, observed +365/+385, misses +555, publishes +725");
     suite.test(staggeredCards(true,true,true),L"R4 P1-2 B second miss at +725 exhausts only B without rearming A");
     suite.test(staggeredCards(false,true),L"R3 P1-4 B cannot extend its retry by staying visible");
-    Block old{3,{320,234,320,17},L"마법소녀 마도카☆마기카",L"마법소녀 마도카☆마기카"};
+    Block old{BlockKind::Ui,{320,234,320,17},L"마법소녀 마도카☆마기카",L"마법소녀 마도카☆마기카"};
     old.noErase=true;
     auto badge=old;
     badge.ja=badge.ko=L"마법소녀 소라나☆마기카";
-    Block next{3,{800,514,72,20},L"次へ",L"다음"};
-    Block tickets{3,{301,195,40,27},L"2枚",L"2장"};
-    suite.test(popup({next},{next,{3,{802,82,96,22},L"装備中",L"장착 중"}},true,true),
+    Block next{BlockKind::Ui,{800,514,72,20},L"次へ",L"다음"};
+    Block tickets{BlockKind::Ui,{301,195,40,27},L"2枚",L"2장"};
+    suite.test(popup({next},{next,{BlockKind::Ui,{802,82,96,22},L"装備中",L"장착 중"}},true,true),
                L"R2 P1-4 simultaneous arrivals publish right card then retry only left card");
     auto one=tickets;
     one.ja=L"1枚";one.ko=L"1장";
     suite.test(popup({old,next},{badge,next}),L"M01 B1 same-slot pretranslated carousel badge");
-    suite.test(popup({next},{next,{3,{37,433,171,59},L"鹿目まどか\nルクス☆マギカ",L"카나메 마도카\n룩스☆마기카"}}),
+    suite.test(popup({next},{next,{BlockKind::Ui,{37,433,171,59},L"鹿目まどか\nルクス☆マギカ",L"카나메 마도카\n룩스☆마기카"}}),
                L"M04 P1-1 disconnected full reveal replaces guides");
-    suite.test(popup({tickets,next},{one,next,{3,{480,450,90,22},L"5枚目",L"5번째 장"}}),
+    suite.test(popup({tickets,next},{one,next,{BlockKind::Ui,{480,450,90,22},L"5枚目",L"5번째 장"}}),
                L"M04 P1-3 / audit P1-5 counter then upper-left tooltip publish in order");
-    suite.test(popup({next},{next,{3,{90,195,84,24},L"ミッション",L"미션"},
-               {3,{301,195,40,27},L"0枚",L"0장"},{3,{20,242,70,22},L"開催期間",L"개최 기간"}},false),
+    suite.test(popup({next},{next,{BlockKind::Ui,{90,195,84,24},L"ミッション",L"미션"},
+               {BlockKind::Ui,{301,195,40,27},L"0枚",L"0장"},{BlockKind::Ui,{20,242,70,22},L"開催期間",L"개최 기간"}},false),
                L"M04 P1-4 recover pruned Scratch fields");
     auto state=std::make_unique<ScanState>();
-    Blocks echo{{3,{1153,1030,250,76},L"光の間",{}},{3,{240,1915,203,81},L"光の間",{}}};
+    Blocks echo{{BlockKind::Ui,{1153,1030,250,76},L"光の間",{}},{BlockKind::Ui,{240,1915,203,81},L"光の間",{}}};
     state->filterFadingNotice(echo,{0,0,3840,2160},start);
     suite.test(echo.size()==1 && echo.front().box.y==1915,L"M03 P1-06 fading notice cannot reclaim the orb");
-    Block fragment{3,{1605,414,890,168},L"イヤーLv.UP",{}};
+    Block fragment{BlockKind::Ui,{1605,414,890,168},L"イヤーLv.UP",{}};
     suite.test(!cleanUiLine(fragment),L"M05 H11 reject cropped outgoing level heading");
-    Frame blank(960,540);
+    OwnedFrame blank(960,540);
     fill8(blank,blank.rect(),0xff161616);
     auto ink=blank;
     for(int y=230;y<269;++y)for(int x=500;x<726;++x)
         if((x/4+y/4)%3==0)ink.data[size_t(y)*ink.w+x]=0xfffafafa;
-    Block menu{3,{500,230,226,39},L"リンクレイド",L"링크 레이드"};
+    Block menu{BlockKind::Ui,{500,230,226,39},L"リンクレイド",L"링크 레이드"};
     prime(*state,ink,{menu,next});
     suite.test(state->anchors.ui.withdrawn({next},blank) && !state->anchors.ui.withdrawn({next},ink),
                L"M03 P1-09 absent menu requires vanished source strokes");
-    Blocks warnings{{3,{421,86,118,18},L"SPが足りません",{}},{3,{433,101,94,12},L"通常攻撃",{}}};
+    Blocks warnings{{BlockKind::Ui,{421,86,118,18},L"SPが足りません",{}},{BlockKind::Ui,{433,101,94,12},L"通常攻撃",{}}};
     finishUi(blank,blank.rect(),warnings,true);
     suite.test(has(warnings,L"SPが足りません") && !has(warnings,L"通常攻撃"),L"M06 P1-7 no attack over SP warning");
-    Blocks count{{3,{26,345,45,16},L"あと1周",{}},{3,{30,365,66,18},L"選択中の",{}},
-                 {3,{33,385,60,18},L"キオク",{}}};
+    Blocks count{{BlockKind::Ui,{26,345,45,16},L"あと1周",{}},{BlockKind::Ui,{30,365,66,18},L"選択中の",{}},
+                 {BlockKind::Ui,{33,385,60,18},L"キオク",{}}};
     arrangeUi(blank,blank.rect(),count);
     suite.test(std::ranges::find(count,L"あと1周",&Block::ja)!=count.end() &&
                !has(count,L"あと1周\n"),L"M03 P1-03 independent cycle counter");
@@ -257,14 +257,14 @@ void refreshCases(TestSuite& suite){
         suite.test(cadence.wake(start,mode,true)==start+interval && !cadence.due(start+interval) &&
                    cadence.due(start+100ms) && cadence.wake(start,0,true)==start+100ms &&
                    cadence.wake(start,mode,false)==start+100ms,L"Refresh-only wake leaves OCR at 100 ms");
-        Frame base(960,540);
+        OwnedFrame base(960,540);
         fill8(base,base.rect(),0xff272830);
         Rect r{368,512,59,24};
         auto f=base;
         fill8(f,r,0xff27282c);
         auto state=std::make_unique<ScanState>();
         auto& s=*state;
-        s.dialogue.guides={{3,r,L"UI非表示",L"UI 숨기기",{r},true}};
+        s.dialogue.guides={{BlockKind::Ui,r,L"UI非表示",L"UI 숨기기",{r},true}};
         s.dialogue.storyPending=true;
         RefreshLayer layer;
         bool ok=drawCached(layer,base,s.dialogue.guides,cfg);
@@ -285,7 +285,7 @@ void refreshCases(TestSuite& suite){
     const auto& bright=*brightOwner,&dark=*darkOwner;
     Rect box{2716,1813,808,85};
     RefreshLayer layer;
-    Blocks rows{{3,box,L"インフィニット・チアーズ",L"인피니트 치어스",{box}}};
+    Blocks rows{{BlockKind::Ui,box,L"インフィニット・チアーズ",L"인피니트 치어스",{box}}};
     auto state=std::make_unique<ScanState>();
     state->route=ScanRoute::Skills;
     prime(*state,bright,rows);
@@ -352,7 +352,7 @@ void storyCases(TestSuite& suite,TimedOcr& engine){
     auto narrationOwner=load8(41833,L"seq-");
     const auto& narration=*narrationOwner;
     s->route=ScanRoute::Dialogue;
-    Block center{1,{1111,711,1613,733},L"必死に腕を動かす",L"나레이션",
+    Block center{BlockKind::Dialogue,{1111,711,1613,733},L"必死に腕を動かす",L"나레이션",
         {{1594,708,652,100},{1509,871,822,101},{1229,1022,1374,112},{1466,1165,908,140},{1116,1350,1600,103}}};
     center.narration=true;
     d.display.commit(StoryDisplay::identity({center}),start);
@@ -363,7 +363,7 @@ void storyCases(TestSuite& suite,TimedOcr& engine){
     suite.test(!s->selectRoute(SceneKind::MenuPopup,false,false,&menu) && s->route==ScanRoute::Dialogue &&
                d.display.inStory(),L"M05 H09 one Full prediction with intact narration");
     d={};
-    Blocks prefix{{1,{1403,1739,762,275},L"いいか、くり返せ\n復唱",{}}};
+    Blocks prefix{{BlockKind::Dialogue,{1403,1739,762,275},L"いいか、くり返せ\n復唱",{}}};
     suite.test(d.holdIncomplete(prefix,true,start) && !d.storyPass(start+100ms,210,false),
                L"M05 H07 do not install a two-character growing tail");
     d={};
@@ -511,7 +511,7 @@ void geometryCases(TestSuite& suite,TimedOcr& engine){
         const auto& f=*fOwner;
         auto rows=readUi(engine,f);
         auto header=std::ranges::find_if(rows,[&](const Block& b){return b.box.y<180 && b.ja.starts_with(key);});
-        Frame layer(f.w,f.h);
+        OwnedFrame layer(f.w,f.h);
         suite.test(header!=rows.end() && header->box.x<=edge && draw(layer,f,{*header},suite.cfg) &&
             (frame==35250?clear8(layer,{50,45,182,106}):coveredGlyphs(f,layer,{edge,42,60,88})),
             L"M05 H03 M06 P1-8 header "+key);
@@ -522,7 +522,7 @@ void geometryCases(TestSuite& suite,TimedOcr& engine){
         auto headerOwner=load8(i,L"header-");
         const auto& header=*headerOwner;
         for(int y=0;y<header.h;++y)std::copy_n(header.data.data()+size_t(y)*header.w,header.w,composite.data.data()+size_t(y)*composite.w);
-        Blocks rows{{3,{60,43,601,109},L"スクラッチ",{}}};
+        Blocks rows{{BlockKind::Ui,{60,43,601,109},L"スクラッチ",{}}};
         arrangeUi(composite,composite.rect(),rows);
         protectedAll&=rows.size()==1 && rows[0].box.x>231 && rows[0].box.x<292 && rows[0].clipped;
     }
@@ -531,7 +531,7 @@ void geometryCases(TestSuite& suite,TimedOcr& engine){
         auto fOwner=load8(id);
         const auto& f=*fOwner;
         auto rows=readUi(engine,f);
-        Frame layer(f.w,f.h);
+        OwnedFrame layer(f.w,f.h);
         bool ok=draw(layer,f,rows,suite.cfg);
         if(id==37711)ok&=has(rows,L"攻撃力") && !has(rows,L"回クリティカル") && clear8(layer,{341,930,63,377});
         else if(id==36526)ok&=has(rows,L"スピード") && clear8(layer,{2400,1480,63,270});
@@ -556,10 +556,10 @@ void geometryCases(TestSuite& suite,TimedOcr& engine){
             case 19140:ok=has(rows,L"1回引く") && has(rows,L"キオクフィーチャーガチャ");break;
             case 50209:ok=!has(rows,L"とマ力") && has(rows,L"ショップ");break;
             case 33759:{
-                Frame layer(f.w,f.h);
+                OwnedFrame layer(f.w,f.h);
                 ok=has(rows,L"3章スタート") && draw(layer,f,rows,suite.cfg) && clear8(layer,{3380,733,36,56});
                 std::erase_if(rows,[&](const Block& b){return guideRow(b.box,f.rect());});
-                Frame noGuides(f.w,f.h);
+                OwnedFrame noGuides(f.w,f.h);
                 bool same=draw(noGuides,f,rows,suite.cfg);
                 for(int y=1927;y<2009;++y){
                     auto pos=size_t(y)*f.w+1796;

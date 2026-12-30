@@ -51,17 +51,17 @@ bool StoryPlan::prepare(Blocks& blocks,Cache& cache,const TranslationKeys& keys,
         if(stop())return false;
         auto& b=blocks[i];
         auto& item=items[i];
-        if(b.kind==0){
+        if(b.kind==BlockKind::Speaker){
             if(!knownUiTerm(b.ja))b.ja=fuzzySpeakerMatch(b.ja);
             speaker=b.ja;
             item.result=unknownSpeaker(speaker)?speaker:glossaryLabel(speaker);
         }else item.result=b.ko;
-        if(b.kind==1 && !speaker.empty())item.prefix=speaker+L"：";
+        if(b.kind==BlockKind::Dialogue && !speaker.empty())item.prefix=speaker+L"：";
         item.input=item.prefix+b.ja;
-        item.key=(b.kind==1?keys.story:keys.ui)+item.input;
+        item.key=(b.kind==BlockKind::Dialogue?keys.story:keys.ui)+item.input;
         if(item.result.empty())item.result=cache.get(item.key);
-        if(b.kind==0)translatedName=item.result;
-        if(b.kind==1 && !item.result.empty()){
+        if(b.kind==BlockKind::Speaker)translatedName=item.result;
+        if(b.kind==BlockKind::Dialogue && !item.result.empty()){
             // A legacy cache value may contain just the speaker echo.
             // Re-request it in this batch, even if the name is still
             // pending. Only a validated reply may replace the cache.
@@ -86,8 +86,8 @@ History StoryPlan::resolved(const Blocks& blocks,const History& history,int turn
     for(size_t i=0;i<blocks.size();++i){
         auto& b=blocks[i];
         auto& item=items[i];
-        if(b.kind==0)name=item.result;
-        if(b.kind!=1)continue;
+        if(b.kind==BlockKind::Speaker)name=item.result;
+        if(b.kind!=BlockKind::Dialogue)continue;
         // Existing caches may still contain an echo with different spacing.
         try{item.result=stripSpeaker(std::move(item.result),item.prefix,b.ja,name);}
         catch(...){

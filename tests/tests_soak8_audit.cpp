@@ -6,7 +6,7 @@ namespace md {
 namespace {
 constexpr auto origin=Clock::time_point{}+20s;
 Block row(Rect r,Str ja){
-    return {3,r,std::move(ja),L"",{r}};
+    return {BlockKind::Ui,r,std::move(ja),L"",{r}};
 }
 void install(ScanState& s,const Frame& f,const Blocks& rows){
     auto h=screen8(f);
@@ -131,7 +131,7 @@ void evidence(TestSuite& suite){
     auto verdict=LabelInk::compare(word,rules);
     Rect box{240,220,192,48};
     auto render=[&](const auto& samples){
-        Frame f(960,540);
+        OwnedFrame f(960,540);
         fill8(f,f.rect(),0xff141414);
         for(int y=0;y<12;++y)for(int x=0;x<48;++x)
             fill8(f,{box.x+4*x,box.y+4*y,4,4},0xff000000u+0x010101u*samples[y*48+x]);
@@ -139,7 +139,7 @@ void evidence(TestSuite& suite){
     };
     auto live=render(word),gone=render(rules);
     UiSnapshot snap;
-    Blocks rows{{3,box,L"報酬",L"보상",{box}}},missing;
+    Blocks rows{{BlockKind::Ui,box,L"報酬",L"보상",{box}}},missing;
     snap.begin(live,screen8(live),rows);
     snap.published(rows);
     snap.reconcile(gone,missing);
@@ -160,7 +160,7 @@ void evidence(TestSuite& suite){
     Rect desc{1494,1169,1260,72};
     auto cropped=f;
     fill8(cropped,{desc.x+desc.w*39/48,desc.y,desc.w-desc.w*39/48,desc.h},0xff171717);
-    rows={{3,desc,L"銀の魔女Main第4階層のBossをクリアする",L"설명",{desc}}};
+    rows={{BlockKind::Ui,desc,L"銀の魔女Main第4階層のBossをクリアする",L"설명",{desc}}};
     snap.begin(f,screen8(f),rows);
     snap.published(rows);
     missing.clear();
@@ -184,7 +184,7 @@ void evidence(TestSuite& suite){
             auto at=size_t(y)*width+r.x;
             std::copy_n(base.data.data()+at,r.w,shifted.data.data()+at+delta*width+delta);
         }
-        rows={{3,r,L"ミッション",L"미션",{r}}};
+        rows={{BlockKind::Ui,r,L"ミッション",L"미션",{r}}};
         snap.begin(base,screen8(base),rows);
         snap.published(rows);
         missing.clear();
@@ -199,7 +199,7 @@ void lateBody(TestSuite& suite){
     auto state=std::make_unique<ScanState>();
     auto& s=*state;
     auto v=before.rect();
-    Blocks rows{{3,{2166,653,1248,175},L"秋野かえで＆水波レナの新限定キオが封入＆提\n開催期間 2027/01/0411:59まで",
+    Blocks rows{{BlockKind::Ui,{2166,653,1248,175},L"秋野かえで＆水波レナの新限定キオが封入＆提\n開催期間 2027/01/0411:59まで",
                  L"일부",{{2166,653,1248,72},{2370,756,840,72}}}};
     install(s,before,rows);
     bool skip=false;
@@ -215,7 +215,7 @@ void lateBody(TestSuite& suite){
     bool early=check(origin+30ms);
     bool eligible=!check(origin+60ms) && check(origin+120ms) && s.uiDue(origin+120ms);
     suite.test(!early && eligible,L"P1-4 F20138 missing upper line triggers a settled F20220 body read");
-    Frame base(3840,2160);
+    OwnedFrame base(3840,2160);
     fill8(base,v,0xff121212);
     Rect area=hudBox(v,2120,305,3590,1690);
     auto raised=base;
@@ -246,7 +246,7 @@ void repaint(TestSuite& suite){
         auto fOwner=load8(11160);
         const auto& f=*fOwner;
         auto title=hudBox(f.rect(),247,50,661,148);
-        Blocks rows{{3,title,L"ミッション",L"미션",{title}}};
+        Blocks rows{{BlockKind::Ui,title,L"ミッション",L"미션",{title}}};
         install(s,f,rows);
         auto gone=f;
         fill8(gone,title,0xff161616);
@@ -273,10 +273,10 @@ void repaint(TestSuite& suite){
     suite.test(!late.analyze && late.deadline==origin+100ms && !late.canCapture(origin+99ms) &&
                due.analyze && due.deadline==origin+133ms && due.canCapture(origin+100ms),
                L"P2-4 analysis takes priority over a +99 ms paint");
-    Frame f(960,540);
+    OwnedFrame f(960,540);
     fill8(f,f.rect(),0xff202020);
     Rect r{210,150,340,52};
-    Blocks rows{{3,r,L"ミッション",L"미션",{r}}};
+    Blocks rows{{BlockKind::Ui,r,L"ミッション",L"미션",{r}}};
     RefreshLayer layer;
     Config cfg;
     bool drawn=drawCached(layer,f,rows,cfg);
@@ -339,7 +339,7 @@ void textAndGeometry(TestSuite& suite,TimedOcr& engine){
         repair(repaired,true);
         suite.test(repaired==sample,L"P2-11 preserve complete word or punctuation "+sample);
     }
-    Frame blank(3840,2160);
+    OwnedFrame blank(3840,2160);
     fill8(blank,blank.rect(),0xff303030);
     Blocks fields{row({331,925,274,84},L"総攻撃力"),row({1069,1740,494,90},L"推奨Lv.20"),
                   row({2254,1745,526,82},L"推奨 1,680～")};
@@ -390,10 +390,10 @@ void textAndGeometry(TestSuite& suite,TimedOcr& engine){
 }
 
 void headers(TestSuite& suite){
-    Frame crop(768,192);
+    OwnedFrame crop(768,192);
     std::array<int,5> widths{1920,1280,960,640,320};
     std::array<int,5> hits{};
-    std::vector<Frame> clients;
+    std::vector<OwnedFrame> clients;
     for(auto w:widths)clients.emplace_back(w,w*9/16);
     for(int i=35150;i<=35284;++i){
         auto headerOwner=load8(i,L"header-");
@@ -417,7 +417,7 @@ void typing(TestSuite& suite){
     StoryTracker tracker;
     Signature sig{};
     Blocks rows{row({220,145,390,84},L"続きを\n書く")};
-    rows.front().kind=1;
+    rows.front().kind=BlockKind::Dialogue;
     int scans=0;
     auto previous=Clock::time_point{};
     bool spaced=true;
@@ -441,7 +441,7 @@ void typing(TestSuite& suite){
 }
 void corridor(TestSuite& suite,TimedOcr& engine){
     auto base=*load8(8040);
-    auto strip=Frame::load(suite.dir/L"v5-replay/c05_055.png");
+    auto strip=OwnedFrame::load(suite.dir/L"v5-replay/c05_055.png");
     auto v=base.rect();
     for(int y=2040;y<2160;++y)
         std::copy_n(strip.data.data()+size_t(y)*v.w,v.w,base.data.data()+size_t(y)*v.w);

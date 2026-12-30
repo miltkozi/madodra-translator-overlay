@@ -20,7 +20,7 @@ struct EraseEnv {
     unsigned pickups=0;
     Rect view{};
     Rect caption(const Frame& src,const Block& b,Rect r)const{
-        return b.kind==0?speakerCaption(src,view,r,b.ja):safeCaption(r,b.kind,view,reward);
+        return b.kind==BlockKind::Speaker?speakerCaption(src,view,r,b.ja):safeCaption(r,b.kind,view,reward);
     }
     bool darkPickup(Rect r)const{
         if(!pickups || inside(r,speech) || !inside(r,pickupBand.pixels(view)))return false;
@@ -32,27 +32,27 @@ struct EraseEnv {
         // The battlefield ultimate caption sits directly beside its hotkey.
         // The quest Skip button moves with the panel just below the
         // crossed swords. Its feather must stay inside the button label.
-        return b.kind==3 && (b.clipped || guideRow(r,view) || b.ja==L"必殺技" || b.battleBanner ||
+        return b.kind==BlockKind::Ui && (b.clipped || guideRow(r,view) || b.ja==L"必殺技" || b.battleBanner ||
                              (b.ja==L"スキップ" && inside(r,hud::skipButton.pixels(view))) ||
                              textRules::bookCaption(b.ja) || (inside(r,pickupBand.pixels(view)) && !inside(r,speech)) ||
                              b.ja.ends_with(L"へ向かう") || b.ja==L"キャンセル" ||
                              (reward && inside(r,stoneBand.pixels(view))));
     }
     static bool pickupBadge(const Block& b){
-        return b.kind==3 && b.clipped && b.ja.starts_with(L"PU率") && b.ja.size()>=5;
+        return b.kind==BlockKind::Ui && b.clipped && b.ja.starts_with(L"PU率") && b.ja.size()>=5;
     }
-    Rect dirtyBounds(const Frame& src,const Block& b,const Config& cfg)const{
-        bool guide=tight(b,caption(src,b,b.box)) || b.kind==0;
+    Rect dirtyBounds(const Frame& src,const Block& b,const EraseStyle& cfg)const{
+        bool guide=tight(b,caption(src,b,b.box)) || b.kind==BlockKind::Speaker;
         Rect result{};
         auto add=[&](Rect r){
             r=caption(src,b,r);
             if(!r.w || !r.h)return;
             // Enclose both possible erase paths, including detached ruby.
             int radius=std::clamp(r.h/12,2,7)+2;
-            int dx=guide?0:std::max(radius,std::max(4,int(r.h*(b.kind==1?.95:.36)))+2);
+            int dx=guide?0:std::max(radius,std::max(4,int(r.h*(b.kind==BlockKind::Dialogue?.95:.36)))+2);
             int dy=guide?0:std::max(radius,std::clamp(r.h/8,2,9)+2);
             int x=std::max(0,r.x-dx),y=std::max(0,r.y-dy);
-            int limit=b.kind==1 && !cfg.subtitles?strip:src.h;
+            int limit=b.kind==BlockKind::Dialogue && !cfg.subtitles?strip:src.h;
             if(b.eraseBottom)limit=std::min(limit,b.eraseBottom);
             Rect area{x,y,std::min(src.w,r.right()+dx)-x,std::min(limit,r.bottom()+dy)-y};
             if(area.w>0 && area.h>0)result=result.w?united(result,area):area;
@@ -60,13 +60,13 @@ struct EraseEnv {
         // The rose badge erases the entire box. Its fallback uses the lines.
         if(b.lines.empty() || pickupBadge(b))add(b.box);
         for(auto line:b.lines)add(line);
-        if(b.kind==1 || b.kind==3)for(auto ruby:b.ruby)add(ruby);
+        if(b.kind==BlockKind::Dialogue || b.kind==BlockKind::Ui)for(auto ruby:b.ruby)add(ruby);
         return result;
     }
 };
 
 void releaseReconstructionScratch() noexcept;
 EraseEnv makeEraseEnv(const Frame&,Rect);
-bool eraseBlock(Frame&,const Frame&,const Block&,const Blocks&,const Config&,const EraseEnv&,
+bool eraseBlock(OwnedFrame&,const Frame&,const Block&,const Blocks&,const EraseStyle&,const EraseEnv&,
                 CaptionInk&,const CaptionInk* cached=nullptr,bool fast=false);
 }

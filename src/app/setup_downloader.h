@@ -67,10 +67,11 @@ void publishRuntime(const Path& staged,const Path& destination,SetupBackend,
 bool allowedUrl(std::wstring_view url,unsigned redirects=0,bool modelFile=false);
 Asset modelAsset(const JsonObject&,SetupModel);
 Asset runtimeAsset(const JsonObject&,Package);
-// An already-received response is the test seam. No loopback exception in the HTTPS client.
+// The async reader is valid until its request handle closes.
 using AsyncRead=std::function<std::span<uint8_t>()>;
+AsyncRead startDownload(HINTERNET request,const std::atomic_bool& stop);
 void receiveFile(HINTERNET response,const Path&,const Asset&,const std::atomic_bool&,const SetupCallback&,
-                 const AsyncRead& read={});
+                 const AsyncRead& read,bool fixedPartial=true);
 void extractArchive(const Path& archive,const Path& emptyDirectory,Package,const std::atomic_bool&);
 }
 }

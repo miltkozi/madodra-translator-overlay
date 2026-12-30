@@ -67,7 +67,7 @@ void readyPrompts(const Frame& f,Rect v,Blocks& out){
         for(int dx:{50,110,170})
             letters&=strokeDensity(f,hudBox(v,x+dx,y-27,x+dx+57,y+27),200,90)>=55;
         if(!letters)continue;
-        out.push_back({3,r,L"必殺技",L"필살기",{r},true,false,true});
+        out.push_back({BlockKind::Ui,r,L"必殺技",L"필살기",{r},true,false,true});
     }
 }
 
@@ -162,7 +162,7 @@ Blocks BattleHud::observe(const Frame& f,Rect v,Clock::time_point now,const Read
                 r=hudBox(v,3032,1894,3296,1972);
             if(expanded==CommandSelection::Skill && slot.ja==std::wstring_view(L"戦闘スキル"))
                 r=hudBox(v,3390,1700,3718,1778);
-            rows.push_back({3,r,slot.ja,slot.ko,{r},true,false,true});
+            rows.push_back({BlockKind::Ui,r,slot.ja,slot.ko,{r},true,false,true});
         }
         readyPrompts(f,v,rows);
     }
@@ -171,7 +171,7 @@ Blocks BattleHud::observe(const Frame& f,Rect v,Clock::time_point now,const Read
         if(!allow || strokeDensity(f,core)<24){plate={};return;}
         if(plate.region!=region){plate={};plate.region=region;}
         if(plate.label.box.w && !sameLetters(plate.ink,f.hash(plate.label.box,true),&plate==&action)){
-            plate.label={3,{},{},{}};
+            plate.label={BlockKind::Ui,{},{},{}};
             plate.next={};
             plate.confirmed=false;
         }
@@ -179,7 +179,7 @@ Blocks BattleHud::observe(const Frame& f,Rect v,Clock::time_point now,const Read
             scanned=true;
             plate.next=now+95ms;
             auto hits=read(f,region);
-            Block best{3,{},{},{}};
+            Block best{BlockKind::Ui,{},{},{}};
             for(auto& b:hits){
                 if(!japanese(b.ja) || !inside(b.box,region) || b.box.h<v.h/68 || b.box.h>v.h/12)continue;
                 // The cinematic crop overlaps both regular command slots.
@@ -241,7 +241,7 @@ Blocks BattleHud::observe(const Frame& f,Rect v,Clock::time_point now,const Read
                    b.ja!=L"聖夜の輝き")continue;
                 auto ko=combatLabel(b.ja,lookup);
                 if(ko.empty() || std::ranges::any_of(ticker,[&](const Effect& e){return e.tag.ko==ko;}))continue;
-                Block tag{3,{},b.ja,std::move(ko),{},true,false,true};
+                Block tag{BlockKind::Ui,{},b.ja,std::move(ko),{},true,false,true};
                 tag.noErase=true;
                 ticker.push_back({std::move(tag),now+520ms});
                 if(ticker.size()==2)break;
@@ -259,14 +259,7 @@ Blocks BattleHud::observe(const Frame& f,Rect v,Clock::time_point now,const Read
     return rows;
 }
 
-Result<Frame> FrameAnalysis::capture(Rect region){
-    invalidate();
-    auto frame=Frame::capture(region);
-    if(frame)attach(*frame);
-    return frame;
-}
-
-std::shared_ptr<const Frame> ScanState::refreshFrame(RefreshLayer& layer,const Frame& frame,bool storyMode,
+std::shared_ptr<const OwnedFrame> ScanState::refreshFrame(RefreshLayer& layer,const Frame& frame,bool storyMode,
                                               Clock::time_point now,Clock::time_point deadline)const{
     // A rejected frame still costs a capture. Throttle it before the next
     // cancellation callback, without claiming that pixels were published.

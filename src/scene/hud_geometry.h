@@ -2,16 +2,24 @@
 #include "frame.h"
 #include "madodra_layout.h"
 #include "block.h"
+#include "config.h"
+#include <concepts>
 
 namespace md {
-struct Config;
 inline constexpr bool supportedView(int width,int height){return width>=320 && height>=180;}
 bool letterboxMovie(const Frame&,Rect);
 bool touchStory(const Frame&,Rect);
 Rect storyBaselineInk(const Frame&,Rect band);
 bool homeSpeechVisible(const Frame&,Rect);
 Rect mobileSubtitlePill(const Frame&,Rect);
-Config storyLayout(const Config&,const Frame&,Rect);
+LayoutConfig storyLayout(const LayoutConfig&,const Frame&,Rect);
+// Keep the caller's recognition and presentation settings around the adjusted regions.
+template<class T> requires std::derived_from<T,LayoutConfig>
+T storyLayout(const T& cfg,const Frame& frame,Rect view){
+    auto result=cfg;
+    static_cast<LayoutConfig&>(result)=storyLayout(static_cast<const LayoutConfig&>(cfg),frame,view);
+    return result;
+}
 void splitResultLabels(const Frame&,Rect,Blocks&);
 
 inline bool guideRow(Rect r, Rect v) {
@@ -46,13 +54,13 @@ inline bool actionBanner(Rect r,Rect view) {
     return inside(r,hud::actionBanner.pixels(view)) && r.h<=view.h/16;
 }
 // Apply the same bounds to the detected ink, its erasure mask and text.
-inline Rect safeCaption(Rect r, int kind, Rect view, bool reward) {
+inline Rect safeCaption(Rect r, BlockKind kind, Rect view, bool reward) {
     int center = view.x + view.w/2;
-    if (kind == 0 && std::abs(r.x + r.w/2 - center) <= view.w/24) {
+    if (kind == BlockKind::Speaker && std::abs(r.x + r.w/2 - center) <= view.w/24) {
         int half = std::min(center-r.x,r.right()-center);
         if (half > 0) { r.x = center-half; r.w = 2*half; }
     }
-    if (kind == 3 && reward && inside(r, stoneBand.pixels(view))) {
+    if (kind == BlockKind::Ui && reward && inside(r, stoneBand.pixels(view))) {
         int left = std::max(r.x, view.x+(view.w*43+999)/1000);
         r.w = std::max(0,r.right()-left);
         r.x = left;

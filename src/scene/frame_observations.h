@@ -7,18 +7,21 @@ namespace md {
 // One instance per worker. A captured frame borrows both its DIB and the
 // associated observations. Revalidation may overwrite the same DIB address.
 class FrameAnalysis {
+    // Replays can outlive this observation cache while their pixels survive.
+    struct Lifetime {};
+    std::shared_ptr<Lifetime> lifetime=std::make_shared<Lifetime>();
     uint64_t epoch=1;
     const uint32_t* buffer=nullptr;
-    void attach(Frame& f)noexcept{
+    void attach(BorrowedFrame& f){
+        f.facts=this;f.lifetime=lifetime;
         buffer=f.pixels().data();
-        f.facts=this;
         f.observationEpoch=epoch;
     }
     // An older view may still have live pixels, but must never read or
     // populate the current capture's slots, even if the DIB was reused.
-    static FrameAnalysis* current(const Frame& f)noexcept{
+    static FrameAnalysis* current(const Frame& f){
         auto* owner=f.facts;
-        return owner && f.observationEpoch==owner->epoch && owner->buffer &&
+        return owner && !f.lifetime.expired() && f.observationEpoch==owner->epoch && owner->buffer &&
                owner->buffer==f.pixels().data()?owner:nullptr;
     }
     template<class T> struct Slot {
@@ -53,16 +56,18 @@ public:
     uint64_t captureEpoch()const noexcept{return epoch;}
     void invalidate()noexcept{++epoch;buffer=nullptr;nextPlate=0;}
 #ifdef _WIN32
-    Result<Frame> capture(Rect region);
+    Result<BorrowedFrame> capture(Rect region);
 #endif
     // Offline replays own their input pixels and explicitly start a new epoch.
-    Frame borrow(const Frame& source){
+    BorrowedFrame borrow(const OwnedFrame& source){
         invalidate();
-        Frame f; f.w=source.w;f.h=source.h;f.content=source.content;
+        BorrowedFrame f(source.w,source.h,source.pixels());
+        f.content=source.content;
         f.hybridSubtitleMask=source.hybridSubtitleMask;
-        f.dib=source.pixels();attach(f);
+        attach(f);
         return f;
     }
+    BorrowedFrame borrow(const OwnedFrame&&)=delete;
     template<class T,class Fn>
     static T get(const Frame& f,Rect view,Slot<T> FrameAnalysis::* field,Fn&& read){
         auto* owner=current(f);

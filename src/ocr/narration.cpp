@@ -102,7 +102,7 @@ Blocks readNarration(const Frame& f,Rect v,const ReadRegion& read){
     auto samples=f.hash(band,false);
     if(std::ranges::count_if(samples,[](int l){return l>160;})>int(samples.size())/9)
         return narration(joinNarration(read(f,band)),v);
-    Frame mask(band.w,band.h);
+    OwnedFrame mask(band.w,band.h);
     bool black=std::ranges::count_if(samples,[](int l){return l<20;})>int(samples.size())/2;
     for(int y=0;y<band.h;++y)for(int x=0;x<band.w;++x){
         auto p=f.pixels()[size_t(band.y+y)*f.w+band.x+x];
@@ -124,7 +124,7 @@ Blocks readNarration(const Frame& f,Rect v,const ReadRegion& read){
 }
 Blocks narration(Blocks lines, Rect view) {
     removeCenteredRuby(lines);
-    Block text{1,{},L"",L""};
+    Block text{BlockKind::Dialogue,{},L"",L""};
     text.narration=true;
     for (auto& line : lines) {
         auto r = line.box;

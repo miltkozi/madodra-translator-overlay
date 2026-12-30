@@ -9,7 +9,7 @@ void TestSuite::sceneModel() {
     {
         using enum SceneKind;
         SceneRouter router;
-        Frame blank(1280, 720);
+        OwnedFrame blank(1280, 720);
         auto area = blank.rect();
         test(!router.open(scratch) && router.classify(blank, area) == Transition,
              L"router missing model / black transition");
@@ -93,7 +93,7 @@ void TestSuite::sceneModel() {
         }
         bool clean = true;
         for (auto s : {L"XXXXX", L"xxxx", L"xXX", L"路103", L"油加灶田"}) {
-            Block line{3, {}, s, {}};
+            Block line{BlockKind::Ui, {}, s, {}};
             clean &= !cleanUiLine(line);
         }
         for (auto [src, dst] :
@@ -107,19 +107,19 @@ void TestSuite::sceneModel() {
                                                         {L"+バトル情報", L"バトル情報"},
                                                         {L"バフノデバフ", L"バフ / デバフ"},
                                                         {L"AreaBossポイントにフいて", L"AreaBossポイントについて"}}) {
-            Block line{3, {40, 70, 300, 45}, src, {}};
+            Block line{BlockKind::Ui, {40, 70, 300, 45}, src, {}};
             clean &= cleanUiLine(line) && line.ja == dst;
         }
         test(clean, L"router rarity pips / decorative prefixes / clipped scroll text");
-        Blocks rows{{3, {60, 320, 195, 37}, L"強化す", {}},   {3, {315, 319, 210, 36}, L"ナマエのセンタ", {}},
-                    {3, {316, 360, 32, 36}, L"ク", {}},       {3, {60, 359, 32, 36}, L"る", {}},
-                    {3, {720, 360, 32, 36}, L"ク", {}},       {3, {820, 319, 97, 36}, L"優し", {}},
-                    {3, {820, 362, 143, 36}, L"い性格。", {}}};
+        Blocks rows{{BlockKind::Ui, {60, 320, 195, 37}, L"強化す", {}},   {BlockKind::Ui, {315, 319, 210, 36}, L"ナマエのセンタ", {}},
+                    {BlockKind::Ui, {316, 360, 32, 36}, L"ク", {}},       {BlockKind::Ui, {60, 359, 32, 36}, L"る", {}},
+                    {BlockKind::Ui, {720, 360, 32, 36}, L"ク", {}},       {BlockKind::Ui, {820, 319, 97, 36}, L"優し", {}},
+                    {BlockKind::Ui, {820, 362, 143, 36}, L"い性格。", {}}};
         arrangeUi(blank, area, rows);
         test(rows.size() == 3 && rows[0].ja == L"強化する" && rows[1].ja == L"ナマエのセンタク" &&
                  rows[2].ja == L"優しい性格。",
              L"router column boundaries / adjacent kana only");
-        Blocks log{{3, {}, L"美樹寸やか", {}}};
+        Blocks log{{BlockKind::Ui, {}, L"美樹寸やか", {}}};
         GlossaryMatcher namesLexicon(L"美樹さやか => 미키 사야카\n");
         test(namesLexicon.normalize(log.front().ja, true) == L"美樹さやか",
              L"router conversation speaker correction");
@@ -185,7 +185,7 @@ void TestSuite::routing() {
     using enum SceneKind;
     // Video 3 at 528 s: opening the drawer leaves the map keycaps unchanged.
     for (int height : {720, 1080, 2160}) {
-        Frame map(height * 16 / 9, height);
+        OwnedFrame map(height * 16 / 9, height);
         auto classify = [&] { return SceneRouter::anchors(map, map.rect()); };
         auto fill = [&](int x, int y, int w, int h, UINT32 color) {
             auto r = Roi{x / 1920., y / 1080., w / 1920., h / 1080.}.pixels(map.rect());
@@ -221,7 +221,7 @@ void TestSuite::routing() {
     };
     auto now = Clock::now();
     apply(Story);
-    state.dialogue.display.commit({{1, L"またね"}}, now);
+    state.dialogue.display.commit({{BlockKind::Dialogue, L"またね"}}, now);
     bool stayed =
         !apply(Unknown, Prediction{Story, .98f}) && router.provisional() && state.route == ScanRoute::Dialogue;
     test(stayed && !apply(Unknown, Prediction{Story, .98f}) && !router.provisional() && state.dialogue.display.inStory(),
@@ -236,9 +236,9 @@ void TestSuite::routing() {
     state.reset();
     apply(Unknown, Prediction{MapExplore, .87f}, true);
     state.anchors.showingUi = true;
-    Frame scene(1280, 720);
+    OwnedFrame scene(1280, 720);
     auto hash = scene.hash(scene.rect(), false);
-    state.anchors.ui.begin(scene, hash, {{3, {42, 22, 110, 35}, L"地図", {}}});
+    state.anchors.ui.begin(scene, hash, {{BlockKind::Ui, {42, 22, 110, 35}, L"地図", {}}});
     test(!apply(Unknown, Prediction{MapExplore, .87f}, true) && !state.anchors.ui.stale(scene, hash, UiPhase::displayed) &&
              state.route == ScanRoute::Full && apply(Transition, {}, true),
          L"Alt+T stationary full scan ignores classifier settling");
@@ -259,29 +259,29 @@ void TestSuite::routing() {
     test(!state.anchors.skills.changed(scene, view, now + 179ms) && state.anchors.skills.changed(scene, view, now + 180ms) &&
              state.anchors.skills.baseline[0] == upper && !state.anchors.skills.changed(scene, view, now + 181ms),
          L"New ultimate detected with persistent upper banner after cooldown");
-    state.anchors.skills.remember({{3, {550, 114, 200, 30}, L"ペネトランスサジッタ", L"기술"}}, view);
-    Blocks menu{{3, {550, 114, 72, 30}, L"ペネ", {}}};
+    state.anchors.skills.remember({{BlockKind::Ui, {550, 114, 200, 30}, L"ペネトランスサジッタ", L"기술"}}, view);
+    Blocks menu{{BlockKind::Ui, {550, 114, 72, 30}, L"ペネ", {}}};
     bool hadBanner = state.anchors.skills.banner.displayed.has_value();
     apply(MenuPopup);
     state.anchors.skills.restore(menu, view, now);
     test(hadBanner && menu.front().ja == L"ペネ" && menu.front().ko.empty() && menu.front().box.w == 72,
          L"Menu never inherits detached battle text or geometry");
-    Blocks bar{{3, {886, 687, 31, 26}, L"ターゲット変更", {}}};
+    Blocks bar{{BlockKind::Ui, {886, 687, 31, 26}, L"ターゲット変更", {}}};
     splitGuides(scene, view, bar);
     test(bar.size() == 1 && bar.front().box.x >= 886 && bar.front().box.right() <= 917,
          L"Guide fallback stays inside OCR box");
     // The same seven-column keycap gap must protect both sides of the
     // 63-column edge-match threshold, including the OCR-width fallback.
     auto safeGuide = [&](int columns, bool mixed) {
-        Frame strip(view.w, view.h);
+        OwnedFrame strip(view.w, view.h);
         std::fill(strip.data.begin(), strip.data.end(), 0xff171721);
         for (int y = 687; y < 712; ++y) std::fill_n(strip.data.begin() + y * view.w + 835, 29, 0xffeadbbe);
         for (int y = 696; y < 703; ++y) std::fill_n(strip.data.begin() + y * view.w + 871, columns, 0xffffffff);
         int start = mixed ? 835 : 877;
-        Blocks words{{3, {start, 686, 935 - start, 27}, mixed ? L"QEターゲット変更" : L"ターゲット変更", {}}};
+        Blocks words{{BlockKind::Ui, {start, 686, 935 - start, 27}, mixed ? L"QEターゲット変更" : L"ターゲット変更", {}}};
         splitGuides(strip, view, words);
         for (auto& word : words) word.ko = L"대상";
-        Frame layer(view.w, view.h);
+        OwnedFrame layer(view.w, view.h);
         bool safe = words.size() == 1 && words.front().box.x >= std::max(start, 871) &&
                     draw(layer, strip, words, cfg, view);
         bool painted = false;
@@ -305,13 +305,13 @@ void TestSuite::routing() {
     test(lexicon.normalize(L"第2章開始\n第２話\n戦闘終了\n戦闘開示\n美樹寸やか", true) ==
              L"第2章開始\n第２話\n戦闘終了\n戦闘開示\n美樹さやか",
          L"Glossary guard preserves numbers and ordinary labels");
-    Block weak{3, {}, L"断片文字", {}};
+    Block weak{BlockKind::Ui, {}, L"断片文字", {}};
     test(!cleanUiLine(weak, .56f), L"Low-confidence UI recrop rejects clipped CJK");
-    Frame paired(1280, 720);
+    OwnedFrame paired(1280, 720);
     auto bright = Roi{.60, .14, .29, .14}.pixels(view);
     for (int y = bright.y; y < bright.bottom(); ++y)
         std::fill_n(paired.data.begin() + y * paired.w + bright.x, bright.w, 0xfff4ecdd);
-    Blocks inactive{{3, {167, 120, 155, 28}, L"非表示", {}}};
+    Blocks inactive{{BlockKind::Ui, {167, 120, 155, 28}, L"非表示", {}}};
     filterForeground(paired, view, inactive);
     test(inactive.empty(), L"Suppress dim speech even when active OCR is empty");
 }

@@ -34,7 +34,7 @@ PendingTitles snapshotTitles(const Frame&,const Blocks&);
 
 struct StoryDisplay {
     enum class Action { keep, replace, clear };
-    using Text = std::vector<std::pair<int, Str>>;
+    using Text = std::vector<std::pair<BlockKind, Str>>;
     Text displayed;
     Blocks layer;
     std::array<StoryInk,2> heads{};
@@ -112,13 +112,13 @@ struct StoryDisplay {
         setLayer(rows,film,cinema);
     }
     static bool isCentered(const Blocks& rows){
-        return std::ranges::any_of(rows,[](const Block& b){return b.kind==1 && b.narration;});
+        return std::ranges::any_of(rows,[](const Block& b){return b.kind==BlockKind::Dialogue && b.narration;});
     }
 
     void setLayer(const Blocks& shown, bool film, bool cinema) {
         layer = shown;
         if(film){
-            auto body=std::ranges::find(shown,1,&Block::kind);
+            auto body=std::ranges::find(shown,BlockKind::Dialogue,&Block::kind);
             if(body!=shown.end())lastSubtitle=*body;
             filmExitUntil={};
         }
@@ -131,7 +131,7 @@ struct StoryDisplay {
     }
 };
 using Signature = std::array<Frame::Hash, 8>;
-Signature storyHashes(const Frame&, Rect, const Config&);
+Signature storyHashes(const Frame&, Rect, const LayoutConfig&);
 bool different(const Signature&, const Signature&, bool, bool center = true);
 
 inline bool storyAllowed(SceneKind hud) {
@@ -164,14 +164,14 @@ public:
     void retryTranslation(bool centered,Clock::time_point now);
     void acceptVerified(const Signature&,NarrationScan);
     struct Observation { bool invalidated, emptyBar; };
-    Observation observeFrame(const Frame&,Rect,const Config&,Clock::time_point,bool force,
+    Observation observeFrame(const Frame&,Rect,const LayoutConfig&,Clock::time_point,bool force,
                              bool watchCenter,bool provisional,bool subtitleBar);
-    bool confirmRead(const Blocks&,bool centered,NarrationScan,const Frame&,Rect,const Config&,bool cinema,Clock::time_point);
+    bool confirmRead(const Blocks&,bool centered,NarrationScan,const Frame&,Rect,const LayoutConfig&,bool cinema,Clock::time_point);
     bool observeStory(const Signature&, Clock::time_point, bool force, bool watchCenter=true);
     std::optional<NarrationScan> storyPass(Clock::time_point, int debounce, bool diamond, bool subtitles = false) const;
-    std::optional<NarrationScan> storyPass(const Frame&,Rect,const Config&,bool cinema,Clock::time_point) const;
+    std::optional<NarrationScan> storyPass(const Frame&,Rect,const ScanPolicy&,bool cinema,Clock::time_point) const;
     bool acceptStoryRead(const Blocks&,bool centered,NarrationScan,Clock::time_point);
-    Clock::time_point nextStoryWake(Clock::time_point captured, const Config& layout) const;
+    Clock::time_point nextStoryWake(Clock::time_point captured, const ScanPolicy& layout) const;
     bool refreshGuides(const Frame&, Rect, bool enabled, Cache&, Clock::time_point,const TranslationKeys& keys={});
     bool retireLine(const Frame&,Clock::time_point);
     bool expireStoryLayout(bool film, bool cinema, Clock::time_point);

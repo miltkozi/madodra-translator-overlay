@@ -36,9 +36,9 @@ void benchmarkRefresh(TestSuite& suite,TimedOcr& engine,const Str& tier){
     }
     const auto& first=*sequence.front();
     {
-        std::vector<Frame> menu;
+        std::vector<OwnedFrame> menu;
         for(const auto& fixture:sequence)menu.push_back(scaled6(*fixture,1280));
-        auto view=[](const Frame& image){
+        auto view=[](const OwnedFrame& image){
             return FrameView{{reinterpret_cast<const uint8_t*>(image.data.data()),image.data.size()*4},
                              1280,720,1280*4,4,PixelFormat::BGRA8888};
         };
@@ -81,7 +81,7 @@ void benchmarkRefresh(TestSuite& suite,TimedOcr& engine,const Str& tier){
     require(!rows.empty() && drawCached(layer,first,rows,opt),"Benchmark render failed");
     const auto* storage=layer.snapshot()->data.data();
     size_t copies=0;
-    Frame buffer(first.w,first.h);
+    OwnedFrame buffer(first.w,first.h);
     FrameAnalysis analysis;
     std::vector<double> gaps,updates;
     std::mutex lock;

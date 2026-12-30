@@ -1,3 +1,4 @@
+#include "frame_observations.h"
 #include "translation.h"
 #include "video6.h"
 
@@ -29,7 +30,7 @@ void textChecks(TestSuite& suite){
     suite.test(diving==L"ダイビングの時間、スカイダイビシグ、ダイビシグスーツ",L"V6 soak diving token boundaries");
     for(Str key:{L"体攻撃",L"つRankの報酬によって解放されます",L"Rankの報酬によって解放されます",
                  L"トRankはピュエラ",L"トRańkはピュエラ",L"クエストRańkはピュエラ"}){
-        Block b{3,{3084,1443,239,76},key,{}};
+        Block b{BlockKind::Ui,{3084,1443,239,76},key,{}};
         suite.test(!cleanUiLine(b,1,{0,0,3840,2160},true),L"V6 soak reject broken action or rank "+key);
     }
     for(auto [ja,ko]:std::initializer_list<std::pair<Str,Str>>{
@@ -57,7 +58,7 @@ void textChecks(TestSuite& suite){
         ScanState state;
         auto t=Clock::time_point{}+10s;
         state.dialogue.stable=t-210ms;
-        Blocks rows{{1,{1253,1743,1111,105},line,{}}};
+        Blocks rows{{BlockKind::Dialogue,{1253,1743,1111,105},line,{}}};
         suite.test(!state.dialogue.holdIncomplete(rows,false,t) && state.dialogue.holdIncomplete(rows,true,t) &&
                    !state.dialogue.storyPass(t+199ms,210,false) && state.dialogue.storyPass(t+200ms,210,false) &&
                    state.dialogue.storyPass(t+35ms,210,true) && !state.dialogue.holdIncomplete(rows,true,t+200ms) &&
@@ -80,7 +81,7 @@ void postScroll(TestSuite& suite,const Frame& f,const Blocks& rows,const Str& ti
         row.ko=glossaryLabel(row.ja);
         cards.push_back(row);
     }
-    Frame layer(f.w,f.h);
+    OwnedFrame layer(f.w,f.h);
     bool valid=cards.size()==2 && draw(layer,f,cards,suite.cfg);
     int ink=0,missed=0;
     for(int x:{2706,3446})for(int j=563;j<=625;++j)for(int i=x-260;i<x+260;++i){
@@ -107,8 +108,8 @@ void delayedTitle(TestSuite& suite,TimedOcr& engine,const Str& tier,ReplayFrames
     bool stayed=!display.validatePendingTitle(titles,live,pending,t);
     // Simulate capture() reusing a borrowed DIB, without a previously
     // displayed title that could mask the lost source baseline.
-    Frame borrowed;
-    borrowed.w=live.w;borrowed.h=live.h;borrowed.dib=live.pixels();
+    FrameAnalysis analysis;
+    auto borrowed=analysis.borrow(live);
     auto snapshot=snapshotTitles(borrowed,original);
     auto rows=original;
     std::ranges::copy(gone.data,live.data.begin());
@@ -129,7 +130,7 @@ void checkCommandInk(TestSuite& suite,const Frame& f,const Blocks& rows,const St
     auto it=std::ranges::find_if(rows,match);
     // Independent source bounds, deliberately outside the compact slots.
     Rect ink=attack?Rect{3030,1908,265,55}:Rect{3400,1713,308,54};
-    Frame layer(f.w,f.h);
+    OwnedFrame layer(f.w,f.h);
     bool drawn=it!=rows.end() && std::ranges::count_if(rows,match)==1 && !it->ko.empty() &&
                draw(layer,f,{*it},suite.cfg);
     int bright=0,missed=0;
@@ -173,7 +174,7 @@ void checkKeycap(TestSuite& suite,const Frame& frame,Blocks rows,const Str& tier
         if(b.ja==L"必殺技")b.ko=L"필살기";
         if(b.ja==L"バリア")b.ko=L"배리어";
     }
-    Frame layer(frame.w,frame.h);
+    OwnedFrame layer(frame.w,frame.h);
     bool rendered=draw(layer,frame,rows,suite.cfg);
     int bright=0,covered=0;
     for(int y=key.y;y<key.bottom();++y)for(int x=key.x;x<key.right();++x){
@@ -189,7 +190,7 @@ void checkKeycap(TestSuite& suite,const Frame& frame,Blocks rows,const Str& tier
 
 void checkShieldScale(TestSuite& suite,TimedOcr& engine,const Frame& frame,const Str& tier){
     for(int width:{640,1920,3840}){
-        auto f=width==frame.w?frame:scaled6(frame,width);
+        auto f=width==frame.w?frame.clone():scaled6(frame,width);
         auto v=f.rect();
         auto slots=barrierSlots(f,v);
         bool correct=slots.size()==6;
@@ -213,13 +214,13 @@ void checkShieldScale(TestSuite& suite,TimedOcr& engine,const Frame& frame,const
     // pair remains intact until both replacement crops can be read.
     Rect pair{309,1506,858,89};
     for(int missing:{0,1}){
-        Blocks rows{{3,pair,L"バリア付与バリア付与",{},{pair}}};
+        Blocks rows{{BlockKind::Ui,pair,L"バリア付与バリア付与",{},{pair}}};
         int attempts=0;
         recoverUiRegions(frame,frame.rect(),rows,[&](const Frame&,Rect r){
             if(!inside(r,pair))return Blocks{};
             ++attempts;
             if((r.x>700)==bool(missing))return Blocks{};
-            return Blocks{{3,r,L"バリア付与",{},{r}}};
+            return Blocks{{BlockKind::Ui,r,L"バリア付与",{},{r}}};
         });
         suite.test(attempts==2 && rows.size()==1 && rows.front().box==pair &&
                    rows.front().ja==L"バリア付与バリア付与",L"V6 preserve unresolved status pair "+std::to_wstring(missing));
@@ -228,7 +229,7 @@ void checkShieldScale(TestSuite& suite,TimedOcr& engine,const Frame& frame,const
 
 void checkAdvanceScale(TestSuite& suite,TimedOcr& engine,const Frame& frame,const Str& tier){
     for(int width:{320,384,480,1920,3840}){
-        auto f=width==frame.w?frame:scaled6(frame,width);
+        auto f=width==frame.w?frame.clone():scaled6(frame,width);
         auto v=f.rect();
         auto rows=engine.scan(f,v,storyLayout(suite.cfg,f,v),true).value();
         auto exact=[&](const Str& text,Rect expected){
@@ -337,7 +338,7 @@ bool singleLineBack(const Frame& f,const Blocks& rows,const Config& cfg){
     if(back==rows.end())return false;
     auto b=*back;
     b.ko=L"돌아가기";
-    Frame layer(f.w,f.h);
+    OwnedFrame layer(f.w,f.h);
     if(!draw(layer,f,{b},cfg))return false;
     int top=f.h,bottom=0,left=f.w,right=0;
     for(int y=b.box.y;y<b.box.bottom();++y)for(int x=b.box.x;x<b.box.right();++x){
@@ -349,14 +350,14 @@ bool singleLineBack(const Frame& f,const Blocks& rows,const Config& cfg){
     return bottom>top && right-left>3*(bottom-top) && bottom-top<b.box.h/2;
 }
 void filmExit(TestSuite& suite,const Path& path){
-    auto film=Frame::load(path/L"48999.png"),gone=Frame::load(path/L"49012.png");
+    auto film=OwnedFrame::load(path/L"48999.png"),gone=OwnedFrame::load(path/L"49012.png");
     ScanState state;
-    Blocks words{{1,{1367,1842,1112,191},L"あなたたちを放っておいてまで\n優先することじゃなかったわ",{}}};
+    Blocks words{{BlockKind::Dialogue,{1367,1842,1112,191},L"あなたたちを放っておいてまで\n優先することじゃなかったわ",{}}};
     auto t=Clock::time_point{}+20s;
     state.dialogue.display.setLayer(words,true,false);
     state.dialogue.display.commit(StoryDisplay::identity(words),t);
     bool exit=state.dialogue.expireStoryLayout(false,false,t+40ms);
-    Blocks old{{1,{1431,1841,1006,186},L"あなたたちを放ってあいてまで\n優先することじゃなかったわ",{}}};
+    Blocks old{{BlockKind::Dialogue,{1431,1841,1006,186},L"あなたたちを放ってあいてまで\n優先することじゃなかったわ",{}}};
     state.dialogue.display.filterFilmEcho(gone,old,t+500ms);
     state.dialogue.display.filterFilmEcho(film,words,t+500ms);
     suite.test(exit && old.empty() && !words.empty(),L"V6 film exit rejects repeated fragment without fresh contrast");
@@ -386,7 +387,7 @@ void TestSuite::soak(TimedOcr& engine,const Str& tier,ReplayFrames& replay){
     auto load=[&](int id){return fixtureFrame(folder/(std::to_wstring(id)+L".png"));};
     const auto now=Clock::time_point{}+10s;
     if(hasFixture(dir/L"4285.png")){
-        auto f=Frame::load(dir/L"4285.png");
+        auto f=OwnedFrame::load(dir/L"4285.png");
         postScroll(*this,f,scan(f,4285),tier);
     }
     for(int id:{38976,39249,53979,39010,53940,53999}){
@@ -445,8 +446,8 @@ void TestSuite::soak(TimedOcr& engine,const Str& tier,ReplayFrames& replay){
          L"V6 soak isolated ultimate and status "+tier);
     auto eventOwner=load(39010);
     const auto& event=*eventOwner;
-    Blocks titles{{3,{1500,300,1000,88},L"ボクとあの子の火星ぶらり旅",{}},
-                  {3,{1500,600,1000,176},L"ボクとあの子の\n火星ぶらり旅",{}}};
+    Blocks titles{{BlockKind::Ui,{1500,300,1000,88},L"ボクとあの子の火星ぶらり旅",{}},
+                  {BlockKind::Ui,{1500,600,1000,176},L"ボクとあの子の\n火星ぶらり旅",{}}};
     finishUi(event,event.rect(),titles,false);
     test(std::ranges::count(titles,L"나와 그 아이의 화성 산책 여행",&Block::ko)==2,
          L"V6 soak consistent event caption across wrapping "+tier);

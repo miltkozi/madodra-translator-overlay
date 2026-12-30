@@ -89,6 +89,7 @@ public:
     explicit Server(const Str&);
     explicit Server(const Config& cfg,TranslationGate::Now now=Clock::now):gate(std::move(now)){configure(cfg);}
     void configure(const Config&);
+    void retryInitialization();
     bool isConfiguredReady()const{return connection!=nullptr;}
     const TranslationKeys& cacheKeys()const{return launchedKeys && ownsJob()?*launchedKeys:keys;}
     FailureState failure()const{return gate.snapshot();}

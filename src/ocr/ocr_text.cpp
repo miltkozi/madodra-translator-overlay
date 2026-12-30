@@ -174,7 +174,7 @@ bool katakanaRuby(const Block& reading,const Block& base,RubyMode mode,bool plat
     // A tightly aligned two-kana surname reading is erase-only even on
     // providers without confidence. Padded readings still need kanji below.
     if(plate)return katakanaReading(reading.ja,2);
-    if(mode==RubyMode::EraseOnly || base.kind!=1)return false;
+    if(mode==RubyMode::EraseOnly || base.kind!=BlockKind::Dialogue)return false;
     // Windows.Media.Ocr supplies no score. Require a longer, closely fitted
     // reading on that path only. Never treat a missing GPU/ML Kit score as high.
     if(mode==RubyMode::WinrtStory)return gap<=b.h/5 && overlap==r.w && katakanaReading(reading.ja,3);
@@ -268,9 +268,9 @@ bool unknownSpeaker(std::wstring_view s){
 // Spaced question marks can be decoded together with both plate ornaments
 // as kanji or ellipses. Verify repeated hooks and detached dots on the plate.
 void recoverUnknownSpeaker(const Frame& f,Rect v,Rect band,Blocks& rows){
-    auto body=std::ranges::find(rows,1,&Block::kind);
+    auto body=std::ranges::find(rows,BlockKind::Dialogue,&Block::kind);
     if(v.h<540 || body==rows.end() || body->narration)return;
-    auto name=std::ranges::find(rows,0,&Block::kind);
+    auto name=std::ranges::find(rows,BlockKind::Speaker,&Block::kind);
     if(name!=rows.end() && (knownUiTerm(name->ja) || latinSpeaker(name->ja)))return;
     int mid=v.x+v.w/2,cy=band.y+band.h/2;
     int pitch=scaledInt(79,v.w,3840),half=scaledInt(43,v.h,2160);
@@ -293,7 +293,7 @@ void recoverUnknownSpeaker(const Frame& f,Rect v,Rect band,Blocks& rows){
         }
         if(!valid)continue;
         Rect box{mid-n*pitch/2,cy-half,n*pitch,2*half};
-        Block plate{0,box,Str(size_t(n),L'？'),{},{box}};
+        Block plate{BlockKind::Speaker,box,Str(size_t(n),L'？'),{},{box}};
         if(name==rows.end())rows.insert(rows.begin(),std::move(plate));
         else *name=std::move(plate);
         return;

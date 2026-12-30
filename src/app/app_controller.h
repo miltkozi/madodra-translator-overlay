@@ -19,7 +19,7 @@ struct State{
 struct Reply{
     unsigned id{};
     Rect rect{};
-    std::shared_ptr<const Frame> layer;
+    std::shared_ptr<const OwnedFrame> layer;
     bool dismiss=false,ui=false;
     Damage damage{};
 };

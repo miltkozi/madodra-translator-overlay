@@ -3,10 +3,10 @@
 namespace md {
 namespace {
 void negativeCases(TestSuite& suite){
-    Frame menu(1280,720);
+    OwnedFrame menu(1280,720);
     auto v=menu.rect();
     fill8(menu,v,0xff468acd);
-    auto row=[](Rect r,Str ja){return Block{3,r,std::move(ja),{},{r}};};
+    auto row=[](Rect r,Str ja){return Block{BlockKind::Ui,r,std::move(ja),{},{r}};};
     Blocks tags{row({250,300,460,52},L"ドキドキ効果UP")};
     arrangeUi(menu,v,tags);
     suite.test(tags.size()==1 && tags.front().ja==L"ドキドキ効果UP",
@@ -20,7 +20,7 @@ void negativeCases(TestSuite& suite){
         suite.test(collision.empty(),L"V9 localized badge within "+fused);
     }
     // A mixed stem with a single badge is still a valid caption.
-    Frame tinyFrame(640,360);
+    OwnedFrame tinyFrame(640,360);
     auto survives=[&](Str text,float confidence,bool leading,bool interior,bool uniform=false){
         fill8(tinyFrame,tinyFrame.rect(),uniform?0xff468acd:0xff151625);
         if(leading)fill8(tinyFrame,{158,205,10,10},0xff468acd);
@@ -92,7 +92,7 @@ void backendControls(TestSuite& suite,TimedOcr& engine,const Path& folder){
         auto f=fixtureFrame(glow);
         auto rows=engine.scan(*f,f->rect(),Config{},true).value();
         auto hit=std::ranges::find(rows,L"画面をタップして次へ",&Block::ja);
-        Frame layer(f->w,f->h);
+        OwnedFrame layer(f->w,f->h);
         if(hit!=rows.end())hit->ko=L"다음";
         suite.test(hit!=rows.end() && hit->box.x<=1640 && !hit->clipped &&
                    draw(layer,*f,{*hit},suite.cfg) && !clear8(layer,{1644,1975,38,52}),
@@ -144,7 +144,7 @@ void playFrames(TestSuite& suite,TimedOcr& engine,const Path& folder,bool winrt)
             if(ui)splitResultLabels(f,v,rows);
             for(auto& row:rows)if(row.ko.empty())row.ko=L"미리보기";
             auto count=[&](std::wstring_view s){return std::ranges::count(rows,s,&Block::ja);};
-            Frame layer(f.w,f.h);
+            OwnedFrame layer(f.w,f.h);
             check(draw(layer,f,rows,layout),L"captions fit");
             auto clear=[&](Rect r){return clear8(layer,r);};
             if(width==640 && id==L"0120_opponents"){
@@ -208,8 +208,8 @@ void playFrames(TestSuite& suite,TimedOcr& engine,const Path& folder,bool winrt)
                       count(L"スキップ")==1 && count(L"一時停止")==1,L"static action and guide keys");
                 check(clear(area(930,1210,1610,1380)),L"overlapping speed tags, wings and gold emblem untouched");
             }else{
-                auto title=std::ranges::find(rows,4,&Block::kind);
-                auto body=std::ranges::find(rows,1,&Block::kind);
+                auto title=std::ranges::find(rows,BlockKind::EpisodeTitle,&Block::kind);
+                auto body=std::ranges::find(rows,BlockKind::Dialogue,&Block::kind);
                 // At 360p a line has fewer than the 60 bright samples
                 // required by coveredGlyphs. Check each baseline directly.
                 if(width==640){
@@ -227,7 +227,7 @@ void playFrames(TestSuite& suite,TimedOcr& engine,const Path& folder,bool winrt)
                           L"one numbered heading erases both gold baselines");
                 }
                 check(body!=rows.end() && body->narration && inside(body->box,narrationBand.pixels(v)) &&
-                      !body->ja.contains(L"Episode") && std::ranges::count(rows,4,&Block::kind)==1,
+                      !body->ja.contains(L"Episode") && std::ranges::count(rows,BlockKind::EpisodeTitle,&Block::kind)==1,
                       L"separate centered narration");
             }
         }

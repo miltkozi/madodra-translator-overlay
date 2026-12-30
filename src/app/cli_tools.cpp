@@ -21,9 +21,9 @@ void applyLocalOverride(Config& cfg,const std::optional<Str>& endpoint,std::opti
     }
     validateEndpoint(cfg.host);
 }
-int previewKind(double value) {
+BlockKind previewKind(double value) {
     require(std::isfinite(value) && value>=0 && value<=4 && std::trunc(value)==value, "Invalid label type");
-    return static_cast<int>(value);
+    return static_cast<BlockKind>(value);
 }
 
 // DXGI reports this process's local video memory, independent of other applications.
@@ -131,8 +131,8 @@ void mock(Blocks& blocks) {
         if (!b.ko.empty()) continue;
         auto it = samples.find(b.ja);
         b.ko = it != samples.end() ? it->second
-                                   : (b.kind == 0   ? L"화자"
-                                      : b.kind == 1 ? L"이곳에 번역된 대사가 표시됩니다."
+                                   : (b.kind == BlockKind::Speaker   ? L"화자"
+                                      : b.kind == BlockKind::Dialogue ? L"이곳에 번역된 대사가 표시됩니다."
                                                     : L"미리보기");
     }
 }
@@ -195,7 +195,7 @@ int cli(const std::vector<Str>& args, const Config& cfg) {
     require(!input.empty() && !preview.empty() && (!fs::exists(preview) || !fs::equivalent(input, preview)),
             "Use --test-image input.png --out preview.png");
     auto began = Clock::now();
-    auto f = Frame::load(input);
+    auto f = OwnedFrame::load(input);
     auto view = viewport(f.w, f.h);
     JsonObject summary;
     JsonArray boxes;
@@ -290,7 +290,7 @@ int cli(const std::vector<Str>& args, const Config& cfg) {
             Roi r{box.GetNumberAt(0), box.GetNumberAt(1), box.GetNumberAt(2), box.GetNumberAt(3)};
             require(r.x >= 0 && r.y >= 0 && r.w > 0 && r.h > 0 && r.x + r.w <= 1 && r.y + r.h <= 1,
                     "Invalid preview box");
-            int kind = previewKind(o.GetNamedNumber(L"kind", 3));
+            auto kind = previewKind(o.GetNamedNumber(L"kind", int(BlockKind::Ui)));
             auto b = r.pixels(f.rect());
             require(b.w > 0 && b.h > 0, "Empty preview box");
             blocks.push_back({kind, b, L"", str(o, L"ko"), {b}});
@@ -301,13 +301,13 @@ int cli(const std::vector<Str>& args, const Config& cfg) {
     t = Clock::now();
     for (auto& b : blocks) {
         JsonObject o;
-        put(o, L"type", b.kind == 3 ? L"ui" : names[b.kind == 4 ? 3 : b.kind]);
+        put(o, L"type", b.kind == BlockKind::Ui ? L"ui" : names[b.kind == BlockKind::EpisodeTitle ? 3 : size_t(b.kind)]);
         put(o, L"ja", b.ja);
         put(o, L"ko", b.ko);
         o.SetNamedValue(L"box", roiJson(Roi::ratio(b.box, f.rect())));
         boxes.Append(o);
     }
-    Frame layer(f.w, f.h);
+    OwnedFrame layer(f.w, f.h);
     bool fit = draw(layer, f, blocks, layout,{},obstacles);
     for (size_t i = 0; i < f.data.size(); ++i) {
         auto s = layer.data[i];

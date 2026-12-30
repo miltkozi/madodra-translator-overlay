@@ -9,8 +9,8 @@ namespace md {
 void TestSuite::windowsReplay(){
     auto& engine=preparedOcr(replayGpu(),L"v6m");
     test(engine.accelerated() && engine.tier==L"v6M",L"Windows gameplay GPU "+engine.adapter);
-    auto movieFrame=[&](int n){return Frame::load(dir/L"vid_204116"/(std::to_wstring(n)+L".png"));};
-    auto shot=[&](const Str& name){return Frame::load(dir/(name+L"_2026-12-30.jpg"));};
+    auto movieFrame=[&](int n){return OwnedFrame::load(dir/L"vid_204116"/(std::to_wstring(n)+L".png"));};
+    auto shot=[&](const Str& name){return OwnedFrame::load(dir/(name+L"_2026-12-30.jpg"));};
     auto readUi=[&](const Frame& f){
         auto rows=engine.scan(f,f.view(),cfg,true).value();
         splitResultLabels(f,f.view(),rows);
@@ -24,26 +24,26 @@ void TestSuite::windowsReplay(){
             if(layer.pixels()[size_t(y)*layer.w+x]>>24)return false;
         return true;
     };
-    auto latest=[&](int n){return Frame::load(dir/L"vid_021037"/(std::to_wstring(n)+L".png"));};
-    auto raw=[&](const Str& name){return Frame::load(dir/(name+L"_raw_2026-12-31.jpg"));};
+    auto latest=[&](int n){return OwnedFrame::load(dir/L"vid_021037"/(std::to_wstring(n)+L".png"));};
+    auto raw=[&](const Str& name){return OwnedFrame::load(dir/(name+L"_raw_2026-12-31.jpg"));};
     {
         auto f=raw(L"levelup_missing_num");
         for(Str token:{L"+5",L"-10",L"182%",L"5",L"×2"}){
             Rect left{684,700,367,43},number{1053,702,45,38},right{1099,699,192,43};
             Str tail=token.ends_with(L'%')?L"（累積3回）。":L"%（累積3回）。";
-            Blocks rows{{3,right,tail,{}, {right}},{3,left,L"さらに味方全体の攻撃力",{}, {left}},
-                        {3,number,token,{}, {number}}};
+            Blocks rows{{BlockKind::Ui,right,tail,{}, {right}},{BlockKind::Ui,left,L"さらに味方全体の攻撃力",{}, {left}},
+                        {BlockKind::Ui,number,token,{}, {number}}};
             for(auto& row:rows)repair(row.ja,true);
             arrangeUi(f,f.view(),rows);
             test(rows.size()==1 && rows[0].ja==L"さらに味方全体の攻撃力"+token+tail &&
                  rows[0].lines.size()==1 && rows[0].box==united(left,right),L"Level-up inline bridge "+token);
             number.y+=60;
-            rows={{3,left,L"攻撃力",{}},{3,number,token,{}},{3,right,tail,{}}};
+            rows={{BlockKind::Ui,left,L"攻撃力",{}},{BlockKind::Ui,number,token,{}},{BlockKind::Ui,right,tail,{}}};
             arrangeUi(f,f.view(),rows);
             test(has(rows,L"攻撃力") && has(rows,tail),L"Keep off-row number native "+token);
         }
-        Blocks stats{{3,{684,700,120,43},L"攻撃力",{}},{3,{806,702,65,38},L"123",{}},
-                     {3,{875,699,120,43},L"防御力",{}}};
+        Blocks stats{{BlockKind::Ui,{684,700,120,43},L"攻撃力",{}},{BlockKind::Ui,{806,702,65,38},L"123",{}},
+                     {BlockKind::Ui,{875,699,120,43},L"防御力",{}}};
         arrangeUi(f,f.view(),stats);
         test(stats.size()==2 && has(stats,L"攻撃力") && has(stats,L"防御力"),L"Bare stat value cannot bridge columns");
         for(Str tail:{L"%(2ターン)",L"%の水属性ダメージ"}){
@@ -56,7 +56,7 @@ void TestSuite::windowsReplay(){
         auto f=raw(L"link_raid_modal");
         Rect power{807,514,276,52};
         for(Rect label:{Rect{940,404,140,40},Rect{920,404,160,40}}){
-            Blocks rows{{3,label,L"現在のパーティ",{}, {label}},{3,power,L"9,376 パーティ2",{}, {power}}};
+            Blocks rows{{BlockKind::Ui,label,L"現在のパーティ",{}, {label}},{BlockKind::Ui,power,L"9,376 パーティ2",{}, {power}}};
             arrangeUi(f,f.view(),rows);
             auto it=std::ranges::find(rows,L"現在のパーティ",&Block::ja);
             test(it!=rows.end() && it->box==label && !it->clipped && !it->inkHeight && has(rows,L"パーティ2"),
@@ -69,7 +69,7 @@ void TestSuite::windowsReplay(){
             auto f=latest(n);
             auto v=f.view();
             auto rows=state.observe(f,v,Clock::now(),{},glossaryLabel);
-            Blocks manual{{3,hud::attackLabel.pixels(v),L"通常攻撃",{}},{3,hud::skillLabel.pixels(v),L"戦闘スキル",{}}};
+            Blocks manual{{BlockKind::Ui,hud::attackLabel.pixels(v),L"通常攻撃",{}},{BlockKind::Ui,hud::skillLabel.pixels(v),L"戦闘スキル",{}}};
             applyHudCaptions(f,v,manual,false);
             test(battleSurface(f,v)==BattleSurface::Inactive && !has(rows,L"通常攻撃") && !has(rows,L"戦闘スキル") &&
                  !has(manual,L"通常攻撃") && !has(manual,L"戦闘スキル"),L"No intro or enemy commands F"+std::to_wstring(n));
@@ -101,7 +101,7 @@ void TestSuite::windowsReplay(){
             auto rows=ui(f);
             auto it=std::ranges::find(rows,L"さらに味方全体の攻撃力+5%（累積3回）。",&Block::ja);
             if(it!=rows.end())it->ko=L"게다가 아군 전체의 공격력+5%(누적 3회).";
-            Frame layer(f.w,f.h);
+            OwnedFrame layer(f.w,f.h);
             test(it!=rows.end() && it->lines.size()==1 && draw(layer,f,rows,cfg) &&
                  coveredGlyphs(f,layer,{1024,706,75,32}),prefix+L"Level up retains +5% and covers 力");
         }
@@ -112,7 +112,7 @@ void TestSuite::windowsReplay(){
                 auto it=std::ranges::find(rows,label,&Block::ja);
                 return it!=rows.end() && it->singleLine && it->inkHeight>0 && it->inkHeight<=limit;
             };
-            Frame layer(f.w,f.h);
+            OwnedFrame layer(f.w,f.h);
             test(compact(L"パーティ2",26) && compact(L"ドロップ報酬",28) && compact(L"編成",32) &&
                  draw(layer,f,rows,cfg) && transparent(layer,{810,515,121,43}) &&
                  coveredGlyphs(f,layer,{945,523,125,32}),prefix+L"Rankless quest preserves 9,376 and vertical rule");
@@ -128,7 +128,7 @@ void TestSuite::windowsReplay(){
                 }
                 if(b.box.x>=1200 && b.box.x<1300 && b.singleLine && b.leading && b.inkHeight<=54)++comments;
             }
-            Frame layer(f.w,f.h);
+            OwnedFrame layer(f.w,f.h);
             test(stats>=2 && comments>=2 && draw(layer,f,rows,cfg) &&
                  transparent(layer,{1210,n==28800?700:769,385,57}),prefix+L"Union portrait, swords and comment F"+std::to_wstring(n));
         }
@@ -140,7 +140,7 @@ void TestSuite::windowsReplay(){
                 if(b.ja==L"討伐祭")b.ko=L"토벌제";
                 if(b.ja==L"挑戦可能")b.ko=L"도전 가능";
             }
-            Frame layer(f.w,f.h);
+            OwnedFrame layer(f.w,f.h);
             test(has(rows,L"達成率") && has(rows,L"討伐祭") && has(rows,L"挑戦可能") && draw(layer,f,rows,cfg) &&
                  transparent(layer,{676,1506,277,132}) && transparent(layer,{1862,1882,144,65}) &&
                  coveredGlyphs(f,layer,{1790,1888,50,53}),prefix+L"Raid badge keeps 999% and 10/10 native and covers 能");
@@ -221,7 +221,7 @@ void TestSuite::windowsReplay(){
         test(guideLayout(modal,v)==GuideLayout::Home && foreground(modal,v).close &&
              !homeSpeechVisible(modal,v),L"Home keyboard does not bypass foreground close");
         auto link=hud::chapterLinkText.pixels(v);
-        Blocks menu{{3,link,L"3章スター",L"3장 시작",{link}}};
+        Blocks menu{{BlockKind::Ui,link,L"3章スター",L"3장 시작",{link}}};
         finishUi(idle,v,menu,false);
         auto state=std::make_unique<ScanState>();
         auto& snap=state->anchors.ui;
@@ -246,7 +246,7 @@ void TestSuite::windowsReplay(){
         snap.begin(f,hash,rows);snap.published(rows);
         test(snap.stale(other,other.hash(v,false),UiPhase::autoRequest),L"Home replacement cancels old translation");
         bool ended=snap.stale(idle,idle.hash(v,false),UiPhase::displayed,false,start+200ms);
-        Frame layer(f.w,f.h);
+        OwnedFrame layer(f.w,f.h);
         test(ended && snap.speechReady && has(menu,L"3章スタート") && draw(layer,idle,menu,cfg) &&
              transparent(layer,{1762,383,16,26}),L"Home dismissal restores link and preserves chevron");
     }
@@ -264,12 +264,12 @@ void TestSuite::windowsReplay(){
         auto v=f.view();
         auto layout=storyLayout(cfg,f,v);
         Rect shortTop{1785,1871,272,30},bottom{1424,1954,989,66};
-        Blocks rows{{1,shortTop,L"そうだよ",{},{shortTop}},{1,bottom,L"自業自得にしちゃえばいいのさ",{},{bottom}}};
+        Blocks rows{{BlockKind::Dialogue,shortTop,L"そうだよ",{},{shortTop}},{BlockKind::Dialogue,bottom,L"自業自得にしちゃえばいいのさ",{},{bottom}}};
         int calls=0;
         recoverFilmLine(f,layout.regions[1].pixels(v),rows,[&](const Frame& mask){
             ++calls;
             auto r=mask.rect();
-            return Blocks{{1,r,L"そうだよ",{},{r}},{1,r,L"そうだよ",{},{r}}};
+            return Blocks{{BlockKind::Dialogue,r,L"そうだよ",{},{r}},{BlockKind::Dialogue,r,L"そうだよ",{},{r}}};
         });
         test(calls==1,L"Height-rejected film detection does not block a native retry");
         std::optional<Block> name,body;
@@ -280,7 +280,7 @@ void TestSuite::windowsReplay(){
         auto f=shot(L"quest_modal_raw");
         auto rows=readUi(f);
         for(auto& b:rows)if(b.ko.empty())b.ko=L"번역";
-        Frame layer(f.w,f.h);
+        OwnedFrame layer(f.w,f.h);
         test(has(rows,L"推奨属性") && has(rows,L"パーティ2") && draw(layer,f,rows,cfg) &&
              transparent(layer,{794,450,139,161}),L"Centered quest native power and both divider rules");
         test(transparent(layer,{1020,1077,68,32}) && transparent(layer,{774,1072,120,40}) &&
@@ -292,9 +292,9 @@ void TestSuite::windowsReplay(){
         }
         test(fitted,L"Only compact centered quest statistics get the numeric font cap");
         Rect heading{713,74,542,43},first{710,305,280,33},second{710,343,260,33};
-        Blocks extra{{3,{843,167,226,42},L"クエストRank",{}},{3,heading,L"特別なお知らせ",{}, {heading}},
-                     {3,united(first,second),L"説明の一行目\n説明の二行目",{}, {first,second}},
-                     {3,{799,459,265,44},L"4,850 推奨属性",{}}};
+        Blocks extra{{BlockKind::Ui,{843,167,226,42},L"クエストRank",{}},{BlockKind::Ui,heading,L"特別なお知らせ",{}, {heading}},
+                     {BlockKind::Ui,united(first,second),L"説明の一行目\n説明の二行目",{}, {first,second}},
+                     {BlockKind::Ui,{799,459,265,44},L"4,850 推奨属性",{}}};
         arrangeUi(f,f.view(),extra);
         auto head=std::ranges::find(extra,L"特別なお知らせ",&Block::ja);
         auto desc=std::ranges::find(extra,L"説明の一行目\n説明の二行目",&Block::ja);
@@ -400,7 +400,7 @@ void TestSuite::windowsReplay(){
                      L"Impact badges F24222 require restored command rings for the ticker");
             }
             if(n==23208 || n==24073 || n==24222 || n==24234){
-                Frame layer(f.w,f.h);
+                OwnedFrame layer(f.w,f.h);
                 ok&=draw(layer,f,rows,cfg) && transparent(layer,hud::attackLabel.pixels(v)) &&
                     transparent(layer,hud::skillLabel.pixels(v));
             }
@@ -437,14 +437,14 @@ void TestSuite::windowsReplay(){
     {
         auto base=movieFrame(23207);
         auto v=base.view();
-        auto paint=[](Frame& frame,Rect r,uint32_t color){
+        auto paint=[](OwnedFrame& frame,Rect r,uint32_t color){
             for(int y=r.y;y<r.bottom();++y)std::fill_n(frame.data.data()+size_t(y)*frame.w+r.x,r.w,color);
         };
         auto noButtons=[&](const Frame& altered){
             combat={};
             auto before=combat.observe(base,v,time,{},lookup);
             auto after=combat.observe(altered,v,time+25ms,{},lookup);
-            Frame layer(v.w,v.h);
+            OwnedFrame layer(v.w,v.h);
             return buttons(before) && !has(after,L"通常攻撃") && !has(after,L"戦闘スキル") &&
                    draw(layer,altered,after,cfg) && transparent(layer,hud::attackLabel.pixels(v)) &&
                    transparent(layer,hud::skillLabel.pixels(v));
@@ -464,14 +464,14 @@ void TestSuite::windowsReplay(){
         int calls=0;
         auto wrong=[&](const Frame&,Rect){
             ++calls;
-            return Blocks{{3,{3071,1841,185,60},L"通常攻撃",{}},{3,{3440,1661,225,67},L"戦闘スキル",{}}};
+            return Blocks{{BlockKind::Ui,{3071,1841,185,60},L"通常攻撃",{}},{BlockKind::Ui,{3440,1661,225,67},L"戦闘スキル",{}}};
         };
         auto filtered=combat.observe(movie,v,time,wrong,lookup);
         test(calls && combat.ultimate.label.ja.empty() && !has(filtered,L"通常攻撃") && !has(filtered,L"戦闘スキル"),
              L"Cinematic OCR cannot reintroduce button labels");
         auto tab=movieFrame(24298),target=movieFrame(23224);
         auto candidate=std::make_unique<UiSnapshot>();
-        candidate->begin(tab,tab.hash(v,false),{{3,hud::attackLabel.pixels(v),L"通常攻撃",L"일반 공격"}});
+        candidate->begin(tab,tab.hash(v,false),{{BlockKind::Ui,hud::attackLabel.pixels(v),L"通常攻撃",L"일반 공격"}});
         auto invalid=[&](const Frame& frame){
             return candidate->changedHud(frame,UiPhase::manualRequest) &&
                    candidate->stale(frame,frame.hash(v,false),UiPhase::manualRequest);
@@ -483,14 +483,14 @@ void TestSuite::windowsReplay(){
         test(invalid(tab) && invalid(movie),L"Manual target request cannot cross into commands or cinema");
         combat={};
         auto siblings=[](const Frame&,Rect){
-            return Blocks{{3,{1330,354,1180,77},L"未知の長い攻撃の名前",{}},
-                          {3,{1432,365,976,62},L"隣接無ダメージ[中]・行動順ダウン[少]",{}}};
+            return Blocks{{BlockKind::Ui,{1330,354,1180,77},L"未知の長い攻撃の名前",{}},
+                          {BlockKind::Ui,{1432,365,976,62},L"隣接無ダメージ[中]・行動順ダウン[少]",{}}};
         };
         auto known=combat.observe(attack,v,time,siblings,lookup);
         test(has(known,L"隣接無ダメージ[中]・行動順ダウン[少]") && combat.title.confirmed,
              L"Cached banner wins over wider unknown candidate");
         auto tagsAt=[&](int offset,const Str& text){
-            Block tag{3,{},text,text,{},true,false,true};
+            Block tag{BlockKind::Ui,{},text,text,{},true,false,true};
             tag.noErase=true;
             combat.ticker.push_back({tag,time+offset*1ms});
         };
@@ -507,7 +507,7 @@ void TestSuite::windowsReplay(){
         test(!combat.validateScene(SceneKind::MenuPopup,[&]{cleared=true;}) && cleared && !combat.active &&
              combat.shown.empty() && combat.ticker.empty(),L"Provider cancellation on scene exit clears the presentation");
     }
-    auto resizing=Frame::load(dir/L"v5-replay/c03_074.png");
+    auto resizing=OwnedFrame::load(dir/L"v5-replay/c03_074.png");
     test(battleSurface(resizing,resizing.view())==BattleSurface::Ordinary,
          L"Tab animation admits a measured second ring at the overshoot radius");
     auto buff=shot(L"battle_buff_float");
@@ -517,8 +517,8 @@ void TestSuite::windowsReplay(){
     test(engine.accelerated(),L"Gameplay replay completed without GPU fallback");
 }
 namespace {
-Frame battleHud(bool keyboard, bool single, CommandSelection active) {
-    Frame f(1920, 1080);
+OwnedFrame battleHud(bool keyboard, bool single, CommandSelection active) {
+    OwnedFrame f(1920, 1080);
     std::fill(f.data.begin(), f.data.end(), 0xff271d27);
     auto paint = [&](Rect r, uint32_t color) {
         for (int y = r.y; y < r.bottom(); ++y)
@@ -571,8 +571,8 @@ void TestSuite::battleRefresh() {
     test(commandSelection(keysOnly, keysOnly.rect()) == None &&
              SceneRouter::anchors(keysOnly, keysOnly.rect()) == BattleCommand,
          L"Single-target keyboard strip keeps Commands during Tab animation between rings");
-    Block shield{3, {1700, 635, 150, 38}, L"☆シールド", {}};
-    Block normal{3, {1540, 924, 84, 30}, L"通常攻擊", {}};
+    Block shield{BlockKind::Ui, {1700, 635, 150, 38}, L"☆シールド", {}};
+    Block normal{BlockKind::Ui, {1540, 924, 84, 30}, L"通常攻擊", {}};
     test(cleanUiLine(shield) && shield.ja == L"シールド" && shield.box.x > 1700 &&
              cleanUiLine(normal) && normal.ja == L"通常攻撃", L"Shield ornament and attack OCR use clean labels");
     auto tab = [&](const Frame& before, const Frame& after) {
@@ -582,7 +582,7 @@ void TestSuite::battleRefresh() {
         state.anchors.screen = before.hash(before.rect(), false);
         // The only translated box is a fixed guide. The ring alone must invalidate it.
         auto guide=Roi{.411,.955,.073,.023}.pixels(before.rect());
-        state.anchors.ui.begin(before, state.anchors.screen, {{3, guide, L"スキル切替", L"스킬 전환"}});
+        state.anchors.ui.begin(before, state.anchors.screen, {{BlockKind::Ui, guide, L"スキル切替", L"스킬 전환"}});
         state.scheduler.automatic.lastStarted = now - 100ms;
         auto hash = after.hash(after.rect(), false);
         bool skip = false;
@@ -616,9 +616,9 @@ void TestSuite::battleRefresh() {
         state.anchors.screen = a.hash(a.rect(), false);
         // A compact local label on the old rim disappears on the next frame.
         // One changing control out of three is a local refresh (<50%).
-        state.anchors.ui.begin(a, state.anchors.screen, {{3, {1678, 879, 8, 14}, L"通常攻撃", L"일반 공격"},
-                                        {3, {810,1031,100,28}, L"スキル切替", L"스킬 전환"},
-                                        {3, {1396,1030,35,34}, L"倍速", L"배속"}});
+        state.anchors.ui.begin(a, state.anchors.screen, {{BlockKind::Ui, {1678, 879, 8, 14}, L"通常攻撃", L"일반 공격"},
+                                        {BlockKind::Ui, {810,1031,100,28}, L"スキル切替", L"스킬 전환"},
+                                        {BlockKind::Ui, {1396,1030,35,34}, L"倍速", L"배속"}});
         auto hash = b.hash(b.rect(), false);
         bool skip = false;
         bool changed = state.observeUi(b, b.rect(), hash, now, false, skip);
@@ -639,7 +639,7 @@ void TestSuite::battleRefresh() {
         state.route=ScanRoute::Commands;
         state.initialized=state.anchors.showingUi=true;
         state.anchors.screen=a.hash(a.rect(),false);
-        state.anchors.ui.begin(a,state.anchors.screen,{{3,{1678,879,8,14},L"通常攻撃",{}},{3,{810,1031,100,28},L"スキル切替",{}}});
+        state.anchors.ui.begin(a,state.anchors.screen,{{BlockKind::Ui,{1678,879,8,14},L"通常攻撃",{}},{BlockKind::Ui,{810,1031,100,28},L"スキル切替",{}}});
         auto hash=b.hash(b.rect(),false);
         bool skip=false;
         test(state.observeUi(b,b.rect(),hash,now,panel,skip) && state.anchors.ui.selectionChanged &&
@@ -647,7 +647,7 @@ void TestSuite::battleRefresh() {
              panel ? L"Panel change preserves half-layer invalidation" : L"Ring change preserves half-layer invalidation");
     }
     Cache cache(scratch / L"swap-cache.json");
-    Blocks mixed{{3, {}, L"戦闘スキル", L"전투 스킬"}, {3, {}, L"シールド", {}}};
+    Blocks mixed{{BlockKind::Ui, {}, L"戦闘スキル", L"전투 스킬"}, {BlockKind::Ui, {}, L"シールド", {}}};
     std::vector<size_t> paints;
     auto swap = translateUi(mixed, cache, [](auto&, auto&) { return Str(L"실드"); }, [] { return false; },
                             [&](const Blocks& visible) { paints.push_back(visible.size()); }, 2, true);
@@ -655,9 +655,9 @@ void TestSuite::battleRefresh() {
     {
         ScanState state;
         state.anchors.showingUi = true;
-        state.anchors.ui.begin(a, {}, {{3, {810, 1031, 100, 28}, L"スキル切替", L"스킬 전환"}});
+        state.anchors.ui.begin(a, {}, {{BlockKind::Ui, {810, 1031, 100, 28}, L"スキル切替", L"스킬 전환"}});
         UiAttempt request;
-        Blocks missing{{3, {320, 450, 100, 40}, L"未翻訳", {}}};
+        Blocks missing{{BlockKind::Ui, {320, 450, 100, 40}, L"未翻訳", {}}};
         request.candidate.begin(b, {}, missing);
         auto failed = translateUi(missing, cache, [](auto&, auto&) -> Str { throw std::runtime_error("offline"); },
                                   [] { return false; }, [&](const Blocks&) { request.commit(state); }, 1, true);
@@ -671,7 +671,7 @@ void TestSuite::battleRefresh() {
     // No 60 fps backup exists. The baseline is two skips here and one in tests_clips.cpp.
     // Do not reconstruct from 30 fps AV1 archives. Their 33.3 ms cadence shifts command dismissal in 3/742 samples.
     const auto frames = dir / L"battle";
-    auto real = [&](int id) { return Frame::load(frames / L"real" / (std::to_wstring(id) + L".jpg")); };
+    auto real = [&](int id) { return OwnedFrame::load(frames / L"real" / (std::to_wstring(id) + L".jpg")); };
     if (hasFixture(frames / L"real/22093.jpg")) {
         auto left = real(22085), right = real(22093);
         if (left.w == 3840 && left.h == 2160 && right.rect() == left.rect()) {

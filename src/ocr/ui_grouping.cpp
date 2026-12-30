@@ -558,7 +558,7 @@ void arrangeUi(const Frame& f,Rect view,Blocks& lines){
             }
         }
         auto band=bannerBody.pixels(view);
-        Block description{3,{},L"",L""};
+        Block description{BlockKind::Ui,{},L"",L""};
         for(auto& row:lines){
             // A lone kanji in the PU badge fails the ordinary UI-language
             // filter. Keep it independent of the description and its mask.

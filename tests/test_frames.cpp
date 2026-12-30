@@ -25,7 +25,7 @@ struct Entry {
         pin=open(path,info);
         // A junction may change even while the original file is pinned.
         // Decode that exact file and recheck the path before publication.
-        frame=std::make_shared<const Frame>(loadPinned(pin));
+        frame=std::make_shared<const OwnedFrame>(loadPinned(pin));
         validate(path);
     }
     void validate(const Path& path) const {
@@ -336,7 +336,7 @@ ReplayFrames::~ReplayFrames()=default;
 Fixture ReplayFrames::map320(const Fixture& native){
     // Only reuse reductions of the exact same retained, validated source.
     if(auto it=impl->reducedMaps.find(native);it!=impl->reducedMaps.end())return it->second;
-    auto reduced=std::make_shared<const Frame>(scaled6(*native,320));
+    auto reduced=std::make_shared<const OwnedFrame>(scaled6(*native,320));
     if(impl->limit)impl->reducedMaps.emplace(native,reduced);
     return reduced;
 }

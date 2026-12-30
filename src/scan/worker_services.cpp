@@ -67,6 +67,9 @@ void AppController::Worker::serviceServer() {
         },local.deadline);
     };
     if(cfgNow.provider!=TranslateProvider::Local){
+        // Validation errors stay suspended until a settings change. Only
+        // failed transport initialization can reopen on a backoff deadline.
+        if(!server.isConfiguredReady())server.retryInitialization();
         const bool remote=cfgNow.provider==TranslateProvider::RemotePlamo;
         if(auto outcome=connectionProbe.take(translationGeneration,launchGeneration)){
             std::lock_guard guard(app.lock);
@@ -220,6 +223,8 @@ bool AppController::Worker::prepareOcr() {
         engine.prepare(cfgNow.ocrBackend, root / L"ocr_gpu", cfgNow.ocrModel, cancelled);
         if (app.closing) return false;
         if (!engine.requested.empty()) app.reportOcr(engine, seen);
+        // The OCR startup notice may have replaced the provider warning.
+        if(!server.isConfiguredReady() && !reportedFailure.empty())app.warn(reportedFailure,seen);
         if (stop()) return false;
     }
 

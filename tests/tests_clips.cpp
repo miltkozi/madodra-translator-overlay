@@ -73,15 +73,15 @@ void TestSuite::clipRegressions() {
         state.scheduler.automatic.lastStarted = now - 80ms;
     };
     auto label = [](Str text) {
-        Block b{3, {40, 20, 220, 48}, std::move(text), {}};
+        Block b{BlockKind::Ui, {40, 20, 220, 48}, std::move(text), {}};
         return cleanUiLine(b) ? b.ja : Str{};
     };
     test(label(L"中中中中中").empty() && label(L"口口口口…").empty() && label(L"一一一一").empty() &&
              label(L"今は……まだーーー！") == L"今は……まだーーー！" && label(L"中中中中でも") == L"中中中中でも",
          L"Repeated railing glyphs are rejected without altering sentences");
-    Frame bar(1920, 1080);
+    OwnedFrame bar(1920, 1080);
     auto inventoryLabel = [&](Str text, int x, int y) {
-        Blocks lines{{3, {x, y, 120, 32}, label(text), {}}};
+        Blocks lines{{BlockKind::Ui, {x, y, 120, 32}, label(text), {}}};
         arrangeUi(bar, bar.rect(), lines);
         return lines.empty() ? Str{} : lines.front().ja;
     };
@@ -117,7 +117,7 @@ void TestSuite::clipRegressions() {
     }
     {
         auto bubble = [](bool left) {
-            Frame f(960, 540);
+            OwnedFrame f(960, 540);
             for (int y = 68; y < 144; ++y)
                 std::fill_n(f.data.begin() + y * f.w + (left ? 104 : 644), 210, 0xfff9f3e5);
             return f;
@@ -135,8 +135,8 @@ void TestSuite::clipRegressions() {
                  state.discontinuity(left, {}, false) && inflight(right) && !inflight(left),
              L"Manual Full monitors displayed and in-flight speech panels independently");
     }
-    Blocks guides{{3,{1384,1027,277,41},L"Mクイックメニュ",{}},
-                  {3,{500,1027,279,41},L"クイックメニ",{}}};
+    Blocks guides{{BlockKind::Ui,{1384,1027,277,41},L"Mクイックメニュ",{}},
+                  {BlockKind::Ui,{500,1027,279,41},L"クイックメニ",{}}};
     splitGuides(bar, bar.rect(), guides);
     test(guides.size() == 2 && guides[0].ja == L"クイックメニュー" && guides[1].ja == guides[0].ja,
          L"Guide completes both quick-menu truncations before measuring captions");
@@ -154,8 +154,8 @@ void TestSuite::clipRegressions() {
     ScanState story;
     auto presentStory = [&](bool film, bool cinema) {
         story.route = ScanRoute::Dialogue;
-        story.dialogue.display.commit({{1, L"台詞"}}, now);
-        story.dialogue.display.setLayer({{1,{250,900,280,60},L"台詞",L"대사"}}, film, cinema);
+        story.dialogue.display.commit({{BlockKind::Dialogue, L"台詞"}}, now);
+        story.dialogue.display.setLayer({{BlockKind::Dialogue,{250,900,280,60},L"台詞",L"대사"}}, film, cinema);
     };
     presentStory(true, true);
     test(!story.dialogue.expireStoryLayout(true, false, now) && story.dialogue.expireStoryLayout(false, false, now) &&
@@ -170,7 +170,7 @@ void TestSuite::clipRegressions() {
     // Do not reconstruct from 30 fps AV1 archives. Their 33.3 ms cadence shifts command dismissal in 3/742 samples.
     auto clips = dir / L"clips";
     if (!hasFixture(clips / L"913.jpg")) return;
-    auto load = [&](const Str& id) { return Frame::load(clips / (id + L".jpg")); };
+    auto load = [&](const Str& id) { return OwnedFrame::load(clips / (id + L".jpg")); };
     auto hud = [&](const Str& id) {
         auto f = load(id);
         return SceneRouter::anchors(f, f.rect());
@@ -224,7 +224,7 @@ void TestSuite::clipRegressions() {
         auto r = right.dualBubble(right.rect()), l = left.dualBubble(left.rect());
         ScanState state;
         prime(state, right, ScanRoute::Map);
-        Blocks boxes{{3,r,L"右",{}}, {3,l,L"左",{}}, {3,{1833,319,129,54},L"柵の誤読",{}}};
+        Blocks boxes{{BlockKind::Ui,r,L"右",{}}, {BlockKind::Ui,l,L"左",{}}, {BlockKind::Ui,{1833,319,129,54},L"柵の誤読",{}}};
         filterForeground(left, left.rect(), boxes);
         test(r.w && l.w && r.x > right.w/2 && l.right() < left.w/2 &&
                  boxes.size() == 1 && boxes.front().ja == L"左" &&

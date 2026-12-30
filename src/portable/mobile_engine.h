@@ -1,5 +1,6 @@
 #pragma once
 #include "endpoint_policy.h"
+#include "block.h"
 #include "scene_router.h"
 
 namespace md {
@@ -49,7 +50,7 @@ struct MobileRequest {
     std::vector<TextPair> context,terms;
 };
 struct MobileCaption {
-    int kind{};
+    BlockKind kind{};
     TextPair text;
     // Protected UI labels and ordinary story captions leave erase empty.
     // Other UI labels bound line/ruby masks. Movie subtitles replace placement.

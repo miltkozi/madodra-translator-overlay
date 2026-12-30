@@ -1,3 +1,4 @@
+#include "frame_observations.h"
 #include "ocr.h"
 #include "translation.h"
 #include "app_controller.h"
@@ -249,14 +250,13 @@ struct Desktop {
                 notice(L"연결된 게임 창이 없습니다.");
                 return;
             }
-            auto captured = Frame::capture(game.client);
+            FrameAnalysis captureAnalysis;
+            auto captured = captureAnalysis.capture(game.client);
             if (!captured) {
                 notice(L"화면 캡처에 실패했습니다.");
                 return;
             }
-            Frame shot(captured->w, captured->h);
-            const auto src = captured->pixels();
-            shot.data.assign(src.begin(), src.end());
+            auto shot = captured->clone();
             // The compositor also normalizes capture alpha if the overlay resized.
             if (!info.hidden && IsWindowVisible(overlay.handle())) compositeDisplayOver(shot);
             else for (auto& px : shot.data) px |= 0xff000000u;

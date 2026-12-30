@@ -3,8 +3,8 @@
 namespace md {
 namespace {
 // Retain the pre-optimization implementation as the independent byte oracle.
-Frame referenceScale(const Frame& f,int width,int height){
-    Frame dst(width,height?height:width*9/16);
+OwnedFrame referenceScale(const Frame& f,int width,int height){
+    OwnedFrame dst(width,height?height:width*9/16);
     for(int j=0;j<dst.h;++j)for(int i=0;i<dst.w;++i){
         int left=i*f.w,right=left+f.w,top=j*f.h,bottom=top+f.h;
         uint64_t sum[3]{};
@@ -28,7 +28,7 @@ std::atomic_size_t comparisons{};
 void verifyScale(const Frame& f,const Frame& scaled){
     if(!compareScales)return;
     auto expected=referenceScale(f,scaled.w,scaled.h);
-    require(expected.data==scaled.data,"Area scaling byte mismatch");
+    require(std::ranges::equal(expected.data,scaled.pixels()),"Area scaling byte mismatch");
     ++comparisons;
 }
 
@@ -90,9 +90,9 @@ void AreaScaler::heights(int first,int last,const std::function<void(const Frame
     parallelFor(first,last+1,[&](int h){inspect(scale(MulDiv(h,16,9),h));});
 }
 
-Frame AreaScaler::scale(int width,int height) const {
+OwnedFrame AreaScaler::scale(int width,int height) const {
     if(sums.empty())return referenceScale(source,width,height);
-    Frame dst(width,height?height:width*9/16);
+    OwnedFrame dst(width,height?height:width*9/16);
     auto xs=axis(source.w,dst.w),ys=axis(source.h,dst.h);
     const Average average(source.w*source.h);
     std::vector<Pixel> previous(dst.w);
@@ -124,9 +124,9 @@ Frame AreaScaler::scale(int width,int height) const {
 
 // A single resample needs only a row of vertical weighted sums. No rounding
 // occurs between the two passes. The high endpoint may lie on a cell edge.
-Frame scaled6(const Frame& f,int width,int height){
+OwnedFrame scaled6(const Frame& f,int width,int height){
     if(!supported(f))return referenceScale(f,width,height);
-    Frame dst(width,height?height:width*9/16);
+    OwnedFrame dst(width,height?height:width*9/16);
     const Average average(f.w*f.h);
     auto xs=axis(f.w,dst.w);
     using RGB=std::array<uint32_t,3>;

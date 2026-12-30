@@ -6,8 +6,9 @@ namespace hud_detail {
 // Sample in a 1920x1080 coordinate system inside the client viewport.
 struct Hud {
     const Frame& f;Rect v;
+    std::span<const uint32_t> pixels=f.pixels();
     uint32_t at(int x,int y)const{
-        return f.pixels()[size_t(v.y+y*v.h/1080)*f.w+v.x+x*v.w/1920];
+        return pixels[size_t(v.y+y*v.h/1080)*f.w+v.x+x*v.w/1920];
     }
     int lum(int x,int y)const{
         return luminance(at(x,y));
@@ -183,7 +184,7 @@ struct Hud {
         int row=v.y+y*v.h/1080;
         int radius=std::max(1,scaledInt(2,v.h,1080));
         int side=std::max(radius+1,scaledInt(6,v.h,1080))*f.w;
-        auto line=f.pixels().data()+size_t(row)*f.w+v.x;
+        auto line=pixels.data()+size_t(row)*f.w+v.x;
         int hits=0,right=0;
         for(int x=200;x<1720;x+=48){
             auto p=line+x*v.w/1920;

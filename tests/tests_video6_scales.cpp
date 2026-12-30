@@ -11,14 +11,14 @@ constexpr int replayWidths[]{320,336,352,368,384,400,416,448,464,480,512,544,560
 // Rendering and assertion publication stay on the caller thread.
 static auto scaleWidths(const Frame& original){
     AreaScaler scaler(original);
-    std::array<Frame,std::size(replayWidths)> frames;
+    std::array<OwnedFrame,std::size(replayWidths)> frames;
     parallelFor(0,int(frames.size()),[&](int i){frames[i]=scaler.scale(replayWidths[i]);});
     return frames;
 }
 
 void auditProjectionBounds(TestSuite& suite){
     for(int width:{320,352,400}){
-        Frame f(width,width*9/16);
+        OwnedFrame f(width,width*9/16);
         auto v=f.rect(),band=suite.cfg.regions[0].pixels(v);
         int cy=band.y+band.h/2,mid=width/2;
         auto dx=[&](int n){return MulDiv(n,width,3840);};
@@ -53,8 +53,8 @@ void auditLatinPlate(TestSuite& suite,const Frame& f,const Config& layout,const 
     // The inner tips start at offsets 102 (A-Q) and 96 (milt).
     int mid=v.w/2,tip=(aq?102:96)*v.w/3840;
     int glyph=MulDiv(aq?61:56,v.w,3840);
-    Frame layer(f.w,f.h);
-    bool ok=draw(layer,f,{{0,detected,name,name,{detected}}},layout,v);
+    OwnedFrame layer(f.w,f.h);
+    bool ok=draw(layer,f,{{BlockKind::Speaker,detected,name,name,{detected}}},layout,v);
     int painted=0;
     for(int y=band.y;y<band.bottom();++y)for(int x=0;x<v.w;++x){
         if(!layer.data[size_t(y)*v.w+x])continue;
@@ -113,8 +113,8 @@ void auditPlates(TestSuite& suite,const Path& base){
     bilingual.original=true;
     for(int h:{3,4}){
         Rect r{141,137-h/2,38,h};
-        Block name{0,r,L"鹿目まどか",L"카나메 마도카",{r}};
-        Frame layer(f.w,f.h),single(f.w,f.h);
+        Block name{BlockKind::Speaker,r,L"鹿目まどか",L"카나메 마도카",{r}};
+        OwnedFrame layer(f.w,f.h),single(f.w,f.h);
         suite.test(draw(layer,f,{name},bilingual) && draw(single,f,{name},Config{}) &&
                    layer.data==single.data && std::ranges::any_of(layer.data,[](UINT32 px){return px!=0;}),
                    L"V6 tiny speaker falls back to Korean only "+std::to_wstring(h));
@@ -136,8 +136,8 @@ void auditNoticeEdges(TestSuite& suite,const Path& base){
 }
 void auditRuby(TestSuite& suite,const Frame& f,Blocks rows,const Str& key){
     bool event=key.starts_with(L"d32660");
-    auto body=std::ranges::find(rows,1,&Block::kind);
-    Frame layer(f.w,f.h);
+    auto body=std::ranges::find(rows,BlockKind::Dialogue,&Block::kind);
+    OwnedFrame layer(f.w,f.h);
     int total=0,covered=0;
     bool ok=body!=rows.end() && !body->ruby.empty();
     if(ok){
@@ -167,7 +167,7 @@ void auditSmallViews(TestSuite& suite,const Path& base){
         auto width=std::to_wstring(w);
         auto label=hudBox(v,1701,552,2235,663);
         ScanState state;
-        primeMenu(state,a,{{3,label,L"オープンヴェイス",L"오픈 베이스"}});
+        primeMenu(state,a,{{BlockKind::Ui,label,L"オープンヴェイス",L"오픈 베이스"}});
         suite.test(foreground(a,v).reward==RewardPanel::None && foreground(b,v).reward==RewardPanel::None &&
                    !menuTick(state,b) && !menuTick(state,a) && !state.anchors.ui.replaced,
                    L"V6 reduced shop grid stays stable "+width);
@@ -187,9 +187,9 @@ void auditSmallViews(TestSuite& suite,const Path& base){
         bilingual.regions[1].w=.38;
         auto body=hudBox(v,1300,1750,2540,1990),line=hudBox(v,1300,1750,2540,1840);
         auto name=hudBox(v,1770,1600,2070,1700);
-        Frame layer(v.w,v.h);
-        suite.test(draw(layer,reduced,{{0,name,L"巴マミ",L"토모에 마미"},
-                   {1,body,L"無理してカッコつけてるだけで\n怖くても、つらくても",L"그냥 무리해서 폼 잡는 것뿐이야\n무섭고 힘들어도",{line}}},bilingual,v) &&
+        OwnedFrame layer(v.w,v.h);
+        suite.test(draw(layer,reduced,{{BlockKind::Speaker,name,L"巴マミ",L"토모에 마미"},
+                   {BlockKind::Dialogue,body,L"無理してカッコつけてるだけで\n怖くても、つらくても",L"그냥 무리해서 폼 잡는 것뿐이야\n무섭고 힘들어도",{line}}},bilingual,v) &&
                    std::ranges::any_of(layer.data,[](UINT32 pixel){return luminance(pixel)>215;}),
                    L"V6 narrow wrapped bilingual typography "+width);
     }
@@ -236,16 +236,16 @@ void auditText(TestSuite& suite){
     cache.set(L"story|A：こんにちは",L"오전 10:30");
     History history;
     Server server(suite.cfg.host);
-    Blocks rows{{0,{},L"A",{}},{1,{},L"A: B",{}},{1,{},L"こんにちは",{}}};
+    Blocks rows{{BlockKind::Speaker,{},L"A",{}},{BlockKind::Dialogue,{},L"A: B",{}},{BlockKind::Dialogue,{},L"こんにちは",{}}};
     auto ok=translate(rows,server,cache,history,4,[]{return false;});
     suite.test(ok && rows[1].ko==L"A: B" && rows[2].ko==L"오전 10:30" &&
                stripSpeaker(L"A: B",L"A：",L"A: B")==L"A: B" &&
                stripSpeaker(L"A: B",L"",L"こんにちは")==L"A: B",L"V6 never strip cached or original colons");
     Rect v{0,0,3840,2160},a{1690,880,460,85},b{1690,1030,460,85};
     for(Str time:{L":",L"::",L"24:00",L"10:60",L"10:32"}){
-        auto text=narration({{1,a,L"旧首都",{}},{1,b,time,{}}},v);
+        auto text=narration({{BlockKind::Dialogue,a,L"旧首都",{}},{BlockKind::Dialogue,b,time,{}}},v);
         suite.test(text.size()==1 && text[0].ja.contains(time)==(time==L"10:32") &&
-                   narration({{1,a,time,{}},{1,b,time,{}}},v).empty(),L"V6 validated time "+time);
+                   narration({{BlockKind::Dialogue,a,time,{}},{BlockKind::Dialogue,b,time,{}}},v).empty(),L"V6 validated time "+time);
     }
 }
 }

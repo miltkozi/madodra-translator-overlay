@@ -92,7 +92,7 @@ Rect Frame::plateInterior(Rect v,Rect band)const{
     });
 }
 Rect speakerCaption(const Frame& frame,Rect view,Rect box,std::wstring_view name){
-    auto r=safeCaption(box,0,view,false);
+    auto r=safeCaption(box,BlockKind::Speaker,view,false);
     int mid=view.x+view.w/2;
     if(r.x+r.right()!=2*mid || name.empty() || !r.h)return r;
     Rect band{mid-view.w/4,r.y,view.w/2,r.h};
@@ -282,7 +282,7 @@ bool Frame::cinema(Rect v)const{
         // one. Resolve ambiguous rows with the independent shortcut strip.
         auto keyboard=storyKeyboard(*this,v);
         if(keyboard==GuideLayout::ShortStory)return true;
-        auto band=Config{}.regions[0];
+        auto band=LayoutConfig{}.regions[0];
         bool normal=plateInterior(v,band.pixels(v)).w!=0;
         if(normal && keyboard==GuideLayout::Story)return false;
         band.y-=cinemaShift;

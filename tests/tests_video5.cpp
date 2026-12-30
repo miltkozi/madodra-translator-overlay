@@ -28,9 +28,9 @@ Fixture load5(const Str& id){
 }
 // Native recordings reduce exactly 8:1. Average every source pixel
 // instead of sampling isolated white points on the keycap borders.
-Frame average480(const Frame& f){
+OwnedFrame average480(const Frame& f){
     require(f.w==3840 && f.h==2160,"Expected a native input for downsampling");
-    Frame out(480,270);
+    OwnedFrame out(480,270);
     for(int y=0;y<out.h;++y)for(int x=0;x<out.w;++x){
         int r=0,g=0,b=0;
         for(int j=0;j<8;++j)for(int i=0;i<8;++i){
@@ -41,7 +41,7 @@ Frame average480(const Frame& f){
     }
     return out;
 }
-void paint(Frame& f,Rect r,UINT32 color){
+void paint(OwnedFrame& f,Rect r,UINT32 color){
     for(int y=r.y;y<r.bottom();++y)std::fill_n(f.data.begin()+y*f.w+r.x,r.w,color);
 }
 bool contains(const Blocks& lines,std::wstring_view word){
@@ -50,7 +50,7 @@ bool contains(const Blocks& lines,std::wstring_view word){
 bool within(const Frame& layer,int first,int last){
     int count=0;
     for(int y=0;y<layer.h;++y)for(int x=0;x<layer.w;++x){
-        if(!layer.data[size_t(y)*layer.w+x])continue;
+        if(!layer.pixels()[size_t(y)*layer.w+x])continue;
         if(x<first || x>=last)return false;
         ++count;
     }
@@ -66,14 +66,14 @@ void TestSuite::video5(){
         {L"火属性ダ\"メージ",L"火属性ダメージ"},{L"メインクェスト",L"メインクエスト"},
         {L"画面をタッ・プして次へ",L"画面をタップして次へ"},
         {L"タワシ",L"タワシ"},{L"パテを塗る",L"パテを塗る"}}){
-        Block row{3,{40,70,420,60},bad,{}};
+        Block row{BlockKind::Ui,{40,70,420,60},bad,{}};
         test(cleanUiLine(row) && row.ja==good,L"V5 UI / "+bad);
     }
     for(auto [bad,good]:std::initializer_list<Pair>{
         {L"目jもう何も恐くないEpisod...",L"もう何も恐くないEpisod..."},
         {L"目もう何も恐くないEpisode7",L"もう何も恐くないEpisode7"},
         {L")記憶の光（物語）",L"記憶の光（物語）"}}){
-        Block row{3,{40,70,600,48},bad,{}};
+        Block row{BlockKind::Ui,{40,70,600,48},bad,{}};
         test(cleanUiLine(row) && row.ja==good && row.box.x>40 && row.box.right()==640 &&
              row.lines.front()==row.box,L"V5 book skips one icon / "+bad);
     }
@@ -85,7 +85,7 @@ void TestSuite::video5(){
     repairDialogue(line);
     test(line==L"マミさんの携帯、さやかには、ここでさやかと一緒に、さやかちゃん、やすやかに",
          L"V5 contextual dialogue corrections");
-    Block noise{3,{50,50,120,50},L"房法少女アふマギカ",{}};
+    Block noise{BlockKind::Ui,{50,50,120,50},L"房法少女アふマギカ",{}};
     test(!cleanUiLine(noise),L"V5 stylized Home logo");
     for(Str word:{L"防御カード",L"スタッフ。",L"全回復",L"パテ",L"集まってまたみたい映画",L"帰ってきます",L"帰ってきますよ"}){
         Str after=word;repair(after,true);
@@ -97,7 +97,7 @@ void TestSuite::video5(){
     }
     {
         Rect tile{2850,1924,242,80};
-        Blocks rows{{3,tile,L"パテ",{}, {tile}},{3,{2200,1500,348,78},L"無料ガ\"チャ 開催中！",{}}};
+        Blocks rows{{BlockKind::Ui,tile,L"パテ",{}, {tile}},{BlockKind::Ui,{2200,1500,348,78},L"無料ガ\"チャ 開催中！",{}}};
         for(auto& row:rows)cleanUiLine(row,1.f,{0,0,3840,2160});
         test(rows[0].ja==L"パーティ" && rows[1].ja==L"無料ガチャ 開催中！",L"V5 Home-only party and inline gacha quote");
     }
@@ -120,12 +120,12 @@ void TestSuite::video5(){
         test(valid,L"V5 glossary sync, unique keys and confirmed witch names");
     }else recordSkip(L"installed glossary / runtime glossary absent");
     {
-        Frame f(1280,720);
+        OwnedFrame f(1280,720);
         Rect r{470,584,220,35};
         paint(f,f.rect(),0xfffbe4e9);
         for(int x=470;x<680;x+=16)paint(f,{x,r.y,3,r.h},0xffb1b1b1);
         StoryDisplay display;
-        display.layer={{1,r,L"会話",L"대화"}};
+        display.layer={{BlockKind::Dialogue,r,L"会話",L"대화"}};
         display.rememberInk(f,f.rect());
         auto before=f.hash(r,true);
         paint(f,r,0xfffbe4e9);
@@ -146,7 +146,7 @@ void TestSuite::video5(){
                        base/L"v4_d/keyframes/2574_quest_party3.png",base/L"v5_a/keyframes/07270_limit.png",
                        root/L"refs/jp/스크린샷 2026-12-26 220024.png",root/L"refs/jp/스크린샷 2026-12-26 220048.png"}){
             if(!fs::exists(path)){recordSkip(L"negative menu / "+path.wstring());continue;}
-            auto f=Frame::load(path),scaled=average480(f);
+            auto f=OwnedFrame::load(path),scaled=average480(f);
             test(automatic(f)==ScanRoute::Full && automatic(scaled)==ScanRoute::Full &&
                  !actionStrip(guideLayout(f,f.rect())) && !actionStrip(guideLayout(scaled,scaled.rect())),
                  L"V5 automatic menu at 4K and 480 / "+path.stem().wstring());
@@ -162,7 +162,7 @@ void TestSuite::video5(){
     }
     {
         auto stripes=[](int lum,int shift){
-            Frame image(1920,1080);
+            OwnedFrame image(1920,1080);
             paint(image,image.rect(),0xffcfcfcf);
             for(int x=720+shift;x<1200;x+=16)
                 paint(image,{x,868,6,54},0xff000000u|UINT32(lum)*0x010101u);
@@ -177,10 +177,10 @@ void TestSuite::video5(){
     }
     auto kazuko=recordings()/L"v4_c/keyframes/1719_kazuko.png";
     if(fs::exists(kazuko)){
-        auto f=Frame::load(kazuko);
-        Frame layer(f.w,f.h);
+        auto f=OwnedFrame::load(kazuko);
+        OwnedFrame layer(f.w,f.h);
         Rect r{1560,1594,720,108};
-        test(draw(layer,f,{{0,r,L"早乙女和子",L"사오토메 카즈코",{r}}},cfg) && within(layer,1682,2158),
+        test(draw(layer,f,{{BlockKind::Speaker,r,L"早乙女和子",L"사오토메 카즈코",{r}}},cfg) && within(layer,1682,2158),
              L"V5 long name clear on real Kazuko plate");
     }else recordSkip(L"real Kazuko fixture / 1719_kazuko");
     for(auto [id,name,half]:std::initializer_list<std::tuple<Str,Str,int>>{
@@ -188,9 +188,9 @@ void TestSuite::video5(){
         auto fOwner=load5(id);
         const auto& f=*fOwner;
         Rect box{1560,name==L"A-Q"?1470:1594,720,108};
-        Frame layer(f.w,f.h);
+        OwnedFrame layer(f.w,f.h);
         auto ko=name==L"A-Q"?Str(L"A-Q"):glossaryLabel(name);
-        test(!ko.empty() && draw(layer,f,{{0,box,name,ko,{box}}},cfg) && within(layer,1920-half,1920+half),
+        test(!ko.empty() && draw(layer,f,{{BlockKind::Speaker,box,name,ko,{box}}},cfg) && within(layer,1920-half,1920+half),
              L"V5 no ink on stars / "+name);
     }
     {
@@ -210,7 +210,7 @@ void TestSuite::video5(){
     {
         auto film=recordings()/L"v4_c/keyframes/1562_center_madoka.png";
         if(fs::exists(film)){
-            auto old=*load5(L"c2354"),movie=Frame::load(film);
+            auto old=*load5(L"c2354"),movie=OwnedFrame::load(film);
             Cache cache(scratch/L"layout5.json");
             ScanState s;
             auto t=Clock::now();
@@ -226,7 +226,7 @@ void TestSuite::video5(){
         auto fOwner=load5(L"c2125");
         const auto& f=*fOwner;
         for(int w:{320,480}){
-            Frame scaled(w,w*9/16);
+            OwnedFrame scaled(w,w*9/16);
             for(int y=0;y<scaled.h;++y)for(int x=0;x<w;++x)
                 scaled.data[y*w+x]=f.pixels()[size_t(y*f.h/scaled.h)*f.w+x*f.w/w];
             auto strip=guideLayout(scaled,scaled.rect());
@@ -242,7 +242,7 @@ void TestSuite::video5(){
         for(Str word:{L"被ダメアップ",L"被ダメカット",L"攻撃力アップ",L"スピードアップ",L"HP回復",
                       L"MP回復",L"バリア",L"シールド",L"単体攻撃",L"全体攻撃",L"隣接攻撃",L"全回復"}){
             Rect r{3010,1370,482,86};
-            Blocks rows{{3,r,word,{}, {r}}};
+            Blocks rows{{BlockKind::Ui,r,word,{}, {r}}};
             finishUi(f,f.rect(),rows,false);
             test(!rows.empty() && rows[0].ja==word && rows[0].box.x>=(word.size()==7?3070:3094) &&
                  rows[0].lines.front()==rows[0].box,L"V5 element prefix / "+word);
@@ -252,7 +252,7 @@ void TestSuite::video5(){
         auto fOwner=load5(L"c2125");
         const auto& f=*fOwner;
         for(Str word:{L"全回復",L"超単体攻撃",L"大攻撃力アップ",L"再全回復"}){
-            Blocks rows{{3,{3010,1370,482,86},word,{}}};
+            Blocks rows{{BlockKind::Ui,{3010,1370,482,86},word,{}}};
             finishUi(f,f.rect(),rows,false);
             test(!rows.empty() && rows.front().ja==word,L"V5 preserve action prefix / "+word);
         }
@@ -285,8 +285,8 @@ void TestSuite::video5(){
     {
         SkillWatch watch;
         Rect view{0,0,3840,2160};
-        watch.remember({{3,{2800,1800,320,84},L"スキル",L"스킬"}},view);
-        Blocks movie{{3,{3572,2050,236,96},L"一時停止",L"일시 정지"}};
+        watch.remember({{BlockKind::Ui,{2800,1800,320,84},L"スキル",L"스킬"}},view);
+        Blocks movie{{BlockKind::Ui,{3572,2050,236,96},L"一時停止",L"일시 정지"}};
         test(watch.retryMissingTitle(movie,view) && !watch.retryMissingTitle(movie,view),
              L"V5 a guide-only first miss retains the skill title");
     }
@@ -303,7 +303,7 @@ void TestSuite::video5(){
         auto fOwner=load5(id);
         const auto& f=*fOwner;
         auto v=f.rect();
-        Blocks rows{{3,{1500,970,450,62},L"解放",{}},{3,{3020,1910,180,64},L"パーティ",{}}};
+        Blocks rows{{BlockKind::Ui,{1500,970,450,62},L"解放",{}},{BlockKind::Ui,{3020,1910,180,64},L"パーティ",{}}};
         filterForeground(f,v,rows);
         finishUi(f,v,rows,false);
         test(foreground(f,v).toast && rows.size()==1 && rows.front().ja==L"解放",L"V5 isolate unlock / "+id);
@@ -408,8 +408,8 @@ void TestSuite::video5Frames(TimedOcr& engine){
         display.layer=engine.scan(f,v,cfg,false).value();
         auto nextLayer=engine.scan(g,v,cfg,false).value();
         display.rememberInk(f,v);
-        test(!display.layer.empty() && display.heads[1].region.w && !nextLayer.empty() &&
-             display.layer.front().kind==0 && nextLayer.front().ja==display.layer.front().ja &&
+        test(!display.layer.empty() && display.heads[size_t(BlockKind::Dialogue)].region.w && !nextLayer.empty() &&
+             display.layer.front().kind==BlockKind::Speaker && nextLayer.front().ja==display.layer.front().ja &&
              SceneRouter::anchors(f,v)==SceneKind::Story && !f.speechPanel(v).w &&
              different(storyHashes(f,v,cfg),storyHashes(g,v,cfg),true,false) &&
              !display.replaced(f) && display.replaced(g),
@@ -417,7 +417,7 @@ void TestSuite::video5Frames(TimedOcr& engine){
     }
     auto modal=recordings()/L"v4_c/keyframes/1539_stone_toast.png";
     if(fs::exists(modal)){
-        auto f=Frame::load(modal);
+        auto f=OwnedFrame::load(modal);
         router.reset();
         auto route=routeFor(router.classify(f,f.rect()));
         auto front=foreground(f,f.rect());
@@ -450,7 +450,7 @@ void TestSuite::video5Frames(TimedOcr& engine){
         const auto& f=*fOwner;
         auto rows=scan(L"b1469",{L"分岐路へ向かう",L"推奨属性"});
         std::erase_if(rows,[](const Block& b){return b.ja!=L"推奨" && b.ja!=L"推奨属性";});
-        Frame layer(f.w,f.h);
+        OwnedFrame layer(f.w,f.h);
         auto clear=[&](Rect region){
             for(int y=region.y;y<region.bottom();++y)for(int x=region.x;x<region.right();++x)
                 if(layer.pixels()[size_t(y)*layer.w+x])return false;
@@ -465,7 +465,7 @@ void TestSuite::video5Frames(TimedOcr& engine){
         const auto& f=*fOwner;
         auto rows=scan(L"f5816",{L"こころの器"});
         auto it=std::ranges::find(rows,L"こころの器",&Block::ja);
-        Frame layer(f.w,f.h);
+        OwnedFrame layer(f.w,f.h);
         test(it!=rows.end() && it->ko==L"마음의 그릇" && !it->battleBanner &&
              draw(layer,f,{*it},cfg) && coveredGlyphs(f,layer,{3250,1457,223,44}) &&
              coveredGlyphs(f,layer,{3250,1457,35,44}),L"R3 complete Home flyout including leading ko");
@@ -476,8 +476,8 @@ void TestSuite::video5Frames(TimedOcr& engine){
         const auto& f=*fOwner;
         for(Str prefix:{L"目",L"目j",L"密",L"宙",L"E",L"田",L"！"}){
             Rect book{957,747,1256,102},tile{957,1049,1210,109};
-            Blocks rows{{3,book,prefix+L"もう何も恐くないEpisode9者ち",{},{book}},
-                        {3,tile,prefix+L"戦う使命を課された者たち",{},{tile}}};
+            Blocks rows{{BlockKind::Ui,book,prefix+L"もう何も恐くないEpisode9者ち",{},{book}},
+                        {BlockKind::Ui,tile,prefix+L"戦う使命を課された者たち",{},{tile}}};
             finishUi(f,f.rect(),rows,false);
             test(rows.size()>=2 && rows[0].ja==L"もう何も恐くないEpisode9" && rows[0].box.x>=1062 &&
                  rows[1].ja==L"戦う使命を課された者たち" && rows[1].box.x>=1062,L"V5 reward icon variants / "+prefix);
@@ -507,7 +507,7 @@ void TestSuite::video5Frames(TimedOcr& engine){
         auto it=std::ranges::find(rows,label,&Block::ja);
         auto fOwner=load5(id);
         const auto& f=*fOwner;
-        Frame layer(f.w,f.h);
+        OwnedFrame layer(f.w,f.h);
         bool ok=it!=rows.end();
         if(ok){
             it->ko=label==L"被ダメアップ"?L"받는 피해 증가":label==L"バリア"?L"배리어":

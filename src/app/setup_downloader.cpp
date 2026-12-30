@@ -1,5 +1,6 @@
 #include "setup_downloader.h"
 #include "core/log.h"
+#include "core/http_state.h"
 #include <bcrypt.h>
 #include <dxgi.h>
 #include <bit>
@@ -266,7 +267,7 @@ uint64_t exactSize(const JsonObject& object,uint64_t limit){
 }
 struct HttpCloser {void operator()(HINTERNET h)const{WinHttpCloseHandle(h);}};
 using Http=std::unique_ptr<void,HttpCloser>;
-struct Response {Http connection,request;};
+struct Response {Http connection,request;AsyncRead read;};
 Str header(HINTERNET response,DWORD key){
     Str buffer(16385,0);DWORD bytes=DWORD(buffer.size()*sizeof(wchar_t));
     if(!WinHttpQueryHeaders(response,key,nullptr,buffer.data(),&bytes,nullptr)){
@@ -286,10 +287,7 @@ Response get(HINTERNET session,Str url,const std::atomic_bool& stop,bool model=f
         r.request.reset(WinHttpOpenRequest(r.connection.get(),L"GET",u->path.c_str(),nullptr,nullptr,nullptr,
                                           WINHTTP_FLAG_SECURE|WINHTTP_FLAG_ESCAPE_DISABLE));
         auto req=winrt::check_pointer(r.request.get());
-        DWORD disabled=WINHTTP_DISABLE_REDIRECTS|WINHTTP_DISABLE_COOKIES|WINHTTP_DISABLE_AUTHENTICATION;
-        winrt::check_bool(WinHttpSetOption(req,WINHTTP_OPTION_DISABLE_FEATURE,&disabled,sizeof(disabled)));
-        winrt::check_bool(WinHttpSendRequest(req,nullptr,0,nullptr,0,0,0));
-        winrt::check_bool(WinHttpReceiveResponse(req,nullptr));
+        r.read=startDownload(req,stop);
         DWORD code{},bytes=sizeof(code);
         winrt::check_bool(WinHttpQueryHeaders(req,WINHTTP_QUERY_STATUS_CODE|WINHTTP_QUERY_FLAG_NUMBER,
                                              nullptr,&code,&bytes,nullptr));
@@ -301,25 +299,15 @@ Response get(HINTERNET session,Str url,const std::atomic_bool& stop,bool model=f
         if(url.starts_with(L"/") && !url.starts_with(L"//"))url=L"https://"+u->host+url;
     }
 }
-template<class Consume>
-void stream(HINTERNET request,uint64_t limit,const std::atomic_bool& stop,Consume consume){
-    std::vector<uint8_t> block(128*1024);
-    uint64_t total=0;
-    for(;;){
-        checkCancel(stop);
-        DWORD n{};
-        winrt::check_bool(WinHttpReadData(request,block.data(),DWORD(block.size()),&n));
-        checkCancel(stop);
-        if(!n)break;
-        total+=n;
-        require(total<=limit,"다운로드 크기 제한을 초과했습니다.");
-        consume(block.data(),n);
-    }
-}
 JsonObject metadata(HINTERNET session,const Str& url,const std::atomic_bool& stop){
     auto r=get(session,url,stop);
     std::string data;
-    stream(r.request.get(),4*1024*1024,stop,[&](const uint8_t* p,DWORD n){data.append(reinterpret_cast<const char*>(p),n);});
+    for(;;){
+        auto block=r.read();
+        if(block.empty())break;
+        require(data.size()+block.size()<=4*1024*1024,"다운로드 크기 제한을 초과했습니다.");
+        data.append(reinterpret_cast<const char*>(block.data()),block.size());
+    }
     return JsonObject::Parse(wide(data));
 }
 struct Sha256 {
@@ -420,15 +408,27 @@ Asset runtimeAsset(const JsonObject& json,Package package){
     }
     throw std::runtime_error("공식 Windows x64 런타임을 찾지 못했습니다.");
 }
+AsyncRead startDownload(HINTERNET request,const std::atomic_bool& stop){
+    auto wait=[&stop](HttpState& state,DWORD status){
+        state.wait(status,[&stop]{return stop.load();},Clock::now()+30s,"설치를 취소했습니다.");
+        checkCancel(stop);
+    };
+    checkCancel(stop);
+    auto state=HttpState::startGet(request,nullptr,wait,128*1024);
+    return [request,state,wait,&stop]{
+        checkCancel(stop);
+        return state->read(request,wait);
+    };
+}
 void receiveFile(HINTERNET response,const Path& dest,const Asset& asset,const std::atomic_bool& stop,
-                 const SetupCallback& notify,const AsyncRead& read){
-    if(!read)cleanPartials(dest);
+                 const SetupCallback& notify,const AsyncRead& read,bool fixedPartial){
+    if(!fixedPartial)cleanPartials(dest);
     checkHash(asset.sha256);
     auto length=header(response,WINHTTP_QUERY_CONTENT_LENGTH);
     require(asset.size && asset.size<=8*GiB && (length.empty() || length==std::to_wstring(asset.size)),
             "공식 파일 크기가 일치하지 않습니다.");
     checkCancel(stop);
-    Partial part(dest,bool(read));Sha256 hash;
+    Partial part(dest,fixedPartial);Sha256 hash;
     auto start=Clock::now();
     SetupProgress info{dest.filename().wstring(),0,asset.size};
     auto consume=[&](uint8_t* p,DWORD n){
@@ -440,14 +440,13 @@ void receiveFile(HINTERNET response,const Path& dest,const Asset& asset,const st
         info.speedBps=double(info.bytesDone)*1000/std::max(ms(start),1.);
         if(notify)notify(info);
     };
-    if(read){
-        for(;;){
-            checkCancel(stop);
-            auto block=read();
-            if(block.empty())break;
-            consume(block.data(),DWORD(block.size()));
-        }
-    }else stream(response,asset.size,stop,consume);
+    for(;;){
+        checkCancel(stop);
+        auto block=read();
+        checkCancel(stop);
+        if(block.empty())break;
+        consume(block.data(),DWORD(block.size()));
+    }
     if(info.bytesDone!=asset.size || hash.finish()!=asset.sha256){
         diag::error(L"download",L"SHA-256 or size mismatch received={} expected={}",info.bytesDone,asset.size);
         throw std::runtime_error("SHA-256 검증에 실패했습니다.");
@@ -559,7 +558,7 @@ void installSetup(const Path& base,const SetupRequest& request,const std::atomic
     checkCancel(cancel);
     if(fast)checkedFastDirectory(base,server);
     SetupCallback notify=progress?progress:[](const SetupProgress&){};
-    Http session(WinHttpOpen(L"MadodraOverlay/1.0",WINHTTP_ACCESS_TYPE_NO_PROXY,nullptr,nullptr,0));
+    Http session(WinHttpOpen(L"MadodraOverlay/1.0",WINHTTP_ACCESS_TYPE_NO_PROXY,nullptr,nullptr,WINHTTP_FLAG_ASYNC));
     winrt::check_pointer(session.get());
     winrt::check_bool(WinHttpSetTimeouts(session.get(),5000,8000,10000,15000));
     auto download=[&](const Asset& asset,const Path& dest,bool model){
@@ -571,7 +570,7 @@ void installSetup(const Path& base,const SetupRequest& request,const std::atomic
         notify({file,0,asset.size});
         try{
             auto r=get(session.get(),asset.url,cancel,model);
-            receiveFile(r.request.get(),dest,asset,cancel,notify);
+            receiveFile(r.request.get(),dest,asset,cancel,notify,r.read,false);
             diag::info(L"download",L"Verified file={} bytes={}",file,asset.size);
         }catch(...){
             if(!cancel)diag::error(L"download",L"Failed file={}",file);

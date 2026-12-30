@@ -220,15 +220,29 @@ void Server::configure(const Config& cfg){
                 (void)headers();
             }else require(!requiresKey(provider,endpoint),"API 키를 입력하세요.");
         }
+    }catch(...){
+        if(provider==Local)throw;
+        configurationError=errorText();
+        gate.failed(TranslationFailure(FailureKind::Endpoint,utf(configurationError).c_str()));
+        return;
+    }
+    retryInitialization();
+}
+void Server::retryInitialization(){
+    if(connection || gate.snapshot().blocked(gate.current()))return;
+    try{
         session=WinHttpOpen(L"MadodraOverlay/1.0",WINHTTP_ACCESS_TYPE_NO_PROXY,nullptr,nullptr,WINHTTP_FLAG_ASYNC);
         require(session!=nullptr,"WinHTTP 초기화 실패");
         if(endpoint.secure)setSecureProtocols();
         connection=WinHttpConnect(session,endpoint.host.c_str(),endpoint.port,0);
         require(connection!=nullptr,"서버 연결 초기화 실패");
+        configurationError.clear();
+        gate.succeeded();
     }catch(...){
         disconnect();
-        if(provider==Local)throw;
+        if(provider==TranslateProvider::Local)throw;
         configurationError=errorText();
+        gate.failed(TranslationFailure(FailureKind::Transient,utf(configurationError).c_str()));
     }
 }
 static Str responseText(std::string_view data){
@@ -470,7 +484,7 @@ Str Server::beginBatch(const Blocks& blocks){
     // and arrival order of replies when matching a later OCR pass.
     Str batch;
     for(const auto& b:blocks){
-        batch+=std::to_wstring(b.kind)+L":"+std::to_wstring(b.ja.size())+L":"+b.ja;
+        batch+=std::to_wstring(int(b.kind))+L":"+std::to_wstring(b.ja.size())+L":"+b.ja;
     }
     gate.observe(batch);
     return batch;

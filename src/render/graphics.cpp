@@ -23,7 +23,7 @@ public:
         brush->SetColor(D2D1::ColorF(color&0xffffff,float(color>>24)/255));
         return brush.get();
     }
-    void readback(Frame& f){
+    void readback(OwnedFrame& f){
         check_hresult(bitmap->CopyPixels(nullptr,f.w*4,UINT(f.data.size()*4),reinterpret_cast<BYTE*>(f.data.data())));
     }
     DrawingSurface(int w,int h,IWICImagingFactory* factory,ID2D1Factory* d2d,HANDLE section=nullptr):width(w),height(h){
@@ -39,7 +39,7 @@ public:
         check_hresult(target->CreateSolidColorBrush(D2D1::ColorF(0u),brush.put()));
         target->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
     }
-    void upload(const Frame& f){
+    void upload(const OwnedFrame& f){
         WICRect area{0,0,width,height};
         com_ptr<IWICBitmapLock> lock;
         check_hresult(bitmap->Lock(&area,WICBitmapLockWrite,lock.put()));
@@ -102,21 +102,21 @@ void releaseRenderScratch() noexcept {
     releaseEraseScratch();
     if(resources){resources->dropMain();resources->plate.reset();}
 }
-static Frame decodeFrame(IWICBitmapDecoder* dec){
+static OwnedFrame decodeFrame(IWICBitmapDecoder* dec){
     com_ptr<IWICBitmapFrameDecode> page;com_ptr<IWICFormatConverter> conv;
     check_hresult(dec->GetFrame(0,page.put()));UINT w0{},h0{};check_hresult(page->GetSize(&w0,&h0));
-    Frame f(w0,h0);
+    OwnedFrame f(w0,h0);
     check_hresult(types().imaging->CreateFormatConverter(conv.put()));
     check_hresult(conv->Initialize(page.get(),GUID_WICPixelFormat32bppPBGRA,WICBitmapDitherTypeNone,nullptr,0,WICBitmapPaletteTypeCustom));
     check_hresult(conv->CopyPixels(nullptr,w0*4,w0*h0*4,reinterpret_cast<BYTE*>(f.data.data())));
     return f;
 }
-Frame Frame::load(const Path& file){
+OwnedFrame OwnedFrame::load(const Path& file){
     com_ptr<IWICBitmapDecoder> dec;
     check_hresult(types().imaging->CreateDecoderFromFilename(file.c_str(),nullptr,GENERIC_READ,WICDecodeMetadataCacheOnLoad,dec.put()));
     return decodeFrame(dec.get());
 }
-Frame loadPinned(const winrt::file_handle& pin){
+OwnedFrame loadPinned(const winrt::file_handle& pin){
     com_ptr<IWICBitmapDecoder> dec;
     check_hresult(types().imaging->CreateDecoderFromFileHandle(reinterpret_cast<ULONG_PTR>(pin.get()),
                                                                nullptr,WICDecodeMetadataCacheOnLoad,dec.put()));
@@ -208,16 +208,16 @@ std::span<uint32_t> TextRaster::writable() noexcept{
 // Lease the thread's surface so nested canvases never alias. A failed
 // draw discards its target. Apartment releases the idle slot before COM.
 struct Canvas::Impl{
-    Frame* output=nullptr;
+    OwnedFrame* output=nullptr;
     TextRaster* raster=nullptr;
-    Frame fallback;
+    OwnedFrame fallback;
     // A failed or abandoned surface dies before its mapped storage.
     std::unique_ptr<TextSection> mapping;
     std::unique_ptr<DrawingSurface> surface;
     ID2D1RenderTarget* target;
     bool active=false;
     bool isPlate=false;
-    Impl(Frame& f,Base base):output(&f),isPlate(base==Base::SpeakerPlate){
+    Impl(OwnedFrame& f,Base base):output(&f),isPlate(base==Base::SpeakerPlate){
         surface=types().acquire(f.w,f.h,isPlate);
         if(base==Base::Preserve)surface->upload(f);
         begin(base);
@@ -244,7 +244,7 @@ struct Canvas::Impl{
             }
         }
         if(!mapping){
-            fallback=Frame(w,h);
+            fallback=OwnedFrame(w,h);
             output=&fallback;
             surface=t.acquire(w,h,false);
         }
@@ -260,7 +260,7 @@ struct Canvas::Impl{
         return surface->ink(c);
     }
 };
-Canvas::Canvas(Frame& f,Base base):p(std::make_unique<Impl>(f,base)){}
+Canvas::Canvas(OwnedFrame& f,Base base):p(std::make_unique<Impl>(f,base)){}
 Canvas::Canvas(TextRaster& text,int w,int h):p(std::make_unique<Impl>(text,w,h)){}
 Canvas::~Canvas(){if(p->active)p->target->EndDraw();}
 void Canvas::finish(){
@@ -336,7 +336,7 @@ bool Canvas::text(Rect r,const Str& s,const Str& face,float size,UINT32 color,Te
     }
     return false;
 }
-void calibration(Frame& f,Rect view,const Config& cfg,int active){
+void calibration(OwnedFrame& f,Rect view,const Config& cfg,int active){
     Canvas c(f);
     UINT32 colors[]={0xff93ead5,0xffc9baff,0xffffc890};
     for(int i=0;i<3;++i){

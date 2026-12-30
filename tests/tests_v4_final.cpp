@@ -7,14 +7,14 @@
 
 namespace md {
 namespace {
-void fill(Frame& frame, Rect r, UINT32 color) {
+void fill(OwnedFrame& frame, Rect r, UINT32 color) {
     for (int y=r.y;y<r.bottom();++y)
         std::fill_n(frame.data.begin()+y*frame.w+r.x,r.w,color);
 }
 bool clearOutside(const Frame& layer, Rect allowed) {
     bool ink=false;
     for (int y=0;y<layer.h;++y) for (int x=0;x<layer.w;++x) {
-        if (!layer.data[y*layer.w+x]) continue;
+        if (!layer.pixels()[y*layer.w+x]) continue;
         if (x<allowed.x || x>=allowed.right() || y<allowed.y || y>=allowed.bottom()) return false;
         ink=true;
     }
@@ -40,7 +40,7 @@ void TestSuite::auditV4() {
         s.dialogue.lowerEmpty=true;
         test(held && s.dialogue.storyPass(t+500ms,210,false)==NarrationScan::Confirmed,
              L"Center-only timer requires an empty lower band");
-        s.dialogue.display.commit({{1,L"旧"}},t);
+        s.dialogue.display.commit({{BlockKind::Dialogue,L"旧"}},t);
         s.dialogue.display.confirmEmpty(true);
         sig[1].fill(240);
         s.dialogue.observeStory(sig,t+600ms,false);
@@ -55,14 +55,14 @@ void TestSuite::auditV4() {
         bool bright=!s.uiDue(t+599ms) && s.uiDue(t+600ms);
         s.anchors.banner->heading.fill(0);
         test(bright && s.uiDue(t+600ms),L"Bright or changing banner cannot bypass 600 ms bound");
-        Frame f(1920,1080);
+        OwnedFrame f(1920,1080);
         auto v=f.rect();
         fill(f,v,0xff262626);
         for(int x:{86,108})for(int y:{929,949,969})fill(f,{x-3,y-3,7,7},0xffeeeeee);
         fill(f,{1080,1030,24,30},0xffffeeee);
         Rect control{1220,645,200,42};
         s.anchors.screen=f.hash(v,false);
-        s.anchors.ui.begin(f,s.anchors.screen,{{3,control,L"10回引く",{}}});
+        s.anchors.ui.begin(f,s.anchors.screen,{{BlockKind::Ui,control,L"10回引く",{}}});
         auto flare=f;
         fill(flare,bannerCards.pixels(v),0xffe5e5e5);
         auto hash=flare.hash(v,false);
@@ -90,7 +90,7 @@ void TestSuite::auditV4() {
         test(!early && later && s.uiDue(now+210ms),L"Interior replacement rearms a dormant non-banner menu");
     }
     {
-        Frame menu(1280,720);
+        OwnedFrame menu(1280,720);
         auto view=menu.rect();
         Rect footer{970,680,160,26};
         fill(menu,view,0xff242424);
@@ -99,7 +99,7 @@ void TestSuite::auditV4() {
         s.route=ScanRoute::Full;
         s.initialized=s.anchors.showingUi=true;
         s.anchors.screen=menu.hash(view,false);
-        s.anchors.ui.begin(menu,s.anchors.screen,{{3,footer,L"戻る",L"돌아가기"}});
+        s.anchors.ui.begin(menu,s.anchors.screen,{{BlockKind::Ui,footer,L"戻る",L"돌아가기"}});
         bool skip=false;
         auto tick=[&](int ms, UINT32 color){
             fill(menu,{0,90,1280,540},color);
@@ -116,13 +116,13 @@ void TestSuite::auditV4() {
              L"Visible unchanged footer survives a single flash and sustained interior replacement rearms in place");
     }
     {
-        Frame scene(1280,720);
+        OwnedFrame scene(1280,720);
         auto view=scene.rect();
         Rect caption{520,340,240,40};
         fill(scene,view,0xffacacac);
         for(int x=caption.x;x<caption.right();x+=12)fill(scene,{x,caption.y,6,caption.h},0xffbcbcbc);
         StoryDisplay display;
-        display.layer={{1,caption,L"〈数日後…〉",L"〈며칠 후…〉"}};
+        display.layer={{BlockKind::Dialogue,caption,L"〈数日後…〉",L"〈며칠 후…〉"}};
         display.layer.front().narration=true;
         display.rememberInk(scene,view);
         bool held=display.centered && !display.replaced(scene);
@@ -134,11 +134,11 @@ void TestSuite::auditV4() {
         GlossaryMatcher lexicon(L"# === 주요 등장인물 ===\n暁美ほむら => 아케미 호무라");
         test(lexicon.normalize(L"ほむちゃんと暁美ほむちゃん、ほむち",false)==L"ほむちゃんと暁美ほむちゃん、ほむら",
              L"Preserve the affectionate chan suffix");
-        Frame f(1920,1080);
+        OwnedFrame f(1920,1080);
         auto v=f.rect();
         fill(f,v,0xff262626);
         auto accepted=[&](const Str& word,int height=36){
-            Block b{3,{730,520,45,height},word,{}};
+            Block b{BlockKind::Ui,{730,520,45,height},word,{}};
             return cleanUiLine(b,.60f,v,true);
         };
         test(accepted(L"設定") && accepted(L"売却") && accepted(L"編成") && !accepted(L"表光"),
@@ -146,16 +146,16 @@ void TestSuite::auditV4() {
         if(hasFixture(glossary))
             test(knownUiTerm(L"必殺技") && accepted(L"必殺技") && !accepted(L"表光光"),
                  L"Three-character glossary command survives 0.60 confidence while unknown kanji do not");
-        Blocks icon{{3,{40,15,200,42},L"メインクエスト",{}},{3,{914,560,45,35},L"設定",{}}};
+        Blocks icon{{BlockKind::Ui,{40,15,200,42},L"メインクエスト",{}},{BlockKind::Ui,{914,560,45,35},L"設定",{}}};
         filterForeground(f,v,icon);
         test(icon.size()==2,L"Ornament filter retains real short commands");
         test(!accepted(L"ハツAー") && !accepted(L"AだA") && !accepted(L"火花だ",92) && accepted(L"A-Q"),
              L"C6 reject embedded single Latin glyph and oversized stage text");
-        Blocks party{{3,{900,440,144,39},L"Party12",{}},{3,{900,482,141,39},L"次の行",{}}};
+        Blocks party{{BlockKind::Ui,{900,440,144,39},L"Party12",{}},{BlockKind::Ui,{900,482,141,39},L"次の行",{}}};
         arrangeUi(f,v,party);
         test(party.size()==2 && party[0].ja==L"パーティ12" && party[0].ko==L"파티 12" &&
              party[1].ja==L"次の行",L"Full party number isolated from adjacent rows");
-        bool valid=previewKind(0)==0 && previewKind(4)==4;
+        bool valid=previewKind(0)==BlockKind::Speaker && previewKind(4)==BlockKind::EpisodeTitle;
         for (double n:{-1.,4.5,1.5,1.e100,std::numeric_limits<double>::infinity(),
                        std::numeric_limits<double>::quiet_NaN()})
             valid &= !attempt([&]{return previewKind(n);});
@@ -168,11 +168,11 @@ void TestSuite::auditV4() {
              L"Confirmed neural Story enables narration without HUD anchors");
     }
     {
-        Frame f(3840,2160),layer(f.w,f.h);
+        OwnedFrame f(3840,2160),layer(f.w,f.h);
         fill(f,f.rect(),0xff343434);
         Rect detected{1696,1596,592,106};
-        auto plate=safeCaption(detected,0,f.rect(),false);
-        Blocks words{{0,detected,L"早乙女和子",L"사오토메 카즈코",{detected}}};
+        auto plate=safeCaption(detected,BlockKind::Speaker,f.rect(),false);
+        Blocks words{{BlockKind::Speaker,detected,L"早乙女和子",L"사오토메 카즈코",{detected}}};
         test(plate.x+plate.right()==3840 && plate.x>=1682 && plate.right()<=2158 &&
              draw(layer,f,words,cfg) && clearOutside(layer,plate),
              L"C4 Korean speaker symmetric with zero pixels on either ornament");
@@ -183,7 +183,7 @@ void TestSuite::finalFrames(TimedOcr& engine) {
     auto qa=dir/L"v4-final", frames=qa/L"fixtures";
     if(!fs::exists(frames/L"3961.3.png"))frames=root/L"build/qa/v4-final/fixtures";
     if(!hasFixture(frames/L"3961.3.png"))return;
-    auto load=[&](const Str& key){return Frame::load(frames/(key+L".png"));};
+    auto load=[&](const Str& key){return OwnedFrame::load(frames/(key+L".png"));};
     {
         auto base=load(L"3950.4"), flare=load(L"3961.3");
         ScanState s;
@@ -217,7 +217,7 @@ void TestSuite::finalFrames(TimedOcr& engine) {
         for(auto& b:boxes) {
             safe &= b.box.x>=cut && b.ko==L"마기카 스톤 × 10";
         }
-        Frame layer(f.w,f.h);
+        OwnedFrame layer(f.w,f.h);
         test(safe && draw(layer,f,boxes,cfg) && clearOutside(layer,{cut,0,f.w-cut,f.h}),
              Str(L"C5A no gem pixels covered / ")+key);
     }
@@ -280,15 +280,15 @@ void TestSuite::finalFrames(TimedOcr& engine) {
     test(!blocks.empty() && std::ranges::none_of(blocks,[&](auto& b){
         return b.ja.contains(L"ハツAー") || (b.box.h>stage.h*.065 && inside(b.box,Roi{0,.24,1.,.54}.pixels(stage.rect())));
     }),L"C6 real 3D stage no oversized phantom");
-    Frame layer(stage.w,stage.h);
-    Blocks ultimate{{3,Roi{1766./3840,1305./2160,200./3840,90./2160}.pixels(stage.rect()),L"必殺技",L"필살기"}};
+    OwnedFrame layer(stage.w,stage.h);
+    Blocks ultimate{{BlockKind::Ui,Roi{1766./3840,1305./2160,200./3840,90./2160}.pixels(stage.rect()),L"必殺技",L"필살기"}};
     test(draw(layer,stage,ultimate,cfg) && clearOutside(layer,ultimate.front().box),
          L"C6 ultimate caption stays off the adjacent number key");
     for(auto [key,needle]:std::initializer_list<std::pair<Str,Str>>{{L"1594",L"後ろから"},{L"1599.6",L"あ"},
         {L"1608.4",L"エイミー"},{L"1842.7",L"そう"}}) {
         auto f=load(key);
         auto found=engine.scan(f,f.rect(),cfg,false,false,NarrationScan::Skip).value();
-        test(std::ranges::any_of(found,[&](auto& b){return b.kind==1 && b.ja.contains(needle);}),
+        test(std::ranges::any_of(found,[&](auto& b){return b.kind==BlockKind::Dialogue && b.ja.contains(needle);}),
              L"C3/C4 missed dialogue / "+key);
     }
 }

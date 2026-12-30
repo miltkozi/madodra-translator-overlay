@@ -4,7 +4,7 @@
 namespace md {
 bool drawCaption(Canvas& c,Rect r,const Block& b,const Config& cfg,int height,float em,UINT32 ink,TextStyle style){
     bool ok=true;
-    if(cfg.original && b.kind<2 && r.h>=8){
+    if(cfg.original && b.kind<BlockKind::Choice && r.h>=8){
         int top=std::max(3,r.h/3);
         ok=c.text({r.x,r.y,r.w,top},b.ja,L"Yu Gothic UI",std::max(2.5f,height*.63f),
                   (ink&0xffffff)|0xd0000000,style);
@@ -39,9 +39,9 @@ std::optional<RefreshLayer::LeadingLayout> leadingLimits(Canvas& canvas,Rect r,c
         // The progress list contains copies. Compare geometry, not addresses.
         if(other.box.right()<=start)continue;
         auto a=env.caption(src,other,other.box);
-        if(banner && other.kind==3 && inside(a,bannerBody.pixels(env.view)))
+        if(banner && other.kind==BlockKind::Ui && inside(a,bannerBody.pixels(env.view)))
             a=bannerBody.pixels(env.view);
-        else if(!other.noErase && other.kind!=0 && !env.tight(other,a)){
+        else if(!other.noErase && other.kind!=BlockKind::Speaker && !env.tight(other,a)){
             // Pending labels have no sampled vertical limit yet.
             a=paddedCaption(a,src,other.lines.empty()?a.h:other.lines.front().h);
         }
@@ -98,10 +98,10 @@ bool drawTextBlocks(TextRaster& dst,const Frame& src,const Blocks& blocks,const 
     for(auto& b:blocks){
         auto r=env.caption(src,b,b.box);
         int height=b.lines.empty()?r.h:b.lines.front().h;
-        bool guide=b.kind==3 && guideRow(r,view);
+        bool guide=b.kind==BlockKind::Ui && guideRow(r,view);
         if(guide)height=std::min(height,std::max(8,view.h/42));
-        bool clipped=env.tight(b,r) || b.kind==0;
-        bool description=banner && b.kind==3 && inside(r,bannerBody.pixels(view));
+        bool clipped=env.tight(b,r) || b.kind==BlockKind::Speaker;
+        bool description=banner && b.kind==BlockKind::Ui && inside(r,bannerBody.pixels(view));
         auto& patch=patches[i];
         const auto& sampled=inks[i++];
         if(patch.leading){
@@ -121,8 +121,8 @@ bool drawTextBlocks(TextRaster& dst,const Frame& src,const Blocks& blocks,const 
             ok&=c.text(r,b.ko,cfg.font,em,sampled.color,TextStyle::SingleLine);
             continue;
         }
-        bool centeredNarration=b.kind==1 && !cfg.subtitles && b.narration;
-        if(b.kind==1){
+        bool centeredNarration=b.kind==BlockKind::Dialogue && !cfg.subtitles && b.narration;
+        if(b.kind==BlockKind::Dialogue){
             auto zone=centeredNarration ? narrationBand.pixels(view) : cfg.regions[1].pixels(view);
             r.x=zone.x;r.w=zone.w;
             int wanted=std::min(zone.h,std::max(r.h+height/2,int(b.lines.size())*height*3/2));
@@ -143,16 +143,16 @@ bool drawTextBlocks(TextRaster& dst,const Frame& src,const Blocks& blocks,const 
             clipped=true;
         }
         auto ink=sampled.color;
-        bool bounded=b.kind==1 && !cfg.subtitles;
+        bool bounded=b.kind==BlockKind::Dialogue && !cfg.subtitles;
         if(bounded)c.clip({0,0,src.w,env.strip});
         if(clipped)c.clip(r);
         auto style=captionStyle(b,src,view,cfg,banner);
-        if(guide && b.kind==3 && b.ja.size()<=4)style=TextStyle::SingleLine;
-        const double ratio=b.kind==0 ? .80 : b.kind==1 ? .93 :
+        if(guide && b.kind==BlockKind::Ui && b.ja.size()<=4)style=TextStyle::SingleLine;
+        const double ratio=b.kind==BlockKind::Speaker ? .80 : b.kind==BlockKind::Dialogue ? .93 :
                            b.battleBanner ? .76 : 1.07;
         double em=height*cfg.scale*ratio;
         if(b.inkHeight)em=std::min(em,b.inkHeight*cfg.scale*1.10);
-        bool resultGold=ink==0xfff2e0a8 && b.kind==3 && b.lines.size()<=1 &&
+        bool resultGold=ink==0xfff2e0a8 && b.kind==BlockKind::Ui && b.lines.size()<=1 &&
                         b.box.x>=view.x+view.w/2 && b.box.h*100<=view.h*6;
         if(b.leading){
             style=TextStyle::Leading;
@@ -161,7 +161,7 @@ bool drawTextBlocks(TextRaster& dst,const Frame& src,const Blocks& blocks,const 
         }
         if(sampled.span && (sampled.margin!=INT_MAX || resultGold))
             em=std::min(em,sampled.span*cfg.scale*(ink==0xfff2e0a8?1.10:1.0));
-        if(b.kind==3 && b.lines.size()>1 && b.ko.contains(L'\n') && style==TextStyle::Leading &&
+        if(b.kind==BlockKind::Ui && b.lines.size()>1 && b.ko.contains(L'\n') && style==TextStyle::Leading &&
            !clipped && !description && !b.noErase){
             patch.leading=leadingLimits(c,r,b,obstacles,src,env,banner,cfg.font,float(em));
             if(patch.leading){
@@ -214,7 +214,7 @@ void refitCaption(TextRaster& text,RefreshLayer::Patch& patch,Rect plate,const B
         std::fill_n(pixels.data()+size_t(y)*stride+old.x,old.w,0u);
     patch.layout=plate;
     if(!plate.w || !plate.h)return;
-    Frame local(plate.w,plate.h);
+    OwnedFrame local(plate.w,plate.h);
     Canvas c(local,Canvas::Base::SpeakerPlate);
     int height=b.lines.empty()?plate.h:b.lines.front().h;
     const float em=patch.leading?patch.leading->em:float(height*cfg.scale*.80);

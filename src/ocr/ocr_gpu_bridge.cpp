@@ -277,7 +277,7 @@ public:
     // otherwise identical long reading. Keep the original detector bounds.
     void checkTinyKana(const Frame& f,Rect crop,Block& row,Ocr& stats){
         if(crop.h>32 || row.ja.size()<10 || row.confidence>=.94f)return;
-        Frame large(4*crop.w,4*crop.h);
+        OwnedFrame large(4*crop.w,4*crop.h);
         for(int y=0;y<large.h;++y)for(int x=0;x<large.w;++x)
             large.data[size_t(y)*large.w+x]=f.pixels()[size_t(crop.y+y/4)*f.w+crop.x+x/4];
         auto retry=read(large,large.rect(),false,stats,true);
@@ -311,7 +311,7 @@ public:
             for(auto cell:{left,right}){
                 auto item=wideProbe(f,cell,stats);
                 if(item.size()!=1 || !uiLabel(item.front().ja))break;
-                item.front().kind=3;
+                item.front().kind=BlockKind::Ui;
                 split.push_back(std::move(item.front()));
             }
             if(split.size()!=2)continue;
@@ -337,7 +337,7 @@ public:
                     auto r=item.box;
                     if(!uiLabel(item.ja) || item.confidence<.8f || r.h<cell.h/4 ||
                        abs(2*r.x+r.w-2*cell.x-cell.w)>cell.w/5)continue;
-                    item.kind=3;
+                    item.kind=BlockKind::Ui;
                     rows.push_back(std::move(item));
                     break;
                 }
@@ -350,14 +350,14 @@ public:
                 if(!knownUiTerm(fullName) || fullName.size()<=row.ja.size() ||
                    (!fullName.ends_with(row.ja) && !fullName.starts_with(row.ja)))continue;
                 row=std::move(result.front());
-                row.kind=3;
+                row.kind=BlockKind::Ui;
             }
         }
     }
 
     Blocks readNotice(const Frame& f,Rect r,Ocr& stats){
         // Suppress Home artwork under the translucent mask.
-        Frame mask(r.w,r.h);
+        OwnedFrame mask(r.w,r.h);
         for(int y=0;y<r.h;++y)for(int x=0;x<r.w;++x){
             int lum=luminance(f.pixels()[size_t(r.y+y)*f.w+r.x+x]);
             auto value=std::clamp((lum-104)*2,0,255);
@@ -441,7 +441,7 @@ namespace {
 // lettering. A long line, custom ROI or bright background keeps the wide pass.
 Rect cinematicBand(const Frame& f,Rect view,Rect band){
     Rect center=hud::dialogueCrop.pixels(view);
-    const auto defaults=Config{}.layout(true).regions;
+    const auto defaults=LayoutConfig{}.layout(true).regions;
     if(band!=united(defaults[0].pixels(view),defaults[1].pixels(view)))return band;
     auto pixels=f.pixels();
     int pad=std::max(1,view.h/25);
@@ -475,7 +475,7 @@ Blocks Ocr::battleCrop(const Frame& f,Rect r){
         rows=std::move(*result);
     }else rows=read(f,r,false,false);
     for(auto& row:rows){
-        row.kind=3;
+        row.kind=BlockKind::Ui;
         repair(row.ja,true);
         row.singleLine=row.clipped=true;
     }
@@ -518,7 +518,7 @@ void recoverStoryHead(const Frame& f,Rect view,Rect band,Blocks& rows,const Read
         // Retain fine kana detail, especially the size of つ versus っ.
         retry=read(f,crop);
     }else{
-        Frame mask(crop.w,crop.h);
+        OwnedFrame mask(crop.w,crop.h);
         for(int y=0;y<crop.h;++y)for(int x=0;x<crop.w;++x){
             auto p=f.pixels()[size_t(y+crop.y)*f.w+crop.x+x];
             int value=std::clamp((luminance(p)-125)*2,0,255);
@@ -643,7 +643,7 @@ static Rect missingFilmLine(const Frame& f,Rect band,const Blocks& rows){
 void recoverFilmLine(const Frame& f,Rect band,Blocks& rows,const std::function<Blocks(const Frame&)>& retry){
     auto r=missingFilmLine(f,band,rows);
     if(!r.w)return;
-    Frame mask(r.w,r.h);
+    OwnedFrame mask(r.w,r.h);
     for(int y=0;y<r.h;++y)for(int x=0;x<r.w;++x){
         auto p=f.pixels()[size_t(r.y+y)*f.w+r.x+x];
         auto v=std::clamp((luminance(p)-74)*2,0,255);
@@ -672,13 +672,13 @@ void recoverFilmLine(const Frame& f,Rect band,Blocks& rows,const std::function<B
     std::ranges::sort(rows,{},[](const Block& b){return b.box.y;});
 }
 
-Blocks Ocr::scanGpu(const Frame& f,Rect view,const Config& cfg,bool ui,bool skills,NarrationScan mode){
+Blocks Ocr::scanGpu(const Frame& f,Rect view,const RecognitionConfig& cfg,bool ui,bool skills,NarrationScan mode){
     if(ui){
         Blocks lines;
         if(skills){
             for(auto roi:skillAreas){
                 auto rows=gpu->read(f,roi.pixels(view),false,*this,true);
-                for(auto& b:rows){b.kind=3;lines.push_back(std::move(b));}
+                for(auto& b:rows){b.kind=BlockKind::Ui;lines.push_back(std::move(b));}
             }
         }else{
             auto modal=foreground(f,view);
@@ -793,7 +793,7 @@ Blocks Ocr::scanGpu(const Frame& f,Rect view,const Config& cfg,bool ui,bool skil
                 auto rows=gpu->read(f,crop,false,*this,true);
                 if(std::ranges::any_of(rows,[](auto& row){return uiLabel(row.ja);})){
                     std::erase_if(lines,[&](auto& row){return inside(row.box,crop);});
-                    for(auto& row:rows){row.kind=3;lines.push_back(std::move(row));}
+                    for(auto& row:rows){row.kind=BlockKind::Ui;lines.push_back(std::move(row));}
                 }
             }
         }
@@ -851,7 +851,7 @@ Blocks Ocr::scanGpu(const Frame& f,Rect view,const Config& cfg,bool ui,bool skil
         auto choices=cfg.regions[2].pixels(view);
         for(auto& row:gpu->read(f,choices,false,*this)){
             if(!uiLabel(row.ja) || (body && body->ja.contains(row.ja)) || (name && name->ja==row.ja))continue;
-            row.kind=2;result.push_back(std::move(row));
+            row.kind=BlockKind::Choice;result.push_back(std::move(row));
         }
         if(result.size()<2)result.clear();
     }
@@ -865,7 +865,7 @@ Blocks Ocr::scanGpu(const Frame& f,Rect view,const Config& cfg,bool ui,bool skil
             };
             std::erase_if(headings,invalid);
             for(auto& row:headings){
-                row.kind=4;
+                row.kind=BlockKind::EpisodeTitle;
                 constexpr std::wstring_view token=L"Episode";
                 auto marker=row.ja.find(token);
                 if(marker==Str::npos || numberedEpisode(row.ja) ||
@@ -886,7 +886,7 @@ Blocks Ocr::scanGpu(const Frame& f,Rect view,const Config& cfg,bool ui,bool skil
                     auto pair=gpu->wideProbe(f,full,*this);
                     std::erase_if(pair,invalid);
                     if(pair.size()==2 && matches(pair.back()) && inside(pair.back().box,r)){
-                        for(auto& line:pair)line.kind=4;
+                        for(auto& line:pair)line.kind=BlockKind::EpisodeTitle;
                         return pair;
                     }
                 }
@@ -911,7 +911,7 @@ Blocks Ocr::scanGpu(const Frame& f,Rect view,const Config& cfg,bool ui,bool skil
         // A pale uniform can defeat the first detector. Re-read just the plate
         // with the near-white lettering isolated; do not replace known names.
         if(!cfg.subtitles && (!name || (japanese(name->ja) && !knownUiTerm(name->ja)))){
-            Frame plate(speaker.w,speaker.h);
+            OwnedFrame plate(speaker.w,speaker.h);
             for(int y=0;y<speaker.h;++y)for(int x=0;x<speaker.w;++x){
                 auto px=f.pixels()[size_t(y+speaker.y)*f.w+speaker.x+x];
                 auto value=std::clamp((luminance(px)-172)*4,0,255);
@@ -921,7 +921,7 @@ Blocks Ocr::scanGpu(const Frame& f,Rect view,const Config& cfg,bool ui,bool skil
                 auto& r=line.box;
                 repairSpeaker(line.ja);
                 if((!knownUiTerm(line.ja) && line.ja!=L"A-Q") || r.h<view.h/60 || abs(2*r.x+r.w-speaker.w)>speaker.w/3)continue;
-                line.kind=0;
+                line.kind=BlockKind::Speaker;
                 r.x+=speaker.x;r.y+=speaker.y;
                 int width=fittedGlyphWidth(line.ja,r.h,85,r.w);
                 r.x=speaker.x+(speaker.w-width)/2;r.w=width;line.lines={r};

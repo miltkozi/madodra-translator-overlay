@@ -2,7 +2,7 @@
 #include "frame.h"
 
 namespace md {
-using Fixture = std::shared_ptr<const Frame>;
+using Fixture = std::shared_ptr<const OwnedFrame>;
 
 // Thread-safe cache. Keep the owner alive when binding a reference to its pixels.
 Fixture fixtureFrame(const Path&);
@@ -42,9 +42,9 @@ class AreaScaler {
     std::vector<Pixel> sums;
 public:
     explicit AreaScaler(const Frame&);
-    Frame scale(int width,int height=0) const;
+    OwnedFrame scale(int width,int height=0) const;
     void heights(int first,int last,const std::function<void(const Frame&)>& inspect) const;
 };
-Frame scaled6(const Frame&,int width,int height=0);
+OwnedFrame scaled6(const Frame&,int width,int height=0);
 void reportScaleParity();
 }

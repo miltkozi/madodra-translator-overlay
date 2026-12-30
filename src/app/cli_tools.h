@@ -1,7 +1,8 @@
 #pragma once
 #include "config.h"
+#include "block.h"
 namespace md {
 void applyLocalOverride(Config&,const std::optional<Str>& endpoint,std::optional<unsigned> port);
-int previewKind(double value);
+BlockKind previewKind(double value);
 std::map<Str,UINT64> videoMemory();
 }

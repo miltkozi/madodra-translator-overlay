@@ -105,7 +105,7 @@ void pickup(const Frame& f,Block& b,Rect v){
     }
 }
 void homeCaptions(const Frame& f,Blocks& rows,Rect v){
-    Block speech{3,{}, {},{}};
+    Block speech{BlockKind::Ui,{}, {},{}};
     const bool talking=homeSpeechVisible(f,v);
     if(talking){
         auto crop=hud::homeSpeech.pixels(v);

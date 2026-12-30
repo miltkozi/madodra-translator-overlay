@@ -6,14 +6,14 @@
 
 namespace md {
 namespace {
-void paint(Frame& f, Rect r, UINT32 color) {
+void paint(OwnedFrame& f, Rect r, UINT32 color) {
     for(int y=r.y;y<r.bottom();++y) std::fill_n(f.data.begin()+y*f.w+r.x,r.w,color);
 }
 
 bool noInkOutside(const Frame& layer, Rect r) {
     bool ink = false;
     for (int y = 0; y < layer.h; ++y) for (int x = 0; x < layer.w; ++x) {
-        if (!layer.data[y*layer.w+x]) continue;
+        if (!layer.pixels()[y*layer.w+x]) continue;
         if (x<r.x || x>=r.right() || y<r.y || y>=r.bottom()) return false;
         ink = true;
     }
@@ -37,7 +37,7 @@ void TestSuite::video4() {
     for(int i=1;i<=6;++i)timer.changed(t+100ms*i);
     test(timer.due(t+600ms), L"Continuous header animation cannot starve initial menu scan");
     {
-        Frame banner(1920,1080);
+        OwnedFrame banner(1920,1080);
         auto view=banner.rect();
         paint(banner,view,0xff272727);
         for(int x:{86,108})for(int y:{929,949,969})paint(banner,{x-3,y-3,7,7},0xffeeeeee);
@@ -55,7 +55,7 @@ void TestSuite::video4() {
         sample(t+100ms);
         bool armed=state.uiDue(t+170ms);
         auto title=bannerHeading.pixels(view);
-        state.anchors.ui.begin(banner,state.anchors.screen,{{3,title,L"マギアガチャ",L"마기아 가챠"}});
+        state.anchors.ui.begin(banner,state.anchors.screen,{{BlockKind::Ui,title,L"マギアガチャ",L"마기아 가챠"}});
         state.anchors.showingUi=true;
         paint(banner,{0,120,1060,800},0xff424242);
         auto stale=[&](UiPhase phase){return state.anchors.ui.stale(banner,banner.hash(view,false),phase);};
@@ -67,14 +67,14 @@ void TestSuite::video4() {
         test(armed && retained && switched && stale(UiPhase::autoRequest),
              L"Gacha motion never starves the first scan; title or carousel switch invalidates it");
     }
-    Frame dark(1280,720);
+    OwnedFrame dark(1280,720);
     paint(dark,dark.rect(),0xff252525);
     {
         ScanState state;
         state.anchors.showingUi=state.initialized=true;
         state.anchors.screen=dark.hash(dark.rect(),false);
         Blocks boxes;
-        for(int i=0;i<4;++i)boxes.push_back({3,{100+i*220,210,144,36},L"タブ",L"탭"});
+        for(int i=0;i<4;++i)boxes.push_back({BlockKind::Ui,{100+i*220,210,144,36},L"タブ",L"탭"});
         for(auto route:{ScanRoute::Full, ScanRoute::Commands}) {
             state.route=route;
             state.anchors.ui.begin(dark,state.anchors.screen,boxes);
@@ -92,7 +92,7 @@ void TestSuite::video4() {
         Rect name{560,533,160,34},line{390,585,350,34};
         for(int x=0;x<120;x+=12)for(auto r:{name,line})paint(first,{x+r.x,r.y,5,r.h},0xffffffff);
         StoryDisplay display;
-        display.layer={{0,name,L"名前",L"이름"},{1,line,L"会話",L"대화"}};
+        display.layer={{BlockKind::Speaker,name,L"名前",L"이름"},{BlockKind::Dialogue,line,L"会話",L"대화"}};
         display.commit(StoryDisplay::identity(display.layer),t);
         display.rememberInk(first,first.rect());
         auto growth=first;
@@ -115,15 +115,15 @@ void TestSuite::video4() {
     }
     {
         Rect plate{570,534,140,32};
-        Frame layer(dark.w,dark.h);
-        Blocks speaker{{0,plate,L"早乙女和子",L"사오토메 카즈코"}};
+        OwnedFrame layer(dark.w,dark.h);
+        Blocks speaker{{BlockKind::Speaker,plate,L"早乙女和子",L"사오토메 카즈코"}};
         test(draw(layer,dark,speaker,cfg) && noInkOutside(layer,plate),L"Long Korean speaker fits between ornaments");
-        auto body=narration({{1,{531,340,218,39},L"〈数日後…>",{}}},dark.rect());
+        auto body=narration({{BlockKind::Dialogue,{531,340,218,39},L"〈数日後…>",{}}},dark.rect());
         if(!body.empty())body.front().ko=L"〈며칠 후…〉";
-        Frame center(dark.w,dark.h);
+        OwnedFrame center(dark.w,dark.h);
         test(body.size()==1 && body[0].ja==L"〈数日後…〉" && draw(center,dark,body,cfg) &&
              noInkOutside(center,narrationBand.pixels(dark.rect())),L"Center narration uses the center band");
-        Frame white(1920,1080);
+        OwnedFrame white(1920,1080);
         paint(white,white.rect(),0xffffffff);
         paint(white,{0,103,460,90},0xff4d4d4a);
         bool blank=transition(white,white.rect());
@@ -137,8 +137,8 @@ void TestSuite::video4() {
         auto measure=[&](double scale){
             auto style=cfg;
             style.scale=scale;
-            Frame layer(dark.w,dark.h);
-            if(!draw(layer,dark,{{1,{520,598,240,36},L"物語",L"마법소녀"}},style))return 0;
+            OwnedFrame layer(dark.w,dark.h);
+            if(!draw(layer,dark,{{BlockKind::Dialogue,{520,598,240,36},L"物語",L"마법소녀"}},style))return 0;
             return int(std::ranges::count_if(layer.data,[](auto px){return luminance(px)>135;}));
         };
         int current=measure(1.),previous=measure(1./.87);
@@ -162,7 +162,7 @@ void TestSuite::video4() {
              L"Corrected speaker labels resolve to installed Korean names");
     }
     auto accept=[&](Str s,float confidence,bool battle=false){
-        Block b{3,{500,300,34,31},std::move(s),{}};
+        Block b{BlockKind::Ui,{500,300,34,31},std::move(s),{}};
         return cleanUiLine(b,confidence,dark.rect(),battle);
     };
     test(!accept(L"AだA",.99f) && !accept(L"AたA",.99f) && !accept(L"米片",.91f) && accept(L"米片",.94f) &&
@@ -188,13 +188,13 @@ void TestSuite::video4Frames(TimedOcr& session) {
         {L"1592",L"エイミー"},{L"1719",L"早乙女和子"},{L"1767",L"美樹さやか"},{L"1967",L"鹿目まどか"},
         {L"2185",L"鹿目まどか"},{L"1830",L"〈数日後…〉"},{L"1667",L"翌日"},{L"1286",L"誰かの役"},
         {L"1292",L"とっても"},{L"1296",L"思って"},{L"2239",L"マギカストーン×20"},{L"3638",L"マギカストーン×10"}}) {
-        auto f=Frame::load(file(key));
+        auto f=OwnedFrame::load(file(key));
         auto found=scan(f,key==L"3638" || key==L"2239");
         test(std::ranges::any_of(found,[&](auto& b){return b.ja.contains(word);}), L"V4 OCR "+key+L" / "+word);
         if(key==L"1719" && f.w==3840 && f.h==2160) {
             Cache local(scratch/L"guide-test.json");
             auto guides=storyGuides(f,f.rect(),&local);
-            Frame layer(f.w,f.h);
+            OwnedFrame layer(f.w,f.h);
             bool safe=guides.size()==5 && local.size()==5 && draw(layer,f,guides,cfg);
             for(auto [left,right]:std::initializer_list<std::pair<int,int>>{{1266,1460},{1762,1965},{2267,2626},{2689,2765},{3015,3202},{3503,3667}})
                 for(int y=2050;y<2150;++y)for(int x=left;x<right;++x)safe&=!layer.data[size_t(y)*f.w+x];
@@ -277,7 +277,7 @@ void TestSuite::video4Frames(TimedOcr& session) {
     }
     auto star=qa/L"star.jpg";
     if(hasFixture(star)){
-        auto f=Frame::load(star);
+        auto f=OwnedFrame::load(star);
         auto found=scan(f,true);
         test(!found.empty() && std::ranges::none_of(found,[&](auto& b){return inside(b.box,Roi{.41,.46,.18,.15}.pixels(f.rect()));}),
              L"V4 Main Quest ornament zero OCR boxes");

@@ -72,9 +72,9 @@ void TestSuite::video8Frames(){
         // pixels, as in the right-hand Home animation in V5 C02.
         auto collectionCycle=[&](const Frame& present,const Frame& restored,Rect box,bool previous){
             auto view=present.rect();
-            auto blank=present;
+            auto blank=present.clone();
             fill8(blank,box,0xff303030);
-            Blocks button{{3,box,L"受取",L"수령",{box}}};
+            Blocks button{{BlockKind::Ui,box,L"受取",L"수령",{box}}};
             UiSnapshot old;
             old.begin(present,screen8(present),button);
             old.published(button);
@@ -144,7 +144,7 @@ void TestSuite::video8Frames(){
             auto render=[&]{
                 auto captions=rows;
                 for(auto& row:captions)if(row.ko.empty())row.ko=L"번역";
-                Frame layer(f.w,f.h);
+                OwnedFrame layer(f.w,f.h);
                 verify(draw(layer,f,captions,cfg,v),L"fit");
                 return layer;
             };
@@ -154,7 +154,7 @@ void TestSuite::video8Frames(){
             }
             if(id.starts_with(L"06_")){
                 auto smallFrame=scaled6(f,400);
-                Blocks previous{{3,{138,213,54,10},L"前のポイント",{}}};
+                Blocks previous{{BlockKind::Ui,{138,213,54,10},L"前のポイント",{}}};
                 splitGuides(smallFrame,smallFrame.rect(),previous);
                 int lost=0;
                 if(previous.size()==1){
@@ -212,11 +212,11 @@ void TestSuite::video8Frames(){
                     }
                     if(model==L"5s")sweeps.add(id,source).mouse=reserveChecks(1);
                     auto tiny=scaled6(f,320);
-                    Blocks merged{{3,{173,171,59,7},L"クエスト選択",{}}};
+                    Blocks merged{{BlockKind::Ui,{173,171,59,7},L"クエスト選択",{}}};
                     splitGuides(tiny,tiny.rect(),merged);
                     verify(merged.size()==1 && merged.front().box.x>=203 && merged.front().box.right()>=229,
                            L"P2-4 low-resolution independent mouse component");
-                    Blocks equal{{3,{173,171,54,7},L"クエスト選択",{}}};
+                    Blocks equal{{BlockKind::Ui,{173,171,54,7},L"クエスト選択",{}}};
                     splitGuides(tiny,tiny.rect(),equal);
                     verify(equal.size()==1 && equal.front().box.x>=203 && equal.front().box.right()>=227,
                            L"P2-E equality at mouse left edge protects x196 through x202");
@@ -229,7 +229,7 @@ void TestSuite::video8Frames(){
                         int clipped=0,observed=0;
                         bool caption=true;
                         for(int end=first;end<=last;++end){
-                            Blocks group{{3,{x,y,end-x,endY-y},L"クエスト選択",{}}};
+                            Blocks group{{BlockKind::Ui,{x,y,end-x,endY-y},L"クエスト選択",{}}};
                             splitGuides(reduced,reduced.rect(),group);
                             if(group.size()!=1){caption=false;continue;}
                             auto box=group.front().box;
@@ -421,7 +421,7 @@ void TestSuite::video8Frames(){
             }
             if(story){
                 bool six=id.starts_with(L"15_");
-                auto body=std::ranges::find(rows,1,&Block::kind);
+                auto body=std::ranges::find(rows,BlockKind::Dialogue,&Block::kind);
                 verify(body!=rows.end() && body->lines.size()==(six?6u:4u) &&
                        (six?(contains(L"9月16日") && contains(L"シュガースター船内")):contains(L"\n9:33\n")),L"15/16 all source lines");
                 if(body==rows.end())continue;

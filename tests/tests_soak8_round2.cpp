@@ -4,7 +4,7 @@ namespace md {
 namespace {
 constexpr auto start=Clock::time_point{}+10s;
 constexpr int widths[]={3840,1920,1280,960,640,320};
-Block label(Rect box,Str text){return {3,box,std::move(text),L"번역",{box}};}
+Block label(Rect box,Str text){return {BlockKind::Ui,box,std::move(text),L"번역",{box}};}
 
 void publish(ScanState& s,const Frame& f,const Blocks& rows,Clock::time_point now){
     auto h=screen8(f);
@@ -249,14 +249,14 @@ void movingPlate(TestSuite& suite,int width,int first){
     const auto& base=*baseOwner;
     auto v=base.rect();
     auto rows=cinema?Blocks{
-        {3,{2722,1810,810,87},L"インフィニットチアーズ",L"인피니트 치어스"},
-        {3,{2766,2050,243,96},L"スキップ",L"건너뛰기"},
-        {3,{3572,2050,236,96},L"一時停止",L"일시 정지"}}:Blocks{
-        {3,{1593,358,630,67},L"フローズントライデント",L"프로즌 트라이던트"},
-        {3,{3071,1841,185,60},L"通常攻撃",L"일반 공격"},
-        {3,{3451,1661,202,58},L"戦闘スキル",L"전투 스킬"},
-        {3,{3301,2050,126,96},L"倍速",L"배속"},
-        {3,{3572,2050,236,96},L"一時停止",L"일시 정지"}};
+        {BlockKind::Ui,{2722,1810,810,87},L"インフィニットチアーズ",L"인피니트 치어스"},
+        {BlockKind::Ui,{2766,2050,243,96},L"スキップ",L"건너뛰기"},
+        {BlockKind::Ui,{3572,2050,236,96},L"一時停止",L"일시 정지"}}:Blocks{
+        {BlockKind::Ui,{1593,358,630,67},L"フローズントライデント",L"프로즌 트라이던트"},
+        {BlockKind::Ui,{3071,1841,185,60},L"通常攻撃",L"일반 공격"},
+        {BlockKind::Ui,{3451,1661,202,58},L"戦闘スキル",L"전투 스킬"},
+        {BlockKind::Ui,{3301,2050,126,96},L"倍速",L"배속"},
+        {BlockKind::Ui,{3572,2050,236,96},L"一時停止",L"일시 정지"}};
     for(auto& b:rows)b.lines={b.box};
     auto shown=scaledRows8(std::move(rows),{0,0,3840,2160},v);
     auto original=shown.front().box;
@@ -420,7 +420,7 @@ void lateBody(TestSuite& suite){
     }
 }
 
-Frame highlight(const Frame& base,Rect area,int offset,int samples){
+OwnedFrame highlight(const OwnedFrame& base,Rect area,int offset,int samples){
     auto f=base;
     for(int j=2;j<10;++j)for(int i=offset;i<offset+32;i+=4)for(int sample=0;sample<samples;++sample){
         int y=area.y+(4*j+1+2*(sample/2))*area.h/96;
@@ -514,7 +514,7 @@ void retryBudget(TestSuite& suite,int first,int last,bool original=false){
     auto v=native->rect();
     auto area=first==9629?hudBox(v,2120,305,3590,1690):
               first==22691?hudBox(v,2170,580,3400,745):hudBox(v,2750,1840,2970,1990);
-    Frame flat;
+    OwnedFrame flat;
     if(!original){flat=*native;fill8(flat,area,0xff141414);}
     const auto& base=original?*native:flat;
     auto left=highlight(base,area,2,1),right=highlight(base,area,50,1);

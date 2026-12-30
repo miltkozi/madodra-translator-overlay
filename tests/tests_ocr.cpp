@@ -48,7 +48,7 @@ Result<Blocks> TimedOcr::scan(const Frame& frame,Rect view,const Config& config,
 }
 void TestSuite::storyShort(){
     {
-        auto f=Frame::load(dir/L"story_shaa_raw_2026-12-30.jpg");
+        auto f=OwnedFrame::load(dir/L"story_shaa_raw_2026-12-30.jpg");
         const auto v=f.view();
         const auto band=storyLayout(cfg,f,v).regions[1].pixels(v);
         auto upper=band;
@@ -56,14 +56,14 @@ void TestSuite::storyShort(){
         const auto ink=storyBaselineInk(f,upper);
         test(ink.x==898 && ink.right()==1103,L"Measured double exclamation ink span");
         auto retry=[&](Rect primary,Str text,float confidence){
-            Blocks rows{{1,primary,L"シャーッ!!",{},{primary}}};
+            Blocks rows{{BlockKind::Dialogue,primary,L"シャーッ!!",{},{primary}}};
             rows.front().confidence=.94f;
             int calls=0;
             recoverStoryHead(f,v,band,rows,[&](const Frame&,Rect){
                 ++calls;
                 int h=v.h/27;
                 Rect box{896-ink.x+2*h,912-v.y-v.h*831/1000+h,209,50};
-                Block b{1,box,text,{},{box}};
+                Block b{BlockKind::Dialogue,box,text,{},{box}};
                 b.confidence=confidence;
                 return Blocks{b};
             });
@@ -87,7 +87,7 @@ void TestSuite::storyShort(){
         test(fringe.ja==L"シャーッ!!",L"One antialiased edge pixel cannot justify an extra glyph");
     }
     {
-        auto f=Frame::load(dir/L"story_nn_translated_2026-12-30.jpg");
+        auto f=OwnedFrame::load(dir/L"story_nn_translated_2026-12-30.jpg");
         const auto v=f.view();
         auto layout=storyLayout(cfg,f,v);
         const auto band=layout.regions[1].pixels(v);
@@ -96,7 +96,7 @@ void TestSuite::storyShort(){
         const auto ink=storyBaselineInk(f,upper);
         const int h=v.h/27;
         auto protect=[&](Rect primary,Str candidate,float confidence,bool improved=false){
-            Blocks rows{{1,primary,L"ん…？",{},{primary}}};
+            Blocks rows{{BlockKind::Dialogue,primary,L"ん…？",{},{primary}}};
             rows.front().confidence=.94f;
             int calls=0;
             recoverStoryHead(f,v,band,rows,[&](const Frame& input,Rect){
@@ -106,7 +106,7 @@ void TestSuite::storyShort(){
                     box.x-=ink.x-2*h;
                     box.y-=v.y+v.h*831/1000-h;
                 }
-                Block b{1,box,candidate,{},{box}};
+                Block b{BlockKind::Dialogue,box,candidate,{},{box}};
                 b.confidence=confidence;
                 return Blocks{b};
             });
@@ -125,7 +125,7 @@ void TestSuite::storyShort(){
         auto now=Clock::now();
         auto sig=storyHashes(f,v,layout);
         tracker.observeStory(sig,now,true);
-        Blocks plate{{0,{889,830,220,55},L"杏子＆さやか",{}}};
+        Blocks plate{{BlockKind::Speaker,{889,830,220,55},L"杏子＆さやか",{}}};
         auto confirm=[&](const Blocks& rows,const Config& config){
             return tracker.confirmRead(rows,false,NarrationScan::Skip,f,v,config,false,now);
         };
@@ -149,7 +149,7 @@ void TestSuite::storyShort(){
         test(pending && tracker.storyPass(f,v,layout,false,now) && confirm({},layout) &&
              !tracker.storyPending,L"Empty turn confirms in two reads without a third pass");
         tracker.dirtyStory(now);
-        test(confirm({{4,{},L"第1章",{}}},layout),L"Title-only read never requests a body retry");
+        test(confirm({{BlockKind::EpisodeTitle,{},L"第1章",{}}},layout),L"Title-only read never requests a body retry");
         auto custom=layout;
         custom.regions[1]={.16,.791,.10,.149};
         tracker.dirtyStory(now);
@@ -164,20 +164,20 @@ void TestSuite::storyShort(){
             const auto v=f.view();
             auto layout=storyLayout(cfg,f,v);
             auto rows=engine.scan(f,v,layout,false,false,NarrationScan::Skip).value();
-            auto body=std::ranges::find(rows,1,&Block::kind);
+            auto body=std::ranges::find(rows,BlockKind::Dialogue,&Block::kind);
             const bool complete=body!=rows.end() && body->ja==expected &&
                 body->lines.size()==size_t(1+std::ranges::count(expected,L'\n'));
             test(complete,label+id+L" / "+(body==rows.end()?L"(missing)":body->ja));
             if(expected==cry){
                 int end=v.x+scaledInt(2118,v.w,3840);
                 test(complete && body->box.right()>=end && body->lines.front().right()>=end &&
-                     std::ranges::any_of(rows,[](const Block& b){return b.kind==0 && b.ja==L"？？？";}),
+                     std::ranges::any_of(rows,[](const Block& b){return b.kind==BlockKind::Speaker && b.ja==L"？？？";}),
                      label+id+L" / full plate and both exclamations covered");
             }
             return rows;
         };
         auto shot=[&](Str name,const Str& expected){
-            read(Frame::load(dir/(L"story_"+name+L"_2026-12-30.jpg")),expected,name);
+            read(OwnedFrame::load(dir/(L"story_"+name+L"_2026-12-30.jpg")),expected,name);
         };
         shot(L"emiri_gasagasa_raw",emiri);
         shot(L"shaa_raw",cry);
@@ -188,7 +188,7 @@ void TestSuite::storyShort(){
         shot(L"nn_translated",reaction);
         // 30 fps, 22.54.36 (Emiri) and 00.18.35 (other turns). Observe
         // the blank beat and typewriter frames before the first diamond.
-        auto frame=[&](int n){return Frame::load(dir/L"vid_story6"/std::format(L"{:05}.png",n));};
+        auto frame=[&](int n){return OwnedFrame::load(dir/L"vid_story6"/std::format(L"{:05}.png",n));};
         auto replay=[&](std::initializer_list<int> before,int onset,int settled,int later,const Str& expected){
             auto state=std::make_unique<ScanState>();
             auto& tracker=state->dialogue;
@@ -223,7 +223,7 @@ void TestSuite::storyShort(){
             read(frame(later),expected,std::to_wstring(later));
             // Force a transient name-only result on the very same pixels.
             tracker.dirtyStory(t+200ms);
-            std::erase_if(rows,[](auto& b){return b.kind==1;});
+            std::erase_if(rows,[](auto& b){return b.kind==BlockKind::Dialogue;});
             auto retry=t+300ms;
             test(!tracker.confirmRead(rows,false,NarrationScan::Skip,f,v,layout,false,retry) &&
                  !tracker.storyPass(f,v,layout,false,retry+79ms) &&
@@ -243,7 +243,7 @@ void TimedOcr::report(){
     gpuTiming={};
 }
 void fixture(const Path& path, bool ui) {
-    Frame f(1600, 900);
+    OwnedFrame f(1600, 900);
     for (int y = 0; y < f.h; ++y)
         for (int x = 0; x < f.w; ++x) {
             double glow = std::exp(-std::pow((x - 820.) / 650, 2) - std::pow((y - 210.) / 440, 2));
@@ -306,7 +306,7 @@ void TestSuite::video(TimedOcr& session) {
             for (auto& item : fs::directory_iterator(folder)) {
                 if (item.path().extension() != L".png") continue;
                 auto id = item.path().stem().wstring();
-                auto shot = Frame::load(item.path());
+                auto shot = OwnedFrame::load(item.path());
                 auto area = viewport(shot.w, shot.h);
                 auto begin = Clock::now();
                 auto hud = SceneRouter::anchors(shot, area);
@@ -329,8 +329,8 @@ void TestSuite::video(TimedOcr& session) {
                 if (!std::wstring_view(L"k050 k592 k316 0932 1009 1210 1276 1461 1632 2024 2268 2297").contains(id))
                     continue;
                 if (id == L"1210" && shot.w == 3840 && shot.h == 2160) {
-                    Blocks dual{{3, {541, 354, 514, 90}, L"キンギンザイホウ", {}},
-                                {3, {2723, 357, 586, 80}, L"どこでそんな言葉を", {}}};
+                    Blocks dual{{BlockKind::Ui, {541, 354, 514, 90}, L"キンギンザイホウ", {}},
+                                {BlockKind::Ui, {2723, 357, 586, 80}, L"どこでそんな言葉を", {}}};
                     filterForeground(shot, area, dual);
                     test(dual.size() == 1 && dual.front().box.x > area.w / 2,
                          L"v2 dual 1210 equally confident lines");
@@ -376,7 +376,7 @@ void TestSuite::ocrFixtures(){
 
 void TestSuite::rubyGuards(){
     {
-        Frame f(1544,720);
+        OwnedFrame f(1544,720);
         const auto view=f.view();
         const auto layout=Config{}.layout(true);
         const auto speaker=layout.regions[0].pixels(view);
@@ -393,8 +393,8 @@ void TestSuite::rubyGuards(){
              L"Cinematic speaker and two dialogue baselines survive ruby filtering");
     }
     for(int h:{28,32}){
-        Blocks distant={{1,{880,436-4-h,160,h},L"ありがとう",{}},
-                        {1,{672,436,576,52},L"これからもよろしくね先生",{}}};
+        Blocks distant={{BlockKind::Dialogue,{880,436-4-h,160,h},L"ありがとう",{}},
+                        {BlockKind::Dialogue,{672,436,576,52},L"これからもよろしくね先生",{}}};
         auto combined=narration(distant,{0,0,1920,1080});
         test(combined.size()==1 && combined[0].ruby.empty() &&
              combined[0].ja==L"ありがとう\nこれからもよろしくね先生",
@@ -402,8 +402,8 @@ void TestSuite::rubyGuards(){
         removeRuby(distant);
         test(distant.size()==2 && distant[1].ruby.empty(),
              L"Hiragana ruby requires kanji under the reading / h="+std::to_wstring(h));
-        Blocks kanaOnly={{1,{880,436-4-h,160,h},L"ありがとう",{}},
-                         {1,{726,436,468,52},L"これからもよろしくね",{}}};
+        Blocks kanaOnly={{BlockKind::Dialogue,{880,436-4-h,160,h},L"ありがとう",{}},
+                         {BlockKind::Dialogue,{726,436,468,52},L"これからもよろしくね",{}}};
         auto kept=narration(kanaOnly,{0,0,1920,1080});
         test(kept.size()==1 && kept[0].ruby.empty() &&
              kept[0].ja==L"ありがとう\nこれからもよろしくね",
@@ -413,8 +413,8 @@ void TestSuite::rubyGuards(){
              L"Keep mixed-height hiragana dialogue / h="+std::to_wstring(h));
     }
     // Centered positive fixture: kanji lies strictly beneath the centered reading with no unrelated kanji.
-    Blocks centeredKanji={{1,{850,400,220,32},L"じょうちょうせい",{}},
-                          {1,{726,436,468,52},L"これは冗長性のことだよ",{}}};
+    Blocks centeredKanji={{BlockKind::Dialogue,{850,400,220,32},L"じょうちょうせい",{}},
+                          {BlockKind::Dialogue,{726,436,468,52},L"これは冗長性のことだよ",{}}};
     auto centered=narration(centeredKanji,{0,0,1920,1080});
     test(centered.size()==1 && centered[0].ruby.size()==1 && centered[0].ja==L"これは冗長性のことだよ",
          L"Centered hiragana reading over directly aligned kanji");
@@ -422,8 +422,8 @@ void TestSuite::rubyGuards(){
     test(centeredKanji.size()==1 && centeredKanji[0].ruby.size()==1 && centeredKanji[0].ja==L"これは冗長性のことだよ",
          L"Relaxed ruby height over directly aligned kanji");
     // Left-aligned dialogue fixture matching real game layout.
-    Blocks leftKanji={{1,{100,100,220,32},L"じょうちょうせい",{}},
-                      {1,{100,136,620,52},L"冗長性が備わっているだろうけど",{}}};
+    Blocks leftKanji={{BlockKind::Dialogue,{100,100,220,32},L"じょうちょうせい",{}},
+                      {BlockKind::Dialogue,{100,136,620,52},L"冗長性が備わっているだろうけど",{}}};
     removeRuby(leftKanji);
     test(leftKanji.size()==1 && leftKanji[0].ruby.size()==1 && leftKanji[0].ja==L"冗長性が備わっているだろうけど",
          L"Left-aligned padded hiragana ruby stripped over kanji");
@@ -459,25 +459,25 @@ void TestSuite::ocr() {
     test(!uiLabel(L"十・") && !uiLabel(L"☆十。") && uiLabel(L"次") && uiLabel(L"魔法少女"),
          L"Single glyph after punctuation removal");
     Blocks ruby = {
-        {3, {20, 10, 51, 12}, L"まほう", {}}, {3, {145, 10, 51, 12}, L"別", {}}, {3, {18, 25, 85, 31}, L"魔法", {}}};
+        {BlockKind::Ui, {20, 10, 51, 12}, L"まほう", {}}, {BlockKind::Ui, {145, 10, 51, 12}, L"別", {}}, {BlockKind::Ui, {18, 25, 85, 31}, L"魔法", {}}};
     removeRuby(ruby);
     test(ruby.size() == 2 && ruby[0].ja == L"別", L"Ruby height ratio and x-overlap");
     Blocks hiraRuby = {
-        {1, {100, 100, 220, 32}, L"じょうちょうせい", {}},
-        {1, {100, 136, 620, 52}, L"冗長性が備わっているだろうけど", {}},
-        {1, {100, 20, 420, 52}, L"もちろん、工学的に何重もの", {}}};
+        {BlockKind::Dialogue, {100, 100, 220, 32}, L"じょうちょうせい", {}},
+        {BlockKind::Dialogue, {100, 136, 620, 52}, L"冗長性が備わっているだろうけど", {}},
+        {BlockKind::Dialogue, {100, 20, 420, 52}, L"もちろん、工学的に何重もの", {}}};
     removeRuby(hiraRuby);
     test(hiraRuby.size() == 2 && hiraRuby[0].ja == L"冗長性が備わっているだろうけど" && hiraRuby[0].ruby.size() == 1 &&
              hiraRuby[1].ja == L"もちろん、工学的に何重もの",
          L"Padded hiragana ruby is stripped while normal dialogue lines remain");
     Blocks hiraLines = {
-        {1, {100, 80, 300, 48}, L"ありがとう", {}},
-        {1, {100, 134, 420, 52}, L"これからもよろしくね", {}}};
+        {BlockKind::Dialogue, {100, 80, 300, 48}, L"ありがとう", {}},
+        {BlockKind::Dialogue, {100, 134, 420, 52}, L"これからもよろしくね", {}}};
     removeRuby(hiraLines);
     test(hiraLines.size() == 2 && hiraLines[1].ruby.empty(),
          L"Equal-height hiragana dialogue line is never stripped as ruby");
     ocrFixtures();
-    auto f = Frame::load(dir / L"story.png");
+    auto f = OwnedFrame::load(dir / L"story.png");
     auto view = f.rect();
     {
         Ocr missing;
@@ -511,7 +511,7 @@ void TestSuite::ocr() {
                             : std::vector<Range>{{818, 940},   {1296, 1442}, {1909, 2103}, {2462, 2538},
                                                  {2788, 3147}, {3210, 3286}, {3481, 3557}};
                     for (auto& b : *first) b.ko = L"번역";
-                    Frame layer(image.w, image.h);
+                    OwnedFrame layer(image.w, image.h);
                     bool cleanBar = draw(layer, image, *first, layout, area);
                     for (auto [left, right] : keys)
                         for (int y = 2050; y < 2150; ++y)
@@ -576,14 +576,14 @@ void TestSuite::ocr() {
 
 void TestSuite::winrtOcr() {
     if(!selected(L"ocr"))ocrFixtures();
-    auto f = Frame::load(dir / L"story.png");
+    auto f = OwnedFrame::load(dir / L"story.png");
     auto view = f.rect();
     auto h = f.hash(view, false);
     test(!Frame::changed(h, f.hash(view, false), false) &&
-             Frame::changed(h, Frame::load(dir / L"menu.png").hash(view, false), false),
+             Frame::changed(h, OwnedFrame::load(dir / L"menu.png").hash(view, false), false),
          L"Change detector");
     {
-        Frame large(3840, 2160);
+        OwnedFrame large(3840, 2160);
         std::fill(large.data.begin(), large.data.end(), 0xff303040);
         auto beginHash = Clock::now();
         auto sample = large.hash(cfg.regions[1].pixels(large.rect()), true);
@@ -637,7 +637,7 @@ void TestSuite::winrtOcr() {
                 for (int x = r.x + r.w / 4; x < r.right(); ++x) partialFrame.data[y * image.w + x] = 0xffe4ddd3;
             UiSnapshot snap;
             snap.begin(partialFrame, partialFrame.hash(image.rect(), false),
-                       {{3, Roi{.628, .21, .049, .028}.pixels(image.rect()), L"記憶の", {}}});
+                       {{BlockKind::Ui, Roi{.628, .21, .049, .028}.pixels(image.rect()), L"記憶の", {}}});
             test(snap.grew(image), L"Real thin bubble strokes beyond partial OCR bounds");
         }
         if (hasFixture(refs / L"live-cutscene-aq.jpg")) {
@@ -672,21 +672,21 @@ void TestSuite::winrtOcr() {
     off.episode = false;
     auto disabled = ocr.scan(f, view, off, false);
     auto hasTitle = [](auto& value) {
-        return value && std::ranges::any_of(*value, [](auto& b) { return b.kind == 4; });
+        return value && std::ranges::any_of(*value, [](auto& b) { return b.kind == BlockKind::EpisodeTitle; });
     };
     test(hasTitle(read) && empty && empty->empty() && disabled && !hasTitle(disabled),
          L"Episode title gated on dialogue / setting");
     auto menuCfg = cfg;
     menuCfg.autoUi = true;
-    auto menuStory = ocr.scan(Frame::load(dir / L"menu.png"), view, menuCfg, false);
+    auto menuStory = ocr.scan(OwnedFrame::load(dir / L"menu.png"), view, menuCfg, false);
     test(menuStory && menuStory->empty(), L"Bottom menu action does not enable story or title in automatic mode");
     if (read && !read->empty()) {
         cfg.original = true;
         for (auto& b : *read)
-            if (b.kind == 1)
+            if (b.kind == BlockKind::Dialogue)
                 b.ko = L"소중한 친구들과 함께라면 어떤 일이 있어도 괜찮을 거예요.\n힘들 때도 서로 도와주기로 "
                        L"약속했어요.\n이제 우리 모두 집으로 돌아가요.\n내일도 다시 만나요.";
-        Frame layer(f.w, f.h);
+        OwnedFrame layer(f.w, f.h);
         test(draw(layer, f, *read, cfg), L"DirectWrite 4-line fit + Japanese");
     }
 }

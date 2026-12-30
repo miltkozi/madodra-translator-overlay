@@ -10,7 +10,7 @@ void appendDetection(const Frame& frame,Blocks& lines,Rect r,Str s,float confide
     // background box below the skill description. It cannot be a
     // ruby base for the smaller, valid Japanese lines above it.
     if(ui && r.h>frame.h/5 && !japanese(s))return;
-    Block line{ui?3:1,r,std::move(s),{},{r}};
+    Block line{ui?BlockKind::Ui:BlockKind::Dialogue,r,std::move(s),{},{r}};
     line.confidence=confidence;
     // Keep the complete icon cell available for pixel measurement
     // before the generic prefix cleanup estimates a glyph advance.
@@ -203,7 +203,7 @@ static std::vector<StoryRowEvidence> storyEvidence(const Frame& f,Rect view,Rect
     return evidence;
 }
 
-bool selectStory(const Frame& f,Rect view,const Config& cfg,Rect speaker,Blocks& rows,
+bool selectStory(const Frame& f,Rect view,const LayoutConfig& cfg,Rect speaker,Blocks& rows,
                  std::optional<Block>& name,std::optional<Block>& body){
     const auto dialogue=cfg.regions[1].pixels(view);
     const auto evidence=storyEvidence(f,view,dialogue,rows,cfg.subtitles);
@@ -224,7 +224,7 @@ bool selectStory(const Frame& f,Rect view,const Config& cfg,Rect speaker,Blocks&
             if(width>0 && width<r.w && mid-width/2>=r.x && mid+width/2<=r.right()){
                 row.box={mid-width/2,r.y,width,r.h};row.lines={row.box};
             }
-            row.kind=0;name=row;continue;
+            row.kind=BlockKind::Speaker;name=row;continue;
         }
         if(!inside(r,dialogue) || !japanese(s))continue;
         if(evidence[i].suspect)continue;
@@ -265,7 +265,7 @@ static bool aqPlate(const Frame& f,Rect view){
            hits(2032,1511,2058,1533)>35;
 }
 
-void finishOcr(const Frame& f,Rect view,const Config& cfg,bool ui,bool skills,bool winOcr,Blocks& rows){
+void finishOcr(const Frame& f,Rect view,const LayoutConfig& cfg,bool ui,bool skills,bool winOcr,Blocks& rows){
     if(ui){
         if(skills)std::erase_if(rows,[&](const Block& b){
             return scalarCount(b.ja)<2 || b.box.h<view.h/65 || b.box.h>view.h/12;
@@ -273,23 +273,23 @@ void finishOcr(const Frame& f,Rect view,const Config& cfg,bool ui,bool skills,bo
         else filterForeground(f,view,rows);
         finishUi(f,view,rows,skills);
     }
-    if(!ui && !cfg.subtitles && std::ranges::any_of(rows,[](const Block& b){return b.kind==1;}) &&
+    if(!ui && !cfg.subtitles && std::ranges::any_of(rows,[](const Block& b){return b.kind==BlockKind::Dialogue;}) &&
        aqPlate(f,view)){
         auto r=hud::aqSpeaker.pixels(view);
-        std::erase_if(rows,[](const Block& b){return b.kind==0;});
-        rows.insert(rows.begin(),Block{0,r,L"A-Q",{}, {r}});
+        std::erase_if(rows,[](const Block& b){return b.kind==BlockKind::Speaker;});
+        rows.insert(rows.begin(),Block{BlockKind::Speaker,r,L"A-Q",{}, {r}});
     }
     if(!ui && !cfg.subtitles && storyKeys(f,view))
         recoverUnknownSpeaker(f,view,cfg.regions[0].pixels(view),rows);
     bool reward = ui && rewardToast(f,view);
     for (auto& b : rows) {
-        if(b.kind==1){
+        if(b.kind==BlockKind::Dialogue){
             // WinRT confuses the isolated initial お with あ on this
             // short plate. Restrict the repair to the entire utterance.
             if(winOcr && b.ja==L"あまえは" && storyKeys(f,view))b.ja=L"おまえは";
             repairDialogue(b.ja);
         }
-        if(b.kind==0){
+        if(b.kind==BlockKind::Speaker){
             repairSpeaker(b.ja);
             if(unknownSpeaker(b.ja))b.ko=b.ja;
             b.box=speakerCaption(f,view,b.box,b.ja);

@@ -168,6 +168,8 @@ int selfTest(const std::string& glossary) {
     };
     require(batch.captions.size() == 3 && has("条件") && has("パーティ") && has("魔法少女") &&
         std::ranges::any_of(batch.captions, [](const auto& c) { return c.ruby.size() == 1; }), "UI");
+    require(std::ranges::all_of(batch.captions, [](const auto& c) { return c.kind == BlockKind::Ui; }) &&
+            batch.json().contains("\"kind\":3"), "Caption wire kind");
     using enum TranslateProvider;
     require(MobileEngine::validateEndpoint(RemotePlamo, "http://100.70.0.1").privateHost, "LAN");
     try { MobileEngine::validateEndpoint(RemotePlamo, "http://example.com"); }

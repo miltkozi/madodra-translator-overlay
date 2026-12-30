@@ -31,9 +31,9 @@ class Ocr{
     void clearSequence();
     std::array<OcrFailures,2> failures{};
     bool lastUi=false;
-    Result<Blocks> scanRaw(const Frame&,Rect,const Config&,bool,bool skills=false,NarrationScan narrationMode=NarrationScan::Auto);
+    Result<Blocks> scanRaw(const Frame&,Rect,const RecognitionConfig&,bool,bool skills=false,NarrationScan narrationMode=NarrationScan::Auto);
     std::unique_ptr<OcrGpu> gpu;
-    Blocks scanGpu(const Frame&,Rect,const Config&,bool,bool skills=false,NarrationScan narrationMode=NarrationScan::Auto);
+    Blocks scanGpu(const Frame&,Rect,const RecognitionConfig&,bool,bool skills=false,NarrationScan narrationMode=NarrationScan::Auto);
     void fallback();
     winrt::Windows::Media::Ocr::OcrEngine engine{nullptr};
     std::optional<Frame::Hash> titleHash;
@@ -56,6 +56,6 @@ public:
     Blocks battleCrop(const Frame&,Rect);
     Clock::time_point retryAt()const{return gpu?failures[lastUi].retry:Clock::time_point{};}
     void prepare(const Str&,const Path& directory=root/L"ocr_gpu",const Str& model=L"auto",Cancel cancelled=[]{return false;});
-    Result<Blocks> scan(const Frame&,Rect,const Config&,bool,bool skills=false,NarrationScan narrationMode=NarrationScan::Auto);
+    Result<Blocks> scan(const Frame&,Rect,const RecognitionConfig&,bool,bool skills=false,NarrationScan narrationMode=NarrationScan::Auto);
 };
 }

@@ -14,13 +14,13 @@ static bool mouseAt(const Frame& f){
     int top=h*guideInkTop/1000,bottom=h*guideInkEnd/1000;
     int last=-1;
     for(int x=w*605/1000;x<w*636/1000;++x)for(int y=top;y<bottom;++y)
-        if(luminance(f.data[size_t(y)*w+x])>=199)last=x;
+        if(luminance(f.pixels()[size_t(y)*w+x])>=199)last=x;
     if(last<0)return false;
     int left=MulDiv(w,542,1000);
     bool good=true;
     for(int delta=-10;delta<=2;++delta){
         int end=MulDiv(w,724,1000)+delta;
-        Blocks merged{{3,{left,top,end-left,bottom-top},L"クエスト選択",{}}};
+        Blocks merged{{BlockKind::Ui,{left,top,end-left,bottom-top},L"クエスト選択",{}}};
         splitGuides(f,f.rect(),merged);
         if(merged.size()!=1 || merged.front().box.x<=last)good=false;
     }
@@ -45,7 +45,7 @@ void Sweeps8::run(TestSuite& suite)const{
                 playerErrors[h-first]=(foreground(f,f.rect()).reward==RewardPanel::Player)!=player;
             if(source.mouse && h<=360)mouseErrors[h-first]=!mouseAt(f);
             if(source.hovers.empty())return;
-            auto blank=f;
+            auto blank=f.clone();
             fill8(blank,(coin?coin8:acquire8).pixels(f.rect()),coin?0xffaaa9aa:0xff433b37);
             const auto baseline=screen8(blank),hash=screen8(f);
             for(size_t i=0;i<source.hovers.size();++i){

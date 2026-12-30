@@ -5,7 +5,7 @@
 namespace md {
 namespace {
 bool exactComposite(RasterView source){
-    Frame initial(source.w+3,source.h+1);
+    OwnedFrame initial(source.w+3,source.h+1);
     uint32_t seed=17;
     for(auto& p:initial.data)p=seed=seed*1664525u+1013904223u;
     for(Rect r:{initial.rect(),Rect{-9,-1,38,6},Rect{1,1,source.w-2,source.h-2},
@@ -35,9 +35,9 @@ bool premultiplied(const auto& f){
 }
 bool closePixels(const Frame& a,const Frame& b){
     if(a.w!=b.w || a.h!=b.h)return false;
-    for(size_t i=0;i<a.data.size();++i)
+    for(size_t i=0;i<a.pixels().size();++i)
         for(int c:{0,8,16,24})
-            if(abs(int(a.data[i]>>c&255)-int(b.data[i]>>c&255))>2)return false;
+            if(abs(int(a.pixels()[i]>>c&255)-int(b.pixels()[i]>>c&255))>2)return false;
     return true;
 }
 }
@@ -50,7 +50,7 @@ void TestSuite::video8(){
 void TestSuite::video8Units(){
     auto check=[&](bool ok,Str label){test(ok,L"V8 "+label);};
     {
-        Frame src(259,257);
+        OwnedFrame src(259,257);
         for(int y=0;y<src.h;++y)for(int x=0;x<src.w;++x){
             // Include noncanonical transparent RGB, saturation and mixed blocks.
             auto alpha=uint32_t(y==256?(x%2?0:255):y);
@@ -59,11 +59,11 @@ void TestSuite::video8Units(){
         check(exactComposite({src.w,src.h,src.pixels()}),L"Exact SIMD source-over, alpha 0..255 and clipping");
         for(bool fallback:{false,true}){
             ScopedWicReadback path(fallback);
-            Frame f(640,360);
+            OwnedFrame f(640,360);
             std::ranges::fill(f.data,0xff404040);
             RefreshLayer layer;
             Rect box{122,98,175,37};
-            check(drawCached(layer,f,{{3,box,L"表示",L"표시",{box}}},Config{}) &&
+            check(drawCached(layer,f,{{BlockKind::Ui,box,L"表示",L"표시",{box}}},Config{}) &&
                   layer.mappedText()!=fallback && exactComposite(layer.text()),
                   fallback?L"Exact readback raster composition":L"Exact mapped raster composition");
         }
@@ -88,14 +88,14 @@ void TestSuite::video8Units(){
               !attempt([]{validateEndpoint(L"http://127.0.0.1:18083");}),L"loopback port allowlist");
     }
     {
-        Frame f(960,540);
+        OwnedFrame f(960,540);
         fill8(f,f.rect(),0xff1e1e1e);
         Rect r{300,290,192,48};
         auto dark=f;
         // Exactly 40/576 sampled pixels, balanced across the four quarters.
         for(int i=0;i<40;++i)fill8(f,{r.x+4*(i%4*12+i/4),r.y+4*(i/4),4,4},0xfffafafa);
         UiSnapshot snap;
-        snap.begin(f,screen8(f),{{3,r,L"美国織莉子",{}}});
+        snap.begin(f,screen8(f),{{BlockKind::Ui,r,L"美国織莉子",{}}});
         auto dust=f;
         fill8(dust,{r.x+40,r.y+40,8,4},0xffffffff);
         check(!snap.stale(f,screen8(f),UiPhase::displayed) && !snap.stale(dust,screen8(dust),UiPhase::displayed),
@@ -107,7 +107,7 @@ void TestSuite::video8Units(){
         auto glint=dark;
         fill8(glint,{r.x,r.y,12,16},0xfffafafau);
         UiSnapshot spark;
-        spark.begin(glint,screen8(glint),{{3,r,L"小さな光",{}}});
+        spark.begin(glint,screen8(glint),{{BlockKind::Ui,r,L"小さな光",{}}});
         check(!spark.stale(dark,screen8(dark),UiPhase::displayed),L"P2-2 localized sparkle is not distributed ink");
         auto state=std::make_unique<ScanState>();
         auto& s=*state;
@@ -119,14 +119,14 @@ void TestSuite::video8Units(){
         s.anchors.dualPanel=false;
         check(!s.uiDue(t+600ms) && s.uiDue(t+735ms),L"10 single panel still waits for typing");
         auto reads=[&](Str clock){
-            auto rows=narration({{1,{380,152,200,26},L"9月16日",{}},{1,{426,198,108,26},clock,{}},
-                                 {1,{380,244,200,26},L"月軌道上",{}}},f.rect());
+            auto rows=narration({{BlockKind::Dialogue,{380,152,200,26},L"9月16日",{}},{BlockKind::Dialogue,{426,198,108,26},clock,{}},
+                                 {BlockKind::Dialogue,{380,244,200,26},L"月軌道上",{}}},f.rect());
             return !rows.empty() && rows.front().lines.size()==3;
         };
         check(reads(L"0:00") && reads(L"9：59") && reads(L"23:59") && !reads(L"9:60") &&
               !reads(L"24:00") && !reads(L"9:3"),L"16 clock ranges");
-        Blocks ordinary{{3,{44,22,170,27},L"ミッション",{}}, {3,{61,220,97,27},L"チャレンジ",{}},
-                        {3,{489,220,84,24},L"推奨",{}},{3,{256,192,140,30},L"メインクエスト",{}}};
+        Blocks ordinary{{BlockKind::Ui,{44,22,170,27},L"ミッション",{}}, {BlockKind::Ui,{61,220,97,27},L"チャレンジ",{}},
+                        {BlockKind::Ui,{489,220,84,24},L"推奨",{}},{BlockKind::Ui,{256,192,140,30},L"メインクエスト",{}}};
         arrangeUi(f,f.rect(),ordinary);
         auto same=[&](Str ja,int x){
             auto it=std::ranges::find(ordinary,ja,&Block::ja);
@@ -134,17 +134,17 @@ void TestSuite::video8Units(){
         };
         check(same(L"推奨",489) && same(L"チャレンジ",61) && same(L"メインクエスト",256) &&
               std::ranges::none_of(ordinary,&Block::noErase),L"8/9/13 no carousel or sword clipping without anchors");
-        Blocks unrecognized{{3,{8,8,200,30},L"らメインクエスト",{}},{3,{310,143,250,40},L"UNKNOWN",{}}};
+        Blocks unrecognized{{BlockKind::Ui,{8,8,200,30},L"らメインクエスト",{}},{BlockKind::Ui,{310,143,250,40},L"UNKNOWN",{}}};
         arrangeUi(f,f.rect(),unrecognized);
         check(unrecognized.size()==1 && unrecognized.front().ja==L"メインクエスト" &&
               unrecognized.front().clipped && !unrecognized.front().noErase,L"8/22 unknown logo and arrow prefix");
     }
     {
-        Frame uhd(3840,2160);
+        OwnedFrame uhd(3840,2160);
         fill8(uhd,uhd.rect(),0xff242424u);
         Rect a{800,450,620,96},b{2100,1600,620,96};
         // Use two independent UI regions. Story rows share a dialogue layout.
-        Blocks words{{3,a,L"台詞",L"첫 대사",{a}},{3,b,L"続き",L"다음 대사",{b}}};
+        Blocks words{{BlockKind::Ui,a,L"台詞",L"첫 대사",{a}},{BlockKind::Ui,b,L"続き",L"다음 대사",{b}}};
         RefreshLayer layer;
         bool ok=drawCached(layer,uhd,words,Config{});
         const auto baseline=layer.refreshedAt();
@@ -174,13 +174,13 @@ void TestSuite::video8Units(){
         check(!refreshBackground(layer,uhd,baseline+600ms),L"UHD both baselines committed");
     }
     {
-        Frame base(960,540);
+        OwnedFrame base(960,540);
         fill8(base,base.rect(),0xff1f1f1fu);
-        Frame pan=base;
+        OwnedFrame pan=base;
         fill8(pan,pan.rect(),0xff676767u);
         Config opt;
         Rect r{246,438,468,42};
-        Blocks words{{1,r,L"変わらない台詞",L"같은 대사",{r}}};
+        Blocks words{{BlockKind::Dialogue,r,L"変わらない台詞",L"같은 대사",{r}}};
         auto state=std::make_unique<ScanState>();
         auto& s=*state;
         s.route=ScanRoute::Dialogue;
@@ -213,12 +213,12 @@ void TestSuite::video8Units(){
         check(refreshed && !layer.regions().front().lines.empty() &&
               layer.regions().front().lines.front().protectedInk,L"P1-8 white text preserves dark backing");
         Rect narrow{438,438,84,42};
-        Blocks wide{{1,narrow,L"台詞",L"같은 대사가 계속 보입니다\n두 번째 줄도 선명합니다",{narrow}}};
+        Blocks wide{{BlockKind::Dialogue,narrow,L"台詞",L"같은 대사가 계속 보입니다\n두 번째 줄도 선명합니다",{narrow}}};
         Config translucent;
         translucent.opacity=.1;
-        auto composite=[](Frame background,const Frame& overlay){
+        auto composite=[](OwnedFrame background,const Frame& overlay){
             for(size_t i=0;i<background.data.size();++i){
-                auto over=overlay.data[i];
+                auto over=overlay.pixels()[i];
                 int inv=255-int(over>>24);
                 UINT32 color=0xff000000;
                 for(int k:{0,8,16})color|=std::min(255u,(over>>k&255)+((background.data[i]>>k&255)*inv+127)/255)<<k;
@@ -227,7 +227,7 @@ void TestSuite::video8Units(){
             return background;
         };
         for(bool light:{true,false}){
-            Frame source(960,540),reverse(960,540);
+            OwnedFrame source(960,540),reverse(960,540);
             fill8(source,source.rect(),light?0xff151515:0xfffafafa);
             fill8(reverse,reverse.rect(),light?0xfffafafa:0xff151515);
             RefreshLayer local;
@@ -291,7 +291,7 @@ void TestSuite::video8Units(){
             fill8(base,line,0xfffafafa);
             fill8(pan,line,0xfffafafa);
             RefreshLayer initial,repaint;
-            Frame plain(base.w,base.h);
+            OwnedFrame plain(base.w,base.h);
             consistent=drawCached(initial,base,wide,translucent) && draw(plain,base,wide,translucent) &&
                        plain.data==initial.image()->data && drawCached(repaint,pan,wide,translucent);
             auto start=*initial.image();
@@ -303,8 +303,8 @@ void TestSuite::video8Units(){
         }
         check(consistent,L"P2-I stationary stroke keeps initial and refreshed alpha consistent");
         Rect left{60,100,128,32},right{602,100,128,32};
-        Blocks group(10,Block{3,left,L"共有",L"공유",{left}});
-        group.push_back({3,right,L"別",L"별도",{right}});
+        Blocks group(10,Block{BlockKind::Ui,left,L"共有",L"공유",{left}});
+        group.push_back({BlockKind::Ui,right,L"別",L"별도",{right}});
         RefreshLayer fair;
         bool drawn=drawCached(fair,base,group,opt);
         fair.setBudget(0ms);
@@ -317,38 +317,38 @@ void TestSuite::video8Units(){
         auto dialogue=words.front();
         dialogue.box={210,378,540,32};dialogue.lines={dialogue.box};
         opt.regions[1]={.18,.70,.64,.06};opt.original=true;
-        Frame layer73(960,540);
+        OwnedFrame layer73(960,540);
         check(draw(layer73,pan,{dialogue},opt) && clear8(layer73,{0,0,960,355}) &&
               !clear8(layer73,dialogue.box) && captionStyle(dialogue,pan,pan.rect(),opt)==TextStyle::Dialogue,
               L"P2-7 original dialogue centered at 73 percent stays in custom ROI");
-        auto nar=narration({{1,{340,192,280,32},L"一行目",{}},{1,{340,270,280,32},L"二行目",{}}},pan.rect());
+        auto nar=narration({{BlockKind::Dialogue,{340,192,280,32},L"一行目",{}},{BlockKind::Dialogue,{340,270,280,32},L"二行目",{}}},pan.rect());
         nar.front().ko=L"하나\n둘\n셋";
-        Frame mismatch(960,540);
+        OwnedFrame mismatch(960,540);
         check(nar.front().narration && draw(mismatch,pan,nar,cfg) && clear8(mismatch,{0,400,960,140}),
               L"P2-7 narration with a different translation line count fits the band");
         for(Str title:{L"コラボガチャ",L"らミッション"}){
-            Blocks header{{3,{12,12,210,32},title,{}}};
+            Blocks header{{BlockKind::Ui,{12,12,210,32},title,{}}};
             arrangeUi(pan,pan.rect(),header);
             check(header.size()==1 && header.front().ja==(title.starts_with(L"ら")?L"ミッション":title),
                   L"P2-9 preserve legitimate header prefixes "+title);
         }
         for(Str title:{L"START",L"TART MAGICA"}){
-            Blocks logo{{3,{66,11,163,32},L"メインクエスト",{}},{3,{360,126,240,44},title,{}}};
+            Blocks logo{{BlockKind::Ui,{66,11,163,32},L"メインクエスト",{}},{BlockKind::Ui,{360,126,240,44},title,{}}};
             filterForeground(pan,pan.rect(),logo);
             check(std::ranges::any_of(logo,&Block::noErase)==title.starts_with(L"TART"),L"P2-8 whole series token "+title);
         }
     }
     {
-        Frame wide(1920,1080);
+        OwnedFrame wide(1920,1080);
         fill8(wide,wide.rect(),0xff353535u);
-        Frame narrow=wide;
+        OwnedFrame narrow=wide;
         Rect plate{742,790,436,60};
         for(int x:{779,1140})for(int d=-7;d<=7;++d){
             wide.data[820*wide.w+x+d]=0xffb4b4b4;
             wide.data[(820+d)*wide.w+x]=0xffb4b4b4;
         }
         RefreshLayer layer;
-        Block name{0,plate,L"テスト",L"아주 긴 이름의 마법소녀",{plate}};
+        Block name{BlockKind::Speaker,plate,L"テスト",L"아주 긴 이름의 마법소녀",{plate}};
         bool ok=drawCached(layer,wide,{name},cfg);
         auto old=layer.regions().front().bounds;
         bool changed=refreshBackground(layer,narrow,layer.refreshedAt()+100ms);
@@ -371,12 +371,12 @@ void TestSuite::video8Units(){
         opt.save(file);
         Config loaded;
         loaded.load(file);
-        Frame f(640,360);
+        OwnedFrame f(640,360);
         fill8(f,f.rect(),0xff344658);
         Rect a{170,110,186,38},b{180,132,168,35};
-        Blocks captions{{3,a,L"推奨",L"추천",{a}},{3,b,L"パーティ",L"파티",{b}}};
+        Blocks captions{{BlockKind::Ui,a,L"推奨",L"추천",{a}},{BlockKind::Ui,b,L"パーティ",L"파티",{b}}};
         RefreshLayer layer;
-        Frame direct(f.w,f.h);
+        OwnedFrame direct(f.w,f.h);
         bool ok=drawCached(layer,f,captions,loaded) && draw(direct,f,captions,loaded);
         check(ok && loaded.bgRefresh==mode && premultiplied(layer.text()) && premultiplied(*layer.image()) &&
               closePixels(*layer.image(),direct),L"12 PBGRA overlapping feather and D2D "+std::to_wstring(mode));
@@ -389,7 +389,7 @@ void TestSuite::video8Units(){
         bool changed=refreshBackground(layer,next,start+interval);
         RefreshLayer fresh;
         check(!early && changed==(mode!=0) && !refreshBackground(layer,next,start+interval*2) &&
-              !refreshBackground(layer,Frame(320,180),start+1s) &&
+              !refreshBackground(layer,OwnedFrame(320,180),start+1s) &&
               drawCached(fresh,mode?next:f,captions,loaded) && premultiplied(*layer.image()) &&
               layer.image()->data==fresh.image()->data,L"12 partial refresh equals fresh ink mask "+std::to_wstring(mode));
     }
@@ -397,8 +397,8 @@ void TestSuite::video8Units(){
         auto base=replayFixture(dir/L"v6-C07/46.png");
         auto next=*replayFixture(dir/L"v6-C07/72.png");
         Rect name{1692,1458,552,84};
-        Blocks grid{{3,name,L"エンハンスグロウ",L"인핸스 글로우",{name}},
-                    {3,{260,33,218,80},L"交換所",{}},{3,{170,1833,483,96},L"まとめて交換",{}}};
+        Blocks grid{{BlockKind::Ui,name,L"エンハンスグロウ",L"인핸스 글로우",{name}},
+                    {BlockKind::Ui,{260,33,218,80},L"交換所",{}},{BlockKind::Ui,{170,1833,483,96},L"まとめて交換",{}}};
         UiSnapshot snap;
         snap.begin(*base,screen8(*base),grid);
         bool stable=!snap.stale(next,screen8(next),UiPhase::displayed);

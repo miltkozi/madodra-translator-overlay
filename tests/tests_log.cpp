@@ -365,7 +365,7 @@ void TestSuite::diagnostics(){
 
     diag::start(base);
     Cache cache(base/L"private-test.json",20,true);
-    Blocks privateLabels={{3,{},L"秘密の台詞",{}},{3,{},L"翻訳結果",{}}};
+    Blocks privateLabels={{BlockKind::Ui,{},L"秘密の台詞",{}},{BlockKind::Ui,{},L"翻訳結果",{}}};
     auto partial=translateUi(privateLabels,cache,[](const Str& source,const Cancel&){
         if(source==L"秘密の台詞")throw std::runtime_error("sensitive-error");
         return Str(L"비공개 번역");

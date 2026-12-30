@@ -83,13 +83,13 @@ void StoryDisplay::rememberInk(const Frame& frame, Rect) {
     heads = {};
     remainingLines.clear();
     centered = false;
-    auto heading=std::ranges::find(layer,4,&Block::kind);
+    auto heading=std::ranges::find(layer,BlockKind::EpisodeTitle,&Block::kind);
     if(heading==layer.end())title={};
     else title.remember(frame,*heading);
     for (auto& b : layer) {
-        if (b.kind != 0 && b.kind != 1) continue;
+        if (b.kind != BlockKind::Speaker && b.kind != BlockKind::Dialogue) continue;
         auto r = b.lines.empty() ? b.box : b.lines.front();
-        if (b.kind == 1) {
+        if (b.kind == BlockKind::Dialogue) {
             centered = b.narration;
             // A repeated opening word or unchanged first row must not keep
             // the old ending alive. Only track ink that has already appeared.
@@ -107,8 +107,10 @@ void StoryDisplay::rememberInk(const Frame& frame, Rect) {
             }
             r.w = std::min(r.w, 3 * r.h);
         }
-        heads[b.kind] = {r, b.kind==1 && centered?frame.narrationHash(r):frame.hash(r,true)};
-        if (b.kind==1 && centered) heads[1].baselineContrast=narrationLevels(heads[1],frame).first;
+        auto& head=heads[size_t(b.kind)];
+        const bool narration=b.kind==BlockKind::Dialogue && centered;
+        head={r,narration?frame.narrationHash(r):frame.hash(r,true)};
+        if(narration)head.baselineContrast=narrationLevels(head,frame).first;
     }
 }
 
@@ -118,7 +120,7 @@ bool StoryDisplay::retireTitle(const Frame& f,Clock::time_point now){
     // A bounded scan may seed the title during fade-in. Retire at the
     // visible fade edge even when that first sample was slightly dim.
     if(!title.lost(f,45))return false;
-    std::erase_if(layer,[](const Block& b){return b.kind==4;});
+    std::erase_if(layer,[](const Block& b){return b.kind==BlockKind::EpisodeTitle;});
     retiredTitle=std::exchange(title,TitleInk{});
     titleRetry=now+800ms;
     displayed=identity(layer);
@@ -129,18 +131,18 @@ void StoryDisplay::preserveTitle(const Frame& f,Blocks& rows,Clock::time_point n
     // OCR can still read the outgoing text on a diamond-triggered scan.
     // A different high-contrast heading may appear during the cooldown.
     if(now<titleRetry)std::erase_if(rows,[&](const Block& row){
-        if(row.kind!=4)return false;
+        if(row.kind!=BlockKind::EpisodeTitle)return false;
         if(retiredTitle.matches(row.ja))return retiredTitle.lost(f,65);
         TitleInk candidate;
         candidate.remember(f,row);
         return !candidate.fresh();
     });
-    if(std::ranges::find(rows,4,&Block::kind)!=rows.end() || !title.present(f))return;
-    for(const auto& b:layer)if(b.kind==4)rows.push_back(b);
+    if(std::ranges::find(rows,BlockKind::EpisodeTitle,&Block::kind)!=rows.end() || !title.present(f))return;
+    for(const auto& b:layer)if(b.kind==BlockKind::EpisodeTitle)rows.push_back(b);
 }
 
 bool StoryDisplay::replaced(const Frame& frame) const {
-    return heads[0].lost(frame) || heads[1].lost(frame,centered) ||
+    return heads[size_t(BlockKind::Speaker)].lost(frame) || heads[size_t(BlockKind::Dialogue)].lost(frame,centered) ||
            std::ranges::any_of(remainingLines,[&](const StoryInk& line){return line.lost(frame,centered);});
 }
 
@@ -149,11 +151,12 @@ bool StoryDisplay::replaced(const Frame& frame) const {
 // registers all its original strokes, including the last line.
 bool StoryDisplay::followMotion(const Frame& f){
     auto view=f.view();
-    if(centered || showingFilm || !heads[0].region.w || !heads[1].region.w ||
+    if(centered || showingFilm || !heads[size_t(BlockKind::Speaker)].region.w || !heads[size_t(BlockKind::Dialogue)].region.w ||
        remainingLines.empty() || (!storyKeys(f,view) && !f.hasAdvanceDiamond(view,showingCinema)))return false;
     auto moved=[](Rect r,int x,int y){r.x+=x;r.y+=y;return r;};
     auto fits=[&](Rect r){return r.x>=0 && r.y>=0 && r.right()<=f.w && r.bottom()<=f.h;};
-    auto& head=heads[1];
+    auto& head=heads[size_t(BlockKind::Dialogue)];
+    const auto pixels=f.pixels();
     const int radius=std::clamp(head.region.h/4,2,std::max(2,view.h/72));
     int best=0,dx=0,dy=0;
     // Search sparse cores first. Hash only the best common displacement.
@@ -167,7 +170,7 @@ bool StoryDisplay::followMotion(const Frame& f){
     for(int y=-radius;y<=radius;++y)for(int x=-radius;x<=radius;++x){
         if(!fits(moved(head.region,x,y)))continue;
         int hits=0;
-        for(auto pt:cores)hits+=luminance(f.pixels()[size_t(pt.y+y)*f.w+pt.x+x])>172;
+        for(auto pt:cores)hits+=luminance(pixels[size_t(pt.y+y)*f.w+pt.x+x])>172;
         if(hits>best){best=hits;dx=x;dy=y;}
     }
     if((!dx && !dy) || size_t(best)*4<cores.size()*3)return false;
@@ -176,11 +179,11 @@ bool StoryDisplay::followMotion(const Frame& f){
         return fits(ink.region) && !ink.lost(f);
     };
     if(!std::ranges::all_of(heads,registered) || !std::ranges::all_of(remainingLines,registered))return false;
-    for(const auto& b:layer)if(b.kind<=1){
+    for(const auto& b:layer)if(b.kind<=BlockKind::Dialogue){
         auto safe=[&](Rect r){return fits(moved(r,dx,dy));};
         if(!safe(b.box) || !std::ranges::all_of(b.lines,safe) || !std::ranges::all_of(b.ruby,safe))return false;
     }
-    for(auto& b:layer)if(b.kind<=1){
+    for(auto& b:layer)if(b.kind<=BlockKind::Dialogue){
         b.box=moved(b.box,dx,dy);
         for(auto& r:b.lines)r=moved(r,dx,dy);
         for(auto& r:b.ruby)r=moved(r,dx,dy);
@@ -191,7 +194,7 @@ bool StoryDisplay::followMotion(const Frame& f){
 }
 
 // Four dialogue quadrants keep a single newly typed kana visible in a wide ROI.
-Signature storyHashes(const Frame& f, Rect view, const Config& cfg) {
+Signature storyHashes(const Frame& f, Rect view, const LayoutConfig& cfg) {
     Signature sig{};
     if(cfg.subtitles){
         auto r=mobileSubtitlePill(f,view);
@@ -202,6 +205,7 @@ Signature storyHashes(const Frame& f, Rect view, const Config& cfg) {
             const int cell=std::max({1,view.h/110,(view.w+287)/288});
             const int cols=(view.w+cell-1)/cell;
             auto& hash=sig[1];
+            const auto pixels=f.pixels();
             // Normalize accepted strokes against the dark plate. A dim glyph
             // has the same weight as a white one, and empty cells stay zero.
             const int rows=std::min(r.h,int(hash.size())/cols);
@@ -210,7 +214,7 @@ Signature storyHashes(const Frame& f, Rect view, const Config& cfg) {
                 for(int i=(r.x-view.x)/cell;view.x+i*cell<r.right();++i){
                     int x0=view.x+i*cell,sum=0;
                     for(int y=y0;y<y1;++y)for(int x=std::max(x0,r.x);x<std::min(x0+cell,r.right());++x)
-                        sum+=luminance(f.pixels()[size_t(y)*f.w+x])>115;
+                        sum+=luminance(pixels[size_t(y)*f.w+x])>115;
                     hash[j*cols+i]=uint8_t(255*sum/(cell*(y1-y0)));
                 }
             }
@@ -265,7 +269,7 @@ void StoryTracker::acceptVerified(const Signature& next,NarrationScan mode){
     std::copy_n(next.begin(),next.size()-(mode==NarrationScan::Skip),story.begin());
 }
 
-StoryTracker::Observation StoryTracker::observeFrame(const Frame& frame,Rect view,const Config& layout,
+StoryTracker::Observation StoryTracker::observeFrame(const Frame& frame,Rect view,const LayoutConfig& layout,
         Clock::time_point now,bool force,bool watchCenter,bool provisional,bool subtitleBar){
     const auto next=storyHashes(frame,view,layout);
     const bool invalidated=observeStory(next,now,force,watchCenter);
@@ -285,14 +289,14 @@ StoryTracker::Observation StoryTracker::observeFrame(const Frame& frame,Rect vie
 }
 
 bool StoryTracker::confirmRead(const Blocks& rows,bool centered,NarrationScan pass,const Frame& frame,
-                               Rect view,const Config& layout,bool cinema,Clock::time_point now){
+                               Rect view,const LayoutConfig& layout,bool cinema,Clock::time_point now){
     const bool dialogue=!centered && !cinema && !layout.subtitles;
     const bool unmarked=dialogue && !frame.hasAdvanceDiamond(view,cinema);
     // Only a nameplate (possibly accompanied by the episode title) can
     // spend this retry. Empty beats use confirmEmpty's own deadline.
     if(dialogue && !unmarked && bodyRetryAt==Clock::time_point{} &&
-       std::ranges::any_of(rows,[](const Block& b){return b.kind==0;}) &&
-       std::ranges::all_of(rows,[](const Block& b){return b.kind==0 || b.kind==4;}) &&
+       std::ranges::any_of(rows,[](const Block& b){return b.kind==BlockKind::Speaker;}) &&
+       std::ranges::all_of(rows,[](const Block& b){return b.kind==BlockKind::Speaker || b.kind==BlockKind::EpisodeTitle;}) &&
        storyKeys(frame,view)){
         auto band=layout.regions[1].pixels(view);
         band.h/=2;
@@ -349,7 +353,7 @@ bool StoryTracker::observeStory(const Signature& next, Clock::time_point now, bo
     return lower || (watchCenter && center);
 }
 
-Clock::time_point StoryTracker::nextStoryWake(Clock::time_point captured, const Config& layout) const {
+Clock::time_point StoryTracker::nextStoryWake(Clock::time_point captured, const ScanPolicy& layout) const {
     const int delay = display.delay(layout.debounce);
     if (storyPending) {
         if(captured<bodyRetryAt)return bodyRetryAt;
@@ -392,7 +396,7 @@ std::optional<NarrationScan> StoryTracker::storyPass(Clock::time_point now, int 
     return {};
 }
 
-std::optional<NarrationScan> StoryTracker::storyPass(const Frame& frame,Rect view,const Config& layout,
+std::optional<NarrationScan> StoryTracker::storyPass(const Frame& frame,Rect view,const ScanPolicy& layout,
                                                    bool cinema,Clock::time_point now)const{
     bool diamond=storyPending && !display.emptyOnce && !layout.subtitles &&
                  (now-stable>=diamondSettle || now-firstDirty>=diamondCap) && frame.hasAdvanceDiamond(view,cinema);
@@ -413,7 +417,7 @@ bool StoryTracker::acceptStoryRead(const Blocks& rows,bool centered,NarrationSca
     retryAfter={};
     storyPending=false;
     // A title can precede an intertitle by several ticks.
-    lowerEmpty=centered || std::ranges::all_of(rows,[](const Block& b){return b.kind==4;});
+    lowerEmpty=centered || std::ranges::all_of(rows,[](const Block& b){return b.kind==BlockKind::EpisodeTitle;});
     if(pass==NarrationScan::Confirmed)centerPending=false;
     if(lowerEmpty && display.centered && pass==NarrationScan::Skip){
         centerPending=true;

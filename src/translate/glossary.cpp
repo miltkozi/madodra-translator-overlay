@@ -300,6 +300,6 @@ Str glossaryLabel(const Str& word) {
 
 void normalizeGlossary(Blocks& blocks) {
     auto matcher = currentGlossary();
-    for (auto& b : blocks) b.ja = matcher->normalize(std::move(b.ja), b.kind == 0 || b.kind == 3, b.kind == 0);
+    for (auto& b : blocks) b.ja = matcher->normalize(std::move(b.ja), b.kind == BlockKind::Speaker || b.kind == BlockKind::Ui, b.kind == BlockKind::Speaker);
 }
 }

@@ -28,9 +28,11 @@ void validateAzureRegion(std::wstring_view region){
 void validateEndpoint(const Str& s){
     require(s==localUrl,"Only http://127.0.0.1:18082 is allowed");
 }
+#ifdef _WIN32
 bool managedEndpoint(const Config& cfg){
     return cfg.translationIssue.empty() && cfg.provider==TranslateProvider::Local && cfg.host==localUrl && cfg.managedPort==18082;
 }
+#endif
 namespace {
 constexpr auto invalid="서버 주소를 확인하세요.";
 bool privateOrLoopback(Str& host){
@@ -151,6 +153,7 @@ Str openRouterModelRoute(std::wstring_view model){
     if(model.size()>256 || split==model.npos || !valid(model.substr(0,split)) || !valid(model.substr(split+1)))return {};
     return L"/api/v1/model/"+Str(model);
 }
+#ifdef _WIN32
 Endpoint translationEndpoint(const Config& cfg){
     if(!cfg.translationIssue.empty())throw std::runtime_error(strToUtf8(cfg.translationIssue));
     if(cfg.provider==TranslateProvider::AzureTranslator){
@@ -166,4 +169,5 @@ Endpoint translationEndpoint(const Config& cfg){
         require(parseEndpoint(cfg.provider,cfg.externalEndpoint).origin==expected.origin,"DeepL 요금제와 주소를 확인하세요.");
     return expected;
 }
+#endif
 }

@@ -37,7 +37,7 @@ enum class CoinRetry {
 
 bool coinCompleteness(const Frame& source,const Frame& baseline,const Blocks& initial,const Blocks& rows,int width,CoinRetry mode,
                       const Path& scratch){
-    Frame reduced,mask,moved;
+    OwnedFrame reduced,mask,moved;
     if(width!=source.w){
         reduced=scaled6(source,width);
         mask=reduced;
@@ -92,11 +92,11 @@ bool coinCompleteness(const Frame& source,const Frame& baseline,const Blocks& in
             auto area=coin8.pixels(f.rect());
             if(!stationary){
                 // Move the real card, leaving the underlying menu fixed.
-                moved=blank;
+                moved=blank.clone();
                 for(int y=area.y;y<area.bottom();++y){
                     auto i=size_t(y)*f.w+area.x;
                     auto dest=moved.data.data()+i-80;
-                    std::copy_n(source.data.data()+i,area.w,dest);
+                    std::copy_n(source.pixels().data()+i,area.w,dest);
                     if(mode==CoinRetry::NewCard || (mode==CoinRetry::MixedReplacement && y<area.y+area.h*4/5))
                         std::reverse(dest,dest+area.w);
                 }
@@ -348,10 +348,10 @@ bool shiftedHover(const ScanState& confirmed,const Frame& source,const Frame& ba
     if(!s.deferPopup(controls,t+175ms,Trigger::Popup) || !s.deferPopup(controls,t+345ms,Trigger::Popup))return false;
     auto poll=[&](const Frame& frame){return s.anchors.ui.stale(frame,screen8(frame),UiPhase::displayed);};
     if(withdraw && (poll(background) || poll(background)))return false;
-    auto moved=background;
+    auto moved=background.clone();
     auto area=acquire8.pixels(source.rect());
     for(int y=area.y;y<area.bottom();++y)
-        std::copy_n(source.data.data()+size_t(y)*source.w+area.x,area.w,
+        std::copy_n(source.pixels().data()+size_t(y)*source.w+area.x,area.w,
                     moved.data.data()+size_t(y+dy)*moved.w+area.x+dx);
     return !poll(moved) && poll(moved) && s.anchors.ui.popupAppeared &&
            !s.scheduleRefresh(t+1s,false) && !s.popupRetried() && s.uiDue(t+1115ms);
@@ -374,7 +374,7 @@ void TestSuite::video8Popup(Sweeps8& sweeps,TimedOcr& engine,const Str& model,co
     // to reconstruct the baseline, retaining real guides and scenery.
     bool reveal=id.starts_with(L"20_"),coin=id.contains(L"coin");
     auto area=(reveal?Roi{0,.774,.34,.157}:coin?coin8:acquire8).pixels(v);
-    auto before=f;
+    auto before=f.clone();
     fill8(before,area,coin?0xffaaa9aa:reveal?0xffb885ae:0xff433b37);
     auto initial=rows;
     auto removed=std::erase_if(initial,[&](const Block& b){return inside(b.box,area);});
@@ -680,11 +680,11 @@ void TestSuite::video8Popup(Sweeps8& sweeps,TimedOcr& engine,const Str& model,co
                 size_t i=size_t(y)*f.w+x;
                 if(slide){
                     int shift=area.w*(steps-tick)/steps;
-                    sample.data[i]=x+shift<area.right()?f.data[i+shift]:before.data[i];
+                    sample.data[i]=x+shift<area.right()?f.pixels()[i+shift]:before.pixels()[i];
                 }else{
                     UINT32 color=0xff000000;
                     for(int k:{0,8,16})color|=(((before.data[i]>>k&255)*(steps-tick)+
-                                               (f.data[i]>>k&255)*tick)/steps)<<k;
+                                               (f.pixels()[i]>>k&255)*tick)/steps)<<k;
                     sample.data[i]=color;
                 }
             }

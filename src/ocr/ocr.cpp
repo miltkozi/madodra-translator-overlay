@@ -207,7 +207,7 @@ Blocks Ocr::read(const Frame& f,Rect region,bool full,bool contrast,double force
         auto emit=[&]{
             auto z=clean(text);
             if(!z.empty() && bounds.h>=5 && bounds.w>=3)lines.push_back(
-                {mode==RubyMode::WinrtStory?1:3,bounds,z,L"",{bounds}});
+                {mode==RubyMode::WinrtStory?BlockKind::Dialogue:BlockKind::Ui,bounds,z,L"",{bounds}});
             bounds={};text.clear();
         };
         for(auto word:line.Words()){
@@ -320,14 +320,14 @@ void Ocr::appendHeading(const Frame& f,Rect box,bool requireEpisode,Blocks& out,
     for(const auto& row:title)if(!requireEpisode || numberedEpisode(row.ja))out.push_back(row);
 }
 
-Result<Blocks> Ocr::scan(const Frame& f,Rect view,const Config& cfg,bool ui,bool skills,NarrationScan mode){
+Result<Blocks> Ocr::scan(const Frame& f,Rect view,const RecognitionConfig& cfg,bool ui,bool skills,NarrationScan mode){
     if(ui || !cfg.episode)clearTitle();
     if(transition(f,view)){clearTitle();inferenceMs=0;reused=0;return Blocks{};}
     auto result=scanRaw(f,view,cfg,ui,skills,mode);
     if(result)finishOcr(f,view,cfg,ui,skills,!gpu,*result);
     return result;
 }
-Result<Blocks> Ocr::scanRaw(const Frame& f,Rect view,const Config& cfg,bool ui,bool skills,NarrationScan mode){
+Result<Blocks> Ocr::scanRaw(const Frame& f,Rect view,const RecognitionConfig& cfg,bool ui,bool skills,NarrationScan mode){
     inferenceMs=0;reused=0;
     lastUi=ui;
     auto& failure=failures[ui];
@@ -350,7 +350,7 @@ Result<Blocks> Ocr::scanRaw(const Frame& f,Rect view,const Config& cfg,bool ui,b
     // Native-size, high contrast masks for the gold title and video subtitles.
     auto masked=[&](Rect r,bool gold,int threshold=200,double scale=1.,bool compact=false,bool darkText=false,
                     RubyMode rubyMode=RubyMode::EraseOnly){
-        Frame mask(r.w,r.h);
+        OwnedFrame mask(r.w,r.h);
         for(int y=0;y<r.h;++y)for(int x=0;x<r.w;++x){
             auto v=f.pixels()[(r.y+y)*f.w+r.x+x];
             int red=v>>16&255,g=v>>8&255,b=v&255;
@@ -415,7 +415,7 @@ Result<Blocks> Ocr::scanRaw(const Frame& f,Rect view,const Config& cfg,bool ui,b
         auto uiBlocks=read(f,f.rect(),true,false);
         if(panel.w){
             auto rows=masked(panel,false,155,view.w>=3000?1.:1.5,false,true);
-            Block speech{3,{},L"",L""};
+            Block speech{BlockKind::Ui,{},L"",L""};
             for(auto& b:uiBlocks)if(b.ja==L"ん?" && b.box.x>=panel.x && b.box.right()<=panel.right() &&
                 b.box.y>=panel.y && b.box.bottom()<=panel.bottom() && !rows.empty() && b.box.bottom()<rows.front().box.y)
                 rows.insert(rows.begin(),b);
@@ -477,7 +477,7 @@ Result<Blocks> Ocr::scanRaw(const Frame& f,Rect view,const Config& cfg,bool ui,b
                     if(last-first>=a.h/2){a.y=first-1;a.h=last-first+3;}
                 }
                 std::erase_if(uiBlocks,match);
-                uiBlocks.push_back({3,united(pair[0].box,pair[1].box),pair[0].ja+L"\n"+pair[1].ja,L"",{pair[0].box,pair[1].box}});
+                uiBlocks.push_back({BlockKind::Ui,united(pair[0].box,pair[1].box),pair[0].ja+L"\n"+pair[1].ja,L"",{pair[0].box,pair[1].box}});
             }
         }
         // Only zoom the small HUD labels on a recognized combat screen. Text
@@ -536,7 +536,7 @@ Result<Blocks> Ocr::scanRaw(const Frame& f,Rect view,const Config& cfg,bool ui,b
         auto r=cfg.regions[2].pixels(view);
         auto buttons=read(f,r,true,cfg.contrast);
         if(buttons.size()>=2){
-            for(auto& b:buttons)b.kind=2;
+            for(auto& b:buttons)b.kind=BlockKind::Choice;
             return buttons;
         }
     }
@@ -565,7 +565,7 @@ Result<Blocks> Ocr::scanRaw(const Frame& f,Rect view,const Config& cfg,bool ui,b
             for(auto& row:center)if(row.box.y<r.y+r.h/2 &&
                 (lines.empty() || row.box.bottom()<=lines.front().box.y))lines.insert(lines.begin(),row);
         }
-        Block b{i,{},L"",L""};
+        Block b{i==0?BlockKind::Speaker:BlockKind::Dialogue,{},L"",L""};
         for(auto& row:lines){
             auto a=row.box;
             repair(row.ja,false);
@@ -606,14 +606,14 @@ Result<Blocks> Ocr::scanRaw(const Frame& f,Rect view,const Config& cfg,bool ui,b
     }
     // A lone button at the bottom of a menu must not enable episode OCR.
     // In a speakerless scene accept multi-line narration and punctuated dialogue.
-    if(blocks.size()==1 && !storyKeys(f,view) && blocks[0].kind==1 && blocks[0].lines.size()==1 &&
+    if(blocks.size()==1 && !storyKeys(f,view) && blocks[0].kind==BlockKind::Dialogue && blocks[0].lines.size()==1 &&
        !blocks[0].narration &&
        blocks[0].ja.find_first_of(L"。、！？」…!?")==Str::npos && !cfg.subtitles && !(cfg.cinematic && f.cinema(view))){
         if(cfg.autoUi)return Blocks{};
         return blocks;
     }
     bool requireEpisode=blocks.empty();
-    if(cfg.episode && (requireEpisode?storyKeys(f,view):std::ranges::any_of(blocks,[](auto& b){return b.kind==1;}))){
+    if(cfg.episode && (requireEpisode?storyKeys(f,view):std::ranges::any_of(blocks,[](auto& b){return b.kind==BlockKind::Dialogue;}))){
         auto box=cfg.regions[3].pixels(view);
         appendHeading(f,box,requireEpisode,blocks,[&]{
             auto rows=masked(box,true);
@@ -630,7 +630,7 @@ Result<Blocks> Ocr::scanRaw(const Frame& f,Rect view,const Config& cfg,bool ui,b
                 auto base=first->box;
                 while(end!=rows.end() && end->box.y+end->box.h/2<base.bottom())++end;
                 std::sort(first,end,[](const Block& a,const Block& b){return a.box.x<b.box.x;});
-                Block heading{4,first->box,first->ja,{}};
+                Block heading{BlockKind::EpisodeTitle,first->box,first->ja,{}};
                 for(auto it=first+1;it!=end;++it){
                     if(it->box.x-heading.box.right()>2*base.h)break;
                     heading.ja+=it->ja;
@@ -645,7 +645,7 @@ Result<Blocks> Ocr::scanRaw(const Frame& f,Rect view,const Config& cfg,bool ui,b
             }
             if(headings.empty()){
                 headings=read(f,box,true,false);
-                for(auto& h:headings)h.kind=4;
+                for(auto& h:headings)h.kind=BlockKind::EpisodeTitle;
             }
             return headings;
         });

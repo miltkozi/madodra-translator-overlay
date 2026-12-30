@@ -12,7 +12,7 @@ bool contains7(const Blocks& rows,std::wstring_view text){
 int inkHeight(const Frame& layer,Rect r,UINT32 target){
     int first=r.bottom(),last=r.y;
     for(int y=r.y;y<r.bottom();++y)for(int x=r.x;x<r.right();++x){
-        auto p=layer.data[size_t(y)*layer.w+x];
+        auto p=layer.pixels()[size_t(y)*layer.w+x];
         if((p>>24)<245)continue;
         auto close=[&](int c){return abs(int(p>>c&255)-int(target>>c&255))<=10;};
         if(close(0) && close(8) && close(16)){
@@ -38,11 +38,11 @@ void TestSuite::v7Units(){
     test(fadeTitle==L"もう何も恐くないEpisode11" && ellipsis==L"夢の中で逢った、ような… Episode5",
          L"V7 stable numbered title separators");
     {
-        Frame f(640,360);
-        Blocks rows{{1,{30,200,400,50},L"擬像遷移！～ん！",{}}};
+        OwnedFrame f(640,360);
+        Blocks rows{{BlockKind::Dialogue,{30,200,400,50},L"擬像遷移！～ん！",{}}};
         rows.front().ruby={{30,170,120,26}};
         auto retry=[&](Str value){
-            recoverRubyKana(f,f.rect(),rows,[&](const Frame&,Rect r){return Blocks{{1,r,value,{}}};});
+            recoverRubyKana(f,f.rect(),rows,[&](const Frame&,Rect r){return Blocks{{BlockKind::Dialogue,r,value,{}}};});
         };
         retry(L"擬像遷移！どど～ん？");
         bool held=rows.front().ja==L"擬像遷移！～ん！";
@@ -63,7 +63,7 @@ void TestSuite::v7Units(){
     test(unknownSpeaker(L"？？") && unknownSpeaker(L"???") && unknownSpeaker(L"？？？？") &&
          !unknownSpeaker(L"?") && !unknownSpeaker(L"?????") && !unknownSpeaker(L"?名前"),L"V7 unknown plate length");
     for(Str text:{L"限界突破Lv. XXXXX",L"限界突破Lv× x X × x",L"限界突破Lv. xx"}){
-        Block b{3,{100,100,400,40},text,{},{{100,100,400,40}}};
+        Block b{BlockKind::Ui,{100,100,400,40},text,{},{{100,100,400,40}}};
         int expected=text.ends_with(L"xx")?258:169;
         test(cleanUiLine(b) && cleanUiLine(b) && (b.ja==L"限界突破Lv." || b.ja==L"限界突破Lv") &&
              b.box.w==expected &&
@@ -99,20 +99,20 @@ void TestSuite::v7Units(){
     test(verified.dialogue.centerPending && !verified.dialogue.storyPending && verified.dialogue.storyPass(t+210ms,210,false)==NarrationScan::Confirmed,
          L"V7 lower revalidation retains center baseline");
     {
-        Frame plate(1920,1080);
+        OwnedFrame plate(1920,1080);
         auto band=cfg.regions[0].pixels(plate.rect());
         int cy=band.y+band.h/2;
         for(int x:{900,940,980,1020}){
             for(int y=cy-14;y<cy+6;++y)std::fill_n(plate.data.begin()+y*plate.w+x-4,8,0xffffffffu);
             for(int y=cy+11;y<cy+15;++y)std::fill_n(plate.data.begin()+y*plate.w+x-2,4,0xffffffffu);
         }
-        Blocks rows{{1,cfg.regions[1].pixels(plate.rect()),L"おまえは",{}}};
+        Blocks rows{{BlockKind::Dialogue,cfg.regions[1].pixels(plate.rect()),L"おまえは",{}}};
         recoverUnknownSpeaker(plate,plate.rect(),band,rows);
         test(rows.size()==2 && rows.front().ja==L"？？？？",L"V7 recover all four question marks");
     }
-    Frame dark(1200,700);
+    OwnedFrame dark(1200,700);
     auto title=readNarration(dark,dark.rect(),[](const Frame&,Rect r){
-        auto part=[&](int x,int w,Str text){return Block{1,{r.x+x,r.y+100,w,40},text,{}};};
+        auto part=[&](int x,int w,Str text){return Block{BlockKind::Dialogue,{r.x+x,r.y+100,w,40},text,{}};};
         return Blocks{part(510,270,L"Magical Girls】"),part(80,240,L"【1-9:魔法少女の真実/"),part(324,180,L"The Truth of")};
     });
     test(title.size()==1 && title[0].ja==L"【1-9:魔法少女の真実/The Truth of Magical Girls】" &&
@@ -120,7 +120,7 @@ void TestSuite::v7Units(){
     Cache cache(scratch/L"v7-translations.json");
     History history;
     PendingWrites writes;
-    Blocks pair{{0,{},L"未登録の人物",{}},{1,{},L"こんばんは",{}},{2,{},L"選択肢",{}},{4,{},L"見出し",{}}};
+    Blocks pair{{BlockKind::Speaker,{},L"未登録の人物",{}},{BlockKind::Dialogue,{},L"こんばんは",{}},{BlockKind::Choice,{},L"選択肢",{}},{BlockKind::EpisodeTitle,{},L"見出し",{}}};
     auto owner=std::this_thread::get_id();
     int active=0,peak=0;
     std::mutex requestLock;
@@ -140,7 +140,7 @@ void TestSuite::v7Units(){
     test(status && !wrongThread && peak==4 && writes.size()==4 && writes[1].first==L"story|未登録の人物：こんばんは" &&
          pair[1].ko==L"안녕하세요" && history.size()==1 && history[0].second==L"나그네：안녕하세요",
          L"V7 four requests, caller-only polling and ordered speaker history");
-    Blocks shortLine{{0,{},L"？？？",{}},{1,{},L"おまえは",{}}};
+    Blocks shortLine{{BlockKind::Speaker,{},L"？？？",{}},{BlockKind::Dialogue,{},L"おまえは",{}}};
     int calls=0;
     auto single=translateStory(shortLine,[&](const Str& input,const History&,const Cancel&,bool){
         require(std::this_thread::get_id()==owner && input==L"？？？：おまえは","Unexpected worker");
@@ -148,13 +148,13 @@ void TestSuite::v7Units(){
         return Str(L"너는");
     },cache,history,4,cancelled);
     test(single && calls==1 && shortLine.front().ko==L"？？？",L"V7 single miss stays inline and unknown speaker is free");
-    Blocks ui{{3,{},L"短い",{}},{3,{},L"一番長い説明文",{}},{3,{},L"短い",{}}};
+    Blocks ui{{BlockKind::Ui,{},L"短い",{}},{BlockKind::Ui,{},L"一番長い説明文",{}},{BlockKind::Ui,{},L"短い",{}}};
     std::vector<Str> order;
     auto sorted=translateUi(ui,cache,[&](const Str& input,const Cancel&){order.push_back(input);return input;},
                             cancelled,{},1);
     test(sorted && order.size()==2 && order.front()==ui[1].ja && ui[0].ko==ui[2].ko && ui[0].ko==ui[0].ja,
          L"V7 longest label first with duplicate destinations");
-    Frame first(640,360),second(640,360);
+    OwnedFrame first(640,360),second(640,360);
     Canvas outer(first);
     outer.panel({40,40,100,80},0xffffffff,0,0);
     {Canvas inner(second);inner.finish();}
@@ -180,34 +180,34 @@ void TestSuite::v7Units(){
     }
     {
         // White party card strip bordered by dark artwork above and dark power bar below.
-        Frame card(640,360);
+        OwnedFrame card(640,360);
         std::fill(card.data.begin(),card.data.end(),0xff303440u);
         for(int y=140;y<220;++y)for(int x=80;x<320;++x)card.data[size_t(y)*card.w+x]=0xffecececu;
-        Block b{3,{120,141,160,78},L"粛清天使\n入名クシュ",L"숙청천사\n이리나 쿠슈",{{120,141,160,36},{120,181,160,38}}};
-        Frame layer(640,360);
+        Block b{BlockKind::Ui,{120,141,160,78},L"粛清天使\n入名クシュ",L"숙청천사\n이리나 쿠슈",{{120,141,160,36},{120,181,160,38}}};
+        OwnedFrame layer(640,360);
         test(draw(layer,card,{b},cfg) && inkHeight(layer,b.box,0xff1c1e26)>=20 &&
              inkHeight(layer,b.box,0xfff6f7fb)==0,L"V7.1 white party card strip uses dark ink");
         // Dark interior flanked by bright ornaments must stay white ink.
-        Frame darkBox(640,360);
+        OwnedFrame darkBox(640,360);
         std::fill(darkBox.data.begin(),darkBox.data.end(),0xff282c36u);
         for(int y=140;y<220;++y){
             for(int x=110;x<120;++x)darkBox.data[size_t(y)*darkBox.w+x]=0xfff0f0f0u;
             for(int x=280;x<290;++x)darkBox.data[size_t(y)*darkBox.w+x]=0xfff0f0f0u;
         }
-        Frame darkLayer(640,360);
+        OwnedFrame darkLayer(640,360);
         test(draw(darkLayer,darkBox,{b},cfg) && inkHeight(darkLayer,b.box,0xfff6f7fb)>=20 &&
              inkHeight(darkLayer,b.box,0xff1c1e26)==0,L"V7.1 dark multiline box with bright flanks stays light ink");
     }
     {
         // Standalone gold Result title keeps uniform ink height even when its paired name is missing.
-        Frame bg(640,360);
+        OwnedFrame bg(640,360);
         std::fill(bg.data.begin(),bg.data.end(),0xff282a30u);
         Rect titleBox{360,120,220,20},nameBox{360,142,140,18};
         for(int y=124;y<136;++y)for(int x=370;x<560;x+=3)bg.data[size_t(y)*bg.w+x]=0xfff2e0a8u;
         for(int y=146;y<156;++y)for(int x=370;x<480;x+=3)bg.data[size_t(y)*bg.w+x]=0xfff6f7fbu;
-        Block solo{3,titleBox,L"ディスクリート・レーザー",L"디스크리트 레이저",{titleBox}};
-        Block mate{3,nameBox,L"栗根こころ",L"쿠리네 코코로",{nameBox}};
-        Frame lone(640,360),paired(640,360);
+        Block solo{BlockKind::Ui,titleBox,L"ディスクリート・レーザー",L"디스크리트 레이저",{titleBox}};
+        Block mate{BlockKind::Ui,nameBox,L"栗根こころ",L"쿠리네 코코로",{nameBox}};
+        OwnedFrame lone(640,360),paired(640,360);
         bool ok=draw(lone,bg,{solo},cfg) && draw(paired,bg,{solo,mate},cfg);
         int hSolo=inkHeight(lone,titleBox,0xfff2e0a8),hPair=inkHeight(paired,titleBox,0xfff2e0a8);
         test(ok && hSolo>=6 && abs(hSolo-hPair)<=2,L"V7.1 standalone gold Result title ink height "+
@@ -215,7 +215,7 @@ void TestSuite::v7Units(){
     }
     {
         // Multi-line centered narration retires when line 2 disappears, keeps saturated red line 2, and ignores mild gap brightening.
-        Frame a(1280,720),b(1280,720),c(1280,720),red(1280,720);
+        OwnedFrame a(1280,720),b(1280,720),c(1280,720),red(1280,720);
         std::fill(a.data.begin(),a.data.end(),0xff141620u);
         std::fill(b.data.begin(),b.data.end(),0xff141620u);
         std::fill(c.data.begin(),c.data.end(),0xffa8a8a8u);
@@ -230,7 +230,7 @@ void TestSuite::v7Units(){
             red.data[size_t(y)*red.w+x]=0xffdc2828u;
         }
         StoryDisplay sd,sdRed;
-        Block nar{1,united(l1,l2),L"一行目\n二行目",L"첫줄\n둘째줄",{l1,l2}};
+        Block nar{BlockKind::Dialogue,united(l1,l2),L"一行目\n二行目",L"첫줄\n둘째줄",{l1,l2}};
         nar.narration=true;
         sd.setLayer({nar},false,false);sd.rememberInk(a,a.rect());
         sdRed.setLayer({nar},false,false);sdRed.rememberInk(red,red.rect());
@@ -240,7 +240,7 @@ void TestSuite::v7Units(){
     {
         // UiSnapshot::stale rejects uniform-210 disappearance, quarter shift, and 190->40 mid-luminance loss,
         // while preserving intact white strokes with mild background dust fluctuation.
-        Frame base(640,360),flat210(640,360),midLoss(640,360),distLoss(640,360),dust(640,360);
+        OwnedFrame base(640,360),flat210(640,360),midLoss(640,360),distLoss(640,360),dust(640,360);
         std::fill(base.data.begin(),base.data.end(),0xff282828u);
         std::fill(flat210.data.begin(),flat210.data.end(),0xffd2d2d2u);
         Rect r{100,100,192,48};
@@ -252,7 +252,7 @@ void TestSuite::v7Units(){
             midLoss.data[size_t(y)*midLoss.w+x]=0xff282828u; // lum 40
         }
         // Distributed 190->40 loss across all four quarters (below per-quarter 16%, above global veto).
-        Frame distBase(640,360);
+        OwnedFrame distBase(640,360);
         std::fill(distBase.data.begin(),distBase.data.end(),0xff282828u);
         for(int y=108;y<140;++y)for(int x=104;x<140;++x)distBase.data[size_t(y)*distBase.w+x]=0xfff8f8f8u;
         distLoss=distBase;
@@ -266,7 +266,7 @@ void TestSuite::v7Units(){
         for(int q=0;q<4;++q)for(int y=100;y<108;++y)for(int x=100+q*48;x<100+q*48+36;++x)
             dust.data[size_t(y)*dust.w+x]=0xff6e6e6eu; // lum 110
         UiSnapshot snap,distSnap;
-        Blocks rows{{3,r,L"ジャッジメントアース",L"저지먼트 어스",{r}}};
+        Blocks rows{{BlockKind::Ui,r,L"ジャッジメントアース",L"저지먼트 어스",{r}}};
         auto h0=base.hash(base.rect(),false),hd=distBase.hash(distBase.rect(),false);
         snap.begin(base,h0,rows);
         distSnap.begin(distBase,hd,rows);
@@ -278,21 +278,21 @@ void TestSuite::v7Units(){
     }
     {
         // Home recovery without bottom keycaps cleans logo/chapter, but preserves Shop mixed-page evidence.
-        Frame blank(1920,1080);
+        OwnedFrame blank(1920,1080);
         Blocks rows{
-            {3,hudBox(blank.rect(),2917,494,3534,637),L"法少そにマ力",{}},
-            {3,hudBox(blank.rect(),3028,726,3284,794),L"3章スター",{}},
-            {3,hudBox(blank.rect(),492,862,704,929),L"あと17日",{}},
-            {3,hudBox(blank.rect(),244,1914,440,1997),L"光の間",{}},
-            {3,hudBox(blank.rect(),1276,1938,1508,2005),L"ユニオン",{}}
+            {BlockKind::Ui,hudBox(blank.rect(),2917,494,3534,637),L"法少そにマ力",{}},
+            {BlockKind::Ui,hudBox(blank.rect(),3028,726,3284,794),L"3章スター",{}},
+            {BlockKind::Ui,hudBox(blank.rect(),492,862,704,929),L"あと17日",{}},
+            {BlockKind::Ui,hudBox(blank.rect(),244,1914,440,1997),L"光の間",{}},
+            {BlockKind::Ui,hudBox(blank.rect(),1276,1938,1508,2005),L"ユニオン",{}}
         };
         finishUi(blank,blank.rect(),rows,false);
         auto ep=std::ranges::find(rows,L"3章スタート",&Block::ja);
         auto cd=std::ranges::find(rows,L"あと17日",&Block::ja);
         Blocks shopHome{
-            {3,hudBox(blank.rect(),1200,920,2600,1020),L"時間限定パック販売中",{}},
-            {3,hudBox(blank.rect(),244,1914,440,1997),L"光の間",{}},
-            {3,hudBox(blank.rect(),1276,1938,1508,2005),L"ユニオン",{}}
+            {BlockKind::Ui,hudBox(blank.rect(),1200,920,2600,1020),L"時間限定パック販売中",{}},
+            {BlockKind::Ui,hudBox(blank.rect(),244,1914,440,1997),L"光の間",{}},
+            {BlockKind::Ui,hudBox(blank.rect(),1276,1938,1508,2005),L"ユニオン",{}}
         };
         finishUi(blank,blank.rect(),shopHome,false);
         test(!contains7(rows,L"法少そにマ力") && ep!=rows.end() && cd!=rows.end() && cd->ko==L"17일 남음" &&
@@ -346,7 +346,7 @@ void TestSuite::video7(TimedOcr& engine,const Str& tier,ReplayFrames& replay){
         check(foreground(f,f.rect()).reward==RewardPanel::Stats && contains7(rows,L"魔力解放") &&
               contains7(rows,L"防御力") && contains7(rows,L"攻撃力") && contains7(rows,L"0段階") &&
               contains7(rows,L"4段階") && contains7(rows,L"タップで次へ"),L"completed liberation table and footer");
-        Frame layer(f.w,f.h);
+        OwnedFrame layer(f.w,f.h);
         for(auto& row:rows)row.ko=L"한국어";
         bool safe=draw(layer,f,rows,cfg) && std::ranges::find(rows,L"0段階",&Block::ja)!=rows.end() &&
                   std::ranges::find(rows,L"4段階",&Block::ja)!=rows.end();
@@ -365,12 +365,12 @@ void TestSuite::video7(TimedOcr& engine,const Str& tier,ReplayFrames& replay){
         auto photo=photos.next();
         const auto& f=*photo;
         auto rows=scan(f,false);
-        check(storyKeys(f,f.rect()) && rows.size()==2 && rows.front().kind==0 && unknownSpeaker(rows.front().ja) &&
+        check(storyKeys(f,f.rect()) && rows.size()==2 && rows.front().kind==BlockKind::Speaker && unknownSpeaker(rows.front().ja) &&
               rows.front().ko==rows.front().ja && rows.back().ja==L"おまえは",L"unpunctuated line and unknown speaker");
         if(tier==L"5s"){
             auto& winrt=preparedOcr(L"winrt");
             auto fallback=winrt.scan(f,f.rect(),cfg,false).value();
-            check(fallback.size()==2 && unknownSpeaker(fallback.front().ja) && fallback.back().kind==1 &&
+            check(fallback.size()==2 && unknownSpeaker(fallback.front().ja) && fallback.back().kind==BlockKind::Dialogue &&
                   fallback.back().ja==L"おまえは",L"WinRT unknown speaker and short line");
         }
     }
@@ -379,7 +379,7 @@ void TestSuite::video7(TimedOcr& engine,const Str& tier,ReplayFrames& replay){
         const auto& f=*photo;
         auto rows=scan(f,true);
         auto it=std::ranges::find_if(rows,[](const Block& b){return b.ja.starts_with(L"限界突破Lv");});
-        Frame layer(f.w,f.h);
+        OwnedFrame layer(f.w,f.h);
         bool clean=it!=rows.end() && it->box.right()<1676 && it->lines.size()==1 && it->lines.front()==it->box;
         if(clean){
             it->ko=L"한계 돌파 Lv.";
@@ -463,7 +463,7 @@ void TestSuite::video7(TimedOcr& engine,const Str& tier,ReplayFrames& replay){
             }
             if(visible && !retired && s.route==ScanRoute::Map){
                 retired=s.discontinuity(frame,hash,changed) && s.anchors.noticeFadeUntil==now+500ms;
-                Blocks echo{{3,hudBox(v,1360,1010,2480,1100),notice,{}}};
+                Blocks echo{{BlockKind::Ui,hudBox(v,1360,1010,2480,1100),notice,{}}};
                 s.filterFadingNotice(echo,v,now+499ms);
                 stale|=!echo.empty();
                 s.anchors.showingUi=false;
@@ -484,7 +484,7 @@ void TestSuite::video7(TimedOcr& engine,const Str& tier,ReplayFrames& replay){
         int gold=0,white=0;
         if(title!=rows.end() && name!=rows.end()){
             title->ko=L"데자뷔";name->ko=L"마바유";
-            Frame layer(f.w,f.h);
+            OwnedFrame layer(f.w,f.h);
             if(draw(layer,f,{*title,*name},cfg)){
                 gold=inkHeight(layer,title->box,0xfff2e0a8);
                 white=inkHeight(layer,name->box,0xfff6f7fb);

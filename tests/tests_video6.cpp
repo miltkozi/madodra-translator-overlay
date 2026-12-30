@@ -55,14 +55,14 @@ bool eventCounters(const Frame& frame,const Blocks& rows,const Config& cfg){
         captions.push_back(b);
     }
     if(captions.size()!=3 || std::ranges::count(captions,L"ボーナス 160%",&Block::ja)!=1)return false;
-    Frame layer(frame.w,frame.h);
+    OwnedFrame layer(frame.w,frame.h);
     if(!draw(layer,frame,captions,cfg))return false;
     for(int x:{538,1474,3346})for(int y=1940;y<2020;++y)for(int i=x;i<x+62;++i)
         if(layer.data[size_t(y)*layer.w+i]>>24)return false;
     return true;
 }
 bool creamFill(const Frame& f,const Block& b,const Config& cfg){
-    Frame layer(f.w,f.h);
+    OwnedFrame layer(f.w,f.h);
     if(!draw(layer,f,{b},cfg))return false;
     int cream=0,total=0;
     for(auto r:b.lines)for(int y=r.y;y<r.bottom();y+=2)for(int x=r.x;x<r.right();x+=2){
@@ -74,7 +74,7 @@ bool creamFill(const Frame& f,const Block& b,const Config& cfg){
 }
 bool alignedLines(const Frame& f,Block row,const Config& cfg,bool centered){
     row.ko=L"그냥 무리해서 폼 잡는 것뿐이야\n무섭고 힘들어도";
-    Frame layer(f.w,f.h);
+    OwnedFrame layer(f.w,f.h);
     if(!draw(layer,f,{row},cfg))return false;
     int left[]{f.w,f.w},right[]{0,0};
     auto region=cfg.regions[1].pixels(f.rect());
@@ -101,7 +101,7 @@ void auditMenuTransitions(TestSuite& suite,const auto& load,const auto& scan){
             state.dialogue.display.layer=rows;
             state.dialogue.display.displayed=StoryDisplay::identity(rows);
             state.dialogue.display.rememberInk(f,f.rect());
-            bool present=std::ranges::find(rows,4,&Block::kind)!=rows.end();
+            bool present=std::ranges::find(rows,BlockKind::EpisodeTitle,&Block::kind)!=rows.end();
             bool retired=false;
             auto t=Clock::now();
             for(auto& key:sequence){
@@ -117,8 +117,8 @@ void auditMenuTransitions(TestSuite& suite,const auto& load,const auto& scan){
             auto gOwner=load(sequence.back());
             const auto& g=*gOwner;
             auto after=scan(g,sequence.back(),Dialogue);
-            suite.test(present && retired && std::ranges::find(after,4,&Block::kind)==after.end() &&
-                 std::ranges::find(state.dialogue.display.layer,1,&Block::kind)!=state.dialogue.display.layer.end(),
+            suite.test(present && retired && std::ranges::find(after,BlockKind::EpisodeTitle,&Block::kind)==after.end() &&
+                 std::ranges::find(state.dialogue.display.layer,BlockKind::Dialogue,&Block::kind)!=state.dialogue.display.layer.end(),
                  L"V6 bright title retires independently "+sequence.front());
         }
         for(Str key:{L"@4368",L"@4368.3"}){
@@ -208,7 +208,7 @@ void auditModels(TestSuite& suite,const auto& load,const auto& scanWith){
         auto fOwner=load(L"f5663");
         const auto& f=*fOwner;
         auto rows=scan(f,L"f5663-"+tier,Dialogue);
-        suite.test(engine.tier==(tier==L"5s"?L"5S":L"v6M") && !rows.empty() && rows.front().kind==0 &&
+        suite.test(engine.tier==(tier==L"5s"?L"5S":L"v6M") && !rows.empty() && rows.front().kind==BlockKind::Speaker &&
              rows.front().ja==L"凪星そらな",L"V6 real Sorana model comparison "+tier);
         for(Str key:{L"c2379",L"e130350"}){
             auto eventOwner=load(key);
@@ -236,10 +236,10 @@ void auditModels(TestSuite& suite,const auto& load,const auto& scanWith){
             auto firstOwner=load(start),middleOwner=load(gap),lastOwner=load(next);
             const auto& first=*firstOwner,&middle=*middleOwner,&last=*lastOwner;
             auto shown=scan(first,start+L"-"+tier,Dialogue);
-            auto title=std::ranges::find(shown,4,&Block::kind);
+            auto title=std::ranges::find(shown,BlockKind::EpisodeTitle,&Block::kind);
             auto expected=(number==L"11"?L"이제 아무것도 두렵지 않아 Episode":L"나와 그 아이의 화성 산책 여행 Episode")+number;
             bool valid=title!=shown.end() && title->ja.ends_with(L"Episode"+number) && contains6(shown,L"Episode") &&
-                       std::ranges::find(shown,1,&Block::kind)!=shown.end();
+                       std::ranges::find(shown,BlockKind::Dialogue,&Block::kind)!=shown.end();
             if(title!=shown.end())title->ko=expected;
             auto now=Clock::now();
             ScanState state;
@@ -281,7 +281,7 @@ bool TestSuite::video6(TimedOcr& engine){
         if(route==ScanRoute::Pause)return Blocks{};
         auto rows=active.scan(f,v,storyLayout(cfg,f,v),route!=ScanRoute::Dialogue,route==ScanRoute::Skills).value();
         Str log=key+L" route="+std::to_wstring(int(route));
-        for(auto& b:rows)log+=L" | "+std::to_wstring(b.kind)+L" "+b.ja+L" "+std::to_wstring(b.box.x)+L" "+std::to_wstring(b.box.w);
+        for(auto& b:rows)log+=L" | "+std::to_wstring(int(b.kind))+L" "+b.ja+L" "+std::to_wstring(b.box.x)+L" "+std::to_wstring(b.box.w);
         for(auto& b:rows)for(auto r:b.lines)
             log+=L" ["+std::to_wstring(r.x)+L","+std::to_wstring(r.y)+L","+std::to_wstring(r.w)+L","+std::to_wstring(r.h)+L"]";
         for(auto& b:rows)for(auto r:b.ruby)
@@ -308,7 +308,7 @@ bool TestSuite::video6(TimedOcr& engine){
         auto fOwner=load(key);
         const auto& f=*fOwner;
         auto rows=scan(f,key,Dialogue);
-        auto body=std::ranges::find(rows,1,&Block::kind);
+        auto body=std::ranges::find(rows,BlockKind::Dialogue,&Block::kind);
         auto layout=storyLayout(cfg,f,f.rect());
         bool centered=key==L"a00180";
         test(body!=rows.end() && body->lines.size()==2 &&
@@ -317,7 +317,7 @@ bool TestSuite::video6(TimedOcr& engine){
         if(!centered){
             auto guides=storyGuides(f,f.rect(),nullptr);
             test(!guides.empty() && captionStyle(guides.front(),f,f.rect(),layout)==TextStyle::Ui &&
-                 rows.front().kind==0 && captionStyle(rows.front(),f,f.rect(),layout)==TextStyle::Speaker,
+                 rows.front().kind==BlockKind::Speaker && captionStyle(rows.front(),f,f.rect(),layout)==TextStyle::Speaker,
                  L"V6 regular speaker and semibold key guides");
         }
     }
@@ -334,7 +334,7 @@ bool TestSuite::video6(TimedOcr& engine){
         visible.displayed=StoryDisplay::identity(first);
         visible.rememberInk(f,f.rect());
         test(!visible.retireTitle(f) && visible.retireTitle(g) && different(a,same,true,false) && !different(a,same,false,false) &&
-             contains6(first,L"もう何も") && std::ranges::find(last,4,&Block::kind)==last.end(),
+             contains6(first,L"もう何も") && std::ranges::find(last,BlockKind::EpisodeTitle,&Block::kind)==last.end(),
              L"V6 title retirement "+before);
     }
     for(Str key:{L"c2379",L"c2395",L"d30340",L"e130350",L"e119172"}){
@@ -347,7 +347,7 @@ bool TestSuite::video6(TimedOcr& engine){
         test(exact(L"3章スタート") && exact(L"ストーリーイベント") &&
              (!storyEvent || (exact(L"ボーナス一覧") && exact(L"ボーナス"))),L"V6 exact event controls "+key);
         test(contains6(rows,L"イベント") && std::ranges::none_of(rows,[&](const Block& b){
-            return inside(b.box,logo) || b.kind==1;
+            return inside(b.box,logo) || b.kind==BlockKind::Dialogue;
         }),L"V6 event artwork left clear "+key);
     }
     for(auto [key,clear]:std::initializer_list<std::pair<Str,Str>>{
@@ -373,8 +373,8 @@ bool TestSuite::video6(TimedOcr& engine){
         auto fOwner=load(key);
         const auto& f=*fOwner;
         auto rows=scan(f,key,Dialogue);
-        auto it=std::ranges::find(rows,0,&Block::kind);
-        Frame layer(f.w,f.h);
+        auto it=std::ranges::find(rows,BlockKind::Speaker,&Block::kind);
+        OwnedFrame layer(f.w,f.h);
         bool ok=it!=rows.end() && it->ja==name && abs(it->box.w/2-half)<12;
         if(ok){
             it->ko=name==L"A-Q"?name:glossaryLabel(name);
@@ -394,7 +394,7 @@ bool TestSuite::video6(TimedOcr& engine){
         auto fOwner=load(key);
         const auto& f=*fOwner;
         auto rows=scan(f,key,Dialogue);
-        auto it=std::ranges::find(rows,1,&Block::kind);
+        auto it=std::ranges::find(rows,BlockKind::Dialogue,&Block::kind);
         if(key==L"f5450")test(it!=rows.end() && it->ja==L"わたしは漂う\n新しくできた、遠浅の海のなかで\n水没した廃墟が魚礁となり\n色とりどりの魚たちが飛ぶように泳ぐ",L"V6 exact four-line poem");
         if(key==L"f5450" && it!=rows.end() && it->lines.size()==4){
             // Supply the actual four OCR baselines with the second one
@@ -412,14 +412,14 @@ bool TestSuite::video6(TimedOcr& engine){
                         r.x-=band.x;
                         r.y-=band.y;
                     }
-                    lines.push_back({1,r,text,{}});
+                    lines.push_back({BlockKind::Dialogue,r,text,{}});
                 }
                 return lines;
             });
             test(merged.size()==1 && merged.front().ja==it->ja,L"V6 reconcile incomplete masked OCR");
         }
         if(key==L"c2704" && it!=rows.end()){
-            Frame layer(f.w,f.h);
+            OwnedFrame layer(f.w,f.h);
             it->ko=L"소녀의 이름은 아키나 아비오라 아주니카…";
             bool rendered=draw(layer,f,{*it},cfg);
             int red=0,covered=0;
@@ -477,7 +477,7 @@ bool TestSuite::video6(TimedOcr& engine){
         auto rows=scan(f,key,Dialogue);
         auto guides=storyGuides(f,f.rect(),nullptr);
         if(key==L"f5391"){
-            Block noise{1,hudBox(f.rect(),550,1720,610,1800),L"次",{}};
+            Block noise{BlockKind::Dialogue,hudBox(f.rect(),550,1720,610,1800),L"次",{}};
             noise.confidence=.99f;
             bool rejected=!subtitleCandidate(f,f.rect(),noise);
             noise.box=hudBox(f.rect(),1880,1750,1960,1830);
@@ -514,7 +514,7 @@ bool TestSuite::video6(TimedOcr& engine){
             auto rows=scan(f,key,Dialogue);
             test(f.movie(f.rect()) && rows.empty(),L"V6 dark movie hold "+key);
             if(key==L"@1507"){
-                Block noise{1,hudBox(f.rect(),1875,1750,1965,1845),L"あ",{}};
+                Block noise{BlockKind::Dialogue,hudBox(f.rect(),1875,1750,1965,1845),L"あ",{}};
                 noise.confidence=.99f;
                 test(!subtitleCandidate(f,f.rect(),noise),L"V6 centered kana rejected on black movie hold");
             }
@@ -535,7 +535,7 @@ bool TestSuite::video6(TimedOcr& engine){
         state.dialogue.display.commit(StoryDisplay::identity(rows),now);
         state.dialogue.display.setLayer(rows,f.film(f.rect()),f.cinema(f.rect()));
         state.dialogue.display.rememberInk(f,f.rect());
-        bool hadBody=std::ranges::find(rows,1,&Block::kind)!=rows.end();
+        bool hadBody=std::ranges::find(rows,BlockKind::Dialogue,&Block::kind)!=rows.end();
         auto scene=router.classify(g,g.rect());
         state.selectRoute(scene,router.provisional(),false);
         bool paused=state.flash.suppress(state.route==Pause,[&]{state.reset();});
@@ -568,7 +568,7 @@ bool TestSuite::video6(TimedOcr& engine){
     if(hasFixture(dir/L"v6-C03a/153.png")){
         auto bright=scaled6(*load(L"@v6-C03a/66"),320);
         auto faded=scaled6(*load(L"@v6-C03a/153"),320);
-        Block row{4,hudBox(bright.rect(),81,89,1102,153),L"ボクとあの子の火星ぶらり旅 Episode2",{}};
+        Block row{BlockKind::EpisodeTitle,hudBox(bright.rect(),81,89,1102,153),L"ボクとあの子の火星ぶらり旅 Episode2",{}};
         TitleInk active,tail;
         active.remember(bright,row);
         tail.remember(faded,row);
@@ -587,9 +587,9 @@ bool TestSuite::video6(TimedOcr& engine){
         const auto& f=*fOwner;
         auto rows=scan(f,key,Dialogue);
         bool valid=expected.empty()?rows.empty():contains6(rows,expected);
-        if(key==L"f5263")valid&=!f.cinema(f.rect()) && rows.size()==2 && rows.front().kind==0 &&
+        if(key==L"f5263")valid&=!f.cinema(f.rect()) && rows.size()==2 && rows.front().kind==BlockKind::Speaker &&
             rows.front().ja==L"鹿目まどか" && rows.back().ja==expected;
-        if(key==L"@1316")valid&=!rows.empty() && rows.front().kind==0 && rows.front().ja==expected;
+        if(key==L"@1316")valid&=!rows.empty() && rows.front().kind==BlockKind::Speaker && rows.front().ja==expected;
         if(key==L"d32660")valid&=!contains6(rows,L"フェイズシフト") && rows.size()==2 && rows.back().lines.size()==2;
         if(key==L"f5436" || key==L"d32660")auditRuby(*this,f,rows,key);
         if(key==L"f5436")valid&=contains6(rows,L"10:32") && rows.size()==1 && rows.front().lines.size()==4;
@@ -604,7 +604,7 @@ bool TestSuite::video6(TimedOcr& engine){
         bool dark=false;
         if(it!=rows.end()){
             it->ko=L"인핸스 글로우 × 200";
-            Frame layer(f.w,f.h);
+            OwnedFrame layer(f.w,f.h);
             auto r=it->box;
             int shaded=0;
             if(draw(layer,f,{*it},cfg)){

@@ -130,7 +130,7 @@ bool AppController::Worker::classifyFrame(const Frame& frame) {
     return true;
 }
 
-Result<Blocks> AppController::Worker::recognize(const Frame& source, const Config& config, bool ui, NarrationScan mode) {
+Result<Blocks> AppController::Worker::recognize(const Frame& source, const RecognitionConfig& config, bool ui, NarrationScan mode) {
     auto result = engine.scan(source, view, config, ui, ui && skills, mode);
     if (!engine.notice.empty()) app.reportOcr(engine, seen);
     if (!result) throw std::runtime_error(utf(result.error().message));
@@ -145,13 +145,13 @@ Result<Blocks> AppController::Worker::recognize(const Frame& source, const Confi
     return result;
 }
 
-std::shared_ptr<const Frame> AppController::Worker::render(const Frame& frame, const Blocks& boxes, RefreshLayer* cached,
+std::shared_ptr<const OwnedFrame> AppController::Worker::render(const Frame& frame, const Blocks& boxes, RefreshLayer* cached,
                                                           std::span<const Block> obstacles) {
     if (cached) {
         require(drawCached(*cached, frame, boxes, layout, view, obstacles), "일부 글자를 표시할 공간이 부족합니다");
         return cached->snapshot();
     }
-    auto layer=std::make_shared<Frame>(frame.w,frame.h);
+    auto layer=std::make_shared<OwnedFrame>(frame.w,frame.h);
     require(draw(*layer, frame, boxes, layout, view, obstacles), "일부 글자를 표시할 공간이 부족합니다");
     return layer;
 }
@@ -161,7 +161,7 @@ std::shared_ptr<const Frame> AppController::Worker::render(const Frame& frame, c
 void AppController::Worker::refreshVisible(const Frame* captured,Clock::time_point started,Clock::time_point limit){
     if(cfgNow.bgRefresh<=0 || !refreshLayer.due(started) || stop())return;
     auto interval=refreshInterval(cfgNow.bgRefresh);
-    std::optional<Frame> extra;
+    std::optional<BorrowedFrame> extra;
     if(!captured){
         auto fresh=analysis.capture(region);
         if(!fresh){refreshLayer.beginAttempt(started);return;}
@@ -227,6 +227,7 @@ void AppController::Worker::iteration(CaptureCadence& cadence){
         resetScan(app.state.target.window == task.target.window);
         task = app.state;
         seen = app.generation;
+        if(!server.isConfiguredReady())reportedFailure.clear();
         cadence={};
     }
 

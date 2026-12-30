@@ -44,7 +44,7 @@ bool operationPrompt(const Frame& f,Rect v){
 }
 
 bool similarSubtitle(const Block& old,const Block& row){
-    if(row.kind!=1 || !inside(row.box,old.box))return false;
+    if(row.kind!=BlockKind::Dialogue || !inside(row.box,old.box))return false;
     std::wstring_view shortText=old.ja,longText=row.ja;
     if(scalarCount(shortText)>scalarCount(longText))std::swap(shortText,longText);
     if(scalarCount(shortText)<5)return shortText==longText;
@@ -95,7 +95,7 @@ void StoryDisplay::filterFilmEcho(const Frame& f,Blocks& rows,Clock::time_point 
 
 PendingTitles snapshotTitles(const Frame& source,const Blocks& rows){
     PendingTitles titles;
-    for(const auto& row:rows)if(row.kind==4)titles.emplace_back().remember(source,row);
+    for(const auto& row:rows)if(row.kind==BlockKind::EpisodeTitle)titles.emplace_back().remember(source,row);
     return titles;
 }
 
@@ -103,7 +103,7 @@ bool StoryDisplay::validatePendingTitle(const PendingTitles& source,const Frame&
     // The final capture is authoritative even when its coarse signature
     // matches. Keep a completed body while dropping an expired heading.
     return std::erase_if(rows,[&](const Block& row){
-        if(row.kind!=4)return false;
+        if(row.kind!=BlockKind::EpisodeTitle)return false;
         if(now<titleRetry && retiredTitle.matches(row.ja) && retiredTitle.lost(live,65))return true;
         if(title.matches(row.ja) && title.lost(live))return true;
         return std::ranges::any_of(source,[&](const TitleInk& baseline){
@@ -115,7 +115,7 @@ bool StoryDisplay::validatePendingTitle(const PendingTitles& source,const Frame&
 bool StoryTracker::holdIncomplete(const Blocks& rows,bool unmarked,Clock::time_point now){
     if(!unmarked || bracketUntil!=Clock::time_point{})return false;
     if(!std::ranges::any_of(rows,[&](const Block& b){
-        if(b.kind!=1)return false;
+        if(b.kind!=BlockKind::Dialogue)return false;
         auto line=b.ja.rfind(L'\n');
         bool shortRow=line!=Str::npos && scalarCount(std::wstring_view(b.ja).substr(line+1))<=3;
         bool growing=now-lastGrowth<100ms;

@@ -338,6 +338,51 @@ void TestSuite::storage() {
                  persisted.get(L"a") == L"updated" && persisted.get(L"c") == L"third",
              L"LRU update preserves node and promotes it before eviction");
     }
+    {
+        auto schemaFile=scratch / L"schema.json";
+        saveFile(schemaFile, LR"({"poll_ms":100,"alt_keys":"STRHOG"})");
+        Config migrated;
+        migrated.load(schemaFile);
+        test(migrated.keys==L"STRHOGA" && migrated.poll==25 && migrated.pollMs(false)==100,
+             L"Unversioned hotkeys and polling migrate together");
+        migrated.poll=100;
+        migrated.save(schemaFile);
+        Config current;
+        current.load(schemaFile);
+        test(JsonObject::Parse(readFile(schemaFile)).GetNamedNumber(L"schema_version")==3 &&
+             current.pollMs(true)==100 && current.pollMs(false)==100 && current.keys==migrated.keys,
+             L"Versioned settings preserve an explicit 100 ms poll");
+        for(int version:{0,1,2,3}){
+            JsonObject settings;
+            num(settings,L"schema_version",version);
+            num(settings,L"poll_ms",100);
+            if(version<3)put(settings,L"alt_keys",L"ASTRHO");
+            saveFile(schemaFile,settings.Stringify());
+            Config loaded;
+            loaded.load(schemaFile);
+            test(loaded.pollMs(true)==(version==0?25:100) && loaded.pollMs(false)==100,
+                 L"Poll migration for schema "+std::to_wstring(version));
+            if(version<3)test(loaded.keys==L"ASTRHOB",L"Legacy A binding retained for schema "+std::to_wstring(version));
+            loaded.save(schemaFile);
+            Config reloaded;
+            reloaded.load(schemaFile);
+            test(reloaded.poll==loaded.poll && reloaded.keys==loaded.keys,
+                 L"Migration is stable on reload for schema "+std::to_wstring(version));
+        }
+        saveFile(schemaFile, LR"({"schema_version":3,"alt_keys":"STRHOG"})");
+        test(!attempt([&]{current.load(schemaFile);}),L"Versioned hotkeys skip legacy repair");
+        constexpr auto future=LR"({"schema_version":4,"poll_ms":100,"unknown":{"keep":[1,2]}})";
+        saveFile(schemaFile,future);
+        Config newer;
+        newer.load(schemaFile);
+        test(newer.pollMs(true)==100,L"Future versions skip the legacy poll migration");
+        newer.story=!newer.story;
+        test(!attempt([&]{newer.save(schemaFile);}) && readFile(schemaFile)==future,
+             L"Unrelated setting change cannot downgrade a future schema or remove unknown fields");
+        migrated.localOverride=true;
+        test(!attempt([&]{migrated.save(schemaFile);}) && readFile(schemaFile)==future,
+             L"Stale local override cannot replace a newer config on disk");
+    }
     auto cachePath = scratch / L"cache.json";
     {
         auto file=scratch/L"unicode-cache.json";
@@ -415,6 +460,23 @@ void TestSuite::storage() {
         pending.set(L"e",L"new");
         test(beforeClear && flush(t+11s) && Cache(file).get(L"e")==L"new" && Cache(file).size()==1,
              L"Clear persists an empty cache and cancels previous backoff");
+    }
+    {
+        auto file=scratch/L"bounded-cache.json";
+        saveFile(file,LR"([["[,,\"","v"],["a","b"]])");
+        Cache exact(file,2);
+        test(exact.writable && exact.size()==2,L"Structural preflight ignores punctuation inside strings");
+        Cache over(file,1);
+        test(!over.writable && !over.recovered && !over.size() && !fs::exists(file.wstring()+L".corrupt"),
+             L"Excess cache rows are a resource limit, never corruption");
+        fs::resize_file(file,100u*1024*1024);
+        Cache oversized(file);
+        test(!oversized.writable && !oversized.recovered && !oversized.size() &&
+             !fs::exists(file.wstring()+L".corrupt"),L"Oversized cache bypasses parsing and recovery");
+        fs::resize_file(file,0);
+        saveFile(file,L"[");
+        Cache malformed(file);
+        test(malformed.recovered && fs::exists(file.wstring()+L".corrupt"),L"Malformed JSON still gets a backup");
     }
     auto corrupt = scratch / L"corrupt.json";
     saveFile(corrupt, L"[[\"a\",\"b\"],42]");
@@ -499,7 +561,7 @@ void TestSuite::requests() {
     History history;
     Server server(cfg.host);
     {
-        Blocks speakerOnly = {{0, {}, L"milt", {}}};
+        Blocks speakerOnly = {{BlockKind::Speaker, {}, L"milt", {}}};
         PendingWrites writes;
         History temp;
         auto okStage = translate(speakerOnly, server, c, temp, 4, [] { return false; }, &writes);
@@ -510,7 +572,7 @@ void TestSuite::requests() {
         auto s = L"こんにちは" + std::to_wstring(i);
         c.set(L"story|まどか：" + s, L"안녕");
         c.set(L"ui|まどか", L"마도카");
-        Blocks blocks = {{0, {}, L"まどか", {}}, {1, {}, s, {}}};
+        Blocks blocks = {{BlockKind::Speaker, {}, L"まどか", {}}, {BlockKind::Dialogue, {}, s, {}}};
         auto res = translate(blocks, server, c, history, 4, [] { return false; });
         require(res.has_value(), "Cached translation test failed");
     }
@@ -574,7 +636,7 @@ void TestSuite::requests() {
     Cache parallel(scratch / L"parallel.json");
     parallel.set(L"ui|設定", L"설정");
     {
-        Blocks colorNames = {{3, {}, L"赤色", {}}, {3, {}, L"黄色", {}}, {3, {}, L"青色", {}}};
+        Blocks colorNames = {{BlockKind::Ui, {}, L"赤色", {}}, {BlockKind::Ui, {}, L"黄色", {}}, {BlockKind::Ui, {}, L"青色", {}}};
         std::atomic_int active{}, high{};
         std::mutex slotLock;
         std::set<std::thread::id> slotThreads;
@@ -594,7 +656,7 @@ void TestSuite::requests() {
         test(limited && high == 1 && slotThreads.size()==1, L"UI pool respects a single server slot");
     }
     Blocks work;
-    for (auto s : {L"設定", L"魔法少女", L"確認", L"戻る", L"魔法少女", L"記憶"}) work.push_back({3, {}, s, {}});
+    for (auto s : {L"設定", L"魔法少女", L"確認", L"戻る", L"魔法少女", L"記憶"}) work.push_back({BlockKind::Ui, {}, s, {}});
     std::atomic_int requests{}, busy{}, peak{};
     std::vector<size_t> progress;
     bool cachedFirst = false;
@@ -632,7 +694,7 @@ void TestSuite::requests() {
     test(pooled && synchronized && cachedFirst && peak > 1 && requests == 4 && work[1].ko == work[4].ko && progress.size() >= 3 &&
              progress.back() == work.size(),
          L"Parallel UI / dedup / cache-first / progressive updates");
-    Blocks partial = {{3, {}, L"設定", {}}, {3, {}, L"成功", {}}, {3, {}, L"失敗", {}}};
+    Blocks partial = {{BlockKind::Ui, {}, L"設定", {}}, {BlockKind::Ui, {}, L"成功", {}}, {BlockKind::Ui, {}, L"失敗", {}}};
     size_t kept = 0;
     auto mixed = translateUi(
         partial, parallel,
@@ -644,7 +706,7 @@ void TestSuite::requests() {
     test(!mixed && kept == 2 && parallel.get(L"ui|成功") == L"성공" && parallel.get(L"ui|失敗").empty(),
          L"Single UI failure retains cached and successful labels");
     std::atomic_bool abortAfterReply = false;
-    Blocks late = {{3, {}, L"遅延", {}}};
+    Blocks late = {{BlockKind::Ui, {}, L"遅延", {}}};
     auto afterReply = translateUi(
         late, parallel,
         [&](auto&, const Cancel&) {
@@ -654,14 +716,14 @@ void TestSuite::requests() {
         [&] { return abortAfterReply.load(); });
     test(afterReply && parallel.get(L"ui|遅延").empty(), L"Cancellation after worker reply prevents cache insertion");
     bool grew = false;
-    Blocks partialText = {{3, {}, L"記憶の", {}}};
+    Blocks partialText = {{BlockKind::Ui, {}, L"記憶の", {}}};
     auto growing = translateUi(
         partialText, parallel, [](auto&, const Cancel&) { return Str(L"기억의"); }, [&] { return grew; },
         [&](auto&) { grew = true; });
     test(growing && grew && parallel.get(L"ui|記憶の").empty(),
          L"Growth during render discards pending UI cache writes");
     auto cancelStart = Clock::now();
-    Blocks stopped = {{3, {}, L"中止", {}}};
+    Blocks stopped = {{BlockKind::Ui, {}, L"中止", {}}};
     auto cancelled = translateUi(
         stopped, parallel,
         [](const Str&, const Cancel& stop) {

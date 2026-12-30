@@ -312,7 +312,7 @@ void filterForeground(const Frame& f,Rect view,Blocks& lines){
         });
         if(koTitle && std::ranges::none_of(lines,&Block::noErase)){
             auto sub=hud::titleBadge.pixels(view);
-            Block badge{3,sub,koTitle,koTitle,{sub},true,false,true};
+            Block badge{BlockKind::Ui,sub,koTitle,koTitle,{sub},true,false,true};
             badge.noErase=true;
             lines.push_back(std::move(badge));
         }

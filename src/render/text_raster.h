@@ -16,7 +16,7 @@ struct TextSection;
 class TextRaster {
     friend class Canvas;
     std::unique_ptr<TextSection> section;
-    Frame fallback;
+    OwnedFrame fallback;
     void recycle() noexcept;
 public:
     TextRaster() noexcept;

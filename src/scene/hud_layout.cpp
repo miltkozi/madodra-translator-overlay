@@ -172,7 +172,7 @@ bool touchStory(const Frame& f,Rect v){
         }
         if(buttons>=4)return true;
     }
-    const auto bands=Config{}.regions;
+    const auto bands=LayoutConfig{}.regions;
     if(!f.plateInterior(v,bands[0].pixels(v)).w)return false;
     auto upper=bands[1].pixels(v);
     upper.h/=2;
@@ -230,7 +230,7 @@ Rect mobileSubtitlePill(const Frame& f,Rect v){
         return {left-pad,band.y,width+2*pad,band.h};
     });
 }
-Config storyLayout(const Config& cfg,const Frame& f,Rect v){
+LayoutConfig storyLayout(const LayoutConfig& cfg,const Frame& f,Rect v){
     bool player=f.movie(v);
     bool film=player || f.film(v);
     // The Soul Gem on a black intertitle also lights the middle of the

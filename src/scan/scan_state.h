@@ -79,7 +79,7 @@ public:
         return {trigger,trigger==ManualTrigger::Popup && popup.retrying(),manual,anchors.ui.arrivalGeneration()};
     }
 #ifdef _WIN32
-    std::shared_ptr<const Frame> refreshFrame(RefreshLayer& layer,const Frame& frame,bool storyMode,
+    std::shared_ptr<const OwnedFrame> refreshFrame(RefreshLayer& layer,const Frame& frame,bool storyMode,
                                               Clock::time_point now,Clock::time_point deadline)const;
 #endif
 

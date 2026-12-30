@@ -15,12 +15,14 @@ inline bool editableChat(TranslateProvider provider){
     using enum TranslateProvider;
     return provider==OpenAiCompat || provider==RemotePlamo || provider==PfnPlamo;
 }
+#ifdef _WIN32
 inline void applyChatDefaults(Config& cfg){
     using enum TranslateProvider;
     if(cfg.provider!=OpenAiCompat && cfg.provider!=PfnPlamo)return;
     if(cfg.externalEndpoint.empty())cfg.externalEndpoint=cfg.provider==PfnPlamo?pfnPlamoUrl:defaultChatUrl;
     if(cfg.externalModel.empty())cfg.externalModel=cfg.provider==PfnPlamo?pfnPlamoModel:defaultChatModel;
 }
+#endif
 inline constexpr auto azureUrl=L"https://api.cognitive.microsofttranslator.com";
 inline constexpr auto googleUrl=L"https://translation.googleapis.com";
 void validateAzureRegion(std::wstring_view);
@@ -32,5 +34,7 @@ inline bool requiresKey(TranslateProvider provider,const Endpoint& ep){
 }
 inline constexpr auto deepLUrl(bool pro){return pro?L"https://api.deepl.com":L"https://api-free.deepl.com";}
 Endpoint parseEndpoint(TranslateProvider,std::wstring_view);
+#ifdef _WIN32
 Endpoint translationEndpoint(const Config&);
+#endif
 }

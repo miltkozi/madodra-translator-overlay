@@ -332,7 +332,7 @@ LRESULT CALLBACK SettingsWindow::proc(HWND h,UINT msg,WPARAM wp,LPARAM lp){
 void SettingsWindow::preview(const Path& path,unsigned scale,const RECT* work){
     if(work)layout(scale,work);
     else dpi=scale;
-    Frame f(MulDiv(baseW,dpi,96),MulDiv(baseH,dpi,96));
+    OwnedFrame f(MulDiv(baseW,dpi,96),MulDiv(baseH,dpi,96));
     MemoryDC buffer;
     auto dc=buffer.dc;
     BITMAPINFO bi{};bi.bmiHeader={sizeof(BITMAPINFOHEADER),f.w,-f.h,1,32,BI_RGB};

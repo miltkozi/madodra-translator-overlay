@@ -2,8 +2,9 @@
 #include "geometry.h"
 
 namespace md {
+enum class BlockKind : uint8_t { Speaker = 0, Dialogue = 1, Choice = 2, Ui = 3, EpisodeTitle = 4 };
 struct Block {
-    int kind;
+    BlockKind kind;
     Rect box;
     Str ja,ko;
     std::vector<Rect> lines{};

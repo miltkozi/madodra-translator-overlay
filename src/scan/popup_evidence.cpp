@@ -213,7 +213,7 @@ bool UiSnapshot::rememberArrival(const Blocks& rows,const Frame* frame,uint64_t 
     // translation unit, and retire an old one only if every source band
     // has a distinct observation of the same kind in the new capture.
     Blocks required;
-    struct Band {int kind;Rect box;};
+    struct Band {BlockKind kind;Rect box;};
     std::vector<Band> available;
     for(auto b:card){
         auto& slot=required.emplace_back(b->kind,b->box,b->ja,Str{},cardLines(*b));

@@ -43,12 +43,12 @@ void playStoryCut(TestSuite& suite,TimedOcr& engine,const Str& tier,const StoryC
         if(auto pass=state.dialogue.storyPass(f,v,layout,cinema,now)){
             auto rows=engine.scan(f,v,layout,false,false,*pass).value();
             if(i<0 && cut.id==L"C03a")for(const auto& row:rows)
-                partialPreroll+=row.kind==1 && row.ja!=cut.first;
+                partialPreroll+=row.kind==BlockKind::Dialogue && row.ja!=cut.first;
             display.preserveTitle(f,rows,now);
             log+=L"\nscan "+std::to_wstring(i);
             for(auto& b:rows)log+=L" | "+b.ja;
             bool centered=std::ranges::any_of(rows,[&](const Block& b){
-                return b.kind==1 && b.narration;
+                return b.kind==BlockKind::Dialogue && b.narration;
             });
             bool unmarked=!centered && !cinema && !layout.subtitles && !f.hasAdvanceDiamond(v,cinema);
             if(!state.dialogue.holdIncomplete(rows,unmarked,now) && state.dialogue.acceptStoryRead(rows,centered,*pass,now)){
@@ -86,7 +86,7 @@ void playStoryCut(TestSuite& suite,TimedOcr& engine,const Str& tier,const StoryC
             if(i<0)continue;
             int bodies=0,titles=0;
             for(auto& b:display.layer){
-                if(b.kind==1){
+                if(b.kind==BlockKind::Dialogue){
                     ++bodies;
                     auto text=b.ja;
                     // 5S retains the full-width gap after 見て！ while v6M does not.
@@ -95,7 +95,7 @@ void playStoryCut(TestSuite& suite,TimedOcr& engine,const Str& tier,const StoryC
                     else if(i>=cut.handoff && !cut.second.empty() && text==cut.second)++second;
                     else ++badBody;
                 }
-                if(b.kind==4){
+                if(b.kind==BlockKind::EpisodeTitle){
                     ++titles;
                     auto text=b.ja;
                     std::erase(text,L' ');
@@ -143,7 +143,7 @@ void TestSuite::replayStory6(TimedOcr& engine,const Str& tier,ReplayFrames& repl
     auto scan=[&](const Frame& f){
         return engine.scan(f,f.rect(),storyLayout(cfg,f,f.rect()),false).value();
     };
-    auto absent=[](const Blocks& rows){return std::ranges::find(rows,4,&Block::kind)==rows.end();};
+    auto absent=[](const Blocks& rows){return std::ranges::find(rows,BlockKind::EpisodeTitle,&Block::kind)==rows.end();};
     auto live=frame(L"C02",30),tail=frame(L"C02",122);
     auto shown=scan(live);
     auto now=Clock::time_point{}+10s;

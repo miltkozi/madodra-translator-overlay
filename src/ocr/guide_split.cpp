@@ -148,7 +148,7 @@ void splitGuides(const Frame& f,Rect view,Blocks& blocks){
         for(auto& [word,pos]:captions){
             if(rank && (word==L"クエスト" || word==L"の変更")){
                 auto r=word==L"クエスト"?hudBox(view,1738,2061,1954,2136):hudBox(view,2090,2061,2256,2136);
-                output.push_back({3,r,word,word==L"クエスト"?L"퀘스트":L"의 변경",{r},true,false,true});
+                output.push_back({BlockKind::Ui,r,word,word==L"クエスト"?L"퀘스트":L"의 변경",{r},true,false,true});
                 continue;
             }
             int edge=b.box.x+int(scalarCount(std::wstring_view(s).substr(0,pos))*b.box.w/scalarCount(s));
@@ -185,13 +185,13 @@ void splitGuides(const Frame& f,Rect view,Blocks& blocks){
             if(std::ranges::any_of(output,[&](auto& prev){
                 return guideRow(prev.box,view) && std::abs(prev.box.right()-right)<pitch/2;
             }))continue;
-            output.push_back({3,r,word,{},{r}});
+            output.push_back({BlockKind::Ui,r,word,{},{r}});
         }
     }
     if(advance){
         auto next=hud::nextGuide.pixels(view),skip=hud::skipGuide.pixels(view);
-        output.push_back({3,next,L"次へ",L"다음",{next},true});
-        output.push_back({3,skip,L"スキップ",L"건너뛰기",{skip},true});
+        output.push_back({BlockKind::Ui,next,L"次へ",L"다음",{next},true});
+        output.push_back({BlockKind::Ui,skip,L"スキップ",L"건너뛰기",{skip},true});
     }
     blocks=std::move(output);
 }

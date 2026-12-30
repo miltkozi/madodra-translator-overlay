@@ -10,7 +10,7 @@
 namespace md {
 namespace {
 uint32_t scalarOcrPixel(const Frame& f,Rect r,double scale,bool contrast,int x,int y){
-    auto at=[&](int u,int v){return f.data[(r.y+v)*f.w+r.x+u];};
+    auto at=[&](int u,int v){return f.pixels()[(r.y+v)*f.w+r.x+u];};
     if(scale==1.){
         auto p=at(x,y);
         if(!contrast)return p;
@@ -33,7 +33,7 @@ uint32_t scalarOcrPixel(const Frame& f,Rect r,double scale,bool contrast,int x,i
 
 bool exactOcrPlane(double scale,bool contrast){
     using namespace winrt::Windows::Graphics::Imaging;
-    Frame f(267,39);
+    OwnedFrame f(267,39);
     uint32_t seed=1;
     for(auto& p:f.data)p=seed=seed*1664525u+1013904223u;
     Rect r{4,2,263,37};
@@ -65,7 +65,7 @@ bool exactOcrPlane(double scale,bool contrast){
 }
 
 bool invalidOcrSources(){
-    Frame f(8,2);
+    OwnedFrame f(8,2);
     std::array<uint8_t,64> bytes{};
     auto rejected=[&](Rect r,double scale){
         int w=scale==.5?4:8,h=scale==.5?1:2;
@@ -83,7 +83,7 @@ bool invalidOcrSources(){
 }
 
 bool exactWinrtRecognition(){
-    Frame f(3840,2160);
+    OwnedFrame f(3840,2160);
     std::ranges::fill(f.data,0xff303040);
     Canvas canvas(f);
     canvas.text({700,300,900,128},L"魔法少女の記憶",L"Yu Gothic UI",76,0xfff6f7fb);
@@ -99,19 +99,19 @@ static_assert(!std::is_copy_constructible_v<TextRaster> && !std::is_copy_assigna
 static_assert(std::is_nothrow_move_constructible_v<TextRaster> && std::is_nothrow_move_assignable_v<TextRaster>);
 static_assert(std::is_same_v<decltype(std::declval<const RefreshLayer&>().text()),RasterView>);
 static_assert(std::is_same_v<decltype(std::declval<const TextRaster&>().view()),RasterView>);
-static_assert(std::is_trivially_copyable_v<RasterView> && !std::is_constructible_v<Frame,RasterView>);
+static_assert(std::is_trivially_copyable_v<RasterView> && !std::is_constructible_v<OwnedFrame,RasterView>);
 
 bool textSnapshotLifetime(bool readback){
     ScopedWicReadback path(readback);
-    Frame source(640,360);
+    OwnedFrame source(640,360);
     std::ranges::fill(source.data,0xff353535u);
     Rect box{62,95,164,30};
-    Blocks rows{{3,box,L"表示",L"표시",{box}}};
+    Blocks rows{{BlockKind::Ui,box,L"表示",L"표시",{box}}};
     Config opt;
     RefreshLayer layer;
     if(!drawCached(layer,source,rows,opt) || layer.mappedText()==readback)return false;
-    Frame saved=layer.copyText();
-    if(saved.rect()!=source.rect() || !saved.dib.empty() || saved.data.size()!=source.data.size() ||
+    OwnedFrame saved=layer.copyText();
+    if(saved.rect()!=source.rect() || saved.data.size()!=source.data.size() ||
        saved.data.data()==layer.text().pixels().data() ||
        !std::ranges::any_of(saved.data,[](auto p){return p!=0;}))return false;
     const auto original=saved.data;
@@ -120,9 +120,9 @@ bool textSnapshotLifetime(bool readback){
     rows.front().ko=L"다른 내용";
     if(!drawCached(layer,source,rows,opt) || layer.mappedText()==readback ||
        std::ranges::equal(original,layer.text().pixels()) || saved.data!=original)return false;
-    Frame replacement=layer.copyText();
+    OwnedFrame replacement=layer.copyText();
     const auto expected=replacement.data;
-    if(!replacement.dib.empty() || !std::ranges::equal(expected,layer.text().pixels()))return false;
+    if(!std::ranges::equal(expected,layer.text().pixels()))return false;
     layer.clear();
     releaseRenderScratch();
     return layer.text().pixels().empty() && layer.copyText().pixels().empty() &&
@@ -216,12 +216,12 @@ bool failedWicTarget(){
 }
 
 void leadingUiLayout(TestSuite& suite){
-    Frame src(960,540);
+    OwnedFrame src(960,540);
     constexpr uint32_t backdrop=0xff4c4850;
     std::ranges::fill(src.data,backdrop);
     // Same two detector rectangles and text as the 2000x1125 character
     // header, translated horizontally into a smaller synthetic frame.
-    Block header{3,{417,177,154,98},L"桜隠れ\n天音月夜",L"벚꽃 숨기\n아마네 츠쿠요",
+    Block header{BlockKind::Ui,{417,177,154,98},L"桜隠れ\n天音月夜",L"벚꽃 숨기\n아마네 츠쿠요",
                  {{417,177,154,52},{421,231,150,44}}};
     const int originalRight=header.box.right()+header.lines.front().h/4;
     Config cfg;
@@ -243,7 +243,7 @@ void leadingUiLayout(TestSuite& suite){
                L"Tsukuyo stays on the second line with all ink and shadows inside the leading layout");
 
     PresentationHistory history;
-    Frame staged(src.w,src.h);
+    OwnedFrame staged(src.w,src.h);
     history.stage(staged.data,*layer.image(),nullptr,src.rect(),1,layer.publication(1));
     history.accepted(nullptr,src.rect(),1,1);
     auto initial=staged.data;
@@ -300,7 +300,7 @@ void leadingUiLayout(TestSuite& suite){
                L"Tsukuyo returns to the original two-line raster after the separator disappears");
     // Shared text can include a noErase badge outside the erasure graph.
     // Both draw orders must survive contraction and expansion unchanged.
-    Block badge{3,{430,150,110,26},L"注目",L"추천"};
+    Block badge{BlockKind::Ui,{430,150,110,26},L"注目",L"추천"};
     badge.noErase=true;
     for(bool badgeFirst:{false,true}){
         Blocks overlap{header,badge};
@@ -344,18 +344,18 @@ void leadingUiLayout(TestSuite& suite){
     const int shift=layout.y-50;
     topHeader.box.y-=shift;
     for(auto& line:topHeader.lines)line.y-=shift;
-    Block top{3,{600,0,80,40},L"隣人",L"이웃"};
+    Block top{BlockKind::Ui,{600,0,80,40},L"隣人",L"이웃"};
     suite.test(drawCached(layer,src,{topHeader,top},cfg) && layer.regions()[1].layout==Rect{590,0,100,60} &&
                layer.regions()[0].layout.y==50 && layer.regions()[0].layout.right()<590,
                L"Leading UI reserves the full top-clamped sibling through y=60");
     top.box.x=0;
     suite.test(drawCached(layer,src,{top},cfg) && layer.regions()[0].layout==Rect{0,0,100,60},
                L"Leading UI padding preserves both margins at the top left");
-    Block preceding{3,{400,146,200,32},L"見出し",L"제목"};
+    Block preceding{BlockKind::Ui,{400,146,200,32},L"見出し",L"제목"};
     suite.test(drawCached(layer,src,{preceding,header},cfg) &&
                layer.regions()[1].layout.x==404 && layer.regions()[1].layout.w>=167,
                L"Leading UI keeps full width under a wider title overlapping by one pixel");
-    Block adjacent{3,{header.box.right()+1,190,80,32},L"隣人",L"이웃"};
+    Block adjacent{BlockKind::Ui,{header.box.right()+1,190,80,32},L"隣人",L"이웃"};
     suite.test(drawCached(layer,src,{header,adjacent},cfg) &&
                layer.regions()[0].layout.right()<=layer.regions()[1].layout.x &&
                layer.regions()[1].layout.x==adjacent.box.x-adjacent.box.h/4,
@@ -367,7 +367,7 @@ void leadingUiLayout(TestSuite& suite){
                layer.regions()[0].layout.right()<=layer.regions()[1].layout.x &&
                layer.regions()[1].layout.x==562,
                L"Leading UI reserves a sibling beside the shorter first line of a ragged header");
-    Block sibling{3,{stop,249,80,32},L"隣",L"옆",{},true};
+    Block sibling{BlockKind::Ui,{stop,249,80,32},L"隣",L"옆",{},true};
     suite.test(drawCached(layer,src,{header,sibling},cfg) && bounded(),
                L"Leading UI stops before a sibling overlapping only its lower rows");
     // Pending and failed labels aren't part of the progress list. Their
@@ -380,7 +380,7 @@ void leadingUiLayout(TestSuite& suite){
     Rect pendingLayout{},completeLayout{};
     bool parity=true;
     auto show=[&](const Blocks& visible){
-        Frame plain(src.w,src.h);
+        OwnedFrame plain(src.w,src.h);
         require(drawCached(layer,src,visible,cfg,{},detected),"Progressive layout");
         parity&=draw(plain,src,visible,cfg,{},detected) && plain.data==layer.image()->data;
         (visible.size()==1?pendingLayout:completeLayout)=layer.regions().front().layout;
@@ -435,9 +435,9 @@ void leadingUiLayout(TestSuite& suite){
 }
 
 bool badgeDamage(){
-    Frame src(1920,1080),staged(src.w,src.h);
+    OwnedFrame src(1920,1080),staged(src.w,src.h);
     Rect box{1300,465,360,30},line{1370,465,220,30};
-    Blocks badge{{3,box,L"PU率60%",L"픽업 60%",{line},true}};
+    Blocks badge{{BlockKind::Ui,box,L"PU率60%",L"픽업 60%",{line},true}};
     auto paint=[&](uint32_t rose){
         for(int y=box.y;y<box.bottom();++y){
             auto row=src.data.data()+size_t(y)*src.w;
@@ -464,17 +464,18 @@ bool badgeDamage(){
 }
 
 bool borrowedObservations(){
-    Frame black(640,360),white(640,360);
+    OwnedFrame black(640,360),white(640,360);
     std::ranges::fill(white.data,0xffffffffu);
     auto view=black.rect();
     FrameAnalysis analysis;
     auto old=analysis.borrow(black);
     auto current=analysis.borrow(white);
     if(!old.cinema(view) || current.cinema(view) || !old.cinema(view))return false;
-    // Reject both a different buffer with a matching stamp and an old
-    // stamp at the same address. Neither may consume the active slot.
-    auto rebound=current;
-    rebound.dib=black.pixels();
+    static_assert(!std::is_copy_constructible_v<BorrowedFrame> &&
+                  !std::is_constructible_v<OwnedFrame,BorrowedFrame>);
+    // A clone has no observation attachment and cannot alias either buffer.
+    auto rebound=current.clone();
+    std::ranges::fill(rebound.data,0u);
     if(!rebound.cinema(view) || current.cinema(view))return false;
     auto latest=analysis.borrow(black);
     int reads=0;
@@ -498,14 +499,14 @@ bool borrowedObservations(){
 }
 
 bool homeRetryBlank(bool lowContrast){
-    Frame vacant(1920,1080);
+    OwnedFrame vacant(1920,1080);
     auto view=vacant.rect();
     for(int x:{395,650,842,1059,1687})for(int y=1030;y<1060;++y)
         std::fill_n(vacant.data.data()+y*vacant.w+x,24,0xffffffffu);
     auto slot=Roi{.123,.507,.033,.039}.pixels(view);
     if(lowContrast)for(int y=slot.y;y<slot.bottom();++y)
         std::fill_n(vacant.data.data()+y*vacant.w+slot.x,slot.w,0xffa0a0a0u);
-    Frame label=vacant;
+    OwnedFrame label=vacant;
     for(int y=0;y<slot.h;++y)for(int x=0;x<slot.w;++x){
         auto& pixel=label.data[(slot.y+y)*label.w+slot.x+x];
         if(lowContrast){
@@ -515,7 +516,7 @@ bool homeRetryBlank(bool lowContrast){
     }
     if(guideLayout(vacant,view)!=GuideLayout::Home)return false;
     Rect guide{425,1030,100,30};
-    Blocks controls{{3,guide,L"移動",L"이동",{guide}}};
+    Blocks controls{{BlockKind::Ui,guide,L"移動",L"이동",{guide}}};
     ScanState s;
     auto& ui=s.anchors.ui;
     s.initialized=s.anchors.showingUi=true;
@@ -563,18 +564,18 @@ void TestSuite::refactor(){
         test(exactOcrPlane(scale,contrast),std::format(L"WinRT scalar, padded, direct and copied BGRA scale {} contrast {}",scale,contrast));
     test(exactWinrtRecognition(),L"WinRT 4K direct and copied half-scale recognition agree");
     {
-        Frame original(640,360),live(640,360);
+        OwnedFrame original(640,360),live(640,360);
         FrameAnalysis analysis;
         auto stale=analysis.borrow(original);
         int captures=0;
-        auto current=[&]() -> std::optional<Frame>{
+        auto current=[&]() -> std::optional<BorrowedFrame>{
             original.data.front()=99;
             live.data.front()=++captures;
             if(captures==4)return {};
             return analysis.borrow(live);
         };
         auto render=[&](const Frame& frame){
-            test(frame.data.empty() && frame.pixels().data()==live.data.data() &&
+            test(frame.pixels().data()==live.data.data() &&
                  frame.pixels().front()==unsigned(captures) && stale.pixels().front()==99,
                  L"Progressive UI renders the live validated DIB before recapture");
         };
@@ -582,15 +583,15 @@ void TestSuite::refactor(){
              L"Progressive UI rechecks publication after every render");
     }
     {
-        Frame book(960,540);
+        OwnedFrame book(960,540);
         for(int y:{177,868})std::fill_n(book.data.begin()+(y/2)*book.w,book.w,0xffffffffu);
         auto area=hudBox(book.rect(),1060,732,2120,864);
-        Blocks rows{{3,area,L"記憶の光 Episode",L""}};
+        Blocks rows{{BlockKind::Ui,area,L"記憶の光 Episode",L""}};
         int calls=0;
         float score=.899f;
         auto read=[&](const Frame&,Rect box){
             ++calls;
-            Blocks hits{{3,box,L"記憶の光 Episode12",L""}};
+            Blocks hits{{BlockKind::Ui,box,L"記憶の光 Episode12",L""}};
             hits.front().confidence=score;
             return hits;
         };
@@ -609,22 +610,22 @@ void TestSuite::refactor(){
         ScopedWicReadback automatic(false);
         test(nestedWic(),L"C nested mapped canvases, moves and reused transparent clears are isolated");
         test(failedWicTarget(),L"C abandoned and failed targets preserve published text and recover on both paths");
-        Frame wide(1920,1080);
+        OwnedFrame wide(1920,1080);
         std::ranges::fill(wide.data,0xff353535u);
-        Frame narrow=wide;
+        OwnedFrame narrow=wide;
         Rect plate{742,790,436,60};
         for(int x:{779,1140})for(int d=-7;d<=7;++d){
             wide.data[820*wide.w+x+d]=0xffb4b4b4;
             wide.data[(820+d)*wide.w+x]=0xffb4b4b4;
         }
-        Blocks name{{0,plate,L"テスト",L"아주 긴 이름의 마법소녀",{plate}}};
+        Blocks name{{BlockKind::Speaker,plate,L"テスト",L"아주 긴 이름의 마법소녀",{plate}}};
         test(compareWicPaths(wide,narrow,name,Config{},true),
              L"C mapped and readback speaker contraction and expansion match every byte after trim");
-        Frame dark(960,540),light(960,540);
+        OwnedFrame dark(960,540),light(960,540);
         std::ranges::fill(dark.data,0xff151515u);
         std::ranges::fill(light.data,0xfffafafau);
         Rect line{438,438,84,42};
-        Blocks dialogue{{1,line,L"台詞",L"같은 대사가 계속 보입니다\n두 번째 줄도 선명합니다",{line}}};
+        Blocks dialogue{{BlockKind::Dialogue,line,L"台詞",L"같은 대사가 계속 보입니다\n두 번째 줄도 선명합니다",{line}}};
         Config opt;opt.opacity=.1;
         test(compareWicPaths(dark,light,dialogue,opt,false) && compareWicPaths(light,dark,dialogue,opt,false),
              L"C mapped and readback contrast reversals and restorations match every byte");
@@ -637,8 +638,8 @@ void TestSuite::refactor(){
     test(validInkDensity(22000000,10000,5600) && validInkDensity(560000,10000,5600) &&
          !validInkDensity(559999,10000,5600) && validInkDensity(28000000,10000,5600) &&
          !validInkDensity(28000001,10000,5600),L"AB large erasure uses wide inclusive ink density limits");
-    Frame frame(640,360);
-    Frame dib(frame.w,frame.h);
+    OwnedFrame frame(640,360);
+    OwnedFrame dib(frame.w,frame.h);
     PresentationHistory history;
     const auto full=frame.pixels().size_bytes();
     auto view=frame.rect();
@@ -648,7 +649,7 @@ void TestSuite::refactor(){
     auto accept=[&](uint64_t revision,unsigned id=1){
         history.accepted(nullptr,view,id,revision);
     };
-    auto paint=[](Frame& f,Rect r,uint32_t c){
+    auto paint=[](OwnedFrame& f,Rect r,uint32_t c){
         for(int y=r.y;y<r.bottom();++y)
             std::fill_n(f.data.begin()+size_t(y)*f.w+r.x,r.w,c);
     };
@@ -690,7 +691,7 @@ void TestSuite::refactor(){
     // Compare a real erasure, shadow and contrast refresh against a
     // full transfer after each mutation, including one dropped publication.
     Rect a{122,120,128,26},b{340,210,118,25};
-    Blocks captions{{3,a,L"重ね",L"겹침",{a}},{3,b,L"表示",L"표시",{b}}};
+    Blocks captions{{BlockKind::Ui,a,L"重ね",L"겹침",{a}},{BlockKind::Ui,b,L"表示",L"표시",{b}}};
     Config opt;opt.opacity=.68;
     RefreshLayer layer;
     bool equal=drawCached(layer,frame,captions,opt);
@@ -740,6 +741,21 @@ void TestSuite::refactor(){
     epoch=cache.captureEpoch();
     auto bad=cache.capture({0,0,0,0});
     test(!bad && cache.captureEpoch()!=epoch,L"AB failed capture advances observation epoch");
+    {
+        FrameAnalysis other;
+        constexpr Rect sample{0,0,2,2};
+        auto lease=cache.capture(sample);
+        require(lease.has_value(),"Desktop DIB capture failed");
+        auto saved=lease->clone();
+        auto nextLease=other.capture(sample);
+        require(nextLease.has_value(),"Desktop DIB recapture failed");
+        test(nextLease->pixels().size()==4 && !attempt([&]{return lease->pixels();}),
+             L"Another analyzer's capture expires the previous desktop DIB lease");
+        releaseCaptureSurface();
+        test(!attempt([&]{return nextLease->pixels();}) && saved.pixels().size()==4 &&
+             again.pixels().data()==frame.data.data(),
+             L"Releasing the capture surface expires only DIB leases, preserving clones and replay pixels");
+    }
 
     IdleRelease idle;
     auto t=Clock::now();
@@ -752,7 +768,7 @@ void TestSuite::refactor(){
     RefreshLayer resumed;
     test(drawCached(resumed,frame,captions,opt) && old && layer.snapshot()==old &&
          !resumed.publication(14).baseline,L"AB idle release preserves published pixels and resumes cold");
-    Frame blank(400,200), dirty(400,200);
+    OwnedFrame blank(400,200), dirty(400,200);
     paint(dirty,dirty.rect(),0xff332211);
     { Canvas init(dirty);init.finish(); }
     bool preserve=std::ranges::all_of(dirty.data,[](auto p){return p==0xff332211;});

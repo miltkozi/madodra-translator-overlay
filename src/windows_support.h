@@ -29,9 +29,10 @@ inline RECT nativeRect(Rect a){return {a.x,a.y,a.right(),a.bottom()};}
 inline JsonObject roiJson(Roi r){
     JsonObject o;num(o,L"x",r.x);num(o,L"y",r.y);num(o,L"w",r.w);num(o,L"h",r.h);return o;
 }
-struct Frame;
-Frame loadPinned(const winrt::file_handle&);
-struct Config;
+struct OwnedFrame;
+OwnedFrame loadPinned(const winrt::file_handle&);
+struct DesktopConfig;
+using Config=DesktopConfig;
 int desktop(HINSTANCE,Config,bool probe=false,const Str& updateToken={});
 void useDesktopGlossary();
 inline Path root;

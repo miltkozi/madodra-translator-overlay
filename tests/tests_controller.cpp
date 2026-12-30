@@ -52,7 +52,7 @@ struct WorkerTestAccess {
         const auto managed=server.cacheKeys();
         PendingWrites staged={{managed.ui+L"序章",L"서장"},{managed.story+L"始まり",L"시작"}};
         running=false;
-        commitStoryWrites(cache,staged,{{1,{},L"始まり",L"시작"}},managed);
+        commitStoryWrites(cache,staged,{{BlockKind::Dialogue,{},L"始まり",L"시작"}},managed);
         suite.test(server.cacheKeys().ui==L"ui|" && cache.get(managed.ui+L"序章").empty() &&
                    cache.get(managed.story+L"始まり")==L"시작",
                    L"Child exit during validation drops the expired managed title and keeps its verified body");
@@ -274,6 +274,32 @@ struct WorkerTestAccess {
                    L"Terminal worker drains admitted clears and closes admission before the controller catch");
     }
 
+    static void providerInitialization(TestSuite& suite){
+        AppController app;
+        app.cfg.cache=(suite.scratch/L"init-worker.json").wstring();
+        app.cfg.provider=TranslateProvider::OpenAiCompat;
+        app.cfg.externalEndpoint=L"https://example.com";
+        app.cfg.externalModel=L"offline-test";
+        app.state.config=app.cfg;
+        AppController::Worker worker(app,app.cfg,true);
+        worker.probe=false;
+        worker.task=app.state;
+        worker.seen=app.generation;
+        worker.serviceServer();
+        suite.test(!app.online && app.message.contains(L"API 키") && worker.server.failure().suspended(),
+                   L"Stored missing credential produces a visible settings warning");
+        app.cfg.externalEndpoint=L"http://127.0.0.1:18083";
+        app.update({},false,false);
+        worker.task=app.state;
+        worker.seen=app.generation;
+        worker.serviceServer();
+        suite.test(app.online && worker.server.isConfiguredReady(),L"Corrected settings clear provider suspension");
+        worker.server.disconnect();
+        worker.server.gate.failed(TranslationFailure(FailureKind::Transient,"WinHTTP"),Clock::now()-3s);
+        worker.serviceServer();
+        suite.test(app.online && worker.server.isConfiguredReady() &&
+                   worker.server.failure().kind==FailureKind::None,L"Transient initialization retries after backoff");
+    }
     static void serviceFailures(TestSuite& suite){
         AppController app;
         app.cfg.cache=(suite.scratch/L"service-worker.json").wstring();
@@ -350,7 +376,7 @@ void TestSuite::workerRegressions() {
         }
     }
     {
-        Frame shot(2,1);
+        OwnedFrame shot(2,1);
         shot.data={0x00123456u,0x80765432u};
         releaseDisplaySurface();
         test(!compositeDisplayOver(shot) && shot.data[0]==0xff123456u && shot.data[1]==0xff765432u,
@@ -366,7 +392,7 @@ void TestSuite::workerRegressions() {
              L"Malformed and out-of-range optional provider speeds are ignored");
     }
     for (bool provisional : {false, true}) {
-        Frame frame(1280, 720);
+        OwnedFrame frame(1280, 720);
         const auto view = frame.rect();
         const auto lower = skillAreas[1].pixels(view);
         auto fillBand = [&](Rect r, uint32_t color) {
@@ -418,9 +444,9 @@ void TestSuite::workerRegressions() {
     {
         ScanState state;
         state.route = ScanRoute::Dialogue;
-        state.dialogue.display.commit({{1, L"またね"}}, now);
-        state.dialogue.display.layer = {{1, {500, 800, 200, 64}, L"またね", L"또 봐"}};
-        Frame modal(1920, 1080);
+        state.dialogue.display.commit({{BlockKind::Dialogue, L"またね"}}, now);
+        state.dialogue.display.layer = {{BlockKind::Dialogue, {500, 800, 200, 64}, L"またね", L"또 봐"}};
+        OwnedFrame modal(1920, 1080);
         std::fill(modal.data.begin(), modal.data.end(), 0xff181824);
         for (int y : {426, 623}) std::fill_n(modal.data.begin() + y * modal.w + 175, 1575, 0xffdddddd);
         test(!foreground(modal,modal.rect()).toast,L"Parallel rules without text are not a notice");
@@ -445,7 +471,7 @@ void TestSuite::workerRegressions() {
         ScanState state;
         state.route = ScanRoute::Skills;
         state.anchors.showingUi = true;
-        state.anchors.skills.remember({{3, {550, 114, 200, 30}, L"ペネトランスサジッタ", L"기술"}}, {0, 0, 1280, 720});
+        state.anchors.skills.remember({{BlockKind::Ui, {550, 114, 200, 30}, L"ペネトランスサジッタ", L"기술"}}, {0, 0, 1280, 720});
         bool held = !state.clearAfterScan(true, now) && state.anchors.showingUi && state.scheduler.automatic.pending;
         state.scheduler.automatic.pending = false;
         bool recovered = !state.clearAfterScan(false, now + 180ms) && state.anchors.showingUi;
@@ -542,7 +568,7 @@ void TestSuite::timing() {
         saveFile(scratch / L"default.json", LR"({"debounce_ms":325})");
         defaults.load(scratch / L"default.json");
         test(defaults.debounce == 325, L"Custom story debounce survives reload");
-        Frame white(1280, 720);
+        OwnedFrame white(1280, 720);
         std::fill(white.data.begin(), white.data.end(), 0xfff2f2f2);
         std::fill(white.data.begin() + 650 * white.w, white.data.end(), 0xff141414);
         auto area = white.rect();
@@ -566,11 +592,11 @@ void TestSuite::timing() {
         test(mostlyWhite && !gate.paused && scans == 1 && clears == 1, L"92 percent whiteout threshold and resume");
         SkillBanner banner;
         auto now = Clock::now();
-        Block complete{3, {550, 114, 180, 29}, L"ペネトランスサジッタ", L"페네트란스 사지타"};
+        Block complete{BlockKind::Ui, {550, 114, 180, 29}, L"ペネトランスサジッタ", L"페네트란스 사지타"};
         auto check = [&](Str part, int y = 114, std::chrono::milliseconds elapsed = 0ms) {
             banner.remember({complete}, area);
             banner.detached(now);
-            Blocks detected = {{3, {550, y, 51, 29}, part, {}}};
+            Blocks detected = {{BlockKind::Ui, {550, y, 51, 29}, part, {}}};
             return banner.restore(detected, area, now + elapsed) && detected[0].ja == complete.ja &&
                    detected[0].ko == complete.ko && detected[0].box == complete.box;
         };
@@ -580,15 +606,15 @@ void TestSuite::timing() {
         complete.ja = L"全体被ダメージダウン";
         test(check(L"全体被ダメージダウ") && !check(L"体被ダメージダウン"),
              L"Strict banner prefix vs 75 percent interior cutoff");
-        Blocks lastSkill{{3, {812, 598, 353, 33}, L"サークル・オブ・ファイア", L"서클 오브 파이어"}};
+        Blocks lastSkill{{BlockKind::Ui, {812, 598, 353, 33}, L"サークル・オブ・ファイア", L"서클 오브 파이어"}};
         banner.remember(lastSkill, area, true);
-        Blocks partialSkill{{3, {812, 598, 188, 33}, L"サークル・オブ", {}}};
+        Blocks partialSkill{{BlockKind::Ui, {812, 598, 188, 33}, L"サークル・オブ", {}}};
         test(banner.restore(partialSkill, area, now, true) && partialSkill.front().ja == lastSkill.front().ja,
              L"router preserve lower-right ultimate prefix");
-        Blocks corrections = {{3, {}, L"クェスト\nキォク\n与ぇる", {}},
-                              {1, {}, L"キォクを与ぇる", {}},
-                              {0, {}, L"鹿目詢子", {}},
-                              {3, {}, L"メインクェスト", {}}};
+        Blocks corrections = {{BlockKind::Ui, {}, L"クェスト\nキォク\n与ぇる", {}},
+                              {BlockKind::Dialogue, {}, L"キォクを与ぇる", {}},
+                              {BlockKind::Speaker, {}, L"鹿目詢子", {}},
+                              {BlockKind::Ui, {}, L"メインクェスト", {}}};
         normalizeGlossary(corrections);
         test(corrections[0].ja == L"クエスト\nキオク\n与える" && corrections[1].ja == L"キォクを与ぇる" &&
                  corrections[2].ja == L"鹿目詢子" && corrections[3].ja == L"メインクエスト",
@@ -645,6 +671,7 @@ void TestSuite::controller() {
     WorkerTestAccess::stalePublication(*this,TranslateProvider::RemotePlamo);
     WorkerTestAccess::startupFlow(*this);
     WorkerTestAccess::terminalClear(*this);
+    WorkerTestAccess::providerInitialization(*this);
     WorkerTestAccess::serviceFailures(*this);
     {
         GlossaryMatcher matcher(
@@ -661,7 +688,7 @@ void TestSuite::controller() {
                      L"美樹さんが本を読み、階層を上がる。" &&
                  matcher.normalize(L"キュウベえ", true) == L"キュゥべえ",
              L"Glossary kana aliases / safe in prose");
-        Blocks real = {{0, {}, L"美樹寸やか", {}}, {3, {}, source, {}}};
+        Blocks real = {{BlockKind::Speaker, {}, L"美樹寸やか", {}}, {BlockKind::Ui, {}, source, {}}};
         if (hasFixture(glossary)) {
             normalizeGlossary(real);
             auto start = Clock::now();
@@ -688,16 +715,16 @@ void TestSuite::controller() {
         test(ownsEscape(game, game, pill, nullptr) && ownsEscape(pill, game, pill, nullptr) &&
                  !ownsEscape(other, game, pill, nullptr) && !ownsEscape(nullptr, game, pill, nullptr),
              L"Keep visible never grants Esc to settings or another foreground app");
-        Frame frame(1600, 900), layer(1600, 900);
+        OwnedFrame frame(1600, 900), layer(1600, 900);
         std::fill(frame.data.begin(), frame.data.end(), 0xff181824);
         Rect r{350, 850, 1200, 44};
-        Blocks guide = {{3, r, L"110 会話ログ R 0 AUTO T 早送り Y O スキップ", {}}};
+        Blocks guide = {{BlockKind::Ui, r, L"110 会話ログ R 0 AUTO T 早送り Y O スキップ", {}}};
         splitGuides(frame, frame.rect(), guide);
         test(guide.size() == 3 && guide[0].ja == L"会話ログ" && guide[1].ja == L"早送り" &&
                  guide[2].ja == L"スキップ" && guide[0].box.x > r.x && guide[1].box.x > guide[0].box.right(),
              L"Split key-guide badges from captions");
         Rect textBox{580, 790, 440, 58};
-        auto drawn = draw(layer, frame, {{1, textBox, L"会話", L"대화", {textBox}}}, cfg);
+        auto drawn = draw(layer, frame, {{BlockKind::Dialogue, textBox, L"会話", L"대화", {textBox}}}, cfg);
         test(drawn && std::none_of(layer.data.begin() + frame.w * (frame.h * 938 / 1000), layer.data.end(),
                                    [](auto p) { return p != 0; }),
              L"Story glyphs and backdrop stop above the footer");
@@ -709,7 +736,7 @@ void TestSuite::controller() {
 
         StoryDisplay display;
         auto now = Clock::now();
-        Blocks line = {{0, {2, 4, 40, 20}, L"milt", {}}, {1, {5, 40, 72, 32}, L"わかった", {}}};
+        Blocks line = {{BlockKind::Speaker, {2, 4, 40, 20}, L"milt", {}}, {BlockKind::Dialogue, {5, 40, 72, 32}, L"わかった", {}}};
         display.commit(StoryDisplay::identity(line), now);
         line[1].box.x += 5;
         line[1].ko = L"알겠어";
@@ -766,10 +793,10 @@ void TestSuite::snapshots() {
     {
         // Existing strokes and the entire original OCR rectangle remain identical.
         for (bool light : {false, true}) {
-            Frame start(960, 540);
+            OwnedFrame start(960, 540);
             std::fill(start.data.begin(), start.data.end(), light ? 0xffe7e0d5u : 0xff19191au);
             Rect box{210, 110, 72, 24};
-            auto type = [&](Frame& dest, int x, int y) {
+            auto type = [&](OwnedFrame& dest, int x, int y) {
                 for (int j = 0; j < 24; ++j)
                     for (int i = 0; i < 96; ++i)
                         if ((i / 4 + j / 4) % 3 == 0)
@@ -777,7 +804,7 @@ void TestSuite::snapshots() {
             };
             type(start, box.x - 24, box.y);
             UiSnapshot snap;
-            snap.begin(start, start.hash(start.rect(), false), {{3, box, L"記憶の", {}}});
+            snap.begin(start, start.hash(start.rect(), false), {{BlockKind::Ui, box, L"記憶の", {}}});
             auto right = start, below = start;
             type(right, box.right() + 2, box.y);
             type(below, box.x, box.bottom() + 10);
@@ -788,17 +815,17 @@ void TestSuite::snapshots() {
         }
     }
     {
-        Frame scene(960, 480);
+        OwnedFrame scene(960, 480);
         std::fill(scene.data.begin(), scene.data.end(), 0xff202020);
         Rect r{710, 405, 180, 32};
         for (int y = r.y; y < r.bottom(); ++y)
             for (int x = r.x; x < r.right(); ++x)
                 if ((x / 5 + y / 6) % 3 == 0) scene.data[y * scene.w + x] = 0xffeeeeee;
-        Blocks items = {{3, r, L"倍速", L"배속"}};
+        Blocks items = {{BlockKind::Ui, r, L"倍速", L"배속"}};
         UiSnapshot snapshot;
         auto original = scene.hash(scene.rect(), false);
         snapshot.begin(scene, original, items);
-        Frame animated = scene;
+        OwnedFrame animated = scene;
         // 15% of the image moves, including the top of the usual dialogue ROI.
         for (int y = 164; y < 404; ++y) std::fill_n(animated.data.begin() + y * scene.w + 320, 288, 0xffaaaaaa);
         auto moving = animated.hash(animated.rect(), false);
@@ -819,12 +846,12 @@ void TestSuite::snapshots() {
         test(timer.due(start + 800ms) && snapshot.stale(animated, closed, UiPhase::autoRequest) &&
                  snapshot.stale(animated, closed, UiPhase::manualRequest),
              L"Popup closes / rescan armed / stale manual translation rejected");
-        for (int j = 0; j < 4; ++j) items.push_back({3, {50 + 100 * j, 40, 72, 20}, L"味方", {}});
+        for (int j = 0; j < 4; ++j) items.push_back({BlockKind::Ui, {50 + 100 * j, 40, 72, 20}, L"味方", {}});
         snapshot.begin(scene, original, items);
         test(snapshot.stale(animated, closed, UiPhase::displayed),
              L"One changed label out of five invalidates the HUD");
         Rect firstLine{120, 140, 360, 24}, shortLine{120, 168, 72, 24};
-        snapshot.begin(scene, original, {{3, {120, 140, 360, 52}, L"長い一行目\n短い", {}, {firstLine, shortLine}}});
+        snapshot.begin(scene, original, {{BlockKind::Ui, {120, 140, 360, 52}, L"長い一行目\n短い", {}, {firstLine, shortLine}}});
         auto typed = scene;
         for (int y = 168; y < 192; ++y)
             for (int x = 192; x < 284; ++x)
@@ -913,6 +940,6 @@ void TestSuite::overlay() {
                 largeSettings.preview(dir / (L"settings-v6M-" + std::to_wstring(dpi) + L".png"), dpi);
             break;
         }
-    test(Frame::load(dir / L"settings-144.png").w == 1236, L"Settings layout at 100/125/150 percent DPI");
+    test(OwnedFrame::load(dir / L"settings-144.png").w == 1236, L"Settings layout at 100/125/150 percent DPI");
 }
 }

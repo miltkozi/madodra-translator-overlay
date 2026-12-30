@@ -16,7 +16,7 @@ bool AppController::Worker::retireUiLabels(const Frame& frame){
     return true;
 }
 
-std::optional<Frame> AppController::Worker::uiCurrent(UiSnapshot& snapshot, bool& interrupted) {
+std::optional<BorrowedFrame> AppController::Worker::uiCurrent(UiSnapshot& snapshot, bool& interrupted) {
     if (stop()) return {};
     auto fresh = analysis.capture(region);
     if (!fresh || flash(*fresh)) return {};
@@ -207,7 +207,7 @@ void AppController::Worker::processUi(const Frame& frame) {
         [&](const Blocks& readyBoxes) {
             if(!scan.canPublish(s,*found,readyBoxes))return;
             RefreshLayer stagedCache;
-            std::shared_ptr<const Frame> layer;
+            std::shared_ptr<const OwnedFrame> layer;
             if (!renderValidatedUi(current,[&](const Frame& live){
                 // Reserve every detected label, including pending and failed slots.
                 layer=render(live,readyBoxes,cfgNow.bgRefresh>0?&stagedCache:nullptr,*found);

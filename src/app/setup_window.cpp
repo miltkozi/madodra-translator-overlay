@@ -26,6 +26,7 @@ const Control& control(int id){
 }
 }
 SetupWindow::~SetupWindow(){
+    // The transfer thread observes stop during every async wait and owns handle closure.
     stop=true;
     if(worker.joinable())worker.join();
     if(window)DestroyWindow(window);
@@ -258,7 +259,7 @@ void SetupWindow::poll(){
 }
 void SetupWindow::click(int id){
     if(id==IDCANCEL){
-        if(active){stop=true;return;}
+        if(active){stop=true;poll();return;}
         DestroyWindow(window);return;
     }
     if(active || completed || !IsWindowEnabled(GetDlgItem(window,id)))return;
@@ -326,7 +327,7 @@ void SetupWindow::preview(const Path& file,unsigned scale,const RECT* workArea){
     require(window && !IsWindowVisible(window),"Hidden setup preview only");
     layout(scale,nullptr,workArea);
     RECT client{};GetClientRect(window,&client);
-    Frame f(client.right,client.bottom);
+    OwnedFrame f(client.right,client.bottom);
     MemoryDC buffer;
     auto dc=buffer.dc;
     BITMAPINFO bi{};bi.bmiHeader={sizeof(BITMAPINFOHEADER),f.w,-f.h,1,32,BI_RGB};

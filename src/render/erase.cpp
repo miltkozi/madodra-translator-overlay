@@ -98,7 +98,7 @@ static uint32_t mixColor(uint32_t a,uint32_t b,int weight){
 // A bright glyph mask leaves the original icon rim and textured scenery
 // intact between strokes. Extend nearby unmasked colors inward in successive
 // rings, then smooth inside the mask to avoid horizontal or vertical streaks.
-static bool eraseLightInk(Frame& dst,const Frame& src,Rect b,uint32_t rgb,double opacity,bool guide,int limit,bool includeColor,bool fast=false){
+static bool eraseLightInk(OwnedFrame& dst,const Frame& src,Rect b,uint32_t rgb,double opacity,bool guide,int limit,bool includeColor,bool fast=false){
     int pad=std::clamp(b.h/12,2,7),radius=pad+2;
     int left=std::max(0,b.x-radius),right=std::min(src.w,b.right()+radius);
     int top=std::max(0,b.y-radius),bottom=std::min(src.h,b.bottom()+radius);
@@ -244,7 +244,7 @@ static bool eraseLightInk(Frame& dst,const Frame& src,Rect b,uint32_t rgb,double
     }
     return true;
 }
-static void feather(Frame& dst,const Frame& src,Rect b,uint32_t rgb,bool dialogue,double opacity,bool guide,int limit,bool fast=false){
+static void feather(OwnedFrame& dst,const Frame& src,Rect b,uint32_t rgb,bool dialogue,double opacity,bool guide,int limit,bool fast=false){
     if(b.w<=0 || b.h<=0)return;
     const int lumBg=luminance(rgb);
     const bool warmGold=lumBg>=120 && int(rgb>>16&255)>int(rgb&255)+55;
@@ -390,29 +390,29 @@ void splitResultLabels(const Frame& f,Rect v,Blocks& rows){
         auto& b=rows[i];
         // The requirement is one OCR unit, but two independent captions.
         // Preserve both the crossed swords and the native power value.
-        if(b.kind==3 && b.ja.starts_with(L"条件パーティ") && b.box.w>6*b.box.h &&
+        if(b.kind==BlockKind::Ui && b.ja.starts_with(L"条件パーティ") && b.box.w>6*b.box.h &&
            inside(b.box,hud::questCondition.pixels(v))){
             auto r=b.box;
             Rect party{r.x+scaledInt(194,v.w,3840),r.y,scaledInt(198,v.w,3840),r.h};
             if(party.right()<=r.right()){
                 r.w=scaledInt(119,v.w,3840);
                 auto readings=std::move(b.ruby);
-                b={3,r,L"条件",L"조건",{r},true,false,true};
-                Block label{3,party,L"パーティ",L"파티",{party},true,false,true};
+                b={BlockKind::Ui,r,L"条件",L"조건",{r},true,false,true};
+                Block label{BlockKind::Ui,party,L"パーティ",L"파티",{party},true,false,true};
                 distributeRuby(std::move(readings),b,label);
                 rows.insert(rows.begin()+i+1,std::move(label));
                 ++i;
                 continue;
             }
         }
-        if(b.kind!=3 || b.lines.size()!=2 || !b.ko.empty() || b.box.x<v.x+v.w/2)continue;
+        if(b.kind!=BlockKind::Ui || b.lines.size()!=2 || !b.ko.empty() || b.box.x<v.x+v.w/2)continue;
         auto split=b.ja.find(L'\n');
         if(split==Str::npos || split==0 || split+1>=b.ja.size())continue;
         auto a=b.lines[0],z=b.lines[1];
         if(z.y<=a.y || abs(a.x-z.x)>a.h || z.y-a.bottom()>a.h/2)continue;
         if(sampleLabel(f,a,luminance(backdrop(f,a))).color!=0xfff2e0a8 ||
            sampleLabel(f,z,luminance(backdrop(f,z))).color!=0xfff6f7fb)continue;
-        Block name{3,z,b.ja.substr(split+1),{},{z}};
+        Block name{BlockKind::Ui,z,b.ja.substr(split+1),{},{z}};
         rosterX=a.x;
         b.leading=name.leading=true;
         b.ja.resize(split);
@@ -428,7 +428,7 @@ void splitResultLabels(const Frame& f,Rect v,Blocks& rows){
         std::vector<Rect> titles;
         for(const auto& row:rows){
             auto r=row.box;
-            if(row.kind!=3 || row.lines.size()>1 || r.h*100>v.h*6 ||
+            if(row.kind!=BlockKind::Ui || row.lines.size()>1 || r.h*100>v.h*6 ||
                !inside(r,hud::bannerText.pixels(v)))continue;
             if(sampleLabel(f,r,luminance(backdrop(f,r))).color!=0xfff2e0a8)continue;
             for(auto other:titles){
@@ -447,14 +447,14 @@ void splitResultLabels(const Frame& f,Rect v,Blocks& rows){
     // whole roster as standalone boxes in an arbitrary order.
     for(auto& row:rows){
         auto r=row.box;
-        if(row.kind!=3 || row.lines.size()>1 || abs(r.x-*rosterX)>=v.w/50 ||
+        if(row.kind!=BlockKind::Ui || row.lines.size()>1 || abs(r.x-*rosterX)>=v.w/50 ||
            !inside(r,hud::bannerText.pixels(v)) ||
            sampleLabel(f,r,luminance(backdrop(f,r))).color!=0xfff2e0a8)continue;
         row.leading=true;
         Block* closest=nullptr;
         for(auto& name:rows){
             auto z=name.box;
-            if(name.kind!=3 || name.lines.size()>1 || z.y<=r.y || abs(z.x-r.x)>v.w/50 ||
+            if(name.kind!=BlockKind::Ui || name.lines.size()>1 || z.y<=r.y || abs(z.x-r.x)>v.w/50 ||
                z.y-r.y>v.h/16 || z.y-r.bottom()>r.h/2 || z.h>v.h/16 ||
                (closest && z.y>=closest->box.y))continue;
             if(sampleLabel(f,z,luminance(backdrop(f,z))).color==0xfff6f7fb)closest=&name;
@@ -474,7 +474,7 @@ EraseEnv makeEraseEnv(const Frame& src,Rect view){
         view
     };
 }
-bool eraseBlock(Frame& dst,const Frame& src,const Block& b,const Blocks& all,const Config& cfg,
+bool eraseBlock(OwnedFrame& dst,const Frame& src,const Block& b,const Blocks& all,const EraseStyle& cfg,
                 const EraseEnv& env,CaptionInk& inkOut,const CaptionInk* cached,bool fast){
     auto box=env.caption(src,b,b.box);
     if(box.w<=0 || box.h<=0)return false;
@@ -505,26 +505,26 @@ bool eraseBlock(Frame& dst,const Frame& src,const Block& b,const Blocks& all,con
         }
     }
     bool guide=env.tight(b,box);
-    int limit=b.kind==1 && !cfg.subtitles?env.strip:dst.h;
+    int limit=b.kind==BlockKind::Dialogue && !cfg.subtitles?env.strip:dst.h;
     if(b.eraseBottom)limit=std::min(limit,b.eraseBottom);
-    bool darkGuide=b.kind==3 && (guideRow(box,env.view) || env.darkPickup(box));
-    bool cardStrip=b.kind==3 && b.lines.size()>1 && !darkGuide;
+    bool darkGuide=b.kind==BlockKind::Ui && (guideRow(box,env.view) || env.darkPickup(box));
+    bool cardStrip=b.kind==BlockKind::Ui && b.lines.size()>1 && !darkGuide;
     auto rgb=backdrop(src,box,darkGuide,cardStrip);
     auto erase=[&](Rect r){
         r=env.caption(src,b,r);
         if(!r.w)return;
-        feather(dst,src,r,r==box?rgb:backdrop(src,r,darkGuide,cardStrip),b.kind==1,cfg.opacity,guide || b.kind==0,limit,fast);
+        feather(dst,src,r,r==box?rgb:backdrop(src,r,darkGuide,cardStrip),b.kind==BlockKind::Dialogue,cfg.opacity,guide || b.kind==BlockKind::Speaker,limit,fast);
     };
     if(b.lines.empty())erase(b.box);else for(auto r:b.lines)erase(r);
-    if(b.kind==1 || b.kind==3)for(auto ruby:b.ruby)erase(ruby);
+    if(b.kind==BlockKind::Dialogue || b.kind==BlockKind::Ui)for(auto ruby:b.ruby)erase(ruby);
     if(cached)return true;
     int lum=luminance(rgb);
     CaptionInk ink{lum>145?0xff1c1e26u:0xfff6f7fbu};
-    if(b.kind==3 && lum<=145){
+    if(b.kind==BlockKind::Ui && lum<=145){
         ink=sampleLabel(src,box,lum);
         if(b.lines.size()<=1)for(const auto& other:all){
             auto a=other.box;
-            if(other.kind!=3 || &other==&b || a.right()<=box.x || a.x>=box.right() ||
+            if(other.kind!=BlockKind::Ui || &other==&b || a.right()<=box.x || a.x>=box.right() ||
                guideRow(a,env.view)!=guideRow(box,env.view))continue;
             int gap=std::max(a.y-box.bottom(),box.y-a.bottom());
             if(gap>=-box.h/3 && gap<=box.h/2)ink.margin=std::min(ink.margin,std::max(0,gap/2));

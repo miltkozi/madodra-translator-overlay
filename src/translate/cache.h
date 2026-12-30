@@ -37,6 +37,9 @@ class Cache{
     void resetRetry(){nextRetry={};retryDelay=5s;warnedFailure=false;}
 #ifdef _WIN32
     friend struct CacheTestAccess;
+    // At most six bytes per UTF-16 unit (\uXXXX). The three terminators
+    // charged per row already cover its eight punctuation bytes. Add BOM + [].
+    static constexpr size_t serializedLimit=6*(defaultBytes/sizeof(wchar_t))+5;
     struct Snapshot {
         Rows records;
         uint64_t generation,cleared;

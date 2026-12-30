@@ -319,8 +319,8 @@ void isolation(TestSuite& suite){
     TranslationKeys local;
     suite.test(local.ui==L"ui|" && local.story==L"story|",L"Legacy local cache keys unchanged");
     auto run=[&](const TranslationKeys& keys,const Str& expected,bool hit){
-        Blocks uiRows={{3,{},L"手紙",{}}};
-        Blocks rows={{1,{},L"大切な手紙",{}},{4,{},L"第二章",{}}};
+        Blocks uiRows={{BlockKind::Ui,{},L"手紙",{}}};
+        Blocks rows={{BlockKind::Dialogue,{},L"大切な手紙",{}},{BlockKind::EpisodeTitle,{},L"第二章",{}}};
         History history;
         PendingWrites staged;
         std::atomic_int calls{};
@@ -368,7 +368,7 @@ void failures(TestSuite& suite){
     auto policyTime=Clock::now();
     Server server(config,[&]{return policyTime;});
     Cache cache(suite.scratch/L"failures.json");
-    Blocks ui={{3,{},L"東京",{}},{3,{},L"大阪",{}},{3,{},L"京都",{}}};
+    Blocks ui={{BlockKind::Ui,{},L"東京",{}},{BlockKind::Ui,{},L"大阪",{}},{BlockKind::Ui,{},L"京都",{}}};
     auto ask=[&](auto& text,auto& cancel){return server.translate(text,{},cancel,true);};
     auto result=translateUi(ui,cache,ask,running,{},1,false,server.cacheKeys());
     auto failure=server.failure();
@@ -418,7 +418,7 @@ void partialAndProtocol(TestSuite& suite){
         Mock mock({good,{code,"",{}},good});
         Server client(mock.config(OpenAiCompat));
         Cache cache(suite.scratch/(L"partial-"+std::to_wstring(code)+L".json"));
-        Blocks rows={{3,{},L"一番長い手紙",{}},{3,{},L"二番目",{}},{3,{},L"次へ",{}}},rendered;
+        Blocks rows={{BlockKind::Ui,{},L"一番長い手紙",{}},{BlockKind::Ui,{},L"二番目",{}},{BlockKind::Ui,{},L"次へ",{}}},rendered;
         const auto batch=client.beginBatch(rows);
         auto result=translateUi(rows,cache,[&](auto& text,auto& cancel){
             return client.translate(text,{},cancel,true,batch);
@@ -433,7 +433,7 @@ void partialAndProtocol(TestSuite& suite){
             L"Partial UI retained, rendered and cached / "+std::to_wstring(code));
     }
     // An already completed slot may post its reply after a sibling fails.
-    Blocks parallel={{3,{},L"先頭",{}},{3,{},L"後続",{}}};
+    Blocks parallel={{BlockKind::Ui,{},L"先頭",{}},{BlockKind::Ui,{},L"後続",{}}};
     Cache drained(suite.scratch/L"drained.json");
     std::barrier sync(2);
     auto result=translateUi(parallel,drained,[&](const Str& text,const Cancel& cancel){
@@ -488,7 +488,7 @@ void partialAndProtocol(TestSuite& suite){
     Server retryServer(retry.config(OpenAiCompat),timeSource);
     Cache retryCache(suite.scratch/L"dialogue-title-retry.json");
     History retryHistory;
-    Blocks rows={{0,{},L"まどか",{}},{1,{},L"また明日",{}},{4,{},L"第二章",L"제2장"}};
+    Blocks rows={{BlockKind::Speaker,{},L"まどか",{}},{BlockKind::Dialogue,{},L"また明日",{}},{BlockKind::EpisodeTitle,{},L"第二章",L"제2장"}};
     auto initial=translate(rows,retryServer,retryCache,retryHistory,4,running);
     auto initialState=retryServer.failure();
     suite.test(!initial && initialState.kind==FailureKind::Protocol && retry.count==1 && retryHistory.empty(),
@@ -500,7 +500,7 @@ void partialAndProtocol(TestSuite& suite){
     Cache echoCache(suite.scratch/L"speaker-only.json");
     History echoHistory;
     auto runStory=[&](Str line){
-        Blocks blocks={{0,{0,0,100,30},L"まどか",{}},{1,{0,40,300,30},std::move(line),{}}};
+        Blocks blocks={{BlockKind::Speaker,{0,0,100,30},L"まどか",{}},{BlockKind::Dialogue,{0,40,300,30},std::move(line),{}}};
         return translate(blocks,echoServer,echoCache,echoHistory,4,running);
     };
     auto echoStart=policyTime;
@@ -525,7 +525,7 @@ void partialAndProtocol(TestSuite& suite){
                L"Changed story input clears speaker-only protocol suppression");
 
     StoryTracker tracker;
-    Blocks center={{1,{480,400,960,48},L"物語の始まり",{}}};
+    Blocks center={{BlockKind::Dialogue,{480,400,960,48},L"物語の始まり",{}}};
     center.front().narration=true;
     auto now=Clock::now();
     tracker.centerPending=true;
@@ -886,7 +886,7 @@ void pfnTransport(TestSuite& suite,const History& h){
         server.configure(trial);ServerTestAccess::loopback(server,malformed.url);
         Cache cache;
         History history;
-        Blocks rows{{1,{},source,{}}};
+        Blocks rows{{BlockKind::Dialogue,{},source,{}}};
         suite.test(!attempt([&]{server.testConnection();}) && !translate(rows,server,cache,history,4,running) &&
             server.failure().kind==FailureKind::Protocol && malformed.count==2 && !cache.size() &&
             history.empty() && rows.front().ko.empty(),L"PFN probe and story require stop before cache or history commit");

@@ -468,7 +468,7 @@ void windowTests(TestSuite& suite,const HardwareProbe& hw){
                            L"Moving settings rechecks monitor work area":L"Display change rechecks settings work area");
             }
         }
-        auto image=Frame::load(png);
+        auto image=OwnedFrame::load(png);
         auto icon=reinterpret_cast<HICON>(SendMessageW(h,WM_GETICON,ICON_SMALL,0));
         suite.test(image.w==MulDiv(640,dpi,96) && image.h==MulDiv(566,dpi,96) && icon && instanceIcon &&
              reinterpret_cast<HICON>(GetClassLongPtrW(h,GCLP_HICON))==instanceIcon &&
@@ -595,6 +595,12 @@ void TestSuite::downloader(){
          readFile(file)==L"untouched" && currentPart().empty() && !fs::exists(stale),
          L"In-flight cancellation preserves destination and removes partial");
     test(!cancelledPart.empty() && cancelledPart!=part,L"Per-attempt temporary names are unique");
+    stop=false;
+    auto began=Clock::now();
+    auto stalled=attempt([&]{mockTransfer(file,false,stop,{},false,30s,true);});
+    test(!stalled && stop && stalled.error().message.contains(L"취소") && Clock::now()-began<2s &&
+         readFile(file)==L"untouched" && currentPart().empty(),
+         L"Setup cancellation interrupts a stalled WinHTTP read and closes the request");
     archiveTests(*this,work);
     runtimeTests(*this,work);
     publicationCancellationTests(*this,work);

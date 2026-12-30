@@ -166,22 +166,8 @@ Str receiveResponse(HINTERNET req,const Cancel& stop,bool metadata,const Receive
         state.wait(status,stop,std::min(deadline,Clock::now()+8s));
         require(Clock::now()<deadline,"업데이트 전송 시간이 초과되었습니다.");
     };
-    auto pending=std::make_unique<HttpState>();
-    auto state=pending.get();
-    winrt::check_bool(bool(state->event));
-    DWORD disabled=WINHTTP_DISABLE_REDIRECTS|WINHTTP_DISABLE_COOKIES|WINHTTP_DISABLE_AUTHENTICATION;
-    winrt::check_bool(WinHttpSetOption(req,WINHTTP_OPTION_DISABLE_FEATURE,&disabled,sizeof(disabled)));
-    auto context=reinterpret_cast<DWORD_PTR>(state);
-    winrt::check_bool(WinHttpSetOption(req,WINHTTP_OPTION_CONTEXT_VALUE,&context,sizeof(context)));
-    constexpr DWORD flags=WINHTTP_CALLBACK_FLAG_HANDLES|WINHTTP_CALLBACK_FLAG_SENDREQUEST_COMPLETE|
-        WINHTTP_CALLBACK_FLAG_HEADERS_AVAILABLE|WINHTTP_CALLBACK_FLAG_READ_COMPLETE|WINHTTP_CALLBACK_FLAG_REQUEST_ERROR;
-    if(WinHttpSetStatusCallback(req,HttpState::callback,flags,0)==WINHTTP_INVALID_STATUS_CALLBACK)winrt::throw_last_error();
-    pending.release();
     auto accept=metadata?L"Accept: application/vnd.github+json\r\n":L"Accept: application/octet-stream\r\n";
-    winrt::check_bool(WinHttpSendRequest(req,accept,DWORD(-1),nullptr,0,0,context));
-    wait(*state,WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE);
-    winrt::check_bool(WinHttpReceiveResponse(req,nullptr));
-    wait(*state,WINHTTP_CALLBACK_STATUS_HEADERS_AVAILABLE);
+    auto state=HttpState::startGet(req,accept,wait);
     DWORD code{},bytes=sizeof(code);
     winrt::check_bool(WinHttpQueryHeaders(req,WINHTTP_QUERY_STATUS_CODE|WINHTTP_QUERY_FLAG_NUMBER,nullptr,&code,&bytes,nullptr));
     if(!metadata && (code==301 || code==302 || code==303 || code==307 || code==308)){
@@ -192,11 +178,7 @@ Str receiveResponse(HINTERNET req,const Cancel& stop,bool metadata,const Receive
         return location;
     }
     require(code==200,"GitHub 응답 오류 · 잠시 후 다시 확인하세요.");
-    receive(req,[&]{
-        winrt::check_bool(WinHttpReadData(req,state->buffer.data(),DWORD(state->buffer.size()),nullptr));
-        wait(*state,WINHTTP_CALLBACK_STATUS_READ_COMPLETE);
-        return std::span(reinterpret_cast<uint8_t*>(state->buffer.data()),size_t(state->count.load()));
-    });
+    receive(req,[&]{return state->read(req,wait);});
     return {};
 }
 }

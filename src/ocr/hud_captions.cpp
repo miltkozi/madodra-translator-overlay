@@ -17,7 +17,7 @@ void addSlots(Blocks& out,const Frame& f,Rect v,std::span<const Slot> slots,Cach
             if(old.empty())cache->set(key,ko);
             else ko=std::move(old);
         }
-        out.push_back({3,r,slot.ja,std::move(ko),{r},true});
+        out.push_back({BlockKind::Ui,r,slot.ja,std::move(ko),{r},true});
     }
 }
 }
@@ -59,7 +59,7 @@ void commandButtons(Blocks& rows,Rect v){
         });
         Rect r=expanded==rows.end()?hudBox(v,slot.left,slot.top,slot.right,slot.bottom):expanded->box;
         std::erase_if(rows,[&](const Block& b){return inside(b.box,zone);});
-        rows.push_back({3,r,slot.ja,slot.ko,{r},true});
+        rows.push_back({BlockKind::Ui,r,slot.ja,slot.ko,{r},true});
     }
 }
 // Keep erasure and text inside the value slots. The 5S detector can
@@ -85,7 +85,7 @@ void liberationCaptions(Blocks& rows,Rect v){
             }
             auto start=b.ja.find_first_of(L"0123456789０１２３４５６７８９",end);
             if(start==Str::npos)continue;
-            Block after{3,right,b.ja.substr(start),{}};
+            Block after{BlockKind::Ui,right,b.ja.substr(start),{}};
             place(after,right);
             b.ja.resize(end);
             b.ko.clear();
@@ -110,7 +110,7 @@ void rewardCaptions(Blocks& rows,const Frame& f,Rect v,const Foreground& front){
         if(!confirmed || front.close)return;
         if(opening){
             auto r=hudBox(v,1560,2*front.titleY-100,2280,2*front.titleY+100);
-            rows={{3,r,L"限界突破",L"한계 돌파",{r},true}};
+            rows={{BlockKind::Ui,r,L"限界突破",L"한계 돌파",{r},true}};
             return;
         }
     }
@@ -189,7 +189,7 @@ void autoFormationElements(Blocks& rows,const Frame& f,Rect v){
         std::erase_if(rows,[&](const Block& b){
             return b.ja.size()<=2 && inside(b.box,hudBox(v,e.x-15,top-8,e.x+175,bottom+8));
         });
-        rows.push_back({3,r,e.ja,e.ko,{r},true});
+        rows.push_back({BlockKind::Ui,r,e.ja,e.ko,{r},true});
     }
 }
 void applyHudCaptions(const Frame& f,Rect v,Blocks& rows,bool skills){
@@ -250,7 +250,7 @@ void applyHudCaptions(const Frame& f,Rect v,Blocks& rows,bool skills){
             auto area=hudBox(v,s.left,s.top,s.right,s.bottom);
             if(f.strokeCount(area)<22)continue;
             std::erase_if(rows,[&](const Block& b){return guideRow(b.box,v) && inside(b.box,area);});
-            rows.push_back({3,area,s.ja,s.ko,{area},true});
+            rows.push_back({BlockKind::Ui,area,s.ja,s.ko,{area},true});
         }
     }
     std::optional<MapHud> scratch;

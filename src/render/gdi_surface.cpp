@@ -1,5 +1,6 @@
 #include "render.h"
 #include "presentation.h"
+#include "frame_observations.h"
 #include "core/log.h"
 
 namespace md {
@@ -71,20 +72,23 @@ public:
 
 thread_local std::unique_ptr<Surface> captureDib,displayDib;
 thread_local PresentationHistory history;
+thread_local uint64_t dibEpoch{};
 }
 void invalidatePresentation() noexcept {history.invalidate();}
-void releaseCaptureSurface() noexcept {captureDib.reset();}
+void releaseCaptureSurface() noexcept {++dibEpoch;captureDib.reset();}
 void releaseDisplaySurface() noexcept {history.invalidate();displayDib.reset();}
 
-Result<Frame> Frame::capture(Rect r){
+Result<BorrowedFrame> FrameAnalysis::capture(Rect r){
+    invalidate();
+    ++dibEpoch;
     try{
         require(r.w>0 && r.h>0,"Invalid capture size");
         if(!captureDib || !captureDib->fits(r.w,r.h))
             captureDib=std::make_unique<Surface>(r.w,r.h);
         require(captureDib->capture(r),"Desktop capture failed");
         GdiFlush();
-        Frame f;f.w=r.w;f.h=r.h;
-        f.dib=captureDib->pixels();
+        BorrowedFrame f(r.w,r.h,captureDib->pixels(),&dibEpoch);
+        attach(f);
         return f;
     }catch(...){
         auto message=errorText();
@@ -101,7 +105,7 @@ void present(HWND wnd,Rect r,const Frame& f,unsigned generation,const Damage& ch
     require(retryPresent([&]{return displayDib->show(wnd,r);}),"Overlay update failed");
     history.accepted(wnd,r,generation,change.revision);
 }
-bool compositeDisplayOver(Frame& bg) noexcept {
+bool compositeDisplayOver(OwnedFrame& bg) noexcept {
     if(!displayDib || !displayDib->fits(bg.w,bg.h) || bg.data.size()!=size_t(bg.w)*bg.h){
         for(auto& pixel:bg.data)pixel|=0xff000000u;
         return false;

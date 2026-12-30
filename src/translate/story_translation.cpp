@@ -64,7 +64,7 @@ Result<void> translateStory(Blocks& blocks,const StoryRequest& ask,Cache& cache,
         if(!dispatchStory(pending.size(),stop,[&](size_t index,const Cancel& cancel){
             auto i=pending[index];
             auto& item=plan[i];
-            bool dialogue=blocks[i].kind==1;
+            bool dialogue=blocks[i].kind==BlockKind::Dialogue;
             item.result=ask(item.input,dialogue?history:empty,cancel,!dialogue);
             if(item.result.empty()){
                 if(onValidated)onValidated(false,item.input);

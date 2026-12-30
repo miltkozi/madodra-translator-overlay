@@ -1,3 +1,4 @@
+#include "frame_observations.h"
 #include "ui_layout.h"
 #include "overlay_window.h"
 #include "core/log.h"
@@ -67,7 +68,8 @@ void OverlayWindow::begin(const Config& cfg, Rect r) {
     invalidatePresentation();
     client = r;
     auto v = viewport(r.w, r.h);
-    auto line = Frame::capture({r.x + v.x, r.y + v.y + int(v.h * cinemaSampleY), v.w, 1});
+    FrameAnalysis captureAnalysis;
+    auto line = captureAnalysis.capture({r.x + v.x, r.y + v.y + int(v.h * cinemaSampleY), v.w, 1});
     editCinema = cfg.cinematic && line && line->cinema(line->rect());
     draft = cfg.layout(editCinema);
     SetWindowLongPtrW(window, GWL_EXSTYLE, GetWindowLongPtrW(window, GWL_EXSTYLE) & ~LONG_PTR(WS_EX_TRANSPARENT));
@@ -91,7 +93,7 @@ void OverlayWindow::hide() {
 }
 
 void OverlayWindow::drawEditor() {
-    Frame layer(client.w, client.h);
+    OwnedFrame layer(client.w, client.h);
     std::fill(layer.data.begin(), layer.data.end(), 0x15000000);
     calibration(layer, viewport(client.w, client.h), draft, active);
     show(client, layer);

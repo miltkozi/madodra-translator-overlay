@@ -99,9 +99,15 @@ bool appendTerm(const Path& file,Str src,Str dst){
     if(file==glossaryFile())++glossaryVersion;
     return true;
 }
-void Config::load(const Path& f){
+static double configVersion(const JsonObject& o){
+    const double version=o.HasKey(L"schema_version")?o.GetNamedNumber(L"schema_version"):0;
+    require(version>=0 && std::isfinite(version) && std::trunc(version)==version,"Invalid schema version");
+    return version;
+}
+void DesktopConfig::load(const Path& f){
     if(!fs::exists(f))return;
     auto o=JsonObject::Parse(readFile(f));
+    const auto version=configVersion(o);
     for(int i=0;i<4;++i){
         auto a=o.GetNamedObject(names[i],roiJson(regions[i]));
         Roi b{a.GetNamedNumber(L"x"),a.GetNamedNumber(L"y"),a.GetNamedNumber(L"w"),a.GetNamedNumber(L"h")};
@@ -133,8 +139,10 @@ void Config::load(const Path& f){
     }
     apiKeyDpapi=str(o,L"api_key_dpapi");apiKeyOrigin=str(o,L"api_key_origin");
     deepLPro=o.GetNamedBoolean(L"deepl_pro",false);
-    if(keys.size()==6)keys+=L'A';
-    require(keys.size()==7 && keys.find_first_not_of(L"ABCDEFGHIJKLMNOPQRSTUVWXYZ")==Str::npos,"Invalid alt_keys");
+    constexpr std::wstring_view letters=L"ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+    // Prefer A for the new action without taking over an existing shortcut.
+    if(version<schemaVersion && keys.size()==6)keys+=letters[letters.find_first_not_of(keys)];
+    require(keys.size()==7 && keys.find_first_not_of(letters)==Str::npos,"Invalid alt_keys");
     episode=o.GetNamedBoolean(L"scan_episode_title",true);
     autoUi=o.GetNamedBoolean(L"auto_ui",false);
     auto integer=[&](auto key,unsigned fallback,unsigned minVal,unsigned maxVal){
@@ -165,6 +173,8 @@ void Config::load(const Path& f){
     scale=std::clamp(o.GetNamedNumber(L"font_scale",1),.5,3.);
     opacity=std::clamp(o.GetNamedNumber(L"opacity",1),.1,1.);
     poll=int(std::clamp(o.GetNamedNumber(L"poll_ms",poll),double(defaultPollMs),2000.));
+    // Only unversioned installations used 100 ms as an implicit default.
+    if(version==0 && poll==100)poll=defaultPollMs;
     debounce=int(std::clamp(o.GetNamedNumber(L"debounce_ms",debounce),0.,2000.));
     turns=int(std::clamp(o.GetNamedNumber(L"context_turns",4),0.,16.));
     story=o.GetNamedBoolean(L"story_auto",true);choices=o.GetNamedBoolean(L"scan_choices",false);
@@ -173,9 +183,16 @@ void Config::load(const Path& f){
     cinematic=o.GetNamedBoolean(L"auto_cinema",true);
     bgRefresh=int(std::clamp(std::round(o.GetNamedNumber(L"bg_refresh",1.)),0.,2.));
 }
-void Config::save(const Path& f)const{
+void DesktopConfig::save(const Path& f)const{
     if(!translationIssue.empty())throw std::runtime_error(utf(translationIssue));
+    // Inspect the destination even when this instance predates a newer writer.
+    JsonObject previous{nullptr};
+    if(fs::exists(f)){
+        previous=JsonObject::Parse(readFile(f));
+        require(configVersion(previous)<=schemaVersion,"더 최신 버전의 설정 파일이므로 덮어쓸 수 없습니다.");
+    }
     JsonObject o;
+    num(o,L"schema_version",schemaVersion);
     for(int i=0;i<4;++i)o.SetNamedValue(names[i],roiJson(regions[i]));
     flag(o,L"scan_episode_title",episode);flag(o,L"auto_ui",autoUi);
     put(o,L"titles",titles);put(o,L"class",windowClass);put(o,L"font",font);
@@ -183,13 +200,12 @@ void Config::save(const Path& f)const{
     // A CLI-only local selection must survive unrelated desktop saves without
     // replacing the saved provider or retaining its encrypted key in memory.
     if(localOverride){
-        if(fs::exists(f)){
+        if(previous){
             // The local session has cleared the saved service and its warning.
             // Do not rewrite a file still awaiting an explicit repair.
             Config savedConfig;
             savedConfig.load(f);
             if(!savedConfig.translationIssue.empty())throw std::runtime_error(utf(savedConfig.translationIssue));
-            auto previous=JsonObject::Parse(readFile(f));
             for(auto field:{L"translation_provider",L"external_endpoint",L"external_model",
                             L"api_key_dpapi",L"api_key_origin",L"deepl_pro",L"azure_region"})
                 if(previous.HasKey(field))o.SetNamedValue(field,previous.GetNamedValue(field));
@@ -221,6 +237,59 @@ void Config::save(const Path& f)const{
     num(o,L"bg_refresh",bgRefresh);
     saveFile(f,o.Stringify());
 }
+namespace {
+struct MalformedCache {};
+
+// Preflight on the same read-locked handle, before allocating a file-sized
+// string or WinRT DOM. Count structure only outside escaped JSON strings.
+// A compact file with millions of tiny values must also stay bounded.
+std::string cacheBytes(const Path& file,size_t byteLimit,size_t entries){
+    auto raw=CreateFileW(file.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr);
+    if(raw==INVALID_HANDLE_VALUE)winrt::throw_last_error();
+    winrt::handle handle(raw);
+    LARGE_INTEGER size{};
+    winrt::check_bool(GetFileSizeEx(raw,&size));
+    require(size.QuadPart>=0 && uint64_t(size.QuadPart)<=byteLimit,"Cache file too large");
+    std::array<char,65536> chunk;
+    size_t arrays=0,separators=0;
+    int depth=0;
+    bool quoted=false,escaped=false;
+    for(auto left=size_t(size.QuadPart);left;){
+        auto want=DWORD(std::min(chunk.size(),left));
+        DWORD got{};
+        winrt::check_bool(ReadFile(raw,chunk.data(),want,&got,nullptr));
+        require(got==want,"Incomplete cache read");
+        left-=got;
+        for(char c:std::string_view(chunk.data(),got)){
+            if(escaped){escaped=false;continue;}
+            if(quoted && c=='\\'){escaped=true;continue;}
+            if(c=='"'){quoted=!quoted;continue;}
+            if(quoted)continue;
+            // One outer array and N pairs have N+1 arrays and 2N-1 commas.
+            if(c=='['){
+                if(++depth>2)throw MalformedCache{};
+                if(arrays++>entries)throw std::length_error("Too many cache records");
+            }
+            if(c==']' && --depth<0)throw MalformedCache{};
+            if(c==',' && ++separators/2>=entries)throw std::length_error("Too many cache values");
+            if(c=='{')throw MalformedCache{};
+        }
+    }
+    winrt::check_bool(SetFilePointerEx(raw,{},nullptr,FILE_BEGIN));
+    return readHandle(raw);
+}
+JsonArray parseCache(std::string_view bytes){
+    Str json;
+    try{json=decodeUtf8(bytes);}
+    catch(const std::runtime_error&){throw MalformedCache{};}
+    try{return JsonArray::Parse(json);}
+    catch(const winrt::hresult_error& error){
+        if(error.code()==WEB_E_INVALID_JSON_STRING || error.code()==WEB_E_INVALID_JSON_NUMBER)
+            throw MalformedCache{};
+        throw;
+    }
+}
+}
 Cache::Cache(Path file,size_t limit,bool readOnly):cap(limit),writable(!readOnly){
     persist=[file](const Rows& records){
         Apartment apartment;
@@ -232,23 +301,30 @@ Cache::Cache(Path file,size_t limit,bool readOnly):cap(limit),writable(!readOnly
     };
     std::error_code ec;
     if(!fs::exists(file,ec)){if(ec)writable=false;return;}
-    auto bytes=attempt([&]{return readBytes(file);});
-    if(!bytes){writable=false;return;}
-    auto loaded=attempt([&]{
-        auto data=JsonArray::Parse(decodeUtf8(*bytes));
+    try{
+        auto data=parseCache(cacheBytes(file,serializedLimit,cap));
+        if(data.Size()>cap)throw std::length_error("Too many cache records");
         for(auto v:data){
-            auto row=v.GetArray();require(row.Size()==2,"Invalid cache record");
+            if(v.ValueType()!=JsonValueType::Array)throw MalformedCache{};
+            auto row=v.GetArray();
+            if(row.Size()!=2 || row.GetAt(0).ValueType()!=JsonValueType::String ||
+               row.GetAt(1).ValueType()!=JsonValueType::String)throw MalformedCache{};
             set(Str(row.GetStringAt(0)),Str(row.GetStringAt(1)));
         }
-    });
-    if(!loaded){
+    }catch(const MalformedCache&){
         discardRows();
+        dirty=false;
         if(!writable)return;
         auto backup=file;backup+=L".corrupt";
         if(fs::exists(backup,ec))backup+=L"."+std::to_wstring(GetTickCount64());
         if(ec || !CopyFileW(file.c_str(),backup.c_str(),TRUE)){writable=false;return;}
         recovered=true;
         OutputDebugStringW(L"Madodra: malformed cache preserved; rebuilding.\n");
+    }catch(...){
+        // Resource limits, allocation failures and IO errors say nothing
+        // about the validity of the file. Never repair or overwrite it.
+        discardRows();
+        writable=false;
     }
     dirty=recovered;
 }

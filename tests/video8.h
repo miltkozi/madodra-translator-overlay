@@ -6,7 +6,7 @@
 #include "ui_ocr.h"
 
 namespace md {
-inline void fill8(Frame& f,Rect r,UINT32 color){
+inline void fill8(OwnedFrame& f,Rect r,UINT32 color){
     for(int y=r.y;y<r.bottom();++y)
         std::fill_n(f.data.begin()+size_t(y)*f.w+r.x,r.w,color);
 }
@@ -17,7 +17,7 @@ inline bool clear8(const auto& f,Rect r){
     return true;
 }
 inline Fixture scaled8(const Fixture& native,int width){
-    return width==native->w?native:std::make_shared<const Frame>(scaled6(*native,width));
+    return width==native->w?native:std::make_shared<const OwnedFrame>(scaled6(*native,width));
 }
 inline Frame::Hash screen8(const Frame& f){return f.hash(f.rect(),false);}
 inline Blocks scaledRows8(Blocks rows,Rect from,Rect to){

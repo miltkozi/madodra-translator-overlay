@@ -71,7 +71,7 @@ bool coversInk(Rect r,Rect ink){
     return overlap.w*2>=std::max(r.w,ink.w) && overlap.h*2>=std::max(r.h,ink.h);
 }
 
-Blocks postprocess(const Frame& f,const Config& layout,SceneKind scene,bool ui,
+Blocks postprocess(const Frame& f,const LayoutConfig& layout,SceneKind scene,bool ui,
                    NarrationScan pass,DialogueInk ink,std::span<const MobileBox> boxes){
     require(boxes.size()<=4096,"Excessive OCR detections");
     size_t remaining=MobileLimits::ocrBatch;
@@ -88,7 +88,7 @@ Blocks postprocess(const Frame& f,const Config& layout,SceneKind scene,bool ui,
             if(r.h>=view.h/60 && r.h<=view.h/12 && coversInk(r,ink.lower) && japanese(text) &&
                !textRules::floorText(text) && !textRules::matches(text,textRules::nonDialogue) &&
                f.strokeCount(r)>=16 && (!weak || b.confidence>weak->confidence)){
-                weak=Block{1,r,std::move(text),{},{r}};
+                weak=Block{BlockKind::Dialogue,r,std::move(text),{},{r}};
                 weak->confidence=b.confidence;
             }
             continue;
@@ -100,7 +100,7 @@ Blocks postprocess(const Frame& f,const Config& layout,SceneKind scene,bool ui,
                 if(auto movie=movieInk(f,view,band,r)){
                     // Leave the desktop confidence unset. selectStory still
                     // checks Japanese, centering, size and short-reaction ink.
-                    rows.push_back(Block{1,*movie,std::move(text),{},{*movie}});
+                    rows.push_back(Block{BlockKind::Dialogue,*movie,std::move(text),{},{*movie}});
                     continue;
                 }
             }
@@ -153,6 +153,9 @@ struct MobileEngine::State {
     History history;
     SceneRouter router;
     FrameAnalysis analysis;
+    // Retain exactly three allocations across cancellation, invalidation and
+    // completion. Only a live job may read jobFrame or its latest capture.
+    OwnedFrame scratch,jobFrame,latest;
     StoryTracker tracker;
     AutoScan automatic;
     Frame::Hash screen{};
@@ -167,11 +170,10 @@ struct MobileEngine::State {
         uint64_t id{},centerGeneration{};
         // Before OCR supplies label geometry keep only the latest capture
         // so we can validate the original boxes against it on submission.
-        std::optional<Frame> latest;
+        bool hasLatest=false;
         Clock::time_point latestAt{};
-        Frame frame;
         Clock::time_point captured;
-        Config layout;
+        ScanPolicy layout;
         DialogueInk ink;
         NarrationScan pass=NarrationScan::Skip;
         bool ui=false,centered=false,awaitingReply=false;
@@ -223,7 +225,7 @@ struct MobileEngine::State {
     void commit(Job& j){
         require(j.staged,"Unprepared mobile commit");
         if(!j.ui){
-            tracker.display.publish(j.rows,j.layout.subtitles,j.frame.cinema(area),j.captured);
+            tracker.display.publish(j.rows,j.layout.subtitles,jobFrame.cinema(area),j.captured);
             history=std::move(j.nextHistory);
         }
         for(auto& [key,value]:j.writes)cache.set(key,value);
@@ -265,20 +267,20 @@ struct MobileEngine::State {
             j.story.commit(j.rows,cache,&j.writes);
         }
         MobileBatch out{j.id,{},{},true};
-        const auto env=makeEraseEnv(j.frame,area);
+        const auto env=makeEraseEnv(jobFrame,area);
         for(auto& row:j.rows){
             if(row.ko.empty() && !partial)continue; // Untranslated rows still block erase padding.
             Rect placement,erase;
             if(j.ui){
-                placement=intersect(env.caption(j.frame,row,row.box),area);
-                if(!row.noErase)erase=intersect(env.dirtyBounds(j.frame,row,j.layout),area);
+                placement=intersect(env.caption(jobFrame,row,row.box),area);
+                if(!row.noErase)erase=intersect(env.dirtyBounds(jobFrame,row,EraseStyle{j.layout.subtitles}),area);
             }else if(j.layout.subtitles){
                 // Movie subtitles replace the source inside the measured band.
                 placement=intersect(row.box,j.layout.regions[1].pixels(area));
                 erase=placement;
             }else{
                 // Ordinary story captions leave the native dialogue intact.
-                placement=(row.kind==0?hud::mobileName:hud::mobileDialogue).pixels(area);
+                placement=(row.kind==BlockKind::Speaker?hud::mobileName:hud::mobileDialogue).pixels(area);
             }
             if(placement.w)out.captions.push_back({row.kind,{strToUtf8(row.ja),strToUtf8(row.ko)},
                                                    placement,erase,row.lines,row.ruby});
@@ -344,7 +346,9 @@ FrameDecision MobileEngine::ingestFrame(FrameView source,Clock::time_point now,b
     require(supportedView(v.w,v.h),"Game viewport below 320x180");
     const auto mask=s.options.hybridSubtitleMask;
     require(mask.x<=source.width-mask.w && mask.y<=source.height-mask.h,"Hybrid mask outside capture");
-    auto pixels=source.copy();
+    s.analysis.invalidate();
+    auto& pixels=s.scratch;
+    source.copyInto(pixels);
     pixels.content=v;
     pixels.hybridSubtitleMask=mask;
     auto frame=s.analysis.borrow(pixels);
@@ -388,7 +392,7 @@ FrameDecision MobileEngine::ingestFrame(FrameView source,Clock::time_point now,b
     }
     s.initialized=true;
     s.scene=detected;
-    Config layout;
+    ScanPolicy layout;
     NarrationScan pass=NarrationScan::Skip;
     if(ui){
         auto hash=frame.hash(v,false);
@@ -399,7 +403,8 @@ FrameDecision MobileEngine::ingestFrame(FrameView source,Clock::time_point now,b
             s.invalidateUi(hash,now);
             decision.clear=true;
         }else if(s.job && !s.job->awaitingReply){
-            s.job->latest=std::move(pixels);
+            std::swap(s.latest,pixels);
+            s.job->hasLatest=true;
             s.job->latestAt=now;
             return decision;
         }
@@ -436,10 +441,10 @@ FrameDecision MobileEngine::ingestFrame(FrameView source,Clock::time_point now,b
     auto j=std::make_unique<State::Job>();
     decision.ticket=j->id=++s.sequence;
     j->centerGeneration=s.tracker.centerGeneration;
-    j->frame=std::move(pixels);
+    std::swap(s.jobFrame,pixels);
     if(!ui && !layout.subtitles){
         decision.dialogue=layout.regions[1].pixels(v);
-        j->ink=dialogueInk(j->frame,decision.dialogue);
+        j->ink=dialogueInk(s.jobFrame,decision.dialogue);
         decision.firstLine=j->ink.upper;
         decision.secondLine=j->ink.lower;
     }
@@ -456,19 +461,19 @@ MobileBatch MobileEngine::ingestOcr(uint64_t ticket,std::span<const MobileBox> b
     GlossaryScope scope(s.glossary);
     auto& j=s.pending(ticket);
     require(!j.awaitingReply,"OCR already submitted");
-    j.rows=postprocess(j.frame,j.layout,s.scene,j.ui,j.pass,j.ink,boxes);
+    j.rows=postprocess(s.jobFrame,j.layout,s.scene,j.ui,j.pass,j.ink,boxes);
     MobileBatch out{ticket,{},{},false};
     if(j.ui){
-        auto hash=j.frame.hash(s.area,false);
+        auto hash=s.jobFrame.hash(s.area,false);
         UiSnapshot snapshot;
-        snapshot.begin(j.frame,hash,j.rows);
-        if(j.latest){
-            auto current=j.latest->hash(s.area,false);
-            if(snapshot.stale(*j.latest,current,UiPhase::autoRequest,false,j.latestAt)){
+        snapshot.begin(s.jobFrame,hash,j.rows);
+        if(j.hasLatest){
+            auto current=s.latest.hash(s.area,false);
+            if(snapshot.stale(s.latest,current,UiPhase::autoRequest,false,j.latestAt)){
                 s.invalidateUi(current,j.latestAt);
                 throw StaleCapture("Stale UI detection");
             }
-            j.latest.reset();
+            j.hasLatest=false;
         }
         s.snapshot=std::move(snapshot);
         for(const auto& row:j.rows)out.identity.push_back(strToUtf8(row.ja));
@@ -489,13 +494,13 @@ MobileBatch MobileEngine::ingestOcr(uint64_t ticket,std::span<const MobileBox> b
             }
             j.pass=NarrationScan::Skip;
         }
-        if(!s.tracker.confirmRead(j.rows,j.centered,j.pass,j.frame,s.area,j.layout,
-                                  j.frame.cinema(s.area),j.captured)){
+        if(!s.tracker.confirmRead(j.rows,j.centered,j.pass,s.jobFrame,s.area,j.layout,
+                                  s.jobFrame.cinema(s.area),j.captured)){
             s.job.reset();
             return out;
         }
         j.story.prepare(j.rows,s.cache,{},[]{return false;});
-        for(auto i:j.story.pending)out.requests.push_back(s.request(j.story.items[i].input,j.rows[i].kind==1));
+        for(auto i:j.story.pending)out.requests.push_back(s.request(j.story.items[i].input,j.rows[i].kind==BlockKind::Dialogue));
     }
     j.awaitingReply=true;
     if(out.requests.empty())return s.publish({},UiStatus::Complete,now);
@@ -565,7 +570,7 @@ std::string MobileBatch::json()const{
                ",\"context\":"+arrayJson(r.context,pairJson)+",\"terms\":"+arrayJson(r.terms,pairJson)+"}";
     };
     auto caption=[](const MobileCaption& c){
-        return "{\"kind\":"+std::to_string(c.kind)+",\"text\":"+pairJson(c.text)+
+        return "{\"kind\":"+std::to_string(int(c.kind))+",\"text\":"+pairJson(c.text)+
                ",\"placement\":"+rectJson(c.placement)+",\"erase\":"+rectJson(c.erase)+
                ",\"lines\":"+arrayJson(c.lines,rectJson)+",\"ruby\":"+arrayJson(c.ruby,rectJson)+"}";
     };

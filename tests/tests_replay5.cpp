@@ -73,7 +73,7 @@ void TestSuite::replay5(TimedOcr& engine){
                            route==ScanRoute::Skills).value();
     };
     auto render=[&](const Frame& f,Blocks rows){
-        Frame layer(f.w,f.h);
+        OwnedFrame layer(f.w,f.h);
         for(auto& b:rows)if(b.ko.empty())b.ko=referenceKo(b.ja);
         std::erase_if(rows,[](const Block& b){return b.ko.empty();});
         require(!rows.empty(),"No translated reference labels for replay");
@@ -401,6 +401,6 @@ void TestSuite::replay5(TimedOcr& engine){
     StoryDisplay display;
     display.layer=scan(f);
     display.rememberInk(f,f.rect());
-    test(display.heads[0].region.w && display.replaced(*load(L"c11_104")),L"V5 C11 retire on narrow incoming plate");
+    test(display.heads[size_t(BlockKind::Speaker)].region.w && display.replaced(*load(L"c11_104")),L"V5 C11 retire on narrow incoming plate");
 }
 }

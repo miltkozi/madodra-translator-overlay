@@ -38,7 +38,7 @@ bool AppController::Worker::retireLine(const Frame& frame, Clock::time_point tim
     return true;
 }
 
-std::optional<Frame> AppController::Worker::storyCurrent(const PendingTitles& source, Blocks& proposed, bool centered) {
+std::optional<BorrowedFrame> AppController::Worker::storyCurrent(const PendingTitles& source, Blocks& proposed, bool centered) {
     if (stop()) return {};
     auto fresh = analysis.capture(region);
     if (!fresh || flash(*fresh)) return {};
@@ -81,7 +81,7 @@ void commitStoryWrites(Cache& cache,const PendingWrites& staged,const Blocks& vi
     for(const auto& [key,value]:staged){
         if(key.starts_with(keys.ui)){
             auto source=std::wstring_view(key).substr(keys.ui.size());
-            if(std::ranges::none_of(visible,[&](const Block& b){return b.kind!=1 && source==b.ja;}))continue;
+            if(std::ranges::none_of(visible,[&](const Block& b){return b.kind!=BlockKind::Dialogue && source==b.ja;}))continue;
         }else if(!key.starts_with(keys.story))continue;
         cache.set(key,value);
     }
@@ -112,7 +112,7 @@ void AppController::Worker::processStory(const Frame& frame) {
                 s.dialogue.display.commit(std::move(next), now);
                 return;
             }
-            // Even the first cancellation poll may recapture into frame.dib.
+            // Even the first cancellation poll may recapture into the borrowed DIB.
             auto titles=snapshotTitles(frame,*found);
             History proposed = history;
             PendingWrites staged;

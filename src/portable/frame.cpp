@@ -9,12 +9,25 @@ namespace md {
 void validateSize(int w,int h){
     require(w>0 && h>0 && w<=16384 && h<=16384 && int64_t(w)*h<=67000000,"Invalid frame size");
 }
-Frame::Frame(int width,int height):w(width),h(height){
+OwnedFrame::OwnedFrame(int width,int height){
+    w=width;h=height;
     validateSize(w,h);
     data.resize(size_t(w)*h);
 }
 
-Frame FrameView::copy(std::optional<Rect> crop)const{
+OwnedFrame Frame::clone()const{
+    OwnedFrame result;
+    result.w=w;result.h=h;result.content=content;result.hybridSubtitleMask=hybridSubtitleMask;
+    const auto source=pixels();
+    result.data.assign(source.begin(),source.end());
+    return result;
+}
+OwnedFrame FrameView::copy(std::optional<Rect> crop)const{
+    OwnedFrame result;
+    copyInto(result,crop);
+    return result;
+}
+void FrameView::copyInto(OwnedFrame& result,std::optional<Rect> crop)const{
     validateSize(width,height);
     const Rect r=crop.value_or(Rect{0,0,width,height});
     require(r.x>=0 && r.y>=0 && r.w>0 && r.h>0 && r.x<=width-r.w && r.y<=height-r.h,"Invalid crop");
@@ -22,7 +35,15 @@ Frame FrameView::copy(std::optional<Rect> crop)const{
     require(pixelStride>=4 && rowStride>=4 && size_t(width-1)<=(rowStride-4)/pixelStride,"Invalid pixel stride");
     const auto used=size_t(width-1)*pixelStride+4;
     require(used<=bytes.size() && size_t(height-1)<=(bytes.size()-used)/rowStride,"Incomplete image plane");
-    Frame result(r.w,r.h);
+    // A self-crop can invalidate its input on resize, even before the first row copy.
+    if(!result.data.empty()){
+        const auto before=std::less<const void*>{};
+        require(!before(bytes.data(),result.data.data()+result.data.size()) ||
+                !before(result.data.data(),bytes.data()+bytes.size()),"Overlapping frame storage");
+    }
+    result.data.resize(size_t(r.w)*r.h);
+    result.w=r.w;result.h=r.h;
+    result.content={};result.hybridSubtitleMask={};
     const int red=format==PixelFormat::RGBA8888?0:2;
     for(int y=0;y<r.h;++y){
         auto row=bytes.data()+size_t(r.y+y)*rowStride+size_t(r.x)*pixelStride;
@@ -42,7 +63,6 @@ Frame FrameView::copy(std::optional<Rect> crop)const{
             dst[x]=(a<<24)|(channel(p[red])<<16)|(channel(p[1])<<8)|channel(p[2-red]);
         }
     }
-    return result;
 }
 
 Rect viewport(int w,int h,Insets i,double aspect){
@@ -64,8 +84,8 @@ Rect Roi::pixels(Rect r)const{
     return result;
 }
 Roi Roi::ratio(Rect b,Rect v){return {double(b.x-v.x)/v.w,double(b.y-v.y)/v.h,double(b.w)/v.w,double(b.h)/v.h};}
-Config Config::layout(bool letterbox,bool film)const{
-    Config c=*this;
+LayoutConfig LayoutConfig::layout(bool letterbox,bool film)const{
+    LayoutConfig c=*this;
     if(cinematic && film){
         c.subtitles=true;c.choices=false;c.episode=false;
         c.regions[1]={.14,.839,.72,.11};

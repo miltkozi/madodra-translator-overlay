@@ -5,7 +5,7 @@
 namespace md {
 static bool bannerCandidate(const Block& b, Rect view, bool ultimate) {
     if(b.ja==L"SPが足りません" || (ultimate && (b.ja==L"通常攻撃" || b.ja==L"戦闘スキル")))return false;
-    if (b.kind != 3 || b.ja.size() < 2 || b.ja.contains(L'\n')) return false;
+    if (b.kind != BlockKind::Ui || b.ja.size() < 2 || b.ja.contains(L'\n')) return false;
     auto band = skillAreas[ultimate ? 1 : 0].pixels(view);
     int y = b.box.y + b.box.h / 2;
     return y >= band.y && y < band.bottom() && b.box.x < band.right() &&

@@ -36,9 +36,9 @@ struct ShopReplay {
     void check(const Frame& f,const Blocks& visible,const Config& cfg,int index,bool changed,Str& log){
         // A published layer stays on screen until the next replacement.
         // Render each replacement, and check every visible slot every tick.
-        Frame layer;
+        OwnedFrame layer;
         if(changed || !publications){
-            layer=Frame(f.w,f.h);
+            layer=OwnedFrame(f.w,f.h);
             Blocks grid;
             for(auto& b:visible)if(inside(b.box,{1610,505,2230,1160}) && !b.ko.empty())grid.push_back(b);
             if(!draw(layer,f,grid,cfg)){++badFrames;return;}

@@ -42,7 +42,7 @@ bool renderValidatedUi(Current current,Render render){
 struct BattleHud {
     struct Plate {
         Rect region{};
-        Block label{3,{},{},{}};
+        Block label{BlockKind::Ui,{},{},{}};
         Frame::Hash ink{};
         bool confirmed=false;
         Clock::time_point next{};
@@ -99,7 +99,7 @@ struct AppController::Worker {
     RefreshLayer refreshLayer;
     IdleRelease idle;
     uint64_t revision=0;
-    bool publishLayer(std::shared_ptr<const Frame> frame, RefreshLayer& cacheEntry, bool ui){
+    bool publishLayer(std::shared_ptr<const OwnedFrame> frame, RefreshLayer& cacheEntry, bool ui){
         // Issue in publication order, including nested retirement during revalidation.
         return app.publish({seen,region,std::move(frame),false,ui,cacheEntry.publication(++revision)});
     }
@@ -124,7 +124,7 @@ struct AppController::Worker {
     bool retireHeading(const Frame& frame, Clock::time_point time);
     int pollMs() const;
     void clear(bool dismiss=false);
-    std::shared_ptr<const Frame> render(const Frame&,const Blocks&,RefreshLayer* cached=nullptr,
+    std::shared_ptr<const OwnedFrame> render(const Frame&,const Blocks&,RefreshLayer* cached=nullptr,
                                         std::span<const Block> obstacles={});
     void serviceServer();
     bool prepareOcr();
@@ -136,10 +136,10 @@ struct AppController::Worker {
     bool retireLine(const Frame& frame, Clock::time_point time);
     bool retireUiLabels(const Frame& frame);
     bool classifyFrame(const Frame& frame);
-    Result<Blocks> recognize(const Frame& source, const Config& config, bool ui, NarrationScan mode=NarrationScan::Auto);
-    std::optional<Frame> uiCurrent(UiSnapshot& snapshot, bool& interrupted);
+    Result<Blocks> recognize(const Frame& source, const RecognitionConfig& config, bool ui, NarrationScan mode=NarrationScan::Auto);
+    std::optional<BorrowedFrame> uiCurrent(UiSnapshot& snapshot, bool& interrupted);
     void retryUi(bool interrupted,const ScanTicket&);
-    std::optional<Frame> storyCurrent(const PendingTitles& source, Blocks& proposed, bool centered);
+    std::optional<BorrowedFrame> storyCurrent(const PendingTitles& source, Blocks& proposed, bool centered);
     bool publishVerified(const PendingTitles& titles,Blocks& rows,bool centered);
     void processStory(const Frame& frame);
     using Trigger=ScanState::ManualTrigger;
