@@ -42,11 +42,12 @@ class MobileCore : Closeable {
         nativeSetViewport(open(), mode.id, safe.left, safe.top, safe.right, safe.bottom, aspect,
             hybridMask?.x ?: 0, hybridMask?.y ?: 0, hybridMask?.w ?: 0, hybridMask?.h ?: 0)
 
-    @Synchronized fun ingest(buffer: ByteBuffer, w: Int, h: Int, rowStride: Int, pixelStride: Int): Decision {
+    @Synchronized fun ingest(buffer: ByteBuffer, w: Int, h: Int, rowStride: Int, pixelStride: Int,
+                             ocrAvailable: Boolean = true): Decision {
         // JNI reads the direct buffer's address and capacity. The retained plane
         // already spans the entire buffer, including on repeated debounce polls.
         val input = if (buffer.remaining() == buffer.capacity()) buffer else buffer.slice()
-        val d = nativeIngestFrameRgba(open(), input, w, h, rowStride, pixelStride)
+        val d = nativeIngestFrameRgba(open(), input, w, h, rowStride, pixelStride, ocrAvailable)
         fun box(i: Int) = if (d[i + 2] > 0)
             Box(d[i].toInt(), d[i + 1].toInt(), d[i + 2].toInt(), d[i + 3].toInt()) else null
         return Decision(d[0], d[1] != 0L, List(4) { d[it + 2].toInt() }, d[6] != 0L,
@@ -84,7 +85,8 @@ class MobileCore : Closeable {
     private external fun nativeLoadGlossary(h: Long, data: ByteArray)
     private external fun nativeSetViewport(h: Long, mode: Int, l: Int, t: Int, r: Int, b: Int, aspect: Double,
                                            maskX: Int, maskY: Int, maskW: Int, maskH: Int)
-    private external fun nativeIngestFrameRgba(h: Long, plane: ByteBuffer, w: Int, height: Int, row: Int, pixel: Int): LongArray
+    private external fun nativeIngestFrameRgba(h: Long, plane: ByteBuffer, w: Int, height: Int, row: Int,
+                                              pixel: Int, ocrAvailable: Boolean): LongArray
     private external fun nativeSubmitOcr(h: Long, id: Long, labels: Array<ByteArray>, bounds: FloatArray): ByteArray
     private external fun nativeSubmitTranslations(h: Long, id: Long, answers: Array<ByteArray>): ByteArray
     private external fun nativeValidateEndpoint(key: ByteArray, url: ByteArray, region: ByteArray): ByteArray

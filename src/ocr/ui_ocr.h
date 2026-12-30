@@ -17,7 +17,6 @@ bool recoverSplitDialogue(Block& left,const Block& right,Blocks& wider);
 int fittedGlyphWidth(std::wstring_view,int pitch,int percent,int available);
 void normalizeLabel(Block&,Rect view);
 void finishOcr(const Frame&,Rect,const Config&,bool ui,bool skills,bool winOcr,Blocks&);
-Rect storyBaselineInk(const Frame&,Rect band);
 bool selectStory(const Frame&,Rect,const Config&,Rect speaker,Blocks&,std::optional<Block>&,std::optional<Block>&);
 void halfRow(const uint32_t*, const uint32_t*, std::span<uint32_t>);
 void repair(Str&,bool);

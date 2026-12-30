@@ -196,7 +196,10 @@ internal class FramePipeline(
             if (frame != null && cadence.shouldIngest(fresh, id.current, retryAfter != 0L, frame,
                     SystemClock.elapsedRealtime())) {
                 retryAfter = 0
-                val decision = core.ingest(frame.bytes, frame.w, frame.h, frame.row, frame.pixel)
+                // Only this frame queue acquires the slot. The worker can only
+                // release it, so a free slot stays free through handoff.
+                val decision = core.ingest(frame.bytes, frame.w, frame.h, frame.row, frame.pixel,
+                    ocrAvailable = bitmapSlot.availablePermits() > 0)
                 val now = SystemClock.elapsedRealtime()
                 cadence.observe(decision, now, decision.ticket == 0L && decision.crop == null && frame.isDark())
                 trace.observe(decision, now)
@@ -206,15 +209,14 @@ internal class FramePipeline(
                         if (id.active) overlay?.show(emptyList(), frame.w, frame.h)
                     }
                 }
-                if (decision.ticket != 0L && id.select(decision.ticket)) {
-                    cadence.started(decision, frame, now)
-                    val submitted = bitmapSlot.handoff({ frame.bitmap(decision.crop, captures) }, captures::release) { bitmap ->
+                if (decision.ticket != 0L) {
+                    val submitted = bitmapSlot.handoffTicket(id, decision.ticket, {
+                        cadence.started(decision, frame, now)
+                        frame.bitmap(decision.crop, captures)
+                    }, captures::release) { bitmap ->
                         jobs.execute { process(id, decision, scan, inPlace, bitmap, frame.w, frame.h, cadence) }
                     }
-                    if (!submitted) {
-                        core.reset(decision.ticket)
-                        id.select(0)
-                    } else if (scan) return
+                    if (submitted && scan) return
                 }
             }
             schedule(cadence.delay(power.currentThermalStatus, SystemClock.elapsedRealtime()))
@@ -241,9 +243,6 @@ internal class FramePipeline(
                 return
             }
             var batch = core.submit(ticket, lines)
-            if (!scan && decision.ui && crop == null) frames.post {
-                if (id.valid(ticket)) cadence.result(ticket, lines.size)
-            }
             val requests = batch.getJSONArray("requests")
             trace.result(ticket, lines.size, requests.length(), SystemClock.elapsedRealtime(),
                 subtitle, batch.getBoolean("replace"), batch.getJSONArray("captions").length())
@@ -253,9 +252,14 @@ internal class FramePipeline(
                 }
             }
             if (batch.getBoolean("replace") || scan) {
-                if (decision.ui && !scan) frames.post { if (id.valid(ticket)) cadence.published() }
                 val captions = readCaptions(batch.getJSONArray("captions"), bitmap, inPlace, !decision.ui,
                     crop, w, h, decision.subtitlePill, patchPixels)
+                if (decision.ui && !scan) frames.post {
+                    if (id.valid(ticket)) {
+                        cadence.result(ticket, captions.size)
+                        cadence.published()
+                    }
+                }
                 main.post {
                     if (id.valid(ticket)) {
                         if (scan) {
@@ -351,14 +355,21 @@ internal fun ExecutorService.drainWorker(afterClose: () -> Unit = {}, close: () 
     }
 }
 
-internal fun <T : Any> Semaphore.handoff(
+// Selecting a ticket cancels the previous worker's calls. Only the owner of
+// the bitmap slot may do that. Explicit clears are processed before dispatch.
+internal fun <T : Any> Semaphore.handoffTicket(
+    id: CaptureGeneration, ticket: Long,
     create: () -> T, dispose: (T) -> Unit, submit: (T) -> Unit
+): Boolean = handoff({ if (id.select(ticket)) create() else null }, dispose, submit)
+
+internal fun <T : Any> Semaphore.handoff(
+    create: () -> T?, dispose: (T) -> Unit, submit: (T) -> Unit
 ): Boolean {
     if (!tryAcquire()) return false
     var resource: T? = null
     var submitted = false
     try {
-        resource = create()
+        resource = create() ?: return false
         submit(resource)
         submitted = true
         return true
@@ -384,7 +395,7 @@ internal class LiveCadence(private val mode: Mode) {
     private var nextRead = 0L
     private var sameEmpty: Boolean? = null
 
-    // The core only re-arms automatic UI OCR after a clear. A transient
+    // After one empty verification the core waits for a clear. A transient
     // animation can clear the snapshot and settle back on the same empty
     // screen. Keep a short-lived fingerprint, never a copy of its pixels.
     private fun fingerprint(frame: Plane) = CRC32().apply { update(frame.bytes.duplicate()) }.value
@@ -405,10 +416,10 @@ internal class LiveCadence(private val mode: Mode) {
         startedAt = now
     }
 
-    fun result(ticket: Long, lines: Int) {
+    fun result(ticket: Long, captions: Int) {
         if (ticket == 0L || ticket != reading) return
         reading = 0
-        if (lines != 0) {
+        if (captions != 0) {
             resetEmpty()
             return
         }
@@ -422,7 +433,9 @@ internal class LiveCadence(private val mode: Mode) {
     // may arrive during OCR, before the new snapshot can watch those tiles.
     fun published() {
         if (ui) {
-            remaining = 2
+            // Cover the 900 ms native verification gate even if the producer
+            // stops and the first retained poll runs immediately.
+            remaining = if (emptyCount == 1) 4 else 2
             quietSince = -1L
         }
     }
@@ -437,7 +450,7 @@ internal class LiveCadence(private val mode: Mode) {
             // An animated producer can submit the exact same menu repeatedly.
             // Changed frames always reach the native popup detector and arm
             // both retained checks, including during an empty-screen delay.
-            remaining = 2
+            remaining = maxOf(remaining, 2)
             if (frame?.rgbChanged != false) {
                 quietSince = -1L
                 sameEmpty = null

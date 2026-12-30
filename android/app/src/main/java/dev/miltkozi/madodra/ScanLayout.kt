@@ -33,6 +33,21 @@ internal data class ScanLabel(val text: String, val placement: Box, val erase: B
 
 internal data class ScanBounds(val text: Box, val plate: Box?, val extensions: List<Box> = emptyList())
 
+// A short heading and a wider title share a left edge, sometimes with
+// a one-icon indent. Keep the ink height independent of erase padding.
+internal fun ScanLabel.leftColumn(all: List<ScanLabel>, plate: Box): Box? {
+    if (glyphs.size != 1 || ink.x !in plate.x until plate.right) return null
+    val paired = all.any { other ->
+        if (this === other || other.glyphs.size != 1) return@any false
+        val header = if (ink.y < other.ink.y) ink else other.ink
+        val title = if (ink.y < other.ink.y) other.ink else ink
+        header.w * 2 <= title.w && header.h <= title.h && title.y - header.bottom in 0..title.h * 2 &&
+            abs(title.x - header.x) <= title.h
+    }
+    if (!paired || ink.y < plate.y || ink.bottom > plate.bottom) return null
+    return Box(ink.x, ink.y, plate.right - ink.x, ink.h)
+}
+
 private fun Box.overlaps(r: Box) = x < r.right && right > r.x && y < r.bottom && bottom > r.y
 
 // Keep full-height left/right strips for text and the remaining corners for

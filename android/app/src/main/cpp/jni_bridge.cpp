@@ -81,7 +81,7 @@ int selfTest(const std::string& glossary) {
     engine.loadGlossary(glossary);
     auto raw = utf8ToStr(glossary);
     auto terms = GlossaryMatcher(raw).translationTerms(raw);
-    require(terms.size() == 869, "Glossary");
+    require(terms.size() == 870, "Glossary");
     std::vector<uint8_t> pixels(960 * 540 * 4, 64);
     for (size_t i = 3; i < pixels.size(); i += 4) pixels[i] = 255;
     FrameView frame{pixels, 960, 540, 3840};
@@ -136,7 +136,7 @@ NATIVE(void, nativeSetViewport)(JNIEnv* env, jobject, jlong h, jint mode,
     });
 }
 NATIVE(jlongArray, nativeIngestFrameRgba)(JNIEnv* env, jobject, jlong h, jobject buffer,
-                                         jint w, jint height, jint stride, jint pixel) {
+                                         jint w, jint height, jint stride, jint pixel, jboolean ocrAvailable) {
     return boundary<jlongArray>(env, [&] {
         require(buffer && stride > 0 && pixel >= 4, "Plane");
         auto size = env->GetDirectBufferCapacity(buffer);
@@ -145,7 +145,8 @@ NATIVE(jlongArray, nativeIngestFrameRgba)(JNIEnv* env, jobject, jlong h, jobject
         check(env);
         require(ptr && size > 0, "Direct buffer required");
         // FrameView::copy checks row padding and the final accessible byte before reading.
-        auto d = session(h).engine.ingestFrame({{ptr, size_t(size)}, w, height, size_t(stride), size_t(pixel)});
+        auto d = session(h).engine.ingestFrame({{ptr, size_t(size)}, w, height, size_t(stride), size_t(pixel)},
+                                               Clock::now(), ocrAvailable == JNI_TRUE);
         auto v = d.viewport;
         auto r = d.ocrRegion;
         auto line = d.secondLine;

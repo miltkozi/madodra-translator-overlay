@@ -71,7 +71,8 @@ public:
     void resetHistory();
     void loadGlossary(std::string_view);
     // Use monotonic capture times. A changed scene invalidates outstanding tickets.
-    FrameDecision ingestFrame(FrameView,Clock::time_point now=Clock::now());
+    // A busy worker can still observe clears without consuming a pending OCR pass.
+    FrameDecision ingestFrame(FrameView,Clock::time_point now=Clock::now(),bool ocrAvailable=true);
     MobileBatch ingestOcr(uint64_t ticket,std::span<const MobileBox>);
     // One translation per request in the original order. Invalid batches can be retried.
     MobileBatch complete(uint64_t ticket,std::span<const std::string> translations);

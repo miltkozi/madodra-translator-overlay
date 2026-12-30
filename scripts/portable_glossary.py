@@ -16,7 +16,7 @@ def _kana_boundary(text, pos, word):
     after = text[end:end + 1]
     if _katakana(word[0]) and all(_katakana(c) or c == "・" for c in word):
         return not _katakana(before) and not _katakana(after)
-    if len(word) > 3 or not all(map(_hiragana, word)):
+    if len(word) > 4 or not all(map(_hiragana, word)):
         return True
     particles = "のはがをにともでへや"
     if _hiragana(before) and before not in particles and not text.endswith("から", 0, pos):

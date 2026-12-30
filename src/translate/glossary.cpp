@@ -42,7 +42,7 @@ bool kanaBoundary(std::wstring_view text,size_t pos,std::wstring_view word){
     auto tail=text.substr(pos+word.size());
     if(katakana(word.front()) && std::ranges::all_of(word,[](wchar_t c){return katakana(c) || c==L'・';}))
         return !katakana(before) && (tail.empty() || !katakana(tail.front()));
-    if(word.size()>3 || !std::ranges::all_of(word,hiragana))return true;
+    if(word.size()>4 || !std::ranges::all_of(word,hiragana))return true;
 
     // A topic or case particle can introduce another name. Decide from
     // the sentence alone, independently of longest-first alias coverage.

@@ -128,6 +128,36 @@ bool letterboxMovie(const Frame& f,Rect v){
         if(h.lum(x,y)>100 && ++ink>=12)return true;
     return false;
 }
+// The second line of ordinary dialogue occupies the same band as the
+// touch player's subtitle. Look for evidence outside that band.
+bool touchStory(const Frame& f,Rect v){
+    if(!supportedView(v.w,v.h) || guideLayout(f,v)!=GuideLayout::None)return false;
+    if(f.hasAdvanceDiamond(v,false))return true;
+    // On ultrawide phones the five gold controls are positioned from the
+    // display's right edge, independently of the centered game viewport.
+    if(f.w>v.w && v.w>=v.h){
+        Hud screen{f,{f.w-v.w,v.y,v.w,v.h}};
+        int buttons=0;
+        for(int i=0;i<5;++i){
+            int gold=0,dark=0;
+            for(int y=68;y<=100;y+=2)for(int x=1800;x<=1832;x+=2){
+                auto p=screen.at(x-124*i,y);
+                int red=p>>16&255,green=p>>8&255,blue=p&255;
+                gold+=red>155 && red>green && green>blue+12 && red>blue+35;
+                dark+=luminance(p)<135;
+            }
+            if(gold>=8 && dark>=120)++buttons;
+            else if(i-buttons>=1)break;
+        }
+        if(buttons>=4)return true;
+    }
+    const auto bands=Config{}.regions;
+    if(!f.plateInterior(v,bands[0].pixels(v)).w)return false;
+    auto upper=bands[1].pixels(v);
+    upper.h/=2;
+    return storyBaselineInk(f,upper).w!=0;
+}
+
 // The touch player draws a single line at 90.3% height. Find the inner
 // rectangle of its rounded plate, not the outer video (which can be darker
 // than the plate itself). The Japanese glyphs can be white or pale pink.
@@ -174,7 +204,7 @@ Rect mobileSubtitlePill(const Frame& f,Rect v){
            abs(top+bottom-band.y-band.bottom())>v.h/75 ||
            ink<area/28 || ink>area/3 || dark<area*3/5 || edges<width/3 || rim<width)return {};
         const auto modal=foreground(f,v);
-        if(modal.close || modal.bounds.w || gachaMenu(f,v) || f.speechPanel(v).w)return {};
+        if(modal.close || modal.bounds.w || gachaMenu(f,v) || f.speechPanel(v).w || touchStory(f,v))return {};
         const int pad=std::min(v.h/60,v.w/12);
         return {left-pad,band.y,width+2*pad,band.h};
     });

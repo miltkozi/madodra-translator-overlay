@@ -81,6 +81,7 @@ SceneKind SceneRouter::anchors(const Frame& f,Rect v){
         if(!cinema && h.key(key::pause) && !h.key(key::autoPlay) && h.key(key::footerLeft) && h.key(key::footerRight))return MenuPopup;
         if(!storyKeys(f,v) && pairedModal(f,v))return MenuPopup;
         if(letterboxMovie(f,v) || mobileSubtitlePill(f,v).w || f.hasAdvanceDiamond(v,cinema) || f.film(v))return Story;
+        if(touchStory(f,v))return Story;
         if(h.key(key::autoPlay) && h.key(key::fastForward) && ((h.key(key::space) && h.key(key::log)) || cinema))return Story;
         // In a controller layout the keyboard strip can be hidden.
         int y=cinema?748:820;

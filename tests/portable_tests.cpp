@@ -83,8 +83,15 @@ void glossaryBoundaries(){
         check(keys==hits,strToUtf8(line).c_str());
     }
     auto all=glossary->translationTerms(raw);
-    check(all.size()==869 && glossaryLabel(L"★4以上キオクが1体確定")==L"★4 이상 기억 1체 확정",
+    check(all.size()==870 && glossaryLabel(L"★4以上キオクが1体確定")==L"★4 이상 기억 1체 확정",
           "all bundled terms and gacha label");
+    for(auto text:{L"つかいま…",L"つかいま？"}){
+        auto terms=glossary->translationTerms(text);
+        check(terms.size()==1 && terms[0].first==L"つかいま" && terms[0].second==L"사역마",
+              "kana familiar before punctuation");
+    }
+    for(auto text:{L"つかいます",L"つかいまわす"})
+        check(glossary->translationTerms(text).empty(),"kana familiar inside verb");
     for(auto& entry:all){
         auto terms=glossary->translationTerms(entry.first);
         check(terms.size()==1 && terms.front()==entry,"standalone glossary entry");
@@ -1487,6 +1494,145 @@ void atejiRuby(){
     check(result.captions.size()==2 && result.captions[0].ruby==std::vector{Rect{411,396,40,11}},
           "960x540 retains padded speaker reading erase area");
 }
+void touchDialogue(){
+    // S23 Ultra story_line1_missing and story_asa_line1_missing, downscaled
+    // to capture resolution. Recreate the Japanese under the translated strip.
+    constexpr int w=1544,h=720;
+    const Rect v{132,0,1280,h};
+    const auto t=Clock::now();
+    for(bool asa:{false,true}){
+        std::vector<uint8_t> data(w*h*4,255);
+        FrameView frame{data,w,h,w*4};
+        auto paint=[&](Rect r,int level){
+            for(int y=r.y;y<r.bottom();++y)for(int x=r.x;x<r.right();++x)
+                std::fill_n(data.data()+4*(w*y+x),3,uint8_t(level));
+        };
+        auto ink=[&](Rect r){
+            for(int x=r.x;x<r.right();x+=6)paint({x,r.y,2,r.h},245);
+            paint({r.right()-2,r.y,2,r.h},245);
+        };
+        paint({0,0,w,h},48);
+        const int width=asa?192:345;
+        const Rect lower{(w-width)/2,637,width,26};
+        ink(lower);
+        check(mobileSubtitlePill(frame.copy(),v).w==width+24,"isolated line matches logged movie crop");
+        // Center-crop the ASA scene to 16:9. Start with just a movie strip
+        // so the incoming nameplate must also end the movie-gap hold.
+        FrameView centered{frame.bytes.subspan(v.x*4),v.w,h,frame.rowStride};
+        MobileEngine previousMovie({DisplayMode::AutoRoute});
+        if(asa)check(previousMovie.ingestFrame(centered,t).subtitlePill,"16:9 movie before dialogue");
+        const Rect upper=asa?Rect{702,587,130,24}:Rect{597,586,171,25};
+        ink(upper);
+        ink({708,539,128,22});
+        auto star=[&](int x,int y){
+            paint({x-5,y-1,11,3},180);
+            paint({x-1,y-5,3,11},180);
+        };
+        star(686,549);star(857,549);
+        if(asa){
+            auto image=centered.copy();
+            auto view=image.rect();
+            SceneRouter router;
+            check(!image.hasAdvanceDiamond(view,false) && touchStory(image,view) &&
+                  !mobileSubtitlePill(image,view).w && router.classify(image,view)==SceneKind::Story &&
+                  !router.provisional(),"16:9 ASA without diamond has a definite story anchor");
+            previousMovie.ingestFrame(centered,t+100ms);
+            auto story=previousMovie.ingestFrame(centered,t+600ms);
+            check(story.scene==SceneKind::Story && !story.ui && story.ticket && !story.ocrRegion.w &&
+                  story.firstLine.w && story.secondLine.w,"16:9 ASA ends movie hold before the diamond arrives");
+        }
+        const MobileOptions opts{DisplayMode::AutoRoute,{63,0,63,0},16./9};
+        auto verify=[&](bool speaker){
+            MobileEngine engine(opts);
+            engine.loadGlossary("鹿目まどか => 카나메 마도카\n鹿目タツヤ => 카나메 타츠야");
+            auto start=engine.ingestFrame(frame,t);
+            auto d=engine.ingestFrame(frame,t+500ms);
+            check(start.scene==SceneKind::Story && !start.ocrRegion.w,"S23 story vetoes movie crop");
+            check(!d.ui && d.ticket && !d.ocrRegion.w && d.firstLine.w && d.secondLine.w,
+                  "S23 two-line story uses full frame");
+            if(!speaker)return;
+            const MobileBox rows[]={{asa?"鹿目タツヤ":"鹿目まどか",{708,539,128,22}},
+                {asa?"あ～さっ！":"仁美ちゃんに",{double(upper.x),double(upper.y),double(upper.w),double(upper.h)}},
+                {asa?"あ～さっ！":"またラブレターが届いたよ",{double(lower.x),637,double(width),26}}};
+            auto batch=engine.ingestOcr(d.ticket,rows);
+            check(batch.requests.size()==1 && batch.requests[0].input==rows[0].text+"："+rows[1].text+"\n"+rows[2].text,
+                  "S23 speaker and both lines reach translation");
+        };
+        verify(true); // No advance marker yet.
+        paint({670,528,208,42},48);
+        star(1285,645);
+        verify(false); // Diamond alone.
+        paint({1275,635,20,20},48);
+        for(int i=0;i<5;++i){
+            const int cx=w-scaledInt(104+124*i,h,1080);
+            for(int y=49;y<64;++y)for(int x=cx-2;x<=cx+2;++x){
+                auto p=data.data()+4*(w*y+x);
+                p[0]=240;p[1]=200;p[2]=120;
+            }
+        }
+        verify(false); // Five buttons relative to the full display.
+    }
+}
+void resultFade(){
+    Capture menu;
+    const auto t=menu.t;
+    {
+        Frame f(1280,720);
+        std::ranges::fill(f.data,0xff303030u);
+        Blocks paragraph{{3,{315,210,110,20},L"ある程度",{}},
+                         {3,{315,238,290,26},L"記憶の光が集まったみたいだね",{}}};
+        arrangeUi(f,f.rect(),paragraph);
+        check(paragraph.size()==1 && paragraph[0].lines.size()==2 &&
+              paragraph[0].ja==L"ある程度\n記憶の光が集まったみたいだね","ordinary description stays one paragraph");
+        Blocks result{{3,{315,210,110,20},L"記憶の光（物語）",{}},
+                      {3,{315,238,290,26},L"夢の中で逢った、ような…… Episode1",{}}};
+        arrangeUi(f,f.rect(),result);
+        check(result.size()==2 && result[0].lines.size()==1 && result[1].lines.size()==1,
+              "Result heading stays separate at the same size ratio and gap");
+    }
+    {
+        MobileEngine engine({DisplayMode::AutoRoute});
+        engine.ingestFrame(menu.view,t);
+        int reads=0;
+        for(int i=0;i<10;++i){
+            const auto now=t+400ms+i*1200ms;
+            auto start=engine.ingestFrame(menu.view,now);
+            if(start.ticket){
+                ++reads;
+                engine.ingestOcr(start.ticket,{});
+            }
+            // Empty OCR has returned, but the worker still owns its bitmap
+            // when the next poll sees the expired 900 ms verification gate.
+            auto busy=engine.ingestFrame(menu.view,now+950ms,false);
+            check(!busy.ticket && !busy.clear,"busy poll preserves pending verification and snapshot");
+        }
+        check(reads==2,"slow empty OCR receives exactly one verification across ten collisions");
+        Capture black;
+        std::ranges::fill(black.data,uint8_t{0});
+        auto cut=engine.ingestFrame(black.view,t+13s,false);
+        check(cut.clear && !cut.ticket,"busy worker still observes real scene clears");
+    }
+    for(bool faded:{false,true}){
+        MobileEngine engine({DisplayMode::AutoRoute});
+        engine.ingestFrame(menu.view,t);
+        auto start=engine.ingestFrame(menu.view,t+400ms);
+        const MobileBox heading[]={{"Result",{415,55,130,39}}};
+        auto empty=engine.ingestOcr(start.ticket,heading);
+        check(empty.replace && empty.captions.empty(),"Latin Result alone has no captions");
+        check(!engine.ingestFrame(menu.view,t+1299ms).ticket,"automatic UI verification respects OCR interval");
+        auto next=engine.ingestFrame(menu.view,t+1300ms);
+        check(next.ui && next.ticket && !next.clear,"verify a quiet fade without another scene cut");
+        if(faded){
+            const MobileBox rows[]={{"記憶の光（物語）",{252,156,112,25}},
+                                    {"夢の中で逢った、ような…… Episode1",{266,194,344,32}}};
+            auto batch=engine.ingestOcr(next.ticket,rows);
+            if(!batch.requests.empty())batch=engine.complete(next.ticket,std::vector<std::string>(batch.requests.size(),"번역"));
+            check(batch.captions.size()==2 && batch.captions[0].lines.size()==1 &&
+                  batch.captions[1].lines.size()==1,"separate Result memory heading and episode title");
+        }else engine.ingestOcr(next.ticket,heading);
+        check(!engine.ingestFrame(menu.view,t+33s).ticket,"one verification per settled UI");
+    }
+}
 void cinemaDialogue(){
     constexpr int w=1544,h=720;
     std::vector<uint8_t> pixels(w*h*4,255);
@@ -1751,7 +1897,7 @@ int main(int argc,char** argv){
         }
         copyParity();eraseParity();projectionParity();motionParity();hashParity();
         unicode();glossaryBoundaries();images();routing();endpoints();atejiRuby();story();cinemaDialogue();cancellation();overlay();autoRoute();
-        gameplay(nullptr);titleLogo();movieRegressions();platformParity();vacancyGrowth();
+        gameplay(nullptr);titleLogo();movieRegressions();touchDialogue();resultFade();platformParity();vacancyGrowth();
         if(argc==2)gameplay(argv[1]);
         opening(540);opening(720);
         fullHeightMovie(540);fullHeightMovie(720);

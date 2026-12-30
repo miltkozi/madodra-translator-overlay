@@ -32,7 +32,7 @@ fun overlayParams(w: Int, h: Int, touchable: Boolean) = LayoutParams(
 
 internal data class ErasePatch(val placement: Box, val bitmap: Bitmap?)
 internal data class Caption(val text: String, val placement: Box, val background: Int, val patch: Bitmap?,
-                            val extensions: List<ErasePatch> = emptyList())
+                            val extensions: List<ErasePatch> = emptyList(), val leftColumn: Box? = null)
 
 private fun JSONArray.box() = Box(getInt(0), getInt(1), getInt(2), getInt(3))
 
@@ -103,7 +103,7 @@ internal fun readCaptions(data: JSONArray, width: Int, height: Int, inPlace: Boo
         return@map Caption(label.text, r, background, patch(r), bounds.extensions.mapNotNull {
             val area = clipped(it)
             if (area.w > 0 && area.h > 0) ErasePatch(area, patch(area)) else null
-        })
+        }, if (story) null else label.leftColumn(labels, r))
     }
 }
 
@@ -156,7 +156,7 @@ internal class CaptionView(context: Context) : View(context) {
             paint.color = color
             canvas.drawRoundRect(r.x.toFloat(), r.y.toFloat(), r.right.toFloat(), r.bottom.toFloat(), radius, radius, paint)
         }
-        fun write(r: Box, text: String, light: Boolean, maxSize: Float) {
+        fun write(r: Box, text: String, light: Boolean, maxSize: Float, left: Boolean = false) {
             if (r.w <= 0 || r.h <= 0) return
             ink.color = if (light) Color.WHITE else Color.BLACK
             ink.setShadowLayer(2f, 0f, 1f, if (light) Color.BLACK else Color.WHITE)
@@ -171,14 +171,14 @@ internal class CaptionView(context: Context) : View(context) {
                     ink.getTextBounds(text, 0, text.length, glyphs)
                     canvas.save()
                     canvas.clipRect(r.x, r.y, r.right, r.bottom)
-                    canvas.drawText(text, r.x + (r.w - ink.measureText(text)) / 2f,
+                    canvas.drawText(text, if (left) r.x.toFloat() else r.x + (r.w - ink.measureText(text)) / 2f,
                         r.y + (r.h - glyphs.height()) / 2f - glyphs.top, ink)
                     canvas.restore()
                     return
                 }
             }
             fun layout() = StaticLayout.Builder.obtain(text, 0, text.length, ink, r.w)
-                .setAlignment(Layout.Alignment.ALIGN_CENTER).setIncludePad(false)
+                .setAlignment(if (left) Layout.Alignment.ALIGN_NORMAL else Layout.Alignment.ALIGN_CENTER).setIncludePad(false)
                 .setMaxLines(4).setEllipsize(TextUtils.TruncateAt.END).build()
             var lines = layout()
             while ((lines.height > r.h || lines.getEllipsisCount(lines.lineCount - 1) > 0) && ink.textSize > 8) {
@@ -212,7 +212,8 @@ internal class CaptionView(context: Context) : View(context) {
             }
         }
         for (c in captions) {
-            write(map(c.placement), c.text, Color.luminance(c.background) < .43f, context.dp(22).toFloat())
+            write(map(c.leftColumn ?: c.placement), c.text, Color.luminance(c.background) < .43f,
+                context.dp(22).toFloat(), left = c.leftColumn != null)
         }
     }
 }

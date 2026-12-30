@@ -4,6 +4,25 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class CaptureStateTest {
+    @Test fun busyBitmapSlotRejectsOnlyTheIncomingTicket() {
+        val id = CaptureGeneration()
+        val slot = java.util.concurrent.Semaphore(1)
+        var copies = 0
+        fun offer(ticket: Long) = slot.handoffTicket(id, ticket,
+            { ++copies }, { fail() }) { assertTrue(id.valid(ticket)) }
+        assertTrue(offer(275))
+        assertFalse(offer(276))
+        assertTrue(id.valid(275))
+        assertEquals(0, slot.availablePermits())
+        assertEquals(1, copies)
+        id.select(0) // A real clear still retires the worker.
+        assertFalse(offer(277))
+        assertEquals(0L, id.current)
+        slot.release()
+        assertTrue(offer(278))
+        assertTrue(id.valid(278))
+    }
+
     @Test fun offscreenTapsPreserveAutoUntilFreshProbeSucceeds() {
         val state = CaptureState()
         state.beginSession(37, true, 2316, 1080)

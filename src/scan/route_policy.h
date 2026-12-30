@@ -18,7 +18,8 @@ struct RoutePolicy {
             subtitleBar=scene==SceneKind::Story && (mobileSubtitlePill(*live,v).w || letterboxMovie(*live,v));
             if(subtitleBar)movieUntil=now+1350ms;
             else if(now<movieUntil && (provisional || scene==SceneKind::Transition || scene==SceneKind::Story) &&
-                    guideLayout(*live,v)==GuideLayout::None && !live->hasAdvanceDiamond(v,live->cinema(v))){
+                    guideLayout(*live,v)==GuideLayout::None && !live->hasAdvanceDiamond(v,live->cinema(v)) &&
+                    !touchStory(*live,v)){
                 movieGap=true;
                 enteredMovieGap=!previousGap;
                 return ScanRoute::Dialogue;

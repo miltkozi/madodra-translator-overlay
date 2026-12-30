@@ -6,6 +6,19 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ScanLayoutTest {
+    @Test fun resultHeadingAndIndentedTitleKeepTheirLeftEdgesButRewardStaysCentered() {
+        fun row(box: Box) = ScanLabel("번역", box, box, listOf(box))
+        val header = row(Box(472, 214, 135, 21))
+        val title = row(Box(496, 263, 445, 29))
+        val reward = row(Box(735, 495, 74, 18))
+        val all = listOf(header, title, reward)
+        val padded = header.ink.expand(6, 5, 1544, 720)
+        assertEquals(Box(472, 214, 141, 21), header.leftColumn(all, padded))
+        assertEquals(title.ink, title.leftColumn(all, title.ink))
+        assertNull(reward.leftColumn(all, reward.ink))
+        assertNull(header.leftColumn(listOf(header, row(Box(325, 263, 430, 29))), padded))
+    }
+
     @Test fun singleTapRescansAndClearDoesNotTranslate() {
         val state = CaptureState()
         repeat(2) {

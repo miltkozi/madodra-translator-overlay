@@ -387,7 +387,10 @@ static bool rejectOrFitStatus(const Frame& f,Block& b){
 }
 static bool standaloneRow(const Block& b){
     const auto& s=b.ja;
-    return b.singleLine || remainingCount(s) || s==L"必殺技" || s.ends_with(L"付与") ||
+    // Result headers also have to reject a following row when they are
+    // already in the group list. OCR padding can mask the font-size change.
+    return b.singleLine || s==textRules::memoryTitle || textRules::bookCaption(s) ||
+           remainingCount(s) || s==L"必殺技" || s.ends_with(L"付与") ||
            s.starts_with(L"条件パーティ") || s==L"スキップ" || s==L"ボーナス一覧" ||
            s==L"挑戦" || s==L"1回引く" || s==L"10回引く" || s.contains(L"確定") ||
            s==L"SPが足りません" || s==L"通常攻撃" ||
@@ -518,7 +521,7 @@ void arrangeUi(const Frame& f,Rect view,Blocks& lines){
         if(!line.ko.empty() || guideRow(r,view)){groups.push_back(std::move(line));continue;}
         if(!cleanUiLine(line,1.f,view,battle))continue;
         if(line.lines.empty())line.lines.push_back(line.box);
-        if(standaloneRow(line) || (battle && actionBanner(r,view)) || textRules::bookCaption(line.ja) ||
+        if(standaloneRow(line) || (battle && actionBanner(r,view)) ||
            (line.ja.contains(L"戦う使命") || line.ja.contains(textRules::bookTitle)) ||
            (corridor && inside(r,pickupBand.pixels(view)))){
             if(uiLabel(line.ja))groups.push_back(std::move(line));

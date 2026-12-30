@@ -254,6 +254,10 @@ struct MobileEngine::State {
             if(placement.w)out.captions.push_back({row.kind,{strToUtf8(row.ja),strToUtf8(row.ko)},
                                                    placement,erase,row.lines,row.ruby});
         }
+        // A Result heading may be the only detection before the labels
+        // fade in. AutoScan allows one verification per settled screen.
+        if(j.ui && options.mode==DisplayMode::AutoRoute && out.captions.empty())
+            automatic.empty(j.captured);
         job.reset();
         return out;
     }
@@ -296,7 +300,7 @@ void MobileEngine::loadGlossary(std::string_view text){
     state->history.clear();
     state->resetCapture();
 }
-FrameDecision MobileEngine::ingestFrame(FrameView source,Clock::time_point now){
+FrameDecision MobileEngine::ingestFrame(FrameView source,Clock::time_point now,bool ocrAvailable){
     auto& s=*state;
     std::lock_guard lock(s.mutex);
     validateSize(source.width,source.height);
@@ -365,7 +369,7 @@ FrameDecision MobileEngine::ingestFrame(FrameView source,Clock::time_point now){
         }
         // AutoScan's desktop starvation cap must not schedule full-frame
         // mobile OCR in the middle of continuous walking or scrolling.
-        if(!s.automatic.due(now,automatic?400ms:0ms))return decision;
+        if(!ocrAvailable || !s.automatic.due(now,automatic?400ms:0ms))return decision;
         s.automatic.pending=false;
         s.automatic.lastStarted=now;
     }else{
@@ -387,7 +391,7 @@ FrameDecision MobileEngine::ingestFrame(FrameView source,Clock::time_point now){
         if(observation.emptyBar || (layout.subtitles && s.routing.subtitleBar &&
                                     now-s.tracker.stable<subtitleSettle))return decision;
         auto due=s.tracker.storyPass(frame,v,layout,frame.cinema(v),now);
-        if(!due || s.job)return decision;
+        if(!ocrAvailable || !due || s.job)return decision;
         pass=*due;
     }
     auto j=std::make_unique<State::Job>();

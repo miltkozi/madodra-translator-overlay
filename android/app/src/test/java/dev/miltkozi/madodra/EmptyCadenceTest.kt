@@ -12,17 +12,28 @@ class EmptyCadenceTest {
 
     init { frame.copy(pixels) }
 
-    private fun read(ticket: Long, time: Long, lines: Int = 0) {
+    private fun read(ticket: Long, time: Long, captions: Int = 0) {
         val request = ui.copy(ticket = ticket)
         cadence.observe(request, time)
         cadence.started(request, frame, time)
-        cadence.result(ticket, lines)
+        cadence.result(ticket, captions)
         cadence.published()
     }
 
     private fun poll(time: Long, fresh: Boolean = false, current: Long = 0): Boolean {
         if (fresh) frame.copy(pixels)
         return cadence.shouldIngest(fresh, current, false, frame, time)
+    }
+
+    @Test fun untranslatedHeadingKeepsRetainedPollsThroughVerificationOnly() {
+        read(1, 0, captions = 0)
+        for (time in 0L..900L step 300) assertTrue(poll(time, current = 1))
+        assertFalse(poll(1200, current = 1))
+        pixels.put(0, 1)
+        frame.copy(pixels)
+        read(2, 1500)
+        assertTrue(poll(1501, fresh = true, current = 2))
+        for (time in 1800L..2400L step 300) assertTrue(poll(time, current = 2))
     }
 
     @Test fun onlyRepeatedEmptyAutoUiDefersRetainedTriggerAndCapsAt1800() {
@@ -76,7 +87,7 @@ class EmptyCadenceTest {
         read(1, 0)
         read(2, 1000)
         assertFalse(poll(2000))
-        read(3, 2200, lines = 1)
+        read(3, 2200, captions = 1)
         read(4, 3200)
         assertTrue(poll(4200))
         read(5, 4200)
