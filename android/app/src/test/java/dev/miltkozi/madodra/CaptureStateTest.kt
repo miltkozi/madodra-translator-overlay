@@ -4,15 +4,110 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class CaptureStateTest {
+    @Test fun revokedLiveLayerMustCommitBothClearsBeforeHybridCapture() {
+        val state = CaptureState()
+        state.beginSession(35, true, 2316, 1080)
+        state.finishProbe(ProbeResult(ProbeReason.OK))
+        assertFalse(state.captureBarrier(false).needsBlank)
+        assertTrue(state.revoke(state.proofEpoch))
+        val interrupted = state.captureBarrier(false)
+        assertTrue(interrupted.needsBlank)
+        assertFalse(interrupted.committed(true))
+        state.choose(Mode.HIDDEN)
+        state.choose(Mode.STORY)
+        val hybrid = state.captureBarrier(false)
+        assertTrue(hybrid.needsBlank)
+        assertFalse(hybrid.takeFrame())
+        assertFalse(hybrid.committed(false))
+        assertFalse(hybrid.takeFrame())
+        assertTrue(hybrid.committed(true))
+        assertTrue(hybrid.takeFrame())
+        assertFalse(hybrid.inPlace)
+        state.blankCommitted()
+        assertFalse(state.captureBarrier(false).needsBlank)
+    }
+
+    @Test fun queuedLeakSurvivesModeChangesButCannotRevokeAnotherProof() {
+        val state = CaptureState()
+        state.beginSession(35, true, 2316, 1080)
+        state.beginProbe(0)
+        val epoch = state.proofEpoch
+        state.finishProbe(ProbeResult(ProbeReason.OK))
+        state.choose(Mode.STORY)
+        state.choose(Mode.AUTO)
+        assertTrue(state.revoke(epoch))
+        assertFalse(state.live)
+        assertEquals(Mode.STORY, state.active)
+        state.resize(1920, 1080)
+        state.beginProbe(10)
+        state.finishProbe(ProbeResult(ProbeReason.OK))
+        assertFalse(state.revoke(epoch))
+        assertTrue(state.live)
+    }
+
+    @Test fun halfTurnRetiresFrozenScanAndProofEvenOnUnchangedDimensions() {
+        for (api in listOf(31, 35)) {
+            val state = CaptureState()
+            state.beginSession(api, true, 2316, 1080, 1)
+            state.finishProbe(ProbeResult(ProbeReason.OK))
+            val epoch = state.proofEpoch
+            state.choose(Mode.SCAN_PENDING)
+            state.published()
+            assertFalse(state.configurationChanged(2316, 1080, 1))
+            assertTrue(state.configurationChanged(2316, 1080, 3))
+            assertTrue(state.proofEpoch > epoch)
+            assertFalse(state.live)
+            assertEquals(Mode.STORY, state.active)
+            assertFalse(state.configurationChanged(2316, 1080, 3))
+        }
+    }
+
+    @Test fun failedDisplayCreationConsumesConsent() {
+        for (throws in listOf(false, true)) {
+            val consent = DisplayCreation()
+            var calls = 0
+            repeat(2) {
+                assertThrows(RuntimeException::class.java) {
+                    consent.create<Any> { calls++; if (throws) error("failure") else null }
+                }
+            }
+            assertEquals(1, calls)
+        }
+    }
+
+    @Test fun liveSwitchRestoresTheUsersChoiceIndependentlyOfPendingConsent() {
+        assertTrue(liveSwitchChecked(35, null))
+        assertTrue(liveSwitchChecked(35, true))
+        assertFalse(liveSwitchChecked(35, false))
+        assertFalse(liveSwitchChecked(33, true))
+    }
+
+    @Test fun failedBitmapCreationAndRejectedSubmissionReleaseExactlyOnce() {
+        val slot = java.util.concurrent.Semaphore(1)
+        var recycled = 0
+        assertThrows(IllegalStateException::class.java) {
+            slot.handoff<Any>({ error("copy failed") }, { recycled++ }, { fail() })
+        }
+        assertEquals(1, slot.availablePermits())
+        assertEquals(0, recycled)
+        assertThrows(java.util.concurrent.RejectedExecutionException::class.java) {
+            slot.handoff({ Any() }, { recycled++ }, { throw java.util.concurrent.RejectedExecutionException() })
+        }
+        assertEquals(1, slot.availablePermits())
+        assertEquals(1, recycled)
+        assertTrue(slot.handoff({ Any() }, { fail() }, {}))
+        assertEquals(0, slot.availablePermits())
+    }
+
     @Test fun frozenScanCannotRepeatOnResizeOrVisibility() {
         for (visible in listOf(true, false)) {
             val state = CaptureState()
             state.choose(Mode.SCAN_PENDING)
             state.published()
             assertEquals(Mode.SCAN_FROZEN, state.active)
-            state.displayChanged(visible)
+            if (visible) state.resize(2316, 1080) else state.visibilityChanged(false)
             assertEquals(if (visible) Mode.STORY else Mode.HIDDEN, state.active)
-            state.displayChanged(true)
+            state.visibilityChanged(true)
             assertEquals(Mode.STORY, state.active)
             state.published()
             assertEquals(Mode.STORY, state.active)
@@ -22,15 +117,137 @@ class CaptureStateTest {
     @Test fun pendingScanBelongsToTheTappedDisplay() {
         val state = CaptureState()
         state.choose(Mode.SCAN_PENDING)
-        state.displayChanged(false)
+        state.visibilityChanged(false)
         state.choose(Mode.SCAN_PENDING)
-        state.displayChanged(true)
+        state.visibilityChanged(true)
         assertEquals(Mode.STORY, state.active)
         state.choose(Mode.SCAN_PENDING)
         assertEquals(Mode.SCAN_PENDING, state.active)
-        state.displayChanged()
+        state.resize(1080, 2316)
         assertEquals(Mode.STORY, state.active)
         assertThrows(IllegalArgumentException::class.java) { state.choose(Mode.SCAN_FROZEN) }
+    }
+
+    @Test fun oneUiSurfaceEchoesDoNotRestartProbeOrLiveCapture() {
+        val state = CaptureState()
+        state.beginSession(37, true, 2316, 1080)
+        val proof = ProbeResult(ProbeReason.OK)
+        var generation = CaptureGeneration()
+        var restarts = 0
+        fun event(changed: Boolean) {
+            if (changed) {
+                generation.invalidate()
+                generation = CaptureGeneration()
+                restarts++
+            }
+        }
+        fun echo() {
+            repeat(100) {
+                event(state.resize(2316, 1080))
+                event(state.visibilityChanged(true))
+                event(state.configurationChanged(2316, 1080))
+            }
+        }
+        val probe = generation
+        echo()
+        assertTrue(probe.active)
+        assertEquals(ExclusionState.PROBING, state.exclusion)
+        state.finishProbe(proof)
+        state.choose(Mode.AUTO)
+        generation.select(42)
+        echo()
+        assertTrue(probe.valid(42))
+        assertEquals(Mode.AUTO, state.active)
+        assertEquals(0, restarts)
+
+        event(state.resize(1920, 1080))
+        assertFalse(probe.active)
+        assertEquals(1, restarts)
+        assertEquals(ExclusionState.PROBING, state.exclusion)
+        event(state.resize(1920, 1080))
+        event(state.configurationChanged(2316, 1080))
+        assertEquals(1, restarts)
+        assertEquals(1920, state.width)
+        state.finishProbe(proof)
+        event(state.visibilityChanged(false))
+        event(state.visibilityChanged(false))
+        assertEquals(2, restarts)
+        assertEquals(Mode.HIDDEN, state.active)
+        assertFalse(state.live)
+        event(state.visibilityChanged(true))
+        event(state.visibilityChanged(true))
+        assertEquals(3, restarts)
+        assertEquals(ExclusionState.PROBING, state.exclusion)
+        state.finishProbe(proof)
+        assertEquals(Mode.AUTO, state.active)
+    }
+
+    @Test fun landscapeTaskWaitsForPortraitWindowToRotateBeforeLiveProbe() {
+        val state = CaptureState()
+        state.beginSession(37, true, 1080, 2316)
+        val initial = state.beginProbe(0)
+        assertEquals(ProbeStep.WAIT, initial.sample(0, 1080, 2316, state.width, state.height))
+        assertTrue(state.resize(2316, 1080))
+        val taskFirst = state.beginProbe(50)
+        for (now in 50L..2000L step PROBE_POLL_MS) {
+            assertEquals(ProbeStep.WAIT, taskFirst.sample(now, 1080, 2316, state.width, state.height))
+            assertFalse(state.resize(2316, 1080))
+            assertFalse(state.configurationChanged(1080, 2316))
+            assertEquals(ExclusionState.PROBING, state.exclusion)
+            assertFalse(state.live)
+        }
+        // The task already has the target size. The physical window still changed.
+        assertTrue(state.configurationChanged(2316, 1080))
+        assertFalse(state.configurationChanged(2316, 1080))
+        val rotated = state.beginProbe(2100)
+        assertEquals(initial.deadline, rotated.deadline)
+        assertEquals(ProbeStep.WAIT, rotated.sample(2100, 2316, 1080, state.width, state.height))
+        assertEquals(ProbeStep.READY, rotated.sample(2250, 2316, 1080, state.width, state.height))
+        assertFalse(state.live)
+        state.finishProbe(ProbeResult(ProbeReason.OK))
+        state.choose(Mode.AUTO)
+        assertEquals(Mode.AUTO, state.active)
+    }
+
+    @Test fun unsettledOrientationAndMissingFrameShareOneBoundedDeadline() {
+        for (aligned in listOf(false, true)) {
+            val state = CaptureState()
+            state.beginSession(37, true, 1080, 2316)
+            val initial = state.beginProbe(100)
+            // Window-first ordering, with no task resize until near the deadline.
+            assertTrue(state.configurationChanged(2316, 1080))
+            val waiting = state.beginProbe(4000)
+            assertEquals(ProbeStep.WAIT, waiting.sample(4000, 2316, 1080, state.width, state.height))
+            if (aligned) assertTrue(state.resize(2316, 1080))
+            val probe = state.beginProbe(5000)
+            assertEquals(6100L, initial.deadline)
+            assertEquals(initial.deadline, probe.deadline)
+            probe.sample(5000, 2316, 1080, state.width, state.height)
+            assertEquals(if (aligned) ProbeStep.READY else ProbeStep.WAIT,
+                probe.sample(6099, 2316, 1080, state.width, state.height))
+            assertEquals(ProbeStep.TIMEOUT, probe.sample(6100, 2316, 1080, state.width, state.height))
+            state.finishProbe(unknownProbe)
+            assertEquals(ExclusionState.FALLBACK_HYBRID, state.exclusion)
+            state.finishProbe(ProbeResult(ProbeReason.OK))
+            state.choose(Mode.AUTO)
+            assertEquals(Mode.STORY, state.active)
+            assertFalse(state.live)
+        }
+    }
+
+    @Test fun identicalEventsPreserveFrozenScanAndLegacyRotationStillResizes() {
+        val state = CaptureState()
+        state.beginSession(31, true, 2280, 1080)
+        state.choose(Mode.SCAN_PENDING)
+        state.published()
+        assertFalse(state.configurationChanged(2280, 1080))
+        assertFalse(state.visibilityChanged(true))
+        assertEquals(Mode.SCAN_FROZEN, state.active)
+        assertTrue(state.configurationChanged(1080, 2280))
+        assertEquals(1080, state.width)
+        assertEquals(2280, state.height)
+        assertEquals(Mode.STORY, state.active)
+        assertEquals(ExclusionState.FALLBACK_HYBRID, state.exclusion)
     }
 
     @Test fun placementIsNeverLiveEvenWhenUserRequestsIt() {
@@ -59,7 +276,7 @@ class CaptureStateTest {
     }
 
     @Test fun resumingStoryMustClearFrozenCaptionsBeforeReconnecting() {
-        val guard = OverlayExclusion(Mode.STORY, requested = true, previousScanVisible = true)
+        val guard = OverlayExclusion(Mode.STORY, requested = true, previousLayerVisible = true)
         assertTrue(guard.needsBlank)
         guard.committed(true)
         assertFalse(guard.takeFrame())

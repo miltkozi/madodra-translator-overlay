@@ -1,6 +1,7 @@
 #include "frame_observations.h"
 #include "app_controller.h"
 #include "video8.h"
+#include "portable/mobile_engine.h"
 
 namespace md {
 // Exhaust an analysis interval with a virtual clock. This invariant must
@@ -17,6 +18,7 @@ static bool captureDeadlines(int mode){
         if(pass.analyze!=due || cadence.analysisAt!=analysis ||
            pass.deadline!=std::min(now+period,analysis) ||
            pass.canCapture(now)!=(due || now+2*refreshBudget<pass.deadline) ||
+           pass.canCapture(now,paintReserve(3840,2160))!=(due || now+4*refreshBudget<pass.deadline) ||
            cadence.wake(now,mode,true,now)!=pass.deadline)return false;
     }
     return true;
@@ -33,6 +35,32 @@ void benchmarkRefresh(TestSuite& suite,TimedOcr& engine,const Str& tier){
         sequence.push_back(replayFixture(file));
     }
     const auto& first=*sequence.front();
+    {
+        std::vector<Frame> menu;
+        for(const auto& fixture:sequence)menu.push_back(scaled6(*fixture,1280));
+        auto view=[](const Frame& image){
+            return FrameView{{reinterpret_cast<const uint8_t*>(image.data.data()),image.data.size()*4},
+                             1280,720,1280*4,4,PixelFormat::BGRA8888};
+        };
+        MobileEngine mobile({DisplayMode::AutoRoute});
+        const auto epoch=Clock::now();
+        bool settled=false;
+        for(size_t i=0;i<=menu.size();++i){
+            auto tick=mobile.ingestFrame(view(menu[i%menu.size()]),epoch+int(i)*200ms);
+            if(tick.ticket){settled=tick.ui && i>=2 && i<=4;break;}
+        }
+        suite.test(settled,L"720p Exchange animation allows automatic UI OCR "+tier);
+        int settledPairs=0;
+        for(const auto& a:menu)for(const auto& b:menu){
+            MobileEngine pair({DisplayMode::AutoRoute});
+            auto firstTick=pair.ingestFrame(view(a),epoch);
+            auto secondTick=pair.ingestFrame(view(b),epoch+200ms);
+            auto due=pair.ingestFrame(view(a),epoch+400ms);
+            settledPairs+=firstTick.ui && secondTick.ui && !secondTick.ticket && due.ui && due.needsOcr();
+        }
+        suite.test(settledPairs==36,L"720p Exchange ordered pairs settled in 400 ms "+
+                   std::to_wstring(settledPairs)+L"/36 "+tier);
+    }
     auto v=first.rect();
     Config opt;
     opt.bgRefresh=2;
@@ -70,7 +98,7 @@ void benchmarkRefresh(TestSuite& suite,TimedOcr& engine,const Str& tier){
         if(i)gaps.push_back(ms(last));
         last=began;
         auto pass=cadence.begin(began,opt.pollMs(i<polls/2),opt.bgRefresh);
-        if(!pass.canCapture(began)){
+        if(!pass.canCapture(began,paintReserve(v.w,v.h))){
             wake.wait_until(guard,pass.deadline,[]{return false;});
             continue;
         }
@@ -87,12 +115,20 @@ void benchmarkRefresh(TestSuite& suite,TimedOcr& engine,const Str& tier){
             s.anchors.screen=hash;
         }
         auto before=Clock::now();
-        if(auto frame=s.refreshFrame(layer,captured,false,began,pass.deadline)){
+        const auto deadline=liveRefreshDeadline(pass.deadline,before,captured.w,captured.h);
+        if(auto frame=s.refreshFrame(layer,captured,false,began,deadline)){
             Reply reply{1,v,std::move(frame),false,true};
             copies+=reply.layer->data.data()!=storage;
             updates.push_back(ms(before));
         }
-        deadlineMisses+=Clock::now()>pass.deadline;
+        auto finished=Clock::now();
+        if(finished>pass.deadline){
+            ++deadlineMisses;
+            suite.logLine(std::format(L"4K late poll {} analyze={} capture+analysis={:.2f} refresh={:.2f} available={:.2f}",
+                i,pass.analyze,std::chrono::duration<double,std::milli>(before-began).count(),
+                std::chrono::duration<double,std::milli>(finished-before).count(),
+                std::chrono::duration<double,std::milli>(pass.deadline-began).count()));
+        }
         wake.wait_until(guard,cadence.wake(began,opt.bgRefresh,layer.ready(),layer.attemptedAt()),[]{return false;});
     }
     const double hz=1000.*double(updates.size())/ms(beganRun);

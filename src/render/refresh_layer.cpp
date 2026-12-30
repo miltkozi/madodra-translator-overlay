@@ -267,15 +267,16 @@ bool drawCached(RefreshLayer& cache,const Frame& src,const Blocks& blocks,const 
     return true;
 }
 
-bool refreshBackground(RefreshLayer& cache,const Frame& src,Clock::time_point now,Clock::time_point deadline){
+bool refreshBackground(RefreshLayer& cache,const Frame& src,Clock::time_point now,Clock::time_point deadline,
+                       PaintAdmission admission){
     if(!cache.writable() || cache.cfg.bgRefresh<=0 || cache.blocks.empty())return false;
     auto& dst=cache.composite->pixels;
     if(dst.w!=src.w || dst.h!=src.h)return false;
     if(now-cache.lastRefresh<refreshInterval(cache.cfg.bgRefresh))return false;
     auto began=Clock::now();
     const bool live=deadline!=Clock::time_point::max();
-    if(live && began+2ms>=deadline)return false;
-    auto until=live?std::min(began+cache.budget,deadline-1ms):deadline;
+    const auto reserve=paintReserve(src.w,src.h);
+    if(live && admission==PaintAdmission::CheckDeadline && began+reserve>=deadline)return false;
     cache.lastAttempt=now;
     auto env=makeEraseEnv(src,cache.view);
     const size_t n=cache.blocks.size();
@@ -343,11 +344,16 @@ bool refreshBackground(RefreshLayer& cache,const Frame& src,Clock::time_point no
     // Update an entire connected component atomically. Never blend a
     // shared edge twice, and never advance an unpainted patch's baseline.
     const size_t start=cache.cursor;
+    const auto until=Clock::now()+cache.budget;
+    // Extra groups also need time for overlap planning and publication.
+    // Never spend the preparation extension on a second UHD group.
+    const auto extraHeadroom=reserve>refreshBudget?reserve+refreshBudget:reserve;
     bool painted=false;
     for(size_t step=0;step<n;++step){
         auto index=(start+step)%n;
         if(!dirty[index])continue;
-        if((painted && Clock::now()>=until) || (live && Clock::now()+1ms>=deadline)){
+        // A connected group cannot yield once the first pixel is cleared.
+        if(live && painted && (Clock::now()>=until || Clock::now()+extraHeadroom>=deadline)){
             cache.cursor=index; // next unpainted component, not the next member of a large group
             break;
         }

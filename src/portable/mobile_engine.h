@@ -6,12 +6,15 @@ namespace md {
 // The JNI adapter supplies standard UTF-8 bytes, never modified UTF-8.
 // Calls are serialized per instance. Inputs are borrowed only for the call.
 // Errors throw std::exception and must be translated at the JNI boundary.
-enum class DisplayMode { StorySubtitle, InPlace };
+enum class DisplayMode { StorySubtitle, InPlace, AutoRoute };
 struct MobileOptions {
     DisplayMode mode=DisplayMode::StorySubtitle;
     Insets insets{};
     double aspect=0; // full safe area, or explicit content aspect such as 16./9
     int contextTurns=4;
+    // Exact rectangle already masked by the hybrid StorySubtitle caller.
+    // Empty for unmasked capture, including live story and automatic mode.
+    Rect hybridSubtitleMask{};
 };
 // Standard UTF-8 bytes, checked before conversion or batch processing.
 struct MobileLimits {
@@ -30,6 +33,9 @@ struct FrameDecision {
     Rect viewport{};
     SceneKind scene{};
     bool clear=false;
+    bool ui=false; // The ticket owns its route, even if later frames change scenes.
+    Rect ocrRegion{}; // Optional crop in input pixels. Submit boxes in full image coordinates.
+    bool subtitlePill=false; // Crop is the measured dark interior, including text margins.
     bool needsOcr()const{return ticket!=0;}
 };
 struct TextPair { std::string source,target; };
@@ -41,7 +47,9 @@ struct MobileRequest {
 struct MobileCaption {
     int kind{};
     TextPair text;
-    Rect placement{},erase{}; // empty erase for subtitles and protected labels
+    // Protected UI labels and ordinary story captions leave erase empty.
+    // Other UI labels bound line/ruby masks. Movie subtitles replace placement.
+    Rect placement{},erase{};
     std::vector<Rect> lines,ruby;
 };
 struct MobileBatch {

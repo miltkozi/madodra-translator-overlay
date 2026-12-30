@@ -31,6 +31,9 @@ public:
     Frame()=default;
     Frame(int width,int height);
     Rect content{};
+    // Capture-coordinate evidence supplied only by hybrid mobile capture.
+    // Desktop DIBs leave this empty regardless of their unused high byte.
+    Rect hybridSubtitleMask{};
     Rect view()const{return content.w?content:viewport(w,h);}
     Rect rect()const{return {0,0,w,h};}
 #ifdef _WIN32
@@ -52,11 +55,12 @@ public:
     void save(const std::filesystem::path&)const;
 #endif
     using Hash=std::array<uint8_t,96*24>;
-    Hash hash(Rect,bool text,bool outline=true,bool color=false,bool pill=false)const;
+    Hash hash(Rect,bool text,bool outline=true,bool color=false,bool pill=false,bool letterbox=false)const;
     Hash episodeHash(Rect)const;
     Hash narrationHash(Rect r)const{return hash(r,true,true,true);}
     static bool changed(const Hash&,const Hash&,bool text);
     static bool interiorChanged(const Hash&,const Hash&);
+    static bool panelChanged(const Hash&,const Hash&);
     static bool sceneCut(const Hash&,const Hash&,int percent);
 };
 }

@@ -172,12 +172,35 @@ bool subtitleCandidate(const Frame& f,Rect view,const Block& line){
     auto r=line.box;
     if(!japanese(line.ja))return false;
     int offset=abs(2*(r.x-view.x)+r.w-view.w);
-    if(offset>view.w/5)return false;
-    if(scalarCount(line.ja)>3)return true;
-    if(offset>view.w/14 || (line.confidence>0 && line.confidence<.78f))return false;
+    // The opening reveals a centered sentence from its left edge. Accept
+    // a displaced fragment only on the movie gutter with real ink below.
+    const bool gutter=inside(r,letterboxBand.pixels(view)) && letterboxMovie(f,view);
+    if(offset>(gutter?view.w*2/5:view.w/5))return false;
+    if(scalarCount(line.ja)>3 && offset<=view.w/5)return true;
+    if((!gutter && offset>view.w/14) || (line.confidence>0 && line.confidence<.78f))return false;
     // Short reactions must have a dark backplate rather than a bright
     // glint or the cropped end of a sign at the edge of the picture.
     if(r.w<2 || r.h<2)return false;
+    auto plate=mobileSubtitlePill(f,view);
+    const bool pill=plate.w && r.x>=plate.x && r.y>=plate.y &&
+                    r.right()<=plate.right() && r.bottom()<=plate.bottom();
+    // Only a measured plate justifies the lower stroke threshold. Inspect the
+    // whole short line to avoid aliasing thin kana on the regular sample grid.
+    if(pill){
+        int ink=0;
+        for(int y=r.y;y<r.bottom();++y){
+            auto row=f.pixels().data()+size_t(y)*f.w;
+            for(int x=r.x;x<r.right();++x){
+                int l=luminance(row[x]);
+                if(l<=115)continue;
+                int step=std::max(1,r.h/8);
+                int low=std::min(luminance(row[std::max(plate.x,x-step)]),
+                                 luminance(row[std::min(plate.right()-1,x+step)]));
+                if(low<72 && l-low>=45 && ++ink>=5)return true;
+            }
+        }
+        return false;
+    }
     int dark=0,ink=0;
     for(int y=0;y<12;++y)for(int x=0;x<24;++x){
         auto row=f.pixels().data()+size_t(r.y+y*r.h/12)*f.w+r.x;
@@ -185,7 +208,7 @@ bool subtitleCandidate(const Frame& f,Rect view,const Block& line){
         int l=luminance(row[i]);
         dark+=l<115;
         int low=std::min(luminance(row[std::max(0,i-step)]),luminance(row[std::min(r.w-1,i+step)]));
-        ink+=l>160 && l-low>55;
+        ink+=l>(gutter?100:160) && l-low>55;
     }
     return dark>=158 && ink>=5;
 }

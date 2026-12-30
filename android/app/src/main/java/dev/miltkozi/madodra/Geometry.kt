@@ -2,12 +2,32 @@ package dev.miltkozi.madodra
 
 import kotlin.math.roundToInt
 
+internal const val CAPTURE_HZ = 8f
+
+// Keep MediaProjection callbacks in source coordinates. Quantize only at the
+// output boundary so resize echoes never invalidate an active generation.
+internal fun captureSize(width: Int, height: Int): Pair<Int, Int> {
+    val short = minOf(width, height)
+    require(short > 0)
+    if (short <= 720) return width to height
+    fun even(edge: Int) = (edge * 360.0 / short).roundToInt() * 2
+    return even(width) to even(height)
+}
+
 data class SafeArea(val left: Int = 0, val top: Int = 0, val right: Int = 0, val bottom: Int = 0) {
     fun scale(sw: Int, sh: Int, w: Int, h: Int): SafeArea {
         require(sw > 0 && sh > 0 && w > 0 && h > 0)
         fun x(i: Int) = (i.toDouble() * w / sw).roundToInt()
         fun y(i: Int) = (i.toDouble() * h / sh).roundToInt()
         return SafeArea(x(left), y(top), x(right), y(bottom))
+    }
+
+    // The native viewport fits 16:9 into these insets. Keep the center of a
+    // pillarboxed game fixed when the camera cutout is inside a side bar.
+    fun storyInsets(w: Int, h: Int): SafeArea {
+        val side = maxOf(left, right)
+        return if ((w - 2 * side) * 9 >= (h - top - bottom) * 16)
+            copy(left = side, right = side) else this
     }
 
     fun clamp(x: Int, y: Int, pw: Int, ph: Int, w: Int, h: Int) =

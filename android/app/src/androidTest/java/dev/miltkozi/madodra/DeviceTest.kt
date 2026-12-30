@@ -32,7 +32,7 @@ class DeviceTest {
     }
 
     private fun MobileCore.ticket(ui: Boolean): Long {
-        configure(ui)
+        configure(if (ui) CoreMode.UI else CoreMode.STORY)
         assertEquals(0L, ingest(frame, 960, 540, 3840, 4).ticket)
         SystemClock.sleep(300)
         return ingest(frame, 960, 540, 3840, 4).ticket.also { assertTrue(it > 0) }
@@ -52,7 +52,7 @@ class DeviceTest {
             frame.limit(frame.capacity() - 1)
             assertThrows(IllegalArgumentException::class.java) { core.ingest(frame, 960, 540, 3840, 4) }
             val padded = ByteBuffer.allocateDirect(539 * 5800 + 959 * 6 + 4 + 9).apply { position(9) }
-            core.configure(true, SafeArea(20, 10, 20, 10))
+            core.configure(CoreMode.UI, SafeArea(20, 10, 20, 10))
             assertEquals(listOf(20, 10, 920, 520), core.ingest(padded, 960, 540, 5800, 6).viewport)
         }
         core.close()
@@ -208,23 +208,25 @@ class DeviceTest {
         }
     }
 
-    @Test fun damagedPreferencesAllowActivityRecovery() {
-        val prefs = context.getSharedPreferences("translation", 0)
+    @Test fun isolatedDamagedPreferencesRecoverAfterSave() {
+        // Keep the phone's live provider, LAN URL and personal glossary out of this fixture.
+        val fixture = object : android.content.ContextWrapper(context) {
+            override fun getSharedPreferences(name: String, mode: Int) =
+                super.getSharedPreferences("instrumentation_" + name, mode)
+        }
+        val prefs = fixture.getSharedPreferences("translation", 0)
         val old = prefs.all
         val names = listOf("provider", "terms", "remote_plamo.url", "remote_plamo.model", "region")
         try {
             val edit = prefs.edit()
             names.forEach { edit.putBoolean(it, true) }
             assertTrue(edit.commit())
-            val settings = Settings(context)
+            val settings = Settings(fixture)
             assertEquals(Configuration(Provider.PLAMO), settings.configuration())
             assertEquals("", settings.overrides)
             assertTrue(settings.needsRepair)
-            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
-                scenario.onActivity { assertTrue(it.window.decorView.isShown) }
-            }
             settings.save(Configuration(Provider.PLAMO), "", "")
-            assertFalse(Settings(context).apply { configuration(); overrides }.needsRepair)
+            assertFalse(Settings(fixture).apply { configuration(); overrides }.needsRepair)
         } finally {
             val edit = prefs.edit()
             names.forEach { key ->
@@ -262,7 +264,183 @@ class DeviceTest {
     @Test fun overlayTouchFlags() {
         val params = overlayParams(-1, -1, false)
         assertTrue(params.flags and android.view.WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE != 0)
-        assertEquals(0.78f, params.alpha, 0f)
+        assertEquals(0.79f, params.alpha, 0f)
+        assertTrue(params.alpha < 0.80f)
+    }
+
+    @Test fun noteLandscapeViewportAndDialogue() = MobileCore().use { core ->
+        val width = 2280
+        val height = 1080
+        val rgba = ByteBuffer.allocateDirect(width * height * 4)
+        val row = ByteArray(width * 4) { i -> if (i % 4 == 3) -1 else 64 }
+        repeat(height) { rgba.put(row) }
+        rgba.rewind()
+        core.configure(CoreMode.STORY, SafeArea(85, 0, 0, 0).storyInsets(width, height), 16.0 / 9)
+        fun ingest() = core.ingest(rgba, width, height, width * 4, 4)
+        assertEquals(listOf(180, 0, 1920, 1080), ingest().viewport)
+        SystemClock.sleep(300)
+        val batch = core.submit(ingest().ticket, listOf(Line("また明日。", 640, 884, 600, 48)))
+        assertEquals("また明日。", batch.getJSONArray("requests").getJSONObject(0).getString("input"))
+    }
+
+    @Test fun noteModalUsesCompensatedFullBounds() {
+        val bitmap = Bitmap.createBitmap(2280, 1080, Bitmap.Config.ARGB_8888)
+        val brown = 0xff302b29.toInt()
+        bitmap.eraseColor(brown)
+        bitmap.setPixel(919, 447, Color.WHITE)
+        val data = org.json.JSONArray("""[{"text":{"target":"폴란드"},"placement":[788,440,92,20],
+            "erase":[751,434,170,29],"lines":[[749,437,179,25]],"ruby":[]}]""")
+        val scan = OverlayExclusion(Mode.SCAN_PENDING, requested = true)
+        scan.committed(true)
+        scan.committed(false)
+        assertTrue(scan.takeFrame())
+        val caption = readCaptions(data, bitmap, scan.inPlace).single()
+        assertEquals(brown, caption.background)
+        assertEquals(Box(744, 432, 189, 33), caption.placement)
+        val patch = requireNotNull(caption.patch)
+        assertEquals(Color.BLACK, patch.getPixel(919 - caption.placement.x, 447 - caption.placement.y))
+        assertEquals(brown, patch.getPixel(1, 1))
+        bitmap.recycle()
+    }
+
+    @Test fun renderedMarkerAtWindowOpacityIsRecognized() {
+        instrumentation.runOnMainSync {
+            val marker = requireNotNull(markerBox(640, 360, SafeArea(24, 0, 0, 0)))
+            val ink = Bitmap.createBitmap(640, 360, Bitmap.Config.ARGB_8888)
+            val view = CaptionView(context)
+            view.layout(0, 0, 640, 360)
+            view.marker = marker
+            view.draw(Canvas(ink))
+            assertTrue(view.drewMarker)
+            val composite = Bitmap.createBitmap(640, 360, Bitmap.Config.ARGB_8888)
+            composite.eraseColor(Color.DKGRAY)
+            val alpha = overlayParams(-1, -1, false).alpha
+            Canvas(composite).drawBitmap(ink, 0f, 0f, Paint().apply { this.alpha = (alpha * 255).toInt() })
+            val result = inspectMarker(marker, 640, 360, composite::getPixel)
+            assertEquals(ExclusionState.FALLBACK_HYBRID, result.state)
+            assertEquals(100, result.percent)
+            view.marker = null
+            composite.eraseColor(Color.DKGRAY)
+            view.draw(Canvas(composite))
+            assertEquals(ProbeReason.CLEAN, inspectMarker(marker, 640, 360, composite::getPixel).reason)
+            ink.recycle()
+            composite.recycle()
+        }
+    }
+
+    @Test fun s23LiveStoryUsesSourceLinesAndNarration() = MobileCore().use { core ->
+        val w = 2316
+        val h = 1080
+        val rgba = ByteBuffer.allocateDirect(w * h * 4)
+        val row = ByteArray(w * 4) { if (it % 4 == 3) -1 else 64 }
+        repeat(h) { rgba.put(row) }
+        rgba.rewind()
+        core.load(glossary)
+        val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        bitmap.eraseColor(Color.DKGRAY)
+        fun read(lines: List<Line>, answer: String): List<Caption> {
+            core.configure(CoreMode.STORY, SafeArea(92, 0, 0, 0).storyInsets(w, h), 16.0 / 9)
+            assertEquals(listOf(198, 0, 1920, 1080), core.ingest(rgba, w, h, w * 4, 4).viewport)
+            SystemClock.sleep(300)
+            val ticket = core.ingest(rgba, w, h, w * 4, 4).ticket
+            core.submit(ticket, lines)
+            val data = core.complete(ticket, listOf(answer)).getJSONArray("captions")
+            return readCaptions(data, bitmap, inPlace = true, story = true)
+        }
+        val speech = read(listOf(Line("鹿目まどか", 1020, 798, 276, 44),
+            Line("魔法少女です。", 736, 886, 844, 54)), "카나메 마도카：마법소녀예요.")
+        assertEquals(2, speech.size)
+        assertTrue(speech.all { it.patch != null })
+        assertTrue(speech.first().placement.y in 760..820)
+        assertTrue(speech.last().placement.y in 860..890)
+        val narration = read(listOf(Line("遠い記憶", 898, 500, 520, 56)), "먼 기억").single()
+        assertTrue(narration.placement.y in 490..500 && narration.patch != null)
+        bitmap.recycle()
+    }
+
+    @Test fun autoRoutesModalAndClearsOnTransition() = MobileCore().use { core ->
+        fun fill(x: Int, y: Int, w: Int, h: Int, value: Int) {
+            for (line in y until y + h) for (col in x until x + w)
+                frame.putInt((line * 960 + col) * 4, value)
+        }
+        fill(0, 0, 960, 540, 0x141414ff)
+        fill(131, 61, 698, 418, 0x2c2c2cff)
+        fill(260, 408, 205, 45, 0xb0b0b0ff.toInt())
+        fill(495, 408, 205, 45, 0xbebebeff.toInt())
+        core.configure(CoreMode.AUTO)
+        core.ingest(frame, 960, 540, 3840, 4)
+        SystemClock.sleep(450)
+        val d = core.ingest(frame, 960, 540, 3840, 4)
+        assertTrue(d.ui && d.ticket != 0L)
+        val requests = core.submit(d.ticket, listOf(Line("キャンセル", 314, 422, 97, 16))).getJSONArray("requests")
+        assertFalse(requests.getJSONObject(0).getBoolean("dialogue"))
+        core.complete(d.ticket, listOf("취소"))
+        assertEquals(0L, core.ingest(frame, 960, 540, 3840, 4).ticket)
+        fill(0, 0, 960, 540, 255)
+        val transition = core.ingest(frame, 960, 540, 3840, 4)
+        assertTrue(transition.clear && transition.ticket == 0L)
+    }
+
+    @Test fun liveUiKeepsStableFrameAndInvalidatesOnChange() = MobileCore().use { core ->
+        val id = core.ticket(true)
+        val batch = core.submit(id, listOf(Line("条件パーティ12345", 550, 420, 185, 18)))
+        assertEquals(2, batch.getJSONArray("captions").length())
+        val stable = core.ingest(frame, 960, 540, 3840, 4)
+        assertFalse(stable.clear)
+        assertEquals(0L, stable.ticket)
+        for (y in 60 until 480) for (x in 100 until 850)
+            frame.putInt((y * 960 + x) * 4, 0x909090ff.toInt())
+        assertTrue(core.ingest(frame, 960, 540, 3840, 4).clear)
+    }
+
+    @Test fun laterGripDetectionCanRevokeVerification() {
+        val p = Plane(640, 360, 2560, 4)
+        val grip = Box(20, 20, 32, 40)
+        assertEquals(false, gripCaptured(p, grip, 640, 360))
+        for ((i, color) in gripColors.withIndex()) {
+            for (x in 34..38) for (y in 28..32) {
+                val offset = (y + i * 10) * p.row + x * p.pixel
+                p.bytes.putInt(offset, (color shl 8) or 255)
+            }
+        }
+        assertEquals(true, gripCaptured(p, grip, 640, 360))
+    }
+
+    @Test fun pinkJapaneseMovieStrip() {
+        val strip = Box(183, 626, 1178, 80)
+        val bitmap = Bitmap.createBitmap(strip.w, strip.h, Bitmap.Config.ARGB_8888)
+        bitmap.eraseColor(Color.BLACK)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.rgb(233, 202, 218)
+            textLocale = Locale.JAPANESE
+            textSize = 22f
+            textAlign = Paint.Align.CENTER
+            typeface = android.graphics.Typeface.SERIF
+        }
+        Canvas(bitmap).drawText("急がないと…", strip.w / 2f, 54f, paint)
+        val lines = MlKitJapaneseOcrEngine().use {
+            it.recognizeSubtitle(bitmap, strip, Box(132, 0, 1280, 720)) { true }.lines
+        }
+        assertTrue(lines.any { it.text.contains("ないと") && it.y in 648..667 &&
+            it.x < 772 && it.x + it.width > 772 && it.height >= 12 })
+    }
+
+    @Test fun whiteJapaneseMoviePill() {
+        val strip = Box(604, 628, 334, 44)
+        val bitmap = Bitmap.createBitmap(strip.w, strip.h, Bitmap.Config.ARGB_8888)
+        bitmap.eraseColor(Color.rgb(35, 33, 34))
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            textLocale = Locale.JAPANESE
+            textSize = 25f
+            textAlign = Paint.Align.CENTER
+        }
+        Canvas(bitmap).drawText("彼女１人では荷が重すぎた", strip.w / 2f, 31f, paint)
+        val lines = MlKitJapaneseOcrEngine().use {
+            it.recognizeSubtitle(bitmap, strip, Box(132, 0, 1280, 720), pill = true) { true }.lines
+        }
+        assertTrue(lines.any { it.text.contains("重すぎた") && it.y in 628..650 &&
+            it.x >= strip.x && it.x + it.width <= strip.right && it.height >= 12 })
     }
 
     @Test fun japaneseBitmap() {

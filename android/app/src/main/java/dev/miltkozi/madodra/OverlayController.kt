@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.*
 import android.graphics.drawable.GradientDrawable
+import android.os.SystemClock
 import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
@@ -13,6 +14,7 @@ import android.view.WindowManager.LayoutParams
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
+import android.widget.Toast
 import org.json.JSONArray
 import java.io.Closeable
 import android.view.ViewConfiguration
@@ -26,59 +28,97 @@ fun overlayParams(w: Int, h: Int, touchable: Boolean) = LayoutParams(
     gravity = Gravity.TOP or Gravity.LEFT
     layoutInDisplayCutoutMode = LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
     fitInsetsTypes = 0
-    alpha = if (touchable) 1f else 0.78f
+    alpha = if (touchable) 1f else OVERLAY_ALPHA
 }
 
-internal val gripColors = intArrayOf(0xffff91c5.toInt(), 0xff7ce5e1.toInt(), 0xffc0a1ff.toInt())
-data class Caption(val text: String, val placement: Box, val masks: List<Pair<Box, Int>>)
+internal data class Caption(val text: String, val placement: Box, val background: Int, val patch: Bitmap?)
 
 private fun JSONArray.box() = Box(getInt(0), getInt(1), getInt(2), getInt(3))
 
-// Sample the perimeter of each line, avoiding bright glyphs inside the erase mask.
-private fun Bitmap.background(r: Box): Int {
-    val samples = ArrayList<Int>()
-    fun sample(x: Int, y: Int) {
-        samples.add(getPixel(x.coerceIn(0, width - 1), y.coerceIn(0, height - 1)))
+internal fun readCaptions(data: JSONArray, bitmap: Bitmap, inPlace: Boolean, story: Boolean = false,
+                          crop: Box? = null, width: Int = bitmap.width, height: Int = bitmap.height,
+                          subtitlePill: Boolean = false): List<Caption> {
+    val dx = crop?.x ?: 0
+    val dy = crop?.y ?: 0
+    return readCaptions(data, width, height, inPlace, story, crop, { x, y ->
+        bitmap.getPixel((x - dx).coerceIn(0, bitmap.width - 1), (y - dy).coerceIn(0, bitmap.height - 1))
+    }, subtitlePill) { r, background ->
+        val colors = IntArray(r.w * r.h)
+        bitmap.getPixels(colors, 0, r.w, r.x - dx, r.y - dy, r.w, r.h)
+        for (i in colors.indices) colors[i] = compensatedColor(background, colors[i])
+        Bitmap.createBitmap(colors, r.w, r.h, Bitmap.Config.ARGB_8888)
     }
-    for (x in r.x until r.right step maxOf(1, r.w / 12)) {
-        sample(x, r.y - 2)
-        sample(x, r.bottom + 1)
-    }
-    return samples.sortedBy { Color.luminance(it) }[samples.size / 2]
 }
 
-fun readCaptions(data: JSONArray, bitmap: Bitmap, inPlace: Boolean) = data.mapObjects { item ->
-    val erase = item.getJSONArray("erase").box()
-    val masks = mutableListOf<Pair<Box, Int>>()
-    if (inPlace && erase.w > 0 && erase.h > 0) {
-        for (field in listOf("lines", "ruby")) {
+internal fun readCaptions(data: JSONArray, width: Int, height: Int, inPlace: Boolean, story: Boolean,
+                          crop: Box?, pixel: (Int, Int) -> Int, subtitlePill: Boolean = false,
+                          patchFor: (Box, Int) -> Bitmap?): List<Caption> {
+    val labels = data.mapObjects { item ->
+        val lines = listOf("lines", "ruby").flatMap { field ->
             val rows = item.getJSONArray(field)
-            for (i in 0 until rows.length()) {
-                val r = rows.getJSONArray(i).box()
-                val l = maxOf(erase.x, r.x - 1)
-                val t = maxOf(erase.y, r.y - 1)
-                val mask = Box(l, t, minOf(erase.right, r.right + 1) - l, minOf(erase.bottom, r.bottom + 1) - t)
-                if (mask.w > 0 && mask.h > 0) masks.add(mask to bitmap.background(mask))
-            }
+            List(rows.length()) { rows.getJSONArray(it).box() }
         }
-        if (masks.isEmpty()) masks.add(erase to bitmap.background(erase))
+        // StorySubtitle keeps dialogue filtering, speaker context and narration.
+        // Its placement is the subtitle bar. Only verified live story uses source lines.
+        val original = if (story && inPlace) lines.reduceOrNull(Box::union) else null
+        if (story && inPlace && original == null) return@mapObjects null
+        ScanLabel(item.getJSONObject("text").getString("target"), original ?: item.getJSONArray("placement").box(),
+            original ?: item.getJSONArray("erase").box(), lines)
+    }.filterNotNull()
+    var budget = width * height
+    return labels.map { label ->
+        if (subtitlePill && inPlace && story && crop != null) {
+            // Cover even punctuation missed by OCR. At 79% window alpha
+            // the minimum reproducible gray over a white stroke is 54.
+            return@map Caption(label.text, crop, moviePlate, patchFor(crop, moviePlate))
+        }
+        val bounds = scanBounds(label, labels, width, height, pixel)
+        val plate = bounds.plate
+        if (plate == null || !inPlace) return@map Caption(label.text, bounds.text, Color.BLACK, null)
+        val r = if (crop == null) plate else {
+            // Native boxes are full-frame. Clip only the erase padding at strip edges.
+            val left = maxOf(plate.x, crop.x)
+            val top = maxOf(plate.y, crop.y)
+            Box(left, top, minOf(plate.right, crop.right) - left, minOf(plate.bottom, crop.bottom) - top)
+        }
+        val background = if (story && crop != null) moviePlate else perimeterColor(r, width, height, pixel)
+        val pixels = r.w * r.h
+        val patch = if (pixels <= budget) {
+            budget -= pixels
+            patchFor(r, background)
+        } else null
+        Caption(label.text, r, background, patch)
     }
-    Caption(item.getJSONObject("text").getString("target"), item.getJSONArray("placement").box(), masks)
 }
 
-private class CaptionView(context: Context) : View(context) {
+internal class CaptionView(context: Context) : View(context) {
+    var marker: Box? = null
+    var drewMarker = false
     var captions = emptyList<Caption>()
     var mode = Mode.STORY
     var inPlace = false
     var sourceWidth = 1
     var sourceHeight = 1
     var safe = SafeArea()
-    private val ink = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { typeface = Typeface.DEFAULT_BOLD }
+    private val ink = TextPaint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply { typeface = Typeface.DEFAULT_BOLD }
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val glyphs = Rect()
+    private val target = Rect()
 
     override fun onDraw(canvas: Canvas) {
+        marker?.let { box ->
+            val cell = box.w / 8f
+            for (y in 0..7) for (x in 0..7) {
+                val l = box.x + x * cell
+                val t = box.y + y * cell
+                paint.color = markerColor(x, y)
+                canvas.drawRect(l, t, l + cell, t + cell, paint)
+            }
+            drewMarker = true
+            return
+        }
         if (captions.isEmpty()) return
-        fun map(box: Box) = box.scaled(sourceWidth, sourceHeight, width, height)
+        fun map(box: Box) = box.fit(sourceWidth, sourceHeight, width, height)
         fun plate(r: Box, color: Int, radius: Float) {
             paint.color = color
             canvas.drawRoundRect(r.x.toFloat(), r.y.toFloat(), r.right.toFloat(), r.bottom.toFloat(), radius, radius, paint)
@@ -87,7 +127,23 @@ private class CaptionView(context: Context) : View(context) {
             if (r.w <= 0 || r.h <= 0) return
             ink.color = if (light) Color.WHITE else Color.BLACK
             ink.setShadowLayer(2f, 0f, 1f, if (light) Color.BLACK else Color.WHITE)
-            ink.textSize = minOf(maxSize, r.h * 0.88f)
+            ink.textSize = minOf(maxSize, r.h.toFloat())
+            // For a single line fit actual Korean ink, not the font's ascent/descent padding.
+            if ('\n' !in text) {
+                ink.getTextBounds(text, 0, text.length, glyphs)
+                val scale = minOf(1f, (r.w - 4).coerceAtLeast(1) / ink.measureText(text).coerceAtLeast(1f),
+                    (r.h - 2).coerceAtLeast(1).toFloat() / glyphs.height().coerceAtLeast(1))
+                if (scale >= .6f) {
+                    ink.textSize *= scale
+                    ink.getTextBounds(text, 0, text.length, glyphs)
+                    canvas.save()
+                    canvas.clipRect(r.x, r.y, r.right, r.bottom)
+                    canvas.drawText(text, r.x + (r.w - ink.measureText(text)) / 2f,
+                        r.y + (r.h - glyphs.height()) / 2f - glyphs.top, ink)
+                    canvas.restore()
+                    return
+                }
+            }
             fun layout() = StaticLayout.Builder.obtain(text, 0, text.length, ink, r.w)
                 .setAlignment(Layout.Alignment.ALIGN_CENTER).setIncludePad(false)
                 .setMaxLines(4).setEllipsize(TextUtils.TruncateAt.END).build()
@@ -102,7 +158,7 @@ private class CaptionView(context: Context) : View(context) {
             lines.draw(canvas)
             canvas.restore()
         }
-        if (mode == Mode.STORY) {
+        if (mode == Mode.STORY && !inPlace) {
             val bar = safe.subtitle(width, height)
             plate(bar, 0xff10111d.toInt(), 18f)
             write(bar, captions.joinToString("  ") { it.text }, true, context.dp(21).toFloat())
@@ -111,9 +167,14 @@ private class CaptionView(context: Context) : View(context) {
         for (c in captions) {
             val r = map(c.placement)
             if (!inPlace) plate(r, 0xff181629.toInt(), 6f)
-            else c.masks.forEach { (box, color) -> plate(map(box), color, 0f) }
-            val background = c.masks.firstOrNull()?.second ?: Color.BLACK
-            write(r, c.text, Color.luminance(background) < .43f, context.dp(20).toFloat())
+            else if (c.patch != null) {
+                target.set(r.x, r.y, r.right, r.bottom)
+                canvas.drawBitmap(c.patch, null, target, null)
+            }
+            else if (c.background != Color.BLACK) plate(r, c.background, 0f)
+        }
+        for (c in captions) {
+            write(map(c.placement), c.text, Color.luminance(c.background) < .43f, context.dp(22).toFloat())
         }
     }
 }
@@ -149,51 +210,110 @@ internal class OverlayController(private val context: Context, private val wm: W
     private val pill = LinearLayout(context)
     private val pillWindow = FrameLayout(context).apply { addView(pill) }
     private val windows = OverlayWindows({ wm.removeViewImmediate(layer) }, { wm.removeViewImmediate(pillWindow) })
-    private val params = overlayParams(-2, -2, true)
+    private val controls = PillState()
+    private val diameter = context.dp(GRIP_DP)
+    private val expandedBackground = GradientDrawable().apply {
+        cornerRadius = context.dp(20).toFloat()
+        setColor(0xff272538.toInt())
+    }
+    private val params = overlayParams(-2, -2, true).apply { alpha = controls.alpha }
+    private val timeout = Runnable {
+        controls.expire(SystemClock.uptimeMillis())
+        renderControls()
+    }
+    private var anchorX = 0
+    private var anchorY = 0
     private val blanking = PillBlanking(params) { wm.updateViewLayout(pillWindow, params) }
     private var mode = Mode.STORY
     private var screen = wm.currentWindowMetrics.bounds
+    private val story: TextView
+    private val auto: TextView
+    private var verified = false
+    private data class Positions(val pill: Box, val grip: Box)
+    @Volatile private var positions: Positions? = null
+    private val clear: TextView
     private val scan: TextView
     private val toggle: TextView
-    @Volatile var pillBounds: Box? = null
-        private set
+    val pillBounds get() = positions?.pill
+    private val onPreDraw = ViewTreeObserver.OnPreDrawListener {
+        // WindowManager may clamp or offset the requested window origin.
+        // A move alone need not change either child's local layout bounds.
+        positions = if (pill.isShown && pill.width > 0 && pill.height > 0) {
+            Positions(pill.screenBounds(), controls.gripBox(pill.getChildAt(0).screenBounds(), diameter))
+        } else null
+        true
+    }
+
+    private fun View.screenBounds() = screenBounds(width, height, ::getLocationOnScreen)
 
     init {
-        pill.background = GradientDrawable().apply {
-            cornerRadius = context.dp(20).toFloat()
-            setColor(0xff272538.toInt())
-        }
         fun chip(caption: String, action: () -> Unit) = TextView(context).apply {
             text = caption
             setTextColor(0xffffcae5.toInt())
-            textSize = 13f
-            setPadding(context.dp(7), context.dp(8), context.dp(7), context.dp(8))
-            setOnClickListener { action() }
+            textSize = 12f
+            isSingleLine = true
+            setPadding(context.dp(5), context.dp(8), context.dp(5), context.dp(8))
+            setOnClickListener {
+                collapse()
+                action()
+            }
             pill.addView(this)
         }
         val grip = object : View(context) {
             private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+            private var area = Box(0, 0, 0, 0)
+            override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+                super.onSizeChanged(w, h, oldw, oldh)
+                area = controls.gripBox(Box(0, 0, w, h), diameter)
+            }
             override fun onDraw(canvas: Canvas) {
+                val cx = area.x + area.w / 2f
+                if (!controls.expanded) {
+                    paint.color = 0xff272538.toInt()
+                    canvas.drawCircle(cx, area.y + area.h / 2f, area.w / 2f, paint)
+                }
                 for ((index, color) in gripColors.withIndex()) {
                     paint.color = color
-                    canvas.drawCircle(width / 2f, height * (index + 1) / 4f, height / 12f, paint)
+                    canvas.drawCircle(cx, area.y + area.h * (index + 1) / 4f, area.h / 13f, paint)
                 }
             }
             override fun performClick(): Boolean {
                 super.performClick()
-                move(layer.safe.left, layer.safe.top)
+                if (controls.expanded) collapse() else {
+                    anchorX = params.x
+                    anchorY = params.y
+                    controls.open(SystemClock.uptimeMillis())
+                    renderControls()
+                }
                 return true
             }
         }
-        grip.contentDescription = "끌어서 이동 · 누르면 위치 초기화"
-        pill.addView(grip, context.dp(32), -1)
-        chip("스토리") { change(Mode.STORY) }
-        scan = chip("UI 스캔") { change(if (scanning()) Mode.STORY else Mode.SCAN_PENDING) }
+        grip.contentDescription = "번역 제어 열기 · 끌어서 이동 · 길게 눌러 위치 초기화"
+        grip.setOnLongClickListener {
+            collapse()
+            move(layer.safe.left, layer.safe.top)
+            true
+        }
+        pill.addView(grip, context.dp(GRIP_TOUCH_DP), context.dp(GRIP_TOUCH_DP))
+        auto = chip("자동") {
+            if (verified) change(Mode.AUTO)
+        }.apply { visibility = View.GONE; contentDescription = "스토리와 UI 자동 번역" }
+        story = chip("스토리") {
+            change(Mode.STORY)
+            Toast.makeText(context, "스토리 자동 번역 대기 중", Toast.LENGTH_SHORT).show()
+        }
+        scan = chip(SCAN_LABEL) { change(scanTap()) }
+        clear = chip("✕") { change(if (mode == Mode.STORY) Mode.HIDDEN else Mode.UI_IDLE) }.apply {
+            contentDescription = "지우기"
+            visibility = View.GONE
+        }
         toggle = chip("숨김") { change(if (mode == Mode.HIDDEN) Mode.STORY else Mode.HIDDEN) }
-        chip("진단/설정") {
+        chip("설정") {
             change(Mode.HIDDEN)
             context.startActivity(Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         }
+        chip("‹") {}.contentDescription = "접기"
+        renderControls()
         var dx = 0
         var dy = 0
         var dragged = false
@@ -201,6 +321,7 @@ internal class OverlayController(private val context: Context, private val wm: W
         grip.setOnTouchListener { view, event ->
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
+                    pill.removeCallbacks(timeout)
                     dragged = false
                     dx = params.x - event.rawX.toInt()
                     dy = params.y - event.rawY.toInt()
@@ -211,9 +332,20 @@ internal class OverlayController(private val context: Context, private val wm: W
                     if (dragged || kotlin.math.abs(params.x - x) + kotlin.math.abs(params.y - y) > slop) {
                         dragged = true
                         move(x, y)
+                        anchorX = params.x
+                        anchorY = params.y
                     }
                 }
-                MotionEvent.ACTION_UP -> if (!dragged) view.performClick()
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    if (!dragged && event.actionMasked == MotionEvent.ACTION_UP) {
+                        if (event.eventTime - event.downTime >= ViewConfiguration.getLongPressTimeout())
+                            view.performLongClick()
+                        else view.performClick()
+                    } else if (controls.expanded) {
+                        controls.open(SystemClock.uptimeMillis())
+                        renderControls()
+                    }
+                }
             }
             true
         }
@@ -222,8 +354,36 @@ internal class OverlayController(private val context: Context, private val wm: W
             { wm.addView(pillWindow, params) }
         ) {
             pill.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> move(params.x, params.y) }
+            pillWindow.viewTreeObserver.addOnPreDrawListener(onPreDraw)
             resize()
         }
+    }
+
+    private fun collapse() {
+        if (!controls.expanded) return
+        controls.collapse()
+        renderControls()
+    }
+
+    private fun renderControls() {
+        pill.removeCallbacks(timeout)
+        val expanded = controls.expanded
+        val grip = pill.getChildAt(0)
+        pill.background = if (expanded) expandedBackground else null
+        grip.layoutParams = grip.layoutParams.apply {
+            width = if (expanded) diameter else context.dp(GRIP_TOUCH_DP)
+            height = context.dp(if (expanded) 40 else GRIP_TOUCH_DP)
+        }
+        for (i in 1 until pill.childCount) pill.getChildAt(i).visibility =
+            if (expanded) View.VISIBLE else View.GONE
+        updateChips()
+        params.alpha = controls.alpha
+        if (!expanded) {
+            params.x = anchorX
+            params.y = anchorY
+        }
+        if (pill.isAttachedToWindow) wm.updateViewLayout(pillWindow, params)
+        if (expanded) pill.postDelayed(timeout, (controls.until - SystemClock.uptimeMillis()).coerceAtLeast(1))
     }
 
     private fun move(x: Int, y: Int) {
@@ -234,7 +394,6 @@ internal class OverlayController(private val context: Context, private val wm: W
             params.y = top
             wm.updateViewLayout(pillWindow, params)
         }
-        pillBounds = Box(left, top, pill.width, pill.height)
     }
 
     fun resize() {
@@ -245,27 +404,114 @@ internal class OverlayController(private val context: Context, private val wm: W
         layer.invalidate()
     }
 
-    private fun scanning() = mode == Mode.SCAN_PENDING || mode == Mode.SCAN_FROZEN
+    private fun updateChips() {
+        pill.getChildAt(0).invalidate()
+        if (!controls.expanded) return
+        fun highlight(view: TextView, selected: Boolean) {
+            view.isSelected = selected
+            view.setTextColor(if (selected) 0xff211a38.toInt() else 0xffd9d4e5.toInt())
+            view.typeface = if (selected) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+            view.background = if (selected) GradientDrawable().apply {
+                cornerRadius = context.dp(16).toFloat()
+                setColor(0xffcfc1ff.toInt())
+            } else null
+        }
+        auto.visibility = if (verified) View.VISIBLE else View.GONE
+        scan.text = if (verified) "1회 스캔" else SCAN_LABEL
+        clear.text = "지우기"
+        highlight(auto, mode.chip == ActiveChip.AUTO)
+        highlight(story, mode.chip == ActiveChip.STORY)
+        highlight(scan, mode.chip == ActiveChip.UI)
+        highlight(toggle, mode.chip == ActiveChip.HIDE)
+        toggle.text = if (mode == Mode.HIDDEN) "표시" else "숨김"
+        clear.visibility = View.VISIBLE
+    }
 
     private fun blankPill(blank: Boolean) {
         if (blank) {
+            collapse()
             blanking.blank()
             pill.visibility = View.INVISIBLE
+            // A fully transparent window may skip pre-draw while hidden.
+            // Require a fresh position when the controls return.
+            positions = null
         } else {
             pill.visibility = View.VISIBLE
             blanking.restore()
         }
     }
 
-    fun switch(next: Mode) {
+    fun switch(next: Mode, live: Boolean) {
+        verified = live
+        layer.marker = null
+        layer.drewMarker = false
         mode = next
         layer.mode = next
         layer.inPlace = false
         layer.captions = emptyList()
         layer.invalidate()
-        scan.text = if (scanning()) "닫기" else "UI 스캔"
-        toggle.text = if (next == Mode.HIDDEN) "표시" else "숨김"
+        updateChips()
         blankPill(next == Mode.SCAN_PENDING)
+    }
+
+    // A positive match is a veto only. Missing dots can never authorize live capture.
+    fun gripOnScreen(): Box? = positions?.grip
+
+    fun probeMarker(sw: Int, sh: Int, active: () -> Boolean, committed: (Box?) -> Unit) {
+        blankPill(true)
+        fun drawWhenReady() {
+            if (!active()) return
+            // A fresh overlay can be attached before the first layout traversal.
+            if (!layer.isLaidOut || layer.width <= 0 || layer.height <= 0 ||
+                (layer.width > layer.height) != (sw > sh)) {
+                layer.postOnAnimation(::drawWhenReady)
+                return
+            }
+            val target = markerBox(sw, sh, layer.safe)
+            if (target == null || !layer.isShown || !layer.isHardwareAccelerated) {
+                committed(null)
+                return
+            }
+            val origin = IntArray(2)
+            layer.getLocationOnScreen(origin)
+            layer.drewMarker = false
+            layer.marker = target.copy(x = target.x - origin[0], y = target.y - origin[1])
+            layer.viewTreeObserver.registerFrameCommitCallback {
+                // Commit only signals submission. Wait two display callbacks
+                // before sampling. Neither callback can reveal system occlusion.
+                layer.postOnAnimation {
+                    if (active()) layer.postOnAnimation {
+                        if (active()) committed(visibleMarkerOnScreen(sw, sh))
+                    }
+                }
+            }
+            layer.invalidate()
+        }
+        layer.postOnAnimation(::drawWhenReady)
+    }
+
+    fun visibleMarkerOnScreen(sw: Int, sh: Int): Box? {
+        val marker = layer.marker ?: return null
+        val clip = Rect()
+        // View alpha is independent of the window's intentional 79% opacity.
+        if (!layer.drewMarker || !layer.getGlobalVisibleRect(clip) ||
+            !probeViewVisible(layer.isAttachedToWindow, layer.isShown, layer.alpha,
+                layer.width, layer.height, clip.width(), clip.height()) ||
+            !layer.getLocalVisibleRect(clip)) return null
+        val origin = IntArray(2)
+        layer.getLocationOnScreen(origin)
+        return marker.markerOnScreen(Box(clip.left, clip.top, clip.width(), clip.height()),
+            origin[0], origin[1], sw, sh)
+    }
+
+    fun removeMarker(ready: () -> Unit) {
+        val drawn = layer.marker != null
+        layer.marker = null
+        layer.drewMarker = false
+        if (drawn && layer.isHardwareAccelerated && layer.isShown) {
+            layer.viewTreeObserver.registerFrameCommitCallback { layer.postOnAnimation { ready() } }
+            layer.invalidate()
+        } else ready()
     }
 
     // Keep each window root visible so that the renderer commits a blank buffer.
@@ -287,13 +533,18 @@ internal class OverlayController(private val context: Context, private val wm: W
     fun show(captions: List<Caption>, w: Int, h: Int, frozen: Boolean = false, inPlace: Boolean = false) {
         if (frozen) mode = Mode.SCAN_FROZEN
         layer.mode = mode
-        layer.inPlace = frozen && inPlace
+        layer.inPlace = (frozen || verified) && inPlace
         layer.sourceWidth = w
         layer.sourceHeight = h
         layer.captions = captions
+        updateChips()
         layer.invalidate()
         blankPill(false)
     }
 
-    override fun close() = releaseAll({ blanking.close() }, { windows.close() })
+    override fun close() {
+        pill.removeCallbacks(timeout)
+        releaseAll({ pillWindow.viewTreeObserver.removeOnPreDrawListener(onPreDraw) },
+            { blanking.close() }, { windows.close() })
+    }
 }

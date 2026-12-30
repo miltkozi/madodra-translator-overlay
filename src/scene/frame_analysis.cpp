@@ -318,7 +318,7 @@ Frame::Hash Frame::episodeHash(Rect r)const{
     signature.front()=hits>=16?255:0;
     return signature;
 }
-Frame::Hash Frame::hash(Rect r,bool text,bool outline,bool color,bool pill)const{
+Frame::Hash Frame::hash(Rect r,bool text,bool outline,bool color,bool pill,bool letterbox)const{
     Hash result{};int n=0;
     const auto dataView=pixels();
     const int radius=std::max(1,std::min(w/640,h/360));
@@ -338,9 +338,12 @@ Frame::Hash Frame::hash(Rect r,bool text,bool outline,bool color,bool pill)const
                    (luminance(p[-sx])<135)+(luminance(p[sx])<135)+
                    (luminance(p[-sy])<135)+(luminance(p[sy])<135)<2))continue;
                 int ink=textSample(p,lum,sx,sy);
-                if(color && coloredInk(*p)){
+                // In a black letterbox, low-saturation pink and antialiased
+                // gray strokes can be both too dim for textSample and too
+                // neutral for coloredInk. Require a local black edge.
+                if((letterbox && lum>100) || (color && coloredInk(*p))){
                     int low=std::min({luminance(p[-sx]),luminance(p[sx]),luminance(p[-sy]),luminance(p[sy])});
-                    if(low<92 && lum>low+22)ink=60;
+                    if((letterbox && low<48 && lum>100) || (low<92 && lum>low+22 && coloredInk(*p)))ink=60;
                 }
                 value+=ink;
             }
@@ -365,6 +368,57 @@ Motion motion(const Frame::Hash& a,const Frame::Hash& b){
 bool Frame::interiorChanged(const Hash& a,const Hash& b){
     auto m=motion(a,b);
     return m.bands<=28 && m.cells*100>int(a.size())*45;
+}
+bool Frame::panelChanged(const Hash& a,const Hash& b){
+    // Fractional row travel can average alternating text bands into gray
+    // rows with no matching integer displacement. Look for broad changes
+    // of alternating polarity across the same columns, skipping quiet rows.
+    for(int x=0;x<=64;x+=8){
+        int previous=0,reversals=0;
+        for(int y=3;y<21;++y){
+            int brighter=0,darker=0;
+            for(int i=96*y+x;i<96*y+x+32;++i){
+                int delta=int(a[i])-b[i];
+                brighter+=delta>28;
+                darker+=delta< -28;
+            }
+            int sign=brighter>=24?1:darker>=24?-1:0;
+            if(!sign)continue;
+            if(previous==-sign && ++reversals>=3)return true;
+            previous=sign;
+        }
+    }
+    // A moving portrait can change most of one tile on a stationary menu.
+    // Look for the same vertical displacement in two independent parts of
+    // a list. Check both directions so a brightening panel cannot match by
+    // shifting its new highlights onto unrelated old ones.
+    for(int y=3;y<=15;y+=3){
+        std::array<int,7> first;
+        first.fill(-1);
+        for(int x=0;x<=80;x+=8){
+            int cells=0,rows=0;
+            for(int j=y;j<y+6;++j){
+                int hits=0;
+                for(int i=96*j+x;i<96*j+x+16;++i)hits+=std::abs(a[i]-b[i])>28;
+                cells+=hits;
+                rows+=hits>=3;
+            }
+            if(rows<3 || cells<20)continue;
+            for(int dy:{-3,-2,-1,1,2,3}){
+                int forward=0,reverse=0;
+                for(int j=y;j<y+6;++j)for(int i=96*j+x;i<96*j+x+16;++i){
+                    if(std::abs(a[i]-b[i])<=28)continue;
+                    forward+=std::abs(a[i]-b[i+96*dy])<=18;
+                    reverse+=std::abs(b[i]-a[i-96*dy])<=18;
+                }
+                if(std::min(forward,reverse)*3<cells*2)continue;
+                auto& column=first[dy+3];
+                if(column<0)column=x;
+                else if(x-column>=16)return true;
+            }
+        }
+    }
+    return false;
 }
 bool Frame::sceneCut(const Hash& a,const Hash& b,int percent){
     auto m=motion(a,b);

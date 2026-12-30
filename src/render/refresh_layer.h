@@ -5,9 +5,20 @@
 #include "text_raster.h"
 
 namespace md {
+// A connected repaint cannot yield between erasure and text compositing.
+// Reserve one paint budget at HD and two at UHD, including ultrawide views.
+inline constexpr auto paintReserve(int w,int h){
+    return int64_t(w)*h>=3840LL*2160?2*refreshBudget:refreshBudget;
+}
+// Admit validation separately. A validated pass owns its first component
+// even if setup overruns. Further components still honor the live deadline.
+inline auto liveRefreshDeadline(Clock::time_point limit,Clock::time_point start,int w,int h){
+    return std::max(limit,start+refreshBudget+paintReserve(w,h));
+}
+enum class PaintAdmission { CheckDeadline, Validated };
 class RefreshLayer {
     friend bool drawCached(RefreshLayer&,const Frame&,const Blocks&,const Config&,Rect,std::span<const Block>);
-    friend bool refreshBackground(RefreshLayer&,const Frame&,Clock::time_point,Clock::time_point);
+    friend bool refreshBackground(RefreshLayer&,const Frame&,Clock::time_point,Clock::time_point,PaintAdmission);
     struct Work {
         std::vector<Rect> current,bounds,layouts;
         std::vector<bool> dirty,included;
@@ -102,5 +113,6 @@ public:
 };
 bool drawCached(RefreshLayer&,const Frame&,const Blocks&,const Config&,Rect={},std::span<const Block> obstacles={});
 bool refreshBackground(RefreshLayer&,const Frame&,Clock::time_point,
-                       Clock::time_point deadline=Clock::time_point::max());
+                       Clock::time_point deadline=Clock::time_point::max(),
+                       PaintAdmission admission=PaintAdmission::CheckDeadline);
 }

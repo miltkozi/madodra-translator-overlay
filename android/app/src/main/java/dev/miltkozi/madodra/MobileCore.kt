@@ -6,7 +6,13 @@ import java.io.Closeable
 import java.nio.ByteBuffer
 
 data class Line(val text: String, val x: Int, val y: Int, val width: Int, val height: Int, val confidence: Float = 1f)
-data class Decision(val ticket: Long, val clear: Boolean, val viewport: List<Int>)
+internal fun nativeConfidence(score: Float): Float {
+    require(score.isFinite() && score in 0f..1f) { "Invalid OCR confidence" }
+    return if (score == 0f) 1f else score
+}
+enum class CoreMode(val id: Int) { STORY(0), UI(1), AUTO(2) }
+data class Decision(val ticket: Long, val clear: Boolean, val viewport: List<Int>, val ui: Boolean,
+                    val crop: Box? = null, val subtitlePill: Boolean = false)
 
 class MobileCore : Closeable {
     companion object {
@@ -22,12 +28,15 @@ class MobileCore : Closeable {
         handle = 0
     }
     @Synchronized fun load(data: ByteArray) = nativeLoadGlossary(open(), data)
-    @Synchronized fun configure(ui: Boolean, safe: SafeArea = SafeArea(), aspect: Double = 0.0) =
-        nativeSetViewport(open(), ui, safe.left, safe.top, safe.right, safe.bottom, aspect)
+    @Synchronized fun configure(mode: CoreMode, safe: SafeArea = SafeArea(), aspect: Double = 0.0,
+                                hybridMask: Box? = null) =
+        nativeSetViewport(open(), mode.id, safe.left, safe.top, safe.right, safe.bottom, aspect,
+            hybridMask?.x ?: 0, hybridMask?.y ?: 0, hybridMask?.w ?: 0, hybridMask?.h ?: 0)
 
     @Synchronized fun ingest(buffer: ByteBuffer, w: Int, h: Int, rowStride: Int, pixelStride: Int): Decision {
         val d = nativeIngestFrameRgba(open(), buffer.slice(), w, h, rowStride, pixelStride)
-        return Decision(d[0], d[1] != 0L, d.drop(2).map(Long::toInt))
+        val crop = if (d[9] > 0) Box(d[7].toInt(), d[8].toInt(), d[9].toInt(), d[10].toInt()) else null
+        return Decision(d[0], d[1] != 0L, List(4) { d[it + 2].toInt() }, d[6] != 0L, crop, d[11] != 0L)
     }
 
     @Synchronized fun submit(id: Long, lines: List<Line>): JSONObject {
@@ -39,7 +48,9 @@ class MobileCore : Closeable {
             bounds[i * 5 + 1] = line.y.toFloat()
             bounds[i * 5 + 2] = line.width.toFloat()
             bounds[i * 5 + 3] = line.height.toFloat()
-            bounds[i * 5 + 4] = line.confidence
+            // ML Kit uses zero for unavailable confidence. Preserve the raw
+            // score for pass selection and diagnostics until the JNI boundary.
+            bounds[i * 5 + 4] = nativeConfidence(line.confidence)
             line.text.utf8()
         }
         return JSONObject(nativeSubmitOcr(open(), id, labels, bounds).strictText())
@@ -60,7 +71,8 @@ class MobileCore : Closeable {
     private external fun nativeCreate(): Long
     private external fun nativeDestroy(h: Long)
     private external fun nativeLoadGlossary(h: Long, data: ByteArray)
-    private external fun nativeSetViewport(h: Long, ui: Boolean, l: Int, t: Int, r: Int, b: Int, aspect: Double)
+    private external fun nativeSetViewport(h: Long, mode: Int, l: Int, t: Int, r: Int, b: Int, aspect: Double,
+                                           maskX: Int, maskY: Int, maskW: Int, maskH: Int)
     private external fun nativeIngestFrameRgba(h: Long, plane: ByteBuffer, w: Int, height: Int, row: Int, pixel: Int): LongArray
     private external fun nativeSubmitOcr(h: Long, id: Long, labels: Array<ByteArray>, bounds: FloatArray): ByteArray
     private external fun nativeSubmitTranslations(h: Long, id: Long, answers: Array<ByteArray>): ByteArray

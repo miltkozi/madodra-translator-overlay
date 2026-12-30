@@ -96,6 +96,40 @@ void TestSuite::video8Units(){
               unrecognized.front().clipped && !unrecognized.front().noErase,L"8/22 unknown logo and arrow prefix");
     }
     {
+        Frame uhd(3840,2160);
+        fill8(uhd,uhd.rect(),0xff242424u);
+        Rect a{800,450,620,96},b{2100,1600,620,96};
+        // Use two independent UI regions. Story rows share a dialogue layout.
+        Blocks words{{3,a,L"台詞",L"첫 대사",{a}},{3,b,L"続き",L"다음 대사",{b}}};
+        RefreshLayer layer;
+        bool ok=drawCached(layer,uhd,words,Config{});
+        const auto baseline=layer.refreshedAt();
+        fill8(uhd,uhd.rect(),0xffaaaaaau);
+        const auto reserve=paintReserve(uhd.w,uhd.h);
+        // A synthetic clock keeps the exercise independent of GPU/CPU load.
+        // Simulate three unadmitted wakes and setup longer than the entire
+        // extended window, then allow exactly one validated group per pass.
+        const auto start=Clock::now()-100ms;
+        for(int i=1;i<=3;++i)
+            ok=ok && !refreshBackground(layer,uhd,baseline+i*100ms,start+reserve);
+        check(ok && layer.refreshedAt()==baseline,L"UHD repeated deferrals preserve baseline");
+        const auto deadline=liveRefreshDeadline(start,start,uhd.w,uhd.h);
+        const auto last=layer.regions().back().samples;
+        check(deadline-start==refreshBudget+reserve && deadline<Clock::now(),
+              L"UHD setup has exhausted the extended live deadline");
+        for(int i=0;i<2;++i){
+            auto at=baseline+(4+i)*100ms;
+            bool advanced=refreshBackground(layer,uhd,at,deadline,PaintAdmission::Validated);
+            auto shown=layer.snapshot();
+            check(advanced && shown && layer.refreshedAt()==at &&
+                  (i==0 ? layer.nextPatch()==1 && layer.regions().back().samples==last :
+                          layer.regions().back().samples!=last),
+                  i==0?L"UHD validated first component published after setup overrun":
+                       L"UHD deferred component published on next validated pass");
+        }
+        check(!refreshBackground(layer,uhd,baseline+600ms),L"UHD both baselines committed");
+    }
+    {
         Frame base(960,540);
         fill8(base,base.rect(),0xff1f1f1fu);
         Frame pan=base;
@@ -127,6 +161,10 @@ void TestSuite::video8Units(){
         fill8(base,base.rect(),0xff686868u);
         check(!refreshBackground(layer,base,now+200ms),L"P1-2 one-bit bucket crossing stays quiet");
         fill8(base,base.rect(),0xfffafafau);
+        check(paintReserve(1920,1080)==refreshBudget && paintReserve(3840,2160)==2*refreshBudget &&
+              paintReserve(2160,3840)==2*refreshBudget &&
+              !refreshBackground(layer,base,now+250ms,Clock::now()+refreshBudget),
+              L"P1-2 defer atomic group without a full paint budget");
         bool refreshed=refreshBackground(layer,base,now+300ms);
         check(refreshed && !layer.regions().front().lines.empty() &&
               layer.regions().front().lines.front().protectedInk,L"P1-8 white text preserves dark backing");

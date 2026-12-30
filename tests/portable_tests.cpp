@@ -6,6 +6,7 @@
 #include "translation_plan.h"
 #include <cstdio>
 #include <thread>
+#include <fstream>
 
 namespace {
 using namespace md;
@@ -138,6 +139,432 @@ struct Capture {
             std::fill_n(&data[(960*y+x)*4],3,uint8_t(255));
     }
 };
+void autoRoute(){
+    Capture story,menu;
+    auto paint=[](Capture& f,Rect r,uint8_t level){
+        for(int y=r.y;y<r.bottom();++y)for(int x=r.x;x<r.right();++x)
+            std::fill_n(f.data.data()+size_t(y*960+x)*4,3,level);
+    };
+    for(int x:{645,902,1137,1360})paint(story,{x/2,515,13,16},245);
+    // Scaled S23 streaming-settings panel. The close icon is outside the viewport.
+    paint(menu,{0,0,960,540},20);
+    paint(menu,{131,61,698,418},44);
+    paint(menu,{260,408,205,45},176);
+    paint(menu,{495,408,205,45},190);
+    check(SceneRouter::anchors(menu.view.copy(),{0,0,960,540})==SceneKind::MenuPopup,"paired modal anchors");
+    MobileEngine only;
+    auto t=story.t;
+    only.ingestFrame(menu.view,t);
+    check(!only.ingestFrame(menu.view,t+1500ms).needsOcr(),"story ignores modal footer");
+
+    MobileEngine engine({DisplayMode::AutoRoute});
+    engine.loadGlossary("鹿目まどか => 마도카");
+    auto first=engine.ingestFrame(story.view,t);
+    check(first.scene==SceneKind::Story && !first.ui && !first.ticket,"auto story route");
+    auto spoken=engine.ingestFrame(story.view,t+300ms);
+    const MobileBox lines[]={{"鹿目まどか",{411,399,138,22}},{"魔法少女です。",{269,443,422,27}}};
+    auto req=engine.ingestOcr(spoken.ticket,lines);
+    check(req.requests.size()==1 && req.requests.front().dialogue &&
+          req.requests.front().input=="鹿目まどか：魔法少女です。","auto speaker dialogue");
+    engine.complete(spoken.ticket,std::array{std::string("마도카：마법소녀예요.")});
+    auto popup=engine.ingestFrame(menu.view,t+500ms);
+    check(popup.scene==SceneKind::MenuPopup && popup.ui && popup.clear && !popup.ticket,"auto enters UI");
+    auto ui=engine.ingestFrame(menu.view,t+900ms);
+    const MobileBox modalRows[]={{"動画配信 設定",{426,82,108,14}},{"全楽曲",{415,290,55,16}},
+                              {"キャンセル",{314,422,97,16}}};
+    req=engine.ingestOcr(ui.ticket,modalRows);
+    check(req.requests.size()>=2 &&
+          std::ranges::all_of(req.requests,[](auto& q){return !q.dialogue && q.context.empty();}) &&
+          std::ranges::any_of(req.requests,[](auto& q){return q.input=="キャンセル";}),"auto modal uses UI labels only");
+    engine.complete(ui.ticket,std::vector<std::string>(req.requests.size(),"번역"));
+    for(int i=1;i<=6;++i){
+        auto stable=engine.ingestFrame(menu.view,t+900ms+i*300ms);
+        check(!stable.clear && !stable.ticket,"no repeat OCR on stationary menu");
+    }
+    auto back=engine.ingestFrame(story.view,t+3s);
+    check(back.clear && !back.ui && !back.ticket,"auto returns to story");
+    auto next=engine.ingestFrame(story.view,t+3300ms);
+    const MobileBox center[]={{"遠い記憶",{350,250,260,28}}};
+    auto narration=engine.ingestOcr(next.ticket,center);
+    check(narration.requests.size()==1 && narration.requests[0].dialogue &&
+          narration.requests[0].context.size()==1,"auto narration retains dialogue history");
+    auto cut=engine.ingestFrame(menu.view,t+3500ms);
+    check(cut.clear && cut.ui,"switch cancels narration");
+    rejects([&]{engine.complete(next.ticket,{});},"stale reply after route switch");
+    auto pending=engine.ingestFrame(menu.view,t+3900ms);
+    paint(menu,{0,0,960,540},0);
+    auto paused=engine.ingestFrame(menu.view,t+4s);
+    check(paused.scene==SceneKind::Transition && paused.clear && !paused.ticket,"auto pauses on transition");
+    rejects([&]{engine.ingestOcr(pending.ticket,modalRows);},"stale UI after transition");
+    check(!engine.ingestFrame(menu.view,t+5s).needsOcr(),"no OCR during transition");
+}
+// Optional replay of 1158x540 RGBA frames 008,016,038. The default run
+// synthesizes the same geometry without bundling gameplay assets.
+void gameplay(const char* raw){
+    std::vector<uint8_t> data(1158*540*4);
+    for(size_t i=3;i<data.size();i+=4)data[i]=255;
+    FrameView frame{data,1158,540,1158*4};
+    auto paint=[&](Rect r,uint8_t level){
+        for(int y=r.y;y<r.bottom();++y)for(int x=r.x;x<r.right();++x)
+            std::fill_n(data.data()+size_t(y*1158+x)*4,3,level);
+    };
+    auto t=Clock::now();
+    MobileOptions opts{DisplayMode::AutoRoute,{47,0,47,0},16./9};
+    std::ifstream in;
+    auto read=[&]{
+        check(bool(in.read(reinterpret_cast<char*>(data.data()),std::streamsize(data.size()))),"short gameplay replay");
+    };
+    if(raw){
+        in.open(raw,std::ios::binary);
+        read();
+        MobileEngine modal(opts);
+        check(modal.ingestFrame(frame,t).ui,"008 update stays UI");
+        read();
+    }else{
+        paint({0,72,1158,396},90);
+        for(int x=370;x<780;x+=8)paint({x,495,4,18},198);
+    }
+    MobileEngine movie(opts);
+    movie.loadGlossary("ほむら => 호무라");
+    auto start=movie.ingestFrame(frame,t);
+    check(start.scene==SceneKind::Story && !start.ui,"016 opening routed as story");
+    paint({0,110,1158,320},172);
+    auto line=movie.ingestFrame(frame,t+180ms);
+    check(line.ticket && line.ocrRegion.y>=469 && line.ocrRegion.bottom()>=514,"016 bottom OCR crop");
+    const MobileBox subtitle[]={{"きっと、ほむらちゃんはひとりで戦ってて…！",{370,495,411,18}}};
+    auto req=movie.ingestOcr(line.ticket,subtitle);
+    check(req.requests.size()==1 && req.requests[0].dialogue && req.requests[0].input==subtitle[0].text &&
+          !req.requests[0].terms.empty(),"016 cinema dialogue and glossary");
+    paint({0,110,1158,320},40);
+    auto moving=movie.ingestFrame(frame,t+340ms);
+    check(!moving.clear && !moving.ticket,"moving picture preserves pending line");
+    auto translated=movie.complete(line.ticket,std::array{std::string("분명 호무라가 혼자 싸우고 있어…!")});
+    check(translated.captions.size()==1 && translated.captions.front().placement.y>=469,"016 in-place subtitle");
+    paint({0,480,1158,60},0);
+    for(int x=520;x<632;x+=7)paint({x,495,4,18},200);
+    check(movie.ingestFrame(frame,t+520ms).clear,"new letterbox text clears old line");
+    auto next=movie.ingestFrame(frame,t+720ms);
+    const MobileBox second[]={{"急がないと…",{520,495,112,18}}};
+    auto follow=movie.ingestOcr(next.ticket,second);
+    check(follow.requests.size()==1 && follow.requests[0].context.size()==1,"cinema context retained");
+    if(raw)read();
+    else{
+        paint({0,0,1158,540},118);
+        for(int y=415;y<515;y+=20)paint({0,y,1158,6},248);
+        paint({0,515,1158,25},245);
+    }
+    MobileEngine stairs(opts);
+    check(guideLayout(frame.copy(),{99,0,960,540})!=GuideLayout::Home,"038 stairs are not keycaps");
+    stairs.ingestFrame(frame,t);
+    auto still=stairs.ingestFrame(frame,t+500ms);
+    check(still.ui && still.ticket,"038 stable UI ticket");
+    auto empty=stairs.ingestOcr(still.ticket,{});
+    check(empty.captions.empty() && empty.requests.empty(),"038 no phantom Home slots");
+    if(raw)std::puts("008 UI, 016 Story subtitle + context, 038 zero labels");
+    MobileEngine walking(opts);
+    for(int i=0;i<12;++i){
+        paint({0,0,1158,540},i%2?60:164);
+        check(!walking.ingestFrame(frame,t+i*250ms).ticket,"walking suppresses UI OCR beyond starvation cap");
+    }
+    check(!walking.ingestFrame(frame,t+3149ms).ticket && walking.ingestFrame(frame,t+3150ms).ticket,
+          "UI resumes after 400ms stable");
+    for(int row:{20,30}){
+        MobileEngine scrolling(opts);
+        const auto interval=row==30?200ms:250ms;
+        for(int i=0;i<12;++i){
+            for(int y=150;y<390;y+=row)paint({360,y,440,row},(i+y/row)%2?60:164);
+            auto tick=scrolling.ingestFrame(frame,t+i*interval);
+            check(tick.ui && !tick.ticket,"central list scroll with stationary margins");
+        }
+        const auto stopped=t+11*interval;
+        check(!scrolling.ingestFrame(frame,stopped+399ms).ticket && scrolling.ingestFrame(frame,stopped+400ms).ticket,
+              "localized scrolling needs a full settle window");
+    }
+    MobileEngine exchange(opts);
+    paint({0,0,1158,540},64);
+    // An animated portrait changes 12 x 6 hash cells on the left. The
+    // labels and product grid on the right remain in exactly the same place.
+    for(int x=700;x<910;x+=10)paint({x,220,4,20},225);
+    for(int i=0;i<=2;++i){
+        paint({179,135,120,135},i%2?210:75);
+        auto tick=exchange.ingestFrame(frame,t+i*200ms);
+        check(tick.ui && tick.needsOcr()==(i==2),"animated menu settles after 400ms");
+    }
+}
+void movieRegressions(){
+    Capture c;
+    auto paint=[&](Rect r,uint8_t level){
+        for(int y=r.y;y<r.bottom();++y)for(int x=r.x;x<r.right();++x)
+            std::fill_n(c.data.data()+size_t(y*960+x)*4,3,level);
+    };
+    Rect v{0,0,960,540};
+    {
+        // Two upper seam hits and otherwise black BI_RGB pixels used to
+        // activate the mobile exception on ordinary desktop captures.
+        Frame desktop(v.w,v.h);
+        for(int y=130;y<468;++y)std::fill_n(desktop.data.data()+y*v.w,v.w,0x00606060u);
+        for(int x:{12,36})desktop.data[82*v.w+x]=0x00606060u;
+        check(!letterboxMovie(desktop,v),"zero high byte is not a desktop mask");
+        for(auto& pixel:desktop.data)pixel|=0xff000000u;
+        check(!letterboxMovie(desktop,v),"opaque desktop black matches BI_RGB behavior");
+        desktop.hybridSubtitleMask={80,54,800,75};
+        check(letterboxMovie(desktop,v),"explicit mask admits supplemental picture evidence");
+        std::fill_n(desktop.data.data()+130*v.w,180*v.w,0xff000000u);
+        check(!letterboxMovie(desktop,v),"declared mask alone cannot establish a movie");
+        rejects([&]{MobileEngine live({DisplayMode::AutoRoute,{},0,4,desktop.hybridSubtitleMask});},
+                "live and hybrid capture metadata cannot mix");
+        MobileEngine badMask({DisplayMode::StorySubtitle,{},0,4,{900,0,100,50}});
+        rejects([&]{badMask.ingestFrame(c.view);},"hybrid rectangle outside source");
+    }
+    for(bool home:{true,false}){
+        paint(v,0);
+        paint({0,72,960,396},90);
+        auto cap=[&](int x){paint({x/2,515,13,16},245);};
+        if(home){for(int x:{395,650,842,1059,1687})cap(x);}
+        else{for(int x:{957,1237,1400,1611,1745,420})cap(x);}
+        auto f=c.view.copy();
+        check(letterboxMovie(f,v) && SceneRouter::anchors(f,v)==(home?SceneKind::MenuPopup:SceneKind::BattleCommand),
+              "confirmed HUD wins over movie seams");
+    }
+    paint(v,0);
+    const auto empty=c.view.copy().narrationHash(v);
+    for(int x=400;x<560;x+=4)paint({x,495,2,18},130);
+    auto fade=c.view.copy();
+    check(!transition(fade,v) && SceneRouter::anchors(fade,v)==SceneKind::Story,
+          "desktop transition and story agree during subtitle fade");
+    check(fade.narrationHash(v)==empty && fade.hash(v,true,true,true,false,true)!=empty,
+          "neutral letterbox strokes do not enter narration");
+    MobileEngine engine({DisplayMode::AutoRoute});
+    paint(v,95);
+    for(int i=0;i<2;++i){
+        auto now=c.t+i*1s;
+        paint({340,468,280,40},32);
+        int width=i?224:120;
+        for(int x=480-width/2;x<480+width/2;x+=5)paint({x,479,2,18},i?135:116);
+        auto change=engine.ingestFrame(c.view,now);
+        check(change.subtitlePill && change.clear && !change.ticket,"dim pill replaces prior subtitle");
+        auto due=engine.ingestFrame(c.view,now+160ms);
+        const MobileBox line[]={{i?"次の字幕です":"はっ…",{480.-width/2,479,double(width),18}}};
+        check(due.ticket && engine.ingestOcr(due.ticket,line).requests.size()==1,"dim subtitle settled once");
+        auto result=engine.complete(due.ticket,std::array{std::string("번역")});
+        check(result.captions.size()==1 && result.captions[0].placement==result.captions[0].erase,
+              "dim movie replacement rectangle");
+        paint({0,0,960,468},255);
+        auto flash=c.view.copy();
+        check(flash.whiteout(v) && mobileSubtitlePill(flash,v).w && !transition(flash,v),
+              "measured dark pill survives whiteout");
+        auto held=engine.ingestFrame(c.view,now+320ms);
+        check(held.scene==SceneKind::Story && held.subtitlePill && !held.clear && !held.ticket,
+              "bright flash preserves translated dim reaction");
+        paint({0,0,960,468},95);
+    }
+}
+// --opening takes f_010..017 concatenated as RGBA at each capture size.
+// The recorded f_015 is the left edge of the next sentence ("きっと").
+// Exercise the additional short reaction separately on synthetic ink.
+void opening(int h,const char* raw=nullptr){
+    const int w=h==720?1544:1158,side=h==720?63:47;
+    MobileOptions options{DisplayMode::AutoRoute,{side,0,side,0},16./9};
+    MobileEngine engine(options);
+    const Rect v=viewport(w,h,options.insets,options.aspect);
+    const auto band=letterboxBand.pixels(v);
+    std::vector<uint8_t> rgba(size_t(w)*h*4);
+    FrameView frame{rgba,w,h,size_t(w)*4};
+    std::ifstream in;
+    if(raw)in.open(raw,std::ios::binary);
+    const char* text[]{"はっ、はっ、はっ…","急がないと…",raw?"きっと":"ずっと…",
+                       "きっと、ほむらちゃんはひとりで戦ってる…！"};
+    const Rect boxes[]{{492,496,175,16},{520,495,117,18},raw?Rect{371,495,55,17}:Rect{542,495,74,17},
+                       {371,495,409,18}};
+    auto scale=[&](int n){return scaledInt(n,h,540);};
+    auto now=Clock::now();
+    Signature before{};
+    for(int i=10;i<=17;++i){
+        const bool spoken=i>=13 && i<=16;
+        auto rect=spoken?boxes[i-13]:Rect{};
+        Rect r{scale(rect.x),scale(rect.y),scale(rect.w),scale(rect.h)};
+        if(raw){
+            check(bool(in.read(reinterpret_cast<char*>(rgba.data()),std::streamsize(rgba.size()))),"short opening replay");
+        }else{
+            for(int y=0;y<h;++y)for(int x=0;x<w;++x){
+                auto p=rgba.data()+size_t(y*w+x)*4;
+                p[0]=p[1]=p[2]=i>10 && y>=scale(72) && y<scale(468)?uint8_t(i*10):0;
+                p[3]=255;
+                if(x>=r.x && x<r.right() && y>=r.y && y<r.bottom() && (x-r.x)%5<2){
+                    // Low saturation, below the normal outlined dialogue threshold.
+                    p[0]=160;p[1]=130;p[2]=145;
+                }
+            }
+        }
+        auto f=frame.copy();
+        check(letterboxMovie(f,v)==(i!=10),"opening fade and gutters");
+        auto sig=storyHashes(f,v,storyLayout({},f,v));
+        if(i>=13)check(different(before,sig,true,false),"opening subtitle ink change");
+        before=sig;
+        if(i==16){
+            // The 100 ms subtitle cap has already elapsed at the next
+            // mobile poll. A growing sentence must still wait to settle.
+            auto partial=rgba;
+            for(int y=r.y;y<r.bottom();++y)
+                std::fill_n(partial.data()+size_t(y*w+r.x+r.w/2)*4,size_t(r.w/2)*4,uint8_t{0});
+            auto first=engine.ingestFrame({partial,w,h,size_t(w)*4},now-160ms);
+            check(first.clear && !first.ticket && first.ocrRegion==band,"movie growth begins");
+        }
+        auto start=engine.ingestFrame(frame,now);
+        check(start.viewport==v && !start.ui && !start.ticket &&
+              start.scene==(i==10?SceneKind::Transition:SceneKind::Story),"opening route before settle");
+        auto due=engine.ingestFrame(frame,now+160ms);
+        check(due.needsOcr()==spoken && (!spoken || due.ocrRegion==band),"one settled ticket for visible ink");
+        if(spoken){
+            const auto* line=text[i-13];
+            Block candidate{1,r,utf8ToStr(line),{},{r}};
+            check(subtitleCandidate(f,v,candidate),"pink subtitle candidate");
+            if(i==15){
+                candidate.ja=L"はっ…";
+                check(subtitleCandidate(f,v,candidate),"three-scalar reaction on black");
+                auto hybridReplay=[&](int width,int inset){
+                    // Center the original picture without resampling it. The
+                    // subtitle mask uses the physical left inset, while the
+                    // game viewport uses symmetric insets on wide displays.
+                    const int dx=(width-w)/2;
+                    std::vector<uint8_t> masked(size_t(width)*h*4);
+                    for(int y=0;y<h;++y)
+                        std::copy_n(rgba.data()+size_t(y*w)*4,w*4,masked.data()+size_t(y*width+dx)*4);
+                    Rect mask{inset+(width-inset)/12,h/10,(width-inset)*5/6,h*14/100};
+                    for(int y=mask.y;y<mask.bottom();++y)
+                        std::fill_n(masked.data()+size_t(y*width+mask.x)*4,size_t(mask.w)*4,uint8_t{0});
+                    FrameView hybrid{masked,width,h,size_t(width)*4};
+                    MobileEngine fallback({DisplayMode::StorySubtitle,{inset,0,inset,0},16./9,4,mask});
+                    auto routed=fallback.ingestFrame(hybrid,now);
+                    Rect expected=band;
+                    expected.x+=dx;
+                    check(routed.scene==SceneKind::Story && routed.ocrRegion==expected && !routed.ui,
+                          "hybrid masked opening 015 keeps movie crop");
+                    auto ticket=fallback.ingestFrame(hybrid,now+160ms).ticket;
+                    const MobileBox reaction[]={{line,{double(r.x+dx),double(r.y),double(r.w),double(r.h)}}};
+                    check(ticket && fallback.ingestOcr(ticket,reaction).requests.size()==1,
+                          "hybrid masked opening 015 recognizes the partial subtitle");
+                };
+                hybridReplay(w,side);
+                if(h==720){
+                    hybridReplay(1544,0);
+                    hybridReplay(1600,63);
+                }
+            }
+            auto submit=[&](std::string value,Rect box,float confidence){
+                MobileEngine probe(options);
+                probe.ingestFrame(frame,now);
+                auto id=probe.ingestFrame(frame,now+160ms).ticket;
+                const MobileBox detection[]{{
+                    std::move(value),{double(box.x),double(box.y),double(box.w),double(box.h)},confidence}};
+                return probe.ingestOcr(id,detection);
+            };
+            auto tight=r;
+            tight.h=h/60-1;
+            tight.y+=(r.h-tight.h)/2;
+            check(submit(line,r,.25f).requests.size()==1,"ML Kit weak letterbox ink");
+            check(submit(line,tight,.48f).requests.size()==1,"ML Kit tight letterbox ink");
+            check(submit(line,{r.x,band.y,r.w,band.h},.91f).requests.size()==1,"ML Kit padded letterbox ink");
+            check(submit("noise",r,.96f).requests.empty(),"Latin movie noise");
+            check(submit(line,{r.x,band.y,r.w,h/60},.4f).requests.empty(),"weak line outside strokes");
+            check(submit(line,{r.x,r.y,r.w,2},.38f).requests.empty(),"degenerate movie box");
+            if(i==15)check(submit("はっ…",r,.35f).requests.size()==1,"weak short reaction with ink");
+            auto held=engine.ingestFrame(frame,now+320ms);
+            check(!held.ticket && !held.clear,"retain slow OCR");
+            const MobileBox rows[]={{line,{double(r.x),double(r.y),double(r.w),double(r.h)}}};
+            auto batch=engine.ingestOcr(due.ticket,rows);
+            check(batch.requests.size()==1 && batch.requests.front().input==line &&
+                  batch.requests.front().dialogue,"opening selectStory and translation");
+            auto waiting=engine.ingestFrame(frame,now+480ms);
+            check(!waiting.clear && !waiting.ticket,"retain pending movie translation");
+            auto done=engine.complete(due.ticket,std::array{std::string("번역")});
+            check(done.replace && done.captions.size()==1 && done.captions.front().lines==std::vector{r} &&
+                  done.captions.front().placement==r && done.captions.front().erase==r,"opening in-place lines");
+        }
+        check(!engine.ingestFrame(frame,now+640ms).ticket,"no duplicate movie OCR");
+        now+=2s;
+    }
+}
+// --play2 accepts all 90 extracted frames, including the already translated
+// f_064. The default run recreates the measured line widths without assets.
+void fullHeightMovie(int h,const char* raw=nullptr){
+    const int w=h==720?1544:1158,side=h==720?63:47;
+    MobileOptions options{DisplayMode::AutoRoute,{side,0,side,0},16./9};
+    const Rect v=viewport(w,h,options.insets,options.aspect);
+    std::vector<uint8_t> rgba(size_t(w)*h*4,255);
+    FrameView frame{rgba,w,h,size_t(w)*4};
+    std::ifstream in;
+    if(raw)in.open(raw,std::ios::binary);
+    auto paint=[&](Rect r,uint8_t level){
+        for(int y=r.y;y<r.bottom();++y)for(int x=r.x;x<r.right();++x)
+            std::fill_n(rgba.data()+size_t(y*w+x)*4,3,level);
+    };
+    const int widths[]{75,96,232,248,191,183,175,310,310,272,192};
+    const char* text[]{"ひどい…","仕方ないよ","彼女１人では荷が重すぎた","でも、彼女も覚悟の上だろう",
+        "그 욕심… 너무해!","こんなのってないよ！","諦めたらそれまでだ","でも、キミなら運命を変えられる…",
+        "でも、キミなら運命を変えられる…","避けようのない滅びも、嘆きも","全てキミが覆せばいい"};
+    auto scale=[&](int n){return scaledInt(n,h,540);};
+    const auto now=Clock::now();
+    for(int i=1;i<=90;++i){
+        const int index=i>=16 && i<=19?i-16:i>=64 && i<=70?i-60:-1;
+        if(raw){
+            check(bool(in.read(reinterpret_cast<char*>(rgba.data()),std::streamsize(rgba.size()))),"short play2 replay");
+        }else{
+            if(index<0 && i!=30 && i!=53 && i!=85)continue;
+            paint({0,0,w,h},i==30?255:32);
+            if(index>=0){
+                const int width=scale(widths[index]),x0=(w-width)/2;
+                paint({0,0,w,h},95);
+                paint({x0-scale(15),scale(469),width+scale(30),scale(39)},32);
+                for(int x=x0;x<x0+width;x+=scale(5))
+                    paint({x,scale(479),scale(2),scale(18)},i==16 || i==65?186:245);
+            }else if(i==53){
+                paint({0,0,w,h},0);
+                paint({w/2,scale(440),scale(5),scale(100)},255);
+            }else if(i==85){
+                paint({w/2-scale(100),scale(479),scale(200),scale(18)},235);
+            }
+        }
+        auto f=frame.copy();
+        const auto pill=mobileSubtitlePill(f,v);
+        MobileEngine engine(options);
+        const auto first=engine.ingestFrame(frame,now);
+        if(index<0){
+            check(!pill.w && !first.ocrRegion.w,"play2 battle, flash and download have no movie crop");
+            continue;
+        }
+        check(pill.w && first.scene==SceneKind::Story && first.subtitlePill && !first.ui &&
+              first.ocrRegion==pill && !first.ticket && !letterboxMovie(f,v),"play2 full-height movie route");
+        check(pill.y<=scale(478) && pill.bottom()>=scale(497) && pill.w<scale(widths[index]+40),
+              "play2 crop encloses glyphs without flanking video");
+        paint({0,0,w,scale(440)},177);
+        auto due=engine.ingestFrame(frame,now+160ms);
+        check(due.ticket && !due.clear && due.subtitlePill,"play2 one settled ticket");
+        const int pad=h/60;
+        const MobileBox line[]={{text[index],{double(pill.x+pad),double(scale(479)),
+            double(pill.w-2*pad),double(scale(18))},.38f}};
+        auto batch=engine.ingestOcr(due.ticket,line);
+        if(i==64){
+            check(batch.requests.empty(),"play2 baked-in Korean is not Japanese");
+            continue;
+        }
+        check(batch.requests.size()==1 && batch.requests[0].dialogue,"play2 weak Japanese on measured ink");
+        paint({v.x,pill.y,v.w/4,pill.h},249);
+        paint({v.right()-v.w/4,pill.y,v.w/4,pill.h},249);
+        auto pending=engine.ingestFrame(frame,now+480ms);
+        check(!pending.ticket && !pending.clear,"play2 flank motion preserves translation");
+        auto done=engine.complete(due.ticket,std::array{std::string("번역")});
+        check(done.replace && done.captions.size()==1 && inside(done.captions[0].placement,pill),
+              "play2 publication covers movie line");
+        check(!engine.ingestFrame(frame,now+640ms).clear,"play2 steady caption");
+        paint({0,0,w,h},95);
+        auto gap=engine.ingestFrame(frame,now+800ms);
+        check(gap.clear && !gap.ui && !gap.ticket && gap.scene==SceneKind::Story,"play2 line disappears");
+        gap=engine.ingestFrame(frame,now+1760ms);
+        check(!gap.clear && !gap.ui && !gap.ticket,"play2 blank beat suppresses UI");
+        check(engine.ingestFrame(frame,now+2200ms).ui,"play2 hold expires");
+    }
+}
 void scalarRules(){
     Frame frame(960,540);
     const auto view=frame.rect();
@@ -215,6 +642,19 @@ void budgets(){
     check(engine.complete(id,answers).captions.size()==requests.size(),"valid reply retry after budget rejection");
 }
 void smallLabelChanges(){
+    {
+        Capture f;
+        MobileEngine engine({DisplayMode::AutoRoute});
+        engine.ingestFrame(f.view,f.t);
+        auto id=engine.ingestFrame(f.view,f.t+400ms).ticket;
+        check(id && engine.ingestOcr(id,{}).replace,"stationary UI baseline published");
+        // One previously empty menu tile gains a small, stationary hover card.
+        for(int y=164;y<274;++y)for(int x=172;x<325;++x)
+            if(((x-172)/13+(y-164)/9)%2)std::fill_n(&f.data[(y*960+x)*4],3,uint8_t(210));
+        check(!engine.ingestFrame(f.view,f.t+700ms).clear,"single popup observation pending");
+        check(engine.ingestFrame(f.view,f.t+1s).clear,"retained popup observation confirms arrival");
+        check(engine.ingestFrame(f.view,f.t+1400ms).needsOcr(),"popup ticket after settle");
+    }
     for(int stage=0;stage<3;++stage){
         Capture f;
         for(int y=200;y<224;++y)for(int x=400;x<496;++x)
@@ -478,9 +918,28 @@ void overlay(){
     check(accepted==1,"one consumer per ticket");
 }
 }
-int main(){
+int main(int argc,char** argv){
     try{
-        unicode();images();routing();endpoints();story();cancellation();overlay();
+        const std::string_view option=argc>1?argv[1]:"";
+        const bool pair=option=="--opening" || option=="--play2";
+        auto file=[](std::string_view arg){return !arg.empty() && !arg.starts_with("-");};
+        if(!(argc==1 || (argc==2 && file(option)) ||
+             (argc==4 && pair && file(argv[2]) && file(argv[3])))){
+            std::fprintf(stderr,"Usage: madodra_portable_tests [gameplay.rgba | "
+                                "--opening 540.rgba 720.rgba | --play2 540.rgba 720.rgba]\n");
+            return 2;
+        }
+        unicode();images();routing();endpoints();story();cancellation();overlay();autoRoute();
+        gameplay(nullptr);movieRegressions();
+        if(argc==2)gameplay(argv[1]);
+        opening(540);opening(720);
+        fullHeightMovie(540);fullHeightMovie(720);
+        if(option=="--play2"){
+            fullHeightMovie(540,argv[2]);fullHeightMovie(720,argv[3]);
+        }
+        if(option=="--opening"){
+            opening(540,argv[2]);opening(720,argv[3]);
+        }
         scalarRules();budgets();smallLabelChanges();centeredRace();resizeHistory();uiGeometry();
         lowerAfterNarration();insetProbes();splitRuby();bannerParagraph();
         std::printf("madodra_portable_tests (wchar_t=%zu): %d passed, 0 failed, 0 skipped\n",sizeof(wchar_t),passed);

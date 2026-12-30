@@ -41,6 +41,95 @@ bool storyKeys(const Frame& f,Rect v){
     auto layout=guideLayout(f,v);
     return layout==GuideLayout::Story || layout==GuideLayout::ShortStory;
 }
+bool letterboxMovie(const Frame& f,Rect v){
+    if(!supportedView(v.w,v.h))return false;
+    Hud h{f,v};
+    // The opening movie fills 13–87% of the screen. Sample both black
+    // gutters away from the subtitles and require picture at both seams
+    // to distinguish the deeper desktop cinema layout and black fades.
+    for(int y:{32,127,954,1065}){
+        int lit=0;
+        // A recording may include controls in the upper left corner.
+        for(int x=y==127?600:24;x<1920;x+=48)
+            if(h.lum(x,y)>20 && ++lit>4)return false;
+    }
+    auto litRow=[&](int y){
+        int lit=0;
+        for(int x=24;x<1920;x+=48)lit+=h.lum(x,y)>25;
+        return lit;
+    };
+    if(litRow(910)>=4){
+        if(litRow(165)>=4)return true;
+        // The hybrid bar can cover even the outermost seam samples. Use
+        // its declared geometry and two exposed picture rows below it.
+        const auto mask=f.hybridSubtitleMask;
+        const int seam=v.y+165*v.h/1080;
+        if(mask.w && mask.y<=seam && mask.bottom()>seam){
+            const int overlap=std::min(mask.right(),v.right())-std::max(mask.x,v.x);
+            const int below=scaledInt(mask.bottom()-v.y,1080,v.h)+32;
+            if(overlap>=v.w*3/4 && below<400 && litRow(below)>=4 && litRow(below+60)>=4)return true;
+        }
+    }
+    // A line survives a fade to black. Battle emblems and vertical streaks
+    // cross the blank rows above or below it, even on an otherwise black cut.
+    for(int y:{966,1050})for(int x=640;x<1280;x+=2)
+        if(h.lum(x,y)>100)return false;
+    int ink=0;
+    for(int y=985;y<1040;y+=4)for(int x=640;x<1280;x+=5)
+        if(h.lum(x,y)>100 && ++ink>=12)return true;
+    return false;
+}
+// The touch player draws a single line at 90.3% height. Find the inner
+// rectangle of its rounded plate, not the outer video (which can be darker
+// than the plate itself). The Japanese glyphs can be white or pale pink.
+Rect mobileSubtitlePill(const Frame& f,Rect v){
+    return FrameAnalysis::get(f,v,&FrameAnalysis::subtitlePill,[&]() -> Rect {
+        if(!supportedView(v.w,v.h) || guideLayout(f,v)!=GuideLayout::None)return {};
+        const int cx=v.x+v.w/2,gap=v.h/27;
+        auto band=Roi{.12,.872,.76,.062}.pixels(v);
+        auto light=[&](int x,int y){return luminance(f.pixels()[size_t(y)*f.w+x]);};
+        // Stop at a gap wider than one character or at the bright scenery
+        // beside the plate. Leave room for ellipses and Japanese punctuation.
+        auto end=[&](int dir){
+            int last=cx;
+            for(int x=cx;x>=band.x && x<band.right() && abs(x-last)<=gap;x+=dir){
+                if(light(x,band.y)>115 || light(x,band.bottom()-1)>115)break;
+                for(int y=band.y+1;y<band.bottom()-1;++y)
+                    if(light(x,y)>115){last=x;break;}
+            }
+            return last;
+        };
+        int left=end(-1),right=end(1);
+        if(right-left<v.h/14 || abs(left+right-2*cx)>v.h/26)return {};
+        int ink=0,dark=0,edges=0,rim=0,top=band.bottom(),bottom=band.y;
+        for(int x=left;x<=right;++x){
+            int prev=light(x,band.y);
+            for(int y:{band.y,band.bottom()-1}){
+                const int l=light(x,y);
+                rim+=l>=12 && l<80;
+            }
+            for(int y=band.y;y<band.bottom();++y){
+                int l=light(x,y);
+                dark+=l<72;
+                edges+=l>115 && prev<90;
+                if(l>115){
+                    ++ink;
+                    top=std::min(top,y);
+                    bottom=std::max(bottom,y+1);
+                }
+                prev=l;
+            }
+        }
+        const int width=right-left+1,area=width*band.h;
+        if(bottom-top<v.h/45 || bottom-top>v.h/19 ||
+           abs(top+bottom-band.y-band.bottom())>v.h/75 ||
+           ink<area/28 || ink>area/3 || dark<area*3/5 || edges<width/3 || rim<width)return {};
+        const auto modal=foreground(f,v);
+        if(modal.close || modal.bounds.w || gachaMenu(f,v) || f.speechPanel(v).w)return {};
+        const int pad=std::min(v.h/60,v.w/12);
+        return {left-pad,band.y,width+2*pad,band.h};
+    });
+}
 Config storyLayout(const Config& cfg,const Frame& f,Rect v){
     bool player=f.movie(v);
     bool film=player || f.film(v);
@@ -51,10 +140,11 @@ Config storyLayout(const Config& cfg,const Frame& f,Rect v){
         if(std::ranges::count_if(center,[](int l){return l<20;})>int(center.size())/2)film=false;
     }
     auto layout=cfg.layout(f.cinema(v),film);
-    if(player){
+    auto pill=mobileSubtitlePill(f,v);
+    if(player || pill.w || letterboxMovie(f,v)){
         layout.subtitles=true;
         layout.episode=layout.choices=false;
-        layout.regions[1]=movieBand;
+        layout.regions[1]=player?movieBand:pill.w?Roi::ratio(pill,v):letterboxBand;
     }
     return layout;
 }

@@ -24,6 +24,36 @@ Rect boxPixels(const MobileBox& box,Rect image){
             box.confidence>=0 && box.confidence<=1,"Invalid OCR box");
     return r.pixels(image);
 }
+
+// ML Kit scores are not PP-OCR probabilities. For a single Japanese line
+// on a dark movie plate, corroborate weak or poorly fitted boxes
+// against the original pixels before applying the usual story filters.
+std::optional<Rect> movieInk(const Frame& f,Rect view,Rect band,Rect r){
+    if(intersect(r,band)!=r || r.h<view.h/90 || r.w<view.h/60)return {};
+    const bool pill=band!=letterboxBand.pixels(view);
+    int top=band.bottom(),bottom=band.y,lit=0,dark=0;
+    const int step=std::max(1,r.w/256);
+    for(int y=band.y;y<band.bottom();++y){
+        auto row=f.pixels().data()+size_t(y)*f.w;
+        int strokes=0;
+        for(int x=r.x;x<r.right();x+=step){
+            const int l=luminance(row[x]);
+            strokes+=l>100;
+            dark+=l<(pill?85:48);
+        }
+        if(strokes>=2){
+            top=std::min(top,y);
+            bottom=y+1;
+            lit+=strokes;
+        }
+    }
+    const int height=bottom-top;
+    if(height<view.h/60 || height>view.h/12 || lit<height ||
+       dark*100<(pill?60:75)*((r.w+step-1)/step)*band.h ||
+       2*(std::min(bottom,r.bottom())-std::max(top,r.y))<std::min(height,r.h))return {};
+    return Rect{r.x,top,r.w,height};
+}
+
 Blocks postprocess(const Frame& f,const Config& layout,SceneKind scene,bool ui,
                    NarrationScan pass,std::span<const MobileBox> boxes){
     require(boxes.size()<=4096,"Excessive OCR detections");
@@ -35,7 +65,20 @@ Blocks postprocess(const Frame& f,const Config& layout,SceneKind scene,bool ui,
     for(const auto& b:boxes){
         auto r=intersect(boxPixels(b,f.rect()),view);
         auto text=trim(utf8ToStr(b.text));
-        if(r.w && !text.empty())appendDetection(f,rows,r,std::move(text),b.confidence,ui,battle);
+        if(!r.w || text.empty())continue;
+        if(!ui && layout.subtitles && boxes.size()==1 &&
+           (b.confidence<.78f || r.h<view.h/60 || r.h>view.h/12) && japanese(text)){
+            const auto band=layout.regions[1].pixels(view);
+            if(band==letterboxBand.pixels(view) || band==mobileSubtitlePill(f,view)){
+                if(auto ink=movieInk(f,view,band,r)){
+                    // Leave the desktop confidence unset. selectStory still
+                    // checks Japanese, centering, size and short-reaction ink.
+                    rows.push_back(Block{1,*ink,std::move(text),{},{*ink}});
+                    continue;
+                }
+            }
+        }
+        appendDetection(f,rows,r,std::move(text),b.confidence,ui,battle);
     }
     std::ranges::sort(rows,{},[](const Block& b){return b.box.y*2+b.box.h;});
     removeRuby(rows);
@@ -78,6 +121,7 @@ struct MobileEngine::State {
     Rect area{},image{};
     bool initialized=false;
     SceneKind scene=SceneKind::Unknown;
+    Clock::time_point movieUntil{};
     uint64_t sequence{};
     struct Job {
         uint64_t id{},centerGeneration{};
@@ -103,6 +147,7 @@ struct MobileEngine::State {
         tracker={};
         automatic={};
         router.reset();
+        movieUntil={};
         initialized=false;
     }
     void invalidateUi(const Frame::Hash& hash,Clock::time_point now){
@@ -159,8 +204,12 @@ struct MobileEngine::State {
             if(j.ui){
                 placement=intersect(env.caption(j.frame,row,row.box),area);
                 if(!row.noErase)erase=intersect(env.dirtyBounds(j.frame,row,j.layout),area);
+            }else if(j.layout.subtitles){
+                // Movie subtitles replace the source inside the measured band.
+                placement=intersect(row.box,j.layout.regions[1].pixels(area));
+                erase=placement;
             }else{
-                // Keep the subtitle layer above the native lower dialogue band.
+                // Ordinary story captions leave the native dialogue intact.
                 placement=(row.kind==0?Roi{.1,.51,.8,.06}:Roi{.06,.57,.88,.14}).pixels(area);
             }
             if(placement.w)out.captions.push_back({row.kind,{strToUtf8(row.ja),strToUtf8(row.ko)},
@@ -176,6 +225,9 @@ MobileEngine::MobileEngine(MobileOptions options,std::unique_ptr<SceneModel> mod
 MobileEngine::~MobileEngine()=default;
 void MobileEngine::configure(MobileOptions options){
     auto i=options.insets;
+    const auto mask=options.hybridSubtitleMask;
+    require(mask==Rect{} || (options.mode==DisplayMode::StorySubtitle &&
+            mask.x>=0 && mask.y>=0 && mask.w>0 && mask.h>0),"Invalid hybrid subtitle mask");
     require(i.left>=0 && i.top>=0 && i.right>=0 && i.bottom>=0 &&
             std::isfinite(options.aspect) && options.aspect>=0 &&
             options.contextTurns>=0 && options.contextTurns<=16,"Invalid mobile configuration");
@@ -211,18 +263,41 @@ FrameDecision MobileEngine::ingestFrame(FrameView source,Clock::time_point now){
     validateSize(source.width,source.height);
     auto v=viewport(source.width,source.height,s.options.insets,s.options.aspect);
     require(supportedView(v.w,v.h),"Game viewport below 320x180");
+    const auto mask=s.options.hybridSubtitleMask;
+    require(mask.x<=source.width-mask.w && mask.y<=source.height-mask.h,"Hybrid mask outside capture");
     auto pixels=source.copy();
     pixels.content=v;
+    pixels.hybridSubtitleMask=mask;
     auto frame=s.analysis.borrow(pixels);
-    const bool ui=s.options.mode==DisplayMode::InPlace;
     if(s.area!=v || s.image!=frame.rect()){
         s.resetCapture();
         s.area=v;
         s.image=frame.rect();
     }
     auto detected=s.router.classify(frame,v);
-    if(s.router.provisional())detected=SceneKind::Unknown;
-    FrameDecision decision{0,v,detected,false};
+    const auto pill=mobileSubtitlePill(frame,v);
+    const bool mobileMovie=pill.w || letterboxMovie(frame,v);
+    if(mobileMovie && detected==SceneKind::Story)s.movieUntil=now+1350ms;
+    else if(now<s.movieUntil && s.options.mode!=DisplayMode::InPlace &&
+            (s.router.provisional() || detected==SceneKind::Transition || detected==SceneKind::Story) &&
+            guideLayout(frame,v)==GuideLayout::None && !frame.hasAdvanceDiamond(v,frame.cinema(v))){
+        // A blank beat between sentences has no anchors. Retire the old
+        // line immediately, but don't start a full UI scan in the gap.
+        if(s.initialized){
+            const auto until=s.movieUntil;
+            s.resetCapture();
+            s.movieUntil=until;
+        }
+        return {0,v,SceneKind::Story,std::exchange(s.pendingClear,false),false};
+    }else s.movieUntil={};
+    // Auto keeps SceneRouter's conservative Full route on unclassified screens.
+    // Story-only can still look for dialogue without a positive HUD anchor.
+    const bool automatic=s.options.mode==DisplayMode::AutoRoute;
+    if(s.router.provisional() && !automatic)detected=SceneKind::Unknown;
+    const auto route=routeFor(detected);
+    const bool ui=s.options.mode==DisplayMode::InPlace ||
+                  (automatic && route!=ScanRoute::Dialogue && route!=ScanRoute::Pause);
+    FrameDecision decision{0,v,detected,false,ui};
     if(detected==SceneKind::Transition || (!ui && !storyAllowed(detected))){
         s.resetCapture();
         decision.clear=std::exchange(s.pendingClear,false);
@@ -230,6 +305,14 @@ FrameDecision MobileEngine::ingestFrame(FrameView source,Clock::time_point now){
     }
     decision.clear=std::exchange(s.pendingClear,false);
     const bool force=!s.initialized || s.scene!=detected;
+    const bool wasDialogue=routeFor(s.scene)==ScanRoute::Dialogue;
+    if(automatic && s.initialized && wasDialogue!=(route==ScanRoute::Dialogue)){
+        // Keep history, cache, sequence and classifier confidence across route changes.
+        s.job.reset();
+        s.snapshot.reset();
+        s.tracker={};
+        s.automatic={};
+    }
     s.initialized=true;
     s.scene=detected;
     Config layout;
@@ -238,6 +321,7 @@ FrameDecision MobileEngine::ingestFrame(FrameView source,Clock::time_point now){
         auto hash=frame.hash(v,false);
         const auto phase=s.job?UiPhase::autoRequest:UiPhase::displayed;
         if(force || Frame::changed(hash,s.screen,false) || Frame::interiorChanged(hash,s.screen) ||
+           (automatic && !s.snapshot && Frame::panelChanged(hash,s.screen)) ||
            (s.snapshot && s.snapshot->stale(frame,hash,phase,false,now))){
             s.invalidateUi(hash,now);
             decision.clear=true;
@@ -246,11 +330,19 @@ FrameDecision MobileEngine::ingestFrame(FrameView source,Clock::time_point now){
             s.job->latestAt=now;
             return decision;
         }
+        // AutoScan's desktop starvation cap must not schedule full-frame
+        // mobile OCR in the middle of continuous walking or scrolling.
+        if(automatic && now-s.automatic.changedAt<400ms)return decision;
         if(!s.automatic.due(now))return decision;
         s.automatic.pending=false;
         s.automatic.lastStarted=now;
     }else{
         layout=storyLayout(layout,frame,v);
+        // Report the active strip even between tickets for capture diagnostics.
+        if(layout.subtitles){
+            decision.ocrRegion=layout.regions[1].pixels(v);
+            decision.subtitlePill=decision.ocrRegion==pill;
+        }
         auto signature=storyHashes(frame,v,layout);
         // The published layer can still be the preceding narration. Only
         // the active ticket owns its invalidation. Unclassified OCR checks
@@ -261,6 +353,20 @@ FrameDecision MobileEngine::ingestFrame(FrameView source,Clock::time_point now){
             decision.clear=true;
         }
         s.tracker.observeStory(signature,now,force);
+        if(layout.subtitles && mobileMovie){
+            // A movie never scans the narration band. The 100 ms desktop
+            // subtitle cap expires between mobile polls, even mid-typewriter.
+            // Wait for one settled sample and don't OCR an empty gutter.
+            s.tracker.centerPending=false;
+            if(now-s.tracker.stable<subtitleSettle)return decision;
+            if(s.tracker.storyPending && std::ranges::none_of(signature,[](const Frame::Hash& band){
+                return std::ranges::any_of(band,[](uint8_t cell){return cell!=0;});
+            })){
+                s.tracker.cancelPending();
+                s.tracker.display.commit({},now);
+                return decision;
+            }
+        }
         auto due=s.tracker.storyPass(frame,v,layout,frame.cinema(v),now);
         if(!due || s.job)return decision;
         pass=*due;

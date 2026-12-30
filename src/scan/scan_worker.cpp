@@ -146,16 +146,16 @@ void AppController::Worker::refreshVisible(const Frame* captured,Clock::time_poi
         if(!fresh){refreshLayer.beginAttempt(started);return;}
         captured=&extra.emplace(std::move(*fresh));
     }
-    // We already hold the captured frame; do not discard a 2-6 ms paint because
-    // 4K BitBlt or classification consumed most of the foreground poll interval (25 ms by default).
-    auto deadline=std::max(std::min(limit,started+interval),Clock::now()+refreshBudget+4ms);
+    // Keep enough time for validation and one atomic repaint even when
+    // BitBlt or classification consumed most of the foreground interval.
+    auto deadline=liveRefreshDeadline(std::min(limit,started+interval),Clock::now(),captured->w,captured->h);
     if(auto layer=s.refreshFrame(refreshLayer,*captured,storyMode,started,deadline))
         publishLayer(std::move(layer),refreshLayer,s.anchors.showingUi);
 }
 
 void AppController::Worker::tick(Clock::time_point started,CaptureCadence::Pass pass) {
-    if(!pass.canCapture(started))return;
     region = task.target.client;
+    if(!pass.canCapture(started,paintReserve(region.w,region.h)))return;
     view = viewport(region.w, region.h);
     auto grab = analysis.capture(region);
     if (!grab) throw std::runtime_error(utf(grab.error().message));

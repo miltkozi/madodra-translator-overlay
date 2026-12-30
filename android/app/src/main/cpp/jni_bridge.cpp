@@ -125,11 +125,13 @@ NATIVE(void, nativeLoadGlossary)(JNIEnv* env, jobject, jlong h, jbyteArray data)
         return 0;
     });
 }
-NATIVE(void, nativeSetViewport)(JNIEnv* env, jobject, jlong h, jboolean ui,
-                               jint l, jint t, jint r, jint b, jdouble aspect) {
+NATIVE(void, nativeSetViewport)(JNIEnv* env, jobject, jlong h, jint mode,
+                               jint l, jint t, jint r, jint b, jdouble aspect,
+                               jint maskX, jint maskY, jint maskW, jint maskH) {
     boundary(env, [&] {
-        session(h).engine.configure({ui ? DisplayMode::InPlace : DisplayMode::StorySubtitle,
-                                     {l, t, r, b}, aspect, 4});
+        constexpr DisplayMode modes[]{DisplayMode::StorySubtitle, DisplayMode::InPlace, DisplayMode::AutoRoute};
+        require(mode >= 0 && size_t(mode) < std::size(modes), "Invalid routing mode");
+        session(h).engine.configure({modes[mode], {l, t, r, b}, aspect, 4, {maskX, maskY, maskW, maskH}});
         return 0;
     });
 }
@@ -145,11 +147,13 @@ NATIVE(jlongArray, nativeIngestFrameRgba)(JNIEnv* env, jobject, jlong h, jobject
         // FrameView::copy checks row padding and the final accessible byte before reading.
         auto d = session(h).engine.ingestFrame({{ptr, size_t(size)}, w, height, size_t(stride), size_t(pixel)});
         auto v = d.viewport;
-        jlong fields[]{jlong(d.ticket), d.clear, v.x, v.y, v.w, v.h};
-        auto result = env->NewLongArray(6);
+        auto r = d.ocrRegion;
+        jlong fields[]{jlong(d.ticket), d.clear, v.x, v.y, v.w, v.h, d.ui, r.x, r.y, r.w, r.h, d.subtitlePill};
+        constexpr auto count = jsize(std::size(fields));
+        auto result = env->NewLongArray(count);
         check(env);
         require(result != nullptr, "Allocation failed");
-        env->SetLongArrayRegion(result, 0, 6, fields);
+        env->SetLongArrayRegion(result, 0, count, fields);
         check(env);
         return result;
     });

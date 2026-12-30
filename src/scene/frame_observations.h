@@ -41,7 +41,7 @@ class FrameAnalysis {
 public:
     Slot<GuideLayout> layout,keyboard;
     Slot<bool> movie,film,cinema,reward,gacha,transition;
-    Slot<Rect> speech,dual;
+    Slot<Rect> speech,dual,subtitlePill;
     Slot<Foreground> front;
     Slot<CommandSelection> command;
     Slot<unsigned> pickups;
@@ -58,7 +58,9 @@ public:
     // Offline replays own their input pixels and explicitly start a new epoch.
     Frame borrow(const Frame& source){
         invalidate();
-        Frame f; f.w=source.w;f.h=source.h;f.content=source.content;f.dib=source.pixels();attach(f);
+        Frame f; f.w=source.w;f.h=source.h;f.content=source.content;
+        f.hybridSubtitleMask=source.hybridSubtitleMask;
+        f.dib=source.pixels();attach(f);
         return f;
     }
     template<class T,class Fn>

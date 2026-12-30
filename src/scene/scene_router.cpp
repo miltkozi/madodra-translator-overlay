@@ -7,14 +7,34 @@ using hud_detail::Hud;
 bool transition(const Frame& f,Rect v){
     return FrameAnalysis::get(f,v,&FrameAnalysis::transition,[&]() -> bool {
         if(storyKeys(f,v) || f.movie(v))return false;
-        if(f.whiteout(v))return !rewardToast(f,v) && !actionStrip(guideLayout(f,v));
+        if(f.whiteout(v))return !mobileSubtitlePill(f,v).w && !rewardToast(f,v) && !actionStrip(guideLayout(f,v));
         if(v.w<=0 || v.h<=0)return false;
         Hud h{f,v};int lit=0;
         for(int y=0;y<40;++y)for(int x=0;x<64;++x)
             if(h.lum(15+x*30,13+y*27)>13 && ++lit>204)return false;
-        return true;
+        // OCR, revalidation and routing must agree on subtitles over a fade.
+        return !letterboxMovie(f,v) && !mobileSubtitlePill(f,v).w;
     });
 }
+// Touch layouts can put the close glyph outside the centered 16:9 view.
+// Two separate light action buttons on a dim panel are not story text, even
+// when the left caption sits entirely inside the dialogue ROI.
+static bool pairedModal(const Hud& h){
+    if(h.lum(960,860)>100)return false;
+    for(int x:{725,1195}){
+        if(h.bright(x-160,830,320,60,120)<48 ||
+           h.bright(x-160,772,320,30,100)>5 ||
+           h.bright(x-160,920,320,30,100)>5)return false;
+    }
+    int edges=0;
+    for(int y=330;y<=750;y+=60){
+        int left=h.lum(290,y),right=h.lum(1630,y);
+        edges+=left>=25 && left<=90 && right>=25 && right<=90 &&
+               left>h.lum(175,y)+12 && right>h.lum(1745,y)+12;
+    }
+    return edges>=5;
+}
+
 SceneKind SceneRouter::anchors(const Frame& f,Rect v){
     return FrameAnalysis::get(f,v,&FrameAnalysis::hud,[&]() -> SceneKind {
         using enum SceneKind;
@@ -57,7 +77,8 @@ SceneKind SceneRouter::anchors(const Frame& f,Rect v){
         bool cinema=f.cinema(v);
         // A bright footer button can contain an isolated diamond-like glint.
         if(!cinema && h.key(1745) && !h.key(1137) && h.key(1500) && h.key(1580))return MenuPopup;
-        if(f.hasAdvanceDiamond(v,cinema) || f.film(v))return Story;
+        if(!storyKeys(f,v) && pairedModal(h))return MenuPopup;
+        if(letterboxMovie(f,v) || mobileSubtitlePill(f,v).w || f.hasAdvanceDiamond(v,cinema) || f.film(v))return Story;
         if(h.key(1137) && h.key(1360) && ((h.key(645) && h.key(902)) || cinema))return Story;
         // In a controller layout the keyboard strip can be hidden.
         int y=cinema?748:820;

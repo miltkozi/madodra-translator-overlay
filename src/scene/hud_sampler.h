@@ -49,8 +49,8 @@ struct Hud {
         auto movieKey=[&](int x){return bright(x,1030,24,30,movieLum)>(v.h<=360?23:29);};
         if(movieKey(1745) && movieKey(1540) && bright(1600,1030,24,30,movieLum)>20 &&
            !movieKey(1400) && !movieKey(1137))return movieKey(1300)?Cinema:PauseOnly;
-        if(keys({395,650,842,1059,1687}))return Home;
-        if(v.h<300){
+        bool home=keys({395,650,842,1059,1687});
+        if(!home && v.h<300){
             // A Home cap may straddle two pixels on tiny clients. Require
             // the full five-key pattern, with three unambiguous anchors.
             int solid=0,visible=0;
@@ -58,7 +58,17 @@ struct Hud {
                 solid+=key(x);
                 visible+=bright(x,1030,24,30,170)>22;
             }
-            if(solid>=3 && visible==5)return Home;
+            home=solid>=3 && visible==5;
+        }
+        if(home){
+            // A staircase or horizontal flare lights every key position, including
+            // Corridor's. Require separate caps with darker adjacent gaps.
+            int distinct=0;
+            for(int x:{395,650,842,1059,1687}){
+                int sides=std::min(bright(x-30,1030,24,30),bright(x+30,1030,24,30));
+                distinct+=bright(x,1030,24,30)>=sides+12;
+            }
+            return distinct>=3?Home:None;
         }
         if(keys({842,1116,1358,1611,1745}))return Corridor;
         auto keyboard=storyKeyboard();

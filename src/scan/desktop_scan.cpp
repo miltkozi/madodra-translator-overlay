@@ -24,7 +24,7 @@ std::shared_ptr<const Frame> ScanState::refreshFrame(RefreshLayer& layer,const F
         if(!anchors.ui.canRepaint(frame,plate))return {};
     }else if(!dialogue.guidesPresent(frame,view) ||
              (storyMode && dialogue.display.inStory() && dialogue.display.replaced(frame)))return {};
-    if(refreshBackground(layer,frame,now,deadline))return layer.snapshot();
+    if(refreshBackground(layer,frame,now,deadline,PaintAdmission::Validated))return layer.snapshot();
     return {};
 }
 

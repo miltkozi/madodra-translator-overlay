@@ -193,6 +193,30 @@ bool StoryDisplay::followMotion(const Frame& f){
 // Four dialogue quadrants keep a single newly typed kana visible in a wide ROI.
 Signature storyHashes(const Frame& f, Rect view, const Config& cfg) {
     Signature sig{};
+    if(cfg.subtitles){
+        auto r=mobileSubtitlePill(f,view);
+        if(r.w){
+            // Keep a fixed sampling grid as the measured edges move by a
+            // pixel. Average only the light stroke contribution, including
+            // antialiased pink. Neither video flank contributes to the hash.
+            const int cell=std::max({1,view.h/110,(view.w+287)/288});
+            const int cols=(view.w+cell-1)/cell;
+            auto& hash=sig[1];
+            // Normalize accepted strokes against the dark plate. A dim glyph
+            // has the same weight as a white one, and empty cells stay zero.
+            const int rows=std::min(r.h,int(hash.size())/cols);
+            for(int j=0;j<rows;++j){
+                int y0=r.y+j*r.h/rows,y1=r.y+(j+1)*r.h/rows;
+                for(int i=(r.x-view.x)/cell;view.x+i*cell<r.right();++i){
+                    int x0=view.x+i*cell,sum=0;
+                    for(int y=y0;y<y1;++y)for(int x=std::max(x0,r.x);x<std::min(x0+cell,r.right());++x)
+                        sum+=luminance(f.pixels()[size_t(y)*f.w+x])>115;
+                    hash[j*cols+i]=uint8_t(255*sum/(cell*(y1-y0)));
+                }
+            }
+            return sig;
+        }
+    }
     for (size_t i = 0; i < 4; ++i) {
         if ((i == 2 && !cfg.choices) || (i == 3 && !cfg.episode)) continue;
         auto r = cfg.regions[i].pixels(view);
@@ -204,7 +228,9 @@ Signature storyHashes(const Frame& f, Rect view, const Config& cfg) {
         for (int j = 0; j < 4; ++j) {
             int x = j % 2 ? r.w / 2 : 0, y = j / 2 ? r.h / 2 : 0;
             int width = j % 2 ? r.w - x : r.w / 2, height = j / 2 ? r.h - y : r.h / 2;
-            sig[j ? 3 + j : 1] = f.hash({r.x + x, r.y + y, width, height}, true,true,false,cfg.subtitles);
+            // Pink antialiased text on a black bar lacks the bright pill outline.
+            bool bar=cfg.subtitles && r==letterboxBand.pixels(view);
+            sig[j ? 3 + j : 1] = f.hash({r.x + x, r.y + y, width, height}, true,true,bar,cfg.subtitles && !bar,bar);
         }
     }
     if(!cfg.subtitles)sig[7] = f.narrationHash(narrationBand.pixels(view));

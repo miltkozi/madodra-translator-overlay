@@ -8,6 +8,9 @@ inline constexpr bool supportedView(int width,int height){return width>=320 && h
 inline constexpr double cinemaShift = .061, cinemaSampleY = .911;
 inline constexpr Roi narrationBand{.14,.26,.72,.48};
 inline constexpr Roi movieBand{.14,.75,.72,.15};
+inline constexpr Roi letterboxBand{.04,.87,.92,.11};
+bool letterboxMovie(const Frame&,Rect);
+Rect mobileSubtitlePill(const Frame&,Rect);
 Config storyLayout(const Config&,const Frame&,Rect);
 void splitResultLabels(const Frame&,Rect,Blocks&);
 inline constexpr Roi pickupBand{.044,.103,.238,.224};

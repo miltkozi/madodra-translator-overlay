@@ -15,10 +15,10 @@ struct CaptureCadence {
     struct Pass {
         bool analyze;
         Clock::time_point deadline;
-        bool canCapture(Clock::time_point start)const{
+        bool canCapture(Clock::time_point start,Clock::duration reserve=refreshBudget)const{
             // Leave room for the capture and validation as well as one
             // indivisible paint. A due analysis always takes precedence.
-            return analyze || start+2*refreshBudget<deadline;
+            return analyze || start+2*reserve<deadline;
         }
     };
     Pass begin(Clock::time_point started,int poll,int mode){
