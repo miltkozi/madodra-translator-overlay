@@ -11,6 +11,7 @@ const OcrModel& ocrModelChoice(std::wstring_view,int step=0);
 Path ocrModels(const Path&,int adapterIndex,uint64_t vramMiB,std::wstring_view model=L"auto");
 Str previewOcrTier(const Config&,const Path& directory=root/L"ocr_gpu");
 void recoverFilmLine(const Frame&,Rect,Blocks&,const std::function<Blocks(const Frame&)>&);
+void recoverStoryHead(const Frame&,Rect,Rect,Blocks&,const std::function<Blocks(const Frame&,Rect)>&);
 class OcrGpu;
 struct OcrFailures{
     unsigned count=0;

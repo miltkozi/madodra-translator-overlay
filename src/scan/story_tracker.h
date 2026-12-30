@@ -139,7 +139,7 @@ inline bool storyAllowed(SceneKind hud) {
 }
 
 class StoryTracker {
-    Clock::time_point bracketUntil{}, retryAfter{}, guideCheck{};
+    Clock::time_point bracketUntil{}, retryAfter{}, bodyRetryAt{}, guideCheck{};
     GuideLayout guideStrip=GuideLayout::None;
 public:
     void leaveDialogue(){guideCheck={};guideStrip=GuideLayout::None;}
@@ -147,7 +147,7 @@ public:
     bool guidesPresent(const Frame& f,Rect view)const{
         return guides.empty() || guideLayout(f,view)==guideStrip;
     }
-    void cancelPending(){storyPending=centerPending=lowerEmpty=false;retryAfter=bracketUntil={};}
+    void cancelPending(){storyPending=centerPending=lowerEmpty=false;retryAfter=bracketUntil=bodyRetryAt={};}
     bool storyPending=false;
     StoryDisplay display;
     Blocks guides;
@@ -166,7 +166,7 @@ public:
     struct Observation { bool invalidated, emptyBar; };
     Observation observeFrame(const Frame&,Rect,const Config&,Clock::time_point,bool force,
                              bool watchCenter,bool provisional,bool subtitleBar);
-    bool confirmRead(const Blocks&,bool centered,NarrationScan,const Frame&,Rect,bool film,bool cinema,Clock::time_point);
+    bool confirmRead(const Blocks&,bool centered,NarrationScan,const Frame&,Rect,const Config&,bool cinema,Clock::time_point);
     bool observeStory(const Signature&, Clock::time_point, bool force, bool watchCenter=true);
     std::optional<NarrationScan> storyPass(Clock::time_point, int debounce, bool diamond, bool subtitles = false) const;
     std::optional<NarrationScan> storyPass(const Frame&,Rect,const Config&,bool cinema,Clock::time_point) const;

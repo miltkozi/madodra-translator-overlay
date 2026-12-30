@@ -285,8 +285,23 @@ StoryTracker::Observation StoryTracker::observeFrame(const Frame& frame,Rect vie
 }
 
 bool StoryTracker::confirmRead(const Blocks& rows,bool centered,NarrationScan pass,const Frame& frame,
-                               Rect view,bool film,bool cinema,Clock::time_point now){
-    const bool unmarked=!centered && !cinema && !film && !frame.hasAdvanceDiamond(view,cinema);
+                               Rect view,const Config& layout,bool cinema,Clock::time_point now){
+    const bool dialogue=!centered && !cinema && !layout.subtitles;
+    const bool unmarked=dialogue && !frame.hasAdvanceDiamond(view,cinema);
+    // Only a nameplate (possibly accompanied by the episode title) can
+    // spend this retry. Empty beats use confirmEmpty's own deadline.
+    if(dialogue && !unmarked && bodyRetryAt==Clock::time_point{} &&
+       std::ranges::any_of(rows,[](const Block& b){return b.kind==0;}) &&
+       std::ranges::all_of(rows,[](const Block& b){return b.kind==0 || b.kind==4;}) &&
+       storyKeys(frame,view)){
+        auto band=layout.regions[1].pixels(view);
+        band.h/=2;
+        if(storyBaselineInk(frame,band).w){
+            bodyRetryAt=now+80ms;
+            dirtyStory(now);
+            return false;
+        }
+    }
     return !holdIncomplete(rows,unmarked,now) && acceptStoryRead(rows,centered,pass,now);
 }
 
@@ -295,6 +310,16 @@ bool StoryTracker::observeStory(const Signature& next, Clock::time_point now, bo
     bool center=force || Frame::changed(next[7],story[7],true);
     if (lower) {
         bracketUntil={};
+        // The deadline also marks a consumed retry. Titles, speaker
+        // animations, choices and forced observations cannot rearm it.
+        if(bodyRetryAt!=Clock::time_point{}){
+            for(int i:{1,4,5,6}){
+                if(Frame::changed(next[i],story[i],true) || dialogueInkChanged(next[i],story[i])){
+                    bodyRetryAt={};
+                    break;
+                }
+            }
+        }
         display.emptyOnce=false;
         dirtyStory(now);
         // Keep the growth deadline through balanced churn as glyphs move
@@ -327,6 +352,7 @@ bool StoryTracker::observeStory(const Signature& next, Clock::time_point now, bo
 Clock::time_point StoryTracker::nextStoryWake(Clock::time_point captured, const Config& layout) const {
     const int delay = display.delay(layout.debounce);
     if (storyPending) {
+        if(captured<bodyRetryAt)return bodyRetryAt;
         if(captured<retryAfter)return retryAfter;
         if(captured<bracketUntil)return bracketUntil;
         // Probe the diamond once at its earliest deadline, then keep polling
@@ -349,6 +375,7 @@ Clock::time_point StoryTracker::nextStoryWake(Clock::time_point captured, const 
 
 std::optional<NarrationScan> StoryTracker::storyPass(Clock::time_point now, int debounce, bool diamond, bool subtitles) const {
     const int delay=display.delay(debounce);
+    if(storyPending && now<bodyRetryAt)return {};
     if(storyPending && !diamond && (now<bracketUntil || now<retryAfter))return {};
     const auto cap=subtitles?subtitleCap:diamond?diamondCap:dialogueCap;
     // Auto-advance can replace the speaker without ever showing a diamond.
@@ -449,7 +476,7 @@ bool StoryTracker::expireStoryLayout(bool film, bool cinema, Clock::time_point n
         (display.showingFilm == film && display.showingCinema == (cinema && !film))) return false;
     if(display.showingFilm && !film)display.filmExitUntil=now+3s;
     display.commit({}, now);
-    bracketUntil={};
+    bracketUntil=bodyRetryAt={};
     dirtyStory(now);
     return true;
 }

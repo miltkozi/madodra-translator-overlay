@@ -118,12 +118,99 @@ void normalizeLabel(Block& line,Rect view){
 
 }
 
+// Require a sustained horizontal spread on both baselines. Isolated bright
+// pixels in the gap must not enlarge the bounds or merge the two rows.
+Rect storyBaselineInk(const Frame& f,Rect band){
+    if(band.w<4 || band.h<5 || band.x<0 || band.y<0 || band.right()>f.w || band.bottom()>f.h)return {};
+    int left=band.right(),right=band.x,top=band.bottom(),bottom=band.y;
+    int bright=0,dark=0,rows=0;
+    for(int y=band.y;y<band.bottom();++y){
+        auto row=f.pixels().data()+size_t(y)*f.w;
+        int first=band.right(),last=band.x,lit=0;
+        for(int x=band.x;x<band.right();++x){
+            int l=luminance(row[x]);
+            dark+=l<100;
+            if(l<=172)continue;
+            // An isolated highlight in an otherwise occupied scanline
+            // must not stretch the crop to a distant column.
+            if((x==band.x || luminance(row[x-1])<=172) &&
+               (x+1==band.right() || luminance(row[x+1])<=172) &&
+               (y==band.y || luminance(row[x-f.w])<=172) &&
+               (y+1==band.bottom() || luminance(row[x+f.w])<=172))continue;
+            ++lit;
+            first=std::min(first,x);
+            last=x+1;
+        }
+        if(lit<3 || last-first<band.h/2)continue;
+        ++rows;
+        bright+=lit;
+        left=std::min(left,first);right=std::max(right,last);
+        top=std::min(top,y);bottom=y+1;
+    }
+    const Rect ink{left,top,right-left,bottom-top};
+    if(rows<band.h/5 || ink.h<band.h*2/7 || ink.h>band.h*4/5 || ink.w<ink.h*2 ||
+       dark*4<3*band.w*band.h || bright<ink.w ||
+       bright>ink.w*ink.h/2 || f.strokeCount(ink)<16)return {};
+    return ink;
+}
+
+// A costume ornament can look like a kanji between two real baselines.
+// Collect evidence once per box. The outermost supported centers let each
+// suspect test both neighbors in constant time, even with 4096 detections.
+struct StoryRowEvidence {
+    bool valid=false,suspect=false;
+};
+static std::vector<StoryRowEvidence> storyEvidence(const Frame& f,Rect view,Rect band,const Blocks& rows,bool subtitles){
+    const int mid=band.y+band.h/2;
+    int upper=band.bottom(),lower=band.y;
+    std::vector<StoryRowEvidence> evidence(rows.size());
+    for(size_t i=0;i<rows.size();++i){
+        const auto& b=rows[i];
+        auto r=b.box;
+        auto& info=evidence[i];
+        info.valid=validStoryHeight(r,view);
+        if(!info.valid || subtitles || rows.size()<3 || b.narration ||
+           !inside(r,band) || !japanese(b.ja) || band.x<0 || band.y<0 ||
+           band.right()>f.w || band.bottom()>f.h)continue;
+        int cy=r.y+r.h/2;
+        bool top=abs(cy-(mid-band.h/4))<=band.h/10;
+        bool bottom=abs(cy-(mid+band.h/4))<=band.h/10;
+        auto ch=scalarAt(b.ja,0);
+        bool kanji=(ch>=0x3400 && ch<=0x9fff) || supplementaryKanji(ch);
+        bool candidate=kanji && scalarCount(b.ja)==1 && abs(cy-mid)<=band.h/5;
+        if(!top && !bottom && !candidate)continue;
+        int x0=std::max(r.x,band.x),x1=std::min(r.right(),band.right());
+        int y0=std::max(r.y,band.y),y1=std::min(r.bottom(),band.bottom());
+        int lit=0,lines=0;
+        for(int y=y0;y<y1;++y){
+            auto pixels=f.pixels().data()+size_t(y)*f.w;
+            int count=0;
+            for(int x=x0;x<x1;++x)count+=luminance(pixels[x])>145;
+            lit+=count;
+            lines+=count>=2;
+            if(lit>=r.h && lines>=std::max(3,r.h/6))break;
+        }
+        info.suspect=candidate && !lit;
+        if(lit<r.h || lines<std::max(3,r.h/6))continue;
+        if(top)upper=std::min(upper,cy);
+        if(bottom)lower=std::max(lower,cy);
+    }
+    for(size_t i=0;i<rows.size();++i){
+        auto r=rows[i].box;
+        int cy=r.y+r.h/2;
+        if(cy<=upper || cy>=lower)evidence[i].suspect=false;
+    }
+    return evidence;
+}
+
 bool selectStory(const Frame& f,Rect view,const Config& cfg,Rect speaker,Blocks& rows,
                  std::optional<Block>& name,std::optional<Block>& body){
     const auto dialogue=cfg.regions[1].pixels(view);
-    for(auto& row:rows){
+    const auto evidence=storyEvidence(f,view,dialogue,rows,cfg.subtitles);
+    for(size_t i=0;i<rows.size();++i){
+        auto& row=rows[i];
         auto r=row.box;
-        if(!validStoryHeight(r,view))continue;
+        if(!evidence[i].valid)continue;
         auto& s=row.ja;
         if(!cfg.subtitles && inside(r,speaker) && !name){
             auto first=s.find_first_not_of(L"◇◆+ ー・");
@@ -140,6 +227,15 @@ bool selectStory(const Frame& f,Rect view,const Config& cfg,Rect speaker,Blocks&
             row.kind=0;name=row;continue;
         }
         if(!inside(r,dialogue) || !japanese(s))continue;
+        if(evidence[i].suspect)continue;
+        // Stabilize cache keys when the recognizer alternates punctuation
+        // width on a short first line (two narrow marks share one cell).
+        if(!cfg.subtitles && r.y<dialogue.y+dialogue.h/2 && r.w<view.h/4 &&
+           s.size()>=2 && s.find_last_not_of(L"！!")!=s.npos){
+            auto marks=s.size()-1-s.find_last_not_of(L"！!");
+            if(marks==2)s.replace(s.size()-2,2,L"!!");
+            else if(marks==1 && s.size()<=3 && jp(scalarAt(s,0)))s.back()=L'！';
+        }
         if(cfg.subtitles && !subtitleCandidate(f,view,row))continue;
         if(floorLabel(s,r,view) || textRules::matches(s,textRules::nonDialogue))return false;
         if(!cfg.subtitles && r.y>dialogue.bottom()-r.h-1 && r.h<view.h/40)continue;

@@ -80,7 +80,7 @@ void AppController::Worker::processStory(const Frame& frame) {
         auto found = recognize(frame, layout, false,*pass);
         if (stop()) return;
         bool centered=StoryDisplay::isCentered(*found);
-        if(!s.dialogue.confirmRead(*found,centered,*pass,frame,view,layout.subtitles,cinema,now))return;
+        if(!s.dialogue.confirmRead(*found,centered,*pass,frame,view,layout,cinema,now))return;
         auto next = StoryDisplay::identity(*found);
         auto action = s.dialogue.display.inspect(next);
         if (action == StoryDisplay::Action::keep && !next.empty() && cfgNow.story && s.dialogue.display.moved(*found)) {

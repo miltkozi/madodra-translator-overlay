@@ -55,41 +55,13 @@ std::optional<Rect> movieInk(const Frame& f,Rect view,Rect band,Rect r){
     return Rect{r.x,top,r.w,height};
 }
 
-// Require a sustained horizontal spread on both baselines. Isolated bright
-// pixels in the gap must not enlarge the bounds or merge the two rows.
-Rect baselineInk(const Frame& f,Rect band){
-    int left=band.right(),right=band.x,top=band.bottom(),bottom=band.y;
-    int bright=0,dark=0,rows=0;
-    for(int y=band.y;y<band.bottom();++y){
-        auto row=f.pixels().data()+size_t(y)*f.w;
-        int first=band.right(),last=band.x,lit=0;
-        for(int x=band.x;x<band.right();++x){
-            int l=luminance(row[x]);
-            dark+=l<100;
-            if(l<=172)continue;
-            ++lit;
-            first=std::min(first,x);
-            last=x+1;
-        }
-        if(lit<3 || last-first<band.h/2)continue;
-        ++rows;
-        bright+=lit;
-        left=std::min(left,first);right=std::max(right,last);
-        top=std::min(top,y);bottom=y+1;
-    }
-    const Rect ink{left,top,right-left,bottom-top};
-    if(rows<band.h/5 || ink.h<band.h*2/7 || ink.h>band.h*4/5 || ink.w<ink.h*2 ||
-       dark*4<3*band.w*band.h || bright<ink.w ||
-       bright>ink.w*ink.h/2 || f.strokeCount(ink)<16)return {};
-    return ink;
-}
 
 struct DialogueInk { Rect upper{},lower{}; };
 DialogueInk dialogueInk(const Frame& f,Rect band){
     const int half=band.h/2;
-    auto lower=baselineInk(f,{band.x,band.y+half,band.w,band.h-half});
+    auto lower=storyBaselineInk(f,{band.x,band.y+half,band.w,band.h-half});
     if(!lower.w || lower.y<=band.y+half)return {};
-    auto upper=baselineInk(f,{band.x,band.y,band.w,half});
+    auto upper=storyBaselineInk(f,{band.x,band.y,band.w,half});
     if(!upper.w || upper.bottom()>=band.y+half)return {};
     return {upper,lower};
 }
@@ -473,7 +445,7 @@ MobileBatch MobileEngine::ingestOcr(uint64_t ticket,std::span<const MobileBox> b
             }
             j.pass=NarrationScan::Skip;
         }
-        if(!s.tracker.confirmRead(j.rows,j.centered,j.pass,j.frame,s.area,j.layout.subtitles,
+        if(!s.tracker.confirmRead(j.rows,j.centered,j.pass,j.frame,s.area,j.layout,
                                   j.frame.cinema(s.area),j.captured)){
             s.job.reset();
             return out;

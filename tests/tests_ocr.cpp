@@ -46,6 +46,197 @@ Result<Blocks> TimedOcr::scan(const Frame& frame,Rect view,const Config& config,
     }
     return result;
 }
+void TestSuite::storyShort(){
+    {
+        auto f=Frame::load(dir/L"story_shaa_raw_2026-12-30.jpg");
+        const auto v=f.view();
+        const auto band=storyLayout(cfg,f,v).regions[1].pixels(v);
+        auto upper=band;
+        upper.h/=2;
+        const auto ink=storyBaselineInk(f,upper);
+        test(ink.x==898 && ink.right()==1103,L"Measured double exclamation ink span");
+        auto retry=[&](Rect primary,Str text,float confidence){
+            Blocks rows{{1,primary,L"シャーッ!!",{},{primary}}};
+            rows.front().confidence=.94f;
+            int calls=0;
+            recoverStoryHead(f,v,band,rows,[&](const Frame&,Rect){
+                ++calls;
+                int h=v.h/27;
+                Rect box{896-ink.x+2*h,912-v.y-v.h*831/1000+h,209,50};
+                Block b{1,box,text,{},{box}};
+                b.confidence=confidence;
+                return Blocks{b};
+            });
+            require(calls==1 && rows.size()==1,"Expected a single overlapping story retry");
+            return rows.front();
+        };
+        const Rect covered{894,912,210,50},tall{894,899,212,76},clipped{894,912,197,50};
+        auto extra=retry(covered,L"シャーッ!!!",.66f);
+        test(extra.ja==L"シャーッ!!" && extra.box==covered && extra.confidence==.94f,
+             L"Weak punctuation cannot extend a covered span");
+        auto shorter=retry(tall,L"シャーッ!",.97f);
+        test(shorter.ja==L"シャーッ!!" && shorter.box==tall && shorter.confidence==.94f,
+             L"Better fit cannot truncate the original punctuation");
+        auto wider=retry(clipped,L"シャーッ!!",.90f);
+        test(wider.ja==L"シャーッ!!" && wider.box.right()==1105 && wider.lines.size()==1 &&
+             wider.lines.front()==wider.box && wider.confidence==.94f,
+             L"Same reading repairs clipped erase bounds without reducing confidence");
+        auto weak=retry(clipped,L"シャーッ!!!",.66f);
+        test(weak.ja==L"シャーッ!!" && weak.box==clipped,L"Weak punctuation rejected even at a clipped edge");
+        auto fringe=retry({894,912,208,50},L"シャーッ!!!",.99f);
+        test(fringe.ja==L"シャーッ!!",L"One antialiased edge pixel cannot justify an extra glyph");
+    }
+    {
+        auto f=Frame::load(dir/L"story_nn_translated_2026-12-30.jpg");
+        const auto v=f.view();
+        auto layout=storyLayout(cfg,f,v);
+        const auto band=layout.regions[1].pixels(v);
+        auto upper=band;
+        upper.h/=2;
+        const auto ink=storyBaselineInk(f,upper);
+        const int h=v.h/27;
+        auto protect=[&](Rect primary,Str candidate,float confidence,bool improved=false){
+            Blocks rows{{1,primary,L"ん…？",{},{primary}}};
+            rows.front().confidence=.94f;
+            int calls=0;
+            recoverStoryHead(f,v,band,rows,[&](const Frame& input,Rect){
+                ++calls;
+                Rect box{938,913,120,56};
+                if(&input!=&f){
+                    box.x-=ink.x-2*h;
+                    box.y-=v.y+v.h*831/1000-h;
+                }
+                Block b{1,box,candidate,{},{box}};
+                b.confidence=confidence;
+                return Blocks{b};
+            });
+            return calls==1 && rows.size()==1 && rows[0].ja==L"ん…？" &&
+                   rows[0].box==(improved?united(Rect{938,913,120,56},ink):primary) &&
+                   rows[0].confidence==(improved?confidence:.94f);
+        };
+        test(protect({934,932,128,90},L"ん…？",.90f),L"Overlapping retry across midpoint is not a new line");
+        test(protect({934,932,128,90},L"ん…？",.96f,true),L"Better fit replaces the same oversized span exactly once");
+        test(protect({943,911,111,55},L"別の人",.72f),L"Weak unrelated retry preserves valid primary");
+        test(protect({943,911,111,55},L"別の人",.99f),L"Confidence alone cannot replace a different reading");
+        test(protect({943,911,111,55},L"ん…？",.70f),L"Weak duplicate never displaces valid primary");
+
+        auto state=std::make_unique<ScanState>();
+        auto& tracker=state->dialogue;
+        auto now=Clock::now();
+        auto sig=storyHashes(f,v,layout);
+        tracker.observeStory(sig,now,true);
+        Blocks plate{{0,{889,830,220,55},L"杏子＆さやか",{}}};
+        auto confirm=[&](const Blocks& rows,const Config& config){
+            return tracker.confirmRead(rows,false,NarrationScan::Skip,f,v,config,false,now);
+        };
+        test(!confirm(plate,layout),L"Speaker-only turn spends its single retry");
+        bool accepted=true;
+        for(int i=0;i<50;++i){
+            sig[3][0]^=1;
+            tracker.observeStory(sig,now,false);
+            now+=100ms;
+            accepted&=tracker.storyPass(f,v,layout,false,now).has_value() && confirm(plate,layout);
+        }
+        test(accepted,L"50 episode-title toggles cannot rearm a consumed body retry");
+        sig[1].fill(255);
+        tracker.observeStory(sig,now,false);
+        test(!confirm(plate,layout),L"Changed body rearms the name-only retry");
+        tracker.cancelPending();
+        tracker.display.publish(plate,false,false,now);
+        tracker.dirtyStory(now);
+        bool pending=!confirm({},layout);
+        now+=70ms;
+        test(pending && tracker.storyPass(f,v,layout,false,now) && confirm({},layout) &&
+             !tracker.storyPending,L"Empty turn confirms in two reads without a third pass");
+        tracker.dirtyStory(now);
+        test(confirm({{4,{},L"第1章",{}}},layout),L"Title-only read never requests a body retry");
+        auto custom=layout;
+        custom.regions[1]={.16,.791,.10,.149};
+        tracker.dirtyStory(now);
+        test(confirm(plate,custom),L"Customized band excludes default dialogue ink");
+    }
+    const Str emiri=L"ガサガサってやつ！",cry=L"シャーッ!!",rena=L"いつ！\nどこから連れてきたのよ！",reaction=L"ん…？";
+    for(auto tier:{L"v6m",L"5s"}){
+        auto& engine=preparedOcr(replayGpu(),tier);
+        const Str label=engine.tier+L" short dialogue / ";
+        test(engine.accelerated(),label+engine.adapter);
+        auto read=[&](const Frame& f,const Str& expected,const Str& id){
+            const auto v=f.view();
+            auto layout=storyLayout(cfg,f,v);
+            auto rows=engine.scan(f,v,layout,false,false,NarrationScan::Skip).value();
+            auto body=std::ranges::find(rows,1,&Block::kind);
+            const bool complete=body!=rows.end() && body->ja==expected &&
+                body->lines.size()==size_t(1+std::ranges::count(expected,L'\n'));
+            test(complete,label+id+L" / "+(body==rows.end()?L"(missing)":body->ja));
+            if(expected==cry){
+                int end=v.x+scaledInt(2118,v.w,3840);
+                test(complete && body->box.right()>=end && body->lines.front().right()>=end &&
+                     std::ranges::any_of(rows,[](const Block& b){return b.kind==0 && b.ja==L"？？？";}),
+                     label+id+L" / full plate and both exclamations covered");
+            }
+            return rows;
+        };
+        auto shot=[&](Str name,const Str& expected){
+            read(Frame::load(dir/(L"story_"+name+L"_2026-12-30.jpg")),expected,name);
+        };
+        shot(L"emiri_gasagasa_raw",emiri);
+        shot(L"shaa_raw",cry);
+        shot(L"rena_itsu_raw",rena);
+        shot(L"rika_kou_raw",L"マーケットのためにも\nねっ？");
+        shot(L"yuki_speaker_leak_raw",L"にゃん");
+        shot(L"rika_itaita_raw",L"いたいた、レナちゃん！");
+        shot(L"nn_translated",reaction);
+        // 30 fps, 22.54.36 (Emiri) and 00.18.35 (other turns). Observe
+        // the blank beat and typewriter frames before the first diamond.
+        auto frame=[&](int n){return Frame::load(dir/L"vid_story6"/std::format(L"{:05}.png",n));};
+        auto replay=[&](std::initializer_list<int> before,int onset,int settled,int later,const Str& expected){
+            auto state=std::make_unique<ScanState>();
+            auto& tracker=state->dialogue;
+            auto start=Clock::now();
+            auto observe=[&](const Frame& f,int n){
+                auto v=f.view();
+                auto layout=storyLayout(cfg,f,v);
+                auto t=start+std::chrono::milliseconds((n-*before.begin())*1000/30);
+                tracker.observeFrame(f,v,layout,t,n==*before.begin(),false,false,false);
+                return t;
+            };
+            for(int n:before){
+                auto f=frame(n);
+                auto t=observe(f,n);
+                test(!tracker.storyPass(f,f.view(),storyLayout(cfg,f,f.view()),false,t),
+                     label+std::to_wstring(n)+L" / no premature scan");
+            }
+            auto full=frame(onset);
+            observe(full,onset);
+            read(full,expected,std::to_wstring(onset));
+            auto f=frame(settled);
+            auto t=observe(f,settled);
+            auto v=f.view();
+            auto layout=storyLayout(cfg,f,v);
+            auto passNow=tracker.storyPass(f,v,layout,false,t);
+            auto rows=read(f,expected,std::to_wstring(settled));
+            test(passNow && tracker.confirmRead(rows,false,*passNow,f,v,layout,false,t),
+                 label+std::to_wstring(settled)+L" / settled scan without mouse");
+            tracker.display.publish(rows,false,false,t);
+            observe(f,settled+4);
+            test(!tracker.storyPending,label+L"stable frame does not repeatedly scan");
+            read(frame(later),expected,std::to_wstring(later));
+            // Force a transient name-only result on the very same pixels.
+            tracker.dirtyStory(t+200ms);
+            std::erase_if(rows,[](auto& b){return b.kind==1;});
+            auto retry=t+300ms;
+            test(!tracker.confirmRead(rows,false,NarrationScan::Skip,f,v,layout,false,retry) &&
+                 !tracker.storyPass(f,v,layout,false,retry+79ms) &&
+                 tracker.storyPass(f,v,layout,false,retry+80ms) &&
+                 tracker.confirmRead(rows,false,NarrationScan::Skip,f,v,layout,false,retry+80ms) &&
+                 !tracker.storyPending,label+std::to_wstring(settled)+L" / one bounded name-only retry");
+        };
+        replay({62421},62426,62429,62450,emiri);
+        replay({14098,14104,14106},14110,14113,14500,cry);
+        replay({7873},7877,7880,8000,rena);
+        replay({23990},23993,23996,24000,reaction);
+    }
+}
 void TimedOcr::report(){
     if(gpuTiming.prepares)output(std::format(L"GPU OCR  prepare_ms={:.3f} ({}) scan_ms={:.3f} ({})",
         gpuTiming.prepareMs,gpuTiming.prepares,gpuTiming.scanMs,gpuTiming.scans));

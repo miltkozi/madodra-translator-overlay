@@ -271,7 +271,7 @@ void recoverUnknownSpeaker(const Frame& f,Rect v,Rect band,Blocks& rows){
     auto body=std::ranges::find(rows,1,&Block::kind);
     if(v.h<540 || body==rows.end() || body->narration)return;
     auto name=std::ranges::find(rows,0,&Block::kind);
-    if(name!=rows.end() && (unknownSpeaker(name->ja) || knownUiTerm(name->ja) || latinSpeaker(name->ja)))return;
+    if(name!=rows.end() && (knownUiTerm(name->ja) || latinSpeaker(name->ja)))return;
     int mid=v.x+v.w/2,cy=band.y+band.h/2;
     int pitch=scaledInt(79,v.w,3840),half=scaledInt(43,v.h,2160);
     if(mid-2*pitch<band.x || mid+2*pitch>band.right() || cy-half<band.y || cy+half>=band.bottom())return;

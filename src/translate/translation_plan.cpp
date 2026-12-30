@@ -3,16 +3,24 @@
 
 namespace md {
 namespace {
+constexpr std::wstring_view speakerSpaces=L" \t\r\n　\u00a0\u202f";
 bool speakerEcho(std::wstring_view label,std::wstring_view prefix,std::wstring_view translated){
     if(label.empty() || prefix.empty() || (prefix.back()!=L'：' && prefix.back()!=L':'))return false;
     prefix.remove_suffix(1);
     if(prefix.empty())return false;
     Str canonical(prefix);
     repairSpeaker(canonical);
-    if(label==prefix || label==translated || label==glossaryLabel(canonical))return true;
+    auto compact=[](std::wstring_view s){
+        Str result(s);
+        std::erase_if(result,[](wchar_t c){return speakerSpaces.contains(c);});
+        return result;
+    };
+    auto key=compact(label),source=compact(prefix);
+    if(!key.empty() && (key==source || key==compact(translated) ||
+                        key==compact(glossaryLabel(canonical))))return true;
     // Legacy model spellings observed on the two event nameplates.
-    return (prefix==L"凪星そらな" && label==L"굴성지나") ||
-           (prefix==L"エリュー・アリアドネ・ミクニ" && label.ends_with(L"아리아드네 미쿠니"));
+    return (source==L"凪星そらな" && key==L"굴성지나") ||
+           (source==L"エリュー・アリアドネ・ミクニ" && key.ends_with(L"아리아드네미쿠니"));
 }
 }
 Str stripSpeaker(Str s,std::wstring_view prefix,std::wstring_view body,std::wstring_view translatedName){
@@ -23,21 +31,22 @@ Str stripSpeaker(Str s,std::wstring_view prefix,std::wstring_view body,std::wstr
     };
     if(!prefix.empty() && colon<s.find_first_of(L"\r\n") && !numeric(s,colon) &&
        speakerEcho(trim(s.substr(0,colon)),prefix,translatedName)){
-        auto remainder=trim(s.substr(colon+1));
-        if(remainder.empty())throw TranslationFailure(FailureKind::Protocol,"Empty dialogue");
+        auto begin=s.find_first_not_of(speakerSpaces,colon+1);
+        if(begin==Str::npos)throw TranslationFailure(FailureKind::Protocol,"Empty dialogue");
+        auto remainder=s.substr(begin,s.find_last_not_of(speakerSpaces)-begin+1);
         // Keep the original ambiguity guard for dialogue containing labels.
         auto pos=body.find_first_of(L"：:");
         while(pos!=body.npos && numeric(body,pos))pos=body.find_first_of(L"：:",pos+1);
         if(pos==body.npos)s=std::move(remainder);
     }
-    if(s.empty())throw TranslationFailure(FailureKind::Protocol,"Empty dialogue");
+    if(s.find_first_not_of(speakerSpaces)==Str::npos)throw TranslationFailure(FailureKind::Protocol,"Empty dialogue");
     return s;
 }
 
 bool StoryPlan::prepare(Blocks& blocks,Cache& cache,const TranslationKeys& keys,const Cancel& stop){
     items.assign(blocks.size(),{});
     pending.clear();
-    Str speaker;
+    Str speaker,translatedName;
     for(size_t i=0;i<blocks.size();++i){
         if(stop())return false;
         auto& b=blocks[i];
@@ -51,6 +60,18 @@ bool StoryPlan::prepare(Blocks& blocks,Cache& cache,const TranslationKeys& keys,
         item.input=item.prefix+b.ja;
         item.key=(b.kind==1?keys.story:keys.ui)+item.input;
         if(item.result.empty())item.result=cache.get(item.key);
+        if(b.kind==0)translatedName=item.result;
+        if(b.kind==1 && !item.result.empty()){
+            // A legacy cache value may contain just the speaker echo.
+            // Re-request it in this batch, even if the name is still
+            // pending. Only a validated reply may replace the cache.
+            auto colon=item.result.find_first_of(L"：:");
+            if(item.result.find_first_not_of(speakerSpaces)==Str::npos ||
+               (!item.prefix.empty() && colon<item.result.find_first_of(L"\r\n") &&
+                item.result.find_first_not_of(speakerSpaces,colon+1)==Str::npos &&
+                (translatedName.empty() || speakerEcho(trim(item.result.substr(0,colon)),item.prefix,translatedName))))
+                item.result.clear();
+        }
         item.fresh=item.result.empty();
         if(!item.fresh)continue;
         if(japanese(item.input))pending.push_back(i);
@@ -67,12 +88,11 @@ History StoryPlan::resolved(const Blocks& blocks,const History& history,int turn
         auto& item=items[i];
         if(b.kind==0)name=item.result;
         if(b.kind!=1)continue;
-        if(item.fresh){
-            try{item.result=stripSpeaker(std::move(item.result),item.prefix,b.ja,name);}
-            catch(...){
-                if(onValidated)onValidated(false,item.input);
-                throw;
-            }
+        // Existing caches may still contain an echo with different spacing.
+        try{item.result=stripSpeaker(std::move(item.result),item.prefix,b.ja,name);}
+        catch(...){
+            if(item.fresh && onValidated)onValidated(false,item.input);
+            throw;
         }
         if(next.empty() || next.back().first!=item.input){
             next.emplace_back(item.input,(name.empty()?L"":name+L"：")+item.result);

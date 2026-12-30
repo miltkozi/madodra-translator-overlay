@@ -714,7 +714,7 @@ void platformParity(){
         auto retry=step(elapsed,ScanRoute::Dialogue);
         check(retry.ticket!=0,"provisional recheck issued");
         auto result=mobile.ingestOcr(retry.ticket,{});
-        auto accepted=desktop->dialogue.confirmRead({},false,NarrationScan::Skip,blank,view,false,false,sample.t+elapsed);
+        auto accepted=desktop->dialogue.confirmRead({},false,NarrationScan::Skip,blank,view,Config{},false,sample.t+elapsed);
         check(accepted==(elapsed==4800ms) && accepted==result.replace && result.captions.empty(),
               "two-read story exit parity");
         if(accepted)desktop->dialogue.display.commit({},sample.t+elapsed);
@@ -996,6 +996,90 @@ void fullHeightMovie(int h,const char* raw=nullptr){
         check(engine.ingestFrame(frame,now+2200ms).ui,"play2 hold expires");
     }
 }
+void shortDialogue(){
+    check(stripSpeaker(L"유키 짱 : 냥",L"雪ちゃん：",L"にゃん",L"유키짱")==L"냥","spaced Korean echo");
+    check(stripSpeaker(L"미나미레나：언제!",L"水波レナ：",L"いつ！",L"미나미 레나")==L"언제!","unspaced Korean echo");
+    check(stripSpeaker(L"유키　짱： 냥",L"雪ちゃん：",L"にゃん",L"유키짱")==L"냥","ideographic spacing");
+    check(stripSpeaker(L"유키 짱님 : 냥",L"雪ちゃん：",L"にゃん",L"유키짱")==L"유키 짱님 : 냥","different name");
+    check(stripSpeaker(L"유키 짱 : 냥",L"雪ちゃん：",L"猫：にゃん",L"유키짱")==L"유키 짱 : 냥","literal label");
+    rejects([]{stripSpeaker(L"유키 짱 : 　",L"雪ちゃん：",L"にゃん",L"유키짱");},"empty after echo");
+    Blocks reply{{0,{},L"雪ちゃん",{}},{1,{},L"にゃん",{}}};
+    StoryPlan plan;
+    plan.items={{L"",L"雪ちゃん",L"",L"유키짱",false},{L"雪ちゃん：",L"雪ちゃん：にゃん",L"",L"유키 짱 : 냥",false}};
+    auto history=plan.resolved(reply,{},4);
+    check(plan.items.back().result==L"냥" && history.back().second==L"유키짱：냥","legacy cached speaker echo");
+    for(auto spaces:{std::string("\xc2\xa0"),std::string("\xe2\x80\xaf"),std::string("\xe3\x80\x80")}){
+        auto gap=utf8ToStr(spaces);
+        check(stripSpeaker(L"유키"+gap+L"짱:"+gap+L"냥"+gap,L"雪ちゃん：",L"にゃん",L"유키짱")==L"냥",
+              "trim Unicode horizontal spacing after speaker");
+        check(stripSpeaker(L"굴성지나"+gap+L":"+gap+L"냥",L"凪星そらな：",L"にゃん")==L"냥",
+              "legacy Sorana echo with nonbreaking spaces");
+        check(stripSpeaker(L"에류 아리아드네"+gap+L"미쿠니"+gap+L"："+gap+L"냥",
+                           L"エリュー・アリアドネ・ミクニ：",L"にゃん")==L"냥",
+              "legacy Ariadne echo with nonbreaking spaces");
+    }
+    Cache cache;
+    const Str key=L"story|雪ちゃん：にゃん";
+    cache.set(L"ui|雪ちゃん",L"유키짱");
+    cache.set(key,L"유키 짱 :\u202f");
+    check(plan.prepare(reply,cache,{},[]{return false;}) && plan.items.back().fresh &&
+          plan.pending==std::vector<size_t>{1},"legacy empty echo is requested again");
+    plan.items.back().result=L"유키 짱 :\u00a0";
+    rejects([&]{plan.resolved(reply,{},4);},"fresh empty provider echo rejected");
+    plan.items.back().result=L"유키 짱 :\u00a0냥";
+    plan.resolved(reply,{},4);
+    plan.commit(reply,cache);
+    check(cache.get(key)==L"냥" && reply.back().ko==L"냥","new translation replaces bad cached echo");
+    reply.back().ko.clear();
+    check(plan.prepare(reply,cache,{},[]{return false;}) && plan.pending.empty(),"validated replacement is reused");
+
+    Frame f(2000,1125);
+    Config cfg;
+    auto select=[&](Blocks rows){
+        std::optional<Block> name,body;
+        check(selectStory(f,f.rect(),cfg,cfg.regions[0].pixels(f.rect()),rows,name,body) && body.has_value(),
+              "expected dialogue");
+        return body->ja;
+    };
+    auto row=[](Rect r,Str text){return Block{1,r,std::move(text),{},{r}};};
+    auto first=row({760,906,480,60},L"マーケットのためにも");
+    auto last=row({752,989,165,61},L"ねっ？");
+    auto middle=row({1244,918,267,89},L"交");
+    auto light=[&](int x,int y){f.data[size_t(y)*f.w+x]=0xffffffff;};
+    light(800,935);light(805,1018);
+    auto invalidTop=row({760,935,100,3},L"上の行"),invalidBottom=row({760,1018,100,3},L"下の行");
+    auto dim=row({1230,955,42,37},L"誰");
+    for(int y=961;y<985;++y)for(int x=1236;x<1260;x+=3)f.data[size_t(y)*f.w+x]=0xff787878;
+    for(auto glyph:{L"誰",L"ﾝ"}){
+        dim.ja=glyph;
+        check(select({invalidTop,dim,invalidBottom})==glyph,"invalid neighbors cannot suppress dim dialogue");
+        check(select({first,dim,last}).contains(glyph),"one-pixel neighbors do not prove a baseline");
+    }
+    auto strokes=[&](int x0,int y0){
+        for(int y=y0;y<y0+36;++y)for(int x=0;x<120;++x)
+            if(x%20<8 || x==119)light(x0+x,y);
+    };
+    strokes(780,917);strokes(780,1000);
+    Rect probe{670,892,360,84};
+    auto measured=storyBaselineInk(f,probe);
+    light(709,930);
+    check(measured.x==780 && measured.w==120 && storyBaselineInk(f,probe)==measured,
+          "one stray pixel cannot expand the ink by 71 pixels");
+    Blocks dense(4094,middle);
+    dense.insert(dense.begin(),first);
+    dense.push_back(last);
+    check(select(std::move(dense))==L"マーケットのためにも\nねっ？","4096 detections use shared baseline evidence");
+    check(select({first,middle,last})==L"マーケットのためにも\nねっ？","unlit ornament between lines");
+    middle.ja=L"中";
+    check(select({first,middle,last})==L"マーケットのためにも\nねっ？","glyph-independent ornament");
+    for(auto text:{L"あ",L"えっ",L"中"})check(select({row({982,911,43,50},text)})==text,"single reply");
+    light(1280,963);
+    check(select({first,middle,last})==L"マーケットのためにも\n中\nねっ？","lit middle row retained");
+    auto center=row({981,960,38,30},L"交");
+    center.narration=true;
+    check(select({first,center,last})==L"マーケットのためにも\n交\nねっ？","narration retained");
+}
+
 void scalarRules(){
     Frame frame(960,540);
     const auto view=frame.rect();
@@ -1677,7 +1761,7 @@ int main(int argc,char** argv){
         if(option=="--opening"){
             opening(540,argv[2]);opening(720,argv[3]);
         }
-        scalarRules();budgets();smallLabelChanges();centeredRace();resizeHistory();uiGeometry();
+        shortDialogue();scalarRules();budgets();smallLabelChanges();centeredRace();resizeHistory();uiGeometry();
         lowerAfterNarration();insetProbes();splitRuby();bannerParagraph();
         std::printf("madodra_portable_tests (wchar_t=%zu): %d passed, 0 failed, 0 skipped\n",sizeof(wchar_t),passed);
         return 0;

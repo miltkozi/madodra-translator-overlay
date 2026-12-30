@@ -483,6 +483,122 @@ Blocks Ocr::battleCrop(const Frame& f,Rect r){
     return rows;
 }
 
+// The wide detector can merge a short reaction with a costume, omit it
+// entirely, or stop at the first of two punctuation marks. Check the upper
+// baseline even when the lower line or the speaker was already recognized.
+void recoverStoryHead(const Frame& f,Rect view,Rect band,Blocks& rows,const ReadRegion& read){
+    const int h=view.h/27,cy=view.y+view.h*831/1000;
+    if(h<12 || cy-h<band.y || cy+h>band.bottom() || !storyKeys(f,view) ||
+       !f.hasAdvanceDiamond(view,false))return;
+    const auto upper=Rect{band.x,band.y,band.w,band.h/2};
+    Block* first=nullptr;
+    const Block* second=nullptr;
+    for(auto& row:rows){
+        if(!validStoryHeight(row.box,view) || !inside(row.box,band) || !japanese(row.ja))continue;
+        if(!inside(row.box,upper)){second=&row;continue;}
+        // Don't replace a split ruby baseline or a long sentence.
+        if(first || !row.ruby.empty() || row.box.w>h*20)return;
+        first=&row;
+    }
+    auto ink=storyBaselineInk(f,upper);
+    if(!ink.w || ink.w>h*13 || abs(ink.y+ink.h/2-cy)>h/4)return;
+    if(first){
+        auto r=first->box;
+        if(r.h<h*7/4 && r.w<ink.w+h*2 && r.x<=ink.x && r.right()>ink.right()+h/10)return;
+    }
+    // A short first line of a pair is left aligned. A standalone reaction
+    // is centered. Keep distant highlights, cursors and guide labels out.
+    bool paired=second && abs(second->box.x-ink.x)<h;
+    if(!paired && abs(2*(ink.x-view.x)+ink.w-view.w)>h*2)return;
+    const int pad=(paired?4:2)*h;
+    Rect crop{ink.x-pad,cy-h,ink.w+2*pad,2*h};
+    if(crop.x<band.x || crop.right()>band.right())return;
+    Blocks retry;
+    if(paired){
+        // Retain fine kana detail, especially the size of つ versus っ.
+        retry=read(f,crop);
+    }else{
+        Frame mask(crop.w,crop.h);
+        for(int y=0;y<crop.h;++y)for(int x=0;x<crop.w;++x){
+            auto p=f.pixels()[size_t(y+crop.y)*f.w+crop.x+x];
+            int value=std::clamp((luminance(p)-125)*2,0,255);
+            mask.data[size_t(y)*crop.w+x]=0xff000000u|uint32_t(value)*0x010101u;
+        }
+        retry=read(mask,mask.rect());
+        for(auto& row:retry){
+            row.box.x+=crop.x;
+            row.box.y+=crop.y;
+            row.lines={row.box};
+        }
+    }
+    for(auto& row:retry){
+        auto r=row.box;
+        if(!validStoryHeight(r,view) || !inside(r,upper) || row.confidence<.65f ||
+           !japanese(row.ja) || !row.ruby.empty() || r.w>ink.w+h*2 ||
+           r.x>ink.x+h/8 || r.right()<ink.right()-h/8 || abs(r.y+r.h/2-cy)>h/3)continue;
+        // A padded primary can straddle the midpoint and be assigned to
+        // the lower bucket. Compare actual overlap with every detection.
+        Block* match=nullptr;
+        for(auto& old:rows){
+            auto a=old.box;
+            int dx=std::min(a.right(),r.right())-std::max(a.x,r.x);
+            int dy=std::min(a.bottom(),r.bottom())-std::max(a.y,r.y);
+            if(dx<=0 || dy<=0 || 3LL*dx*dy<std::min(int64_t(a.w)*a.h,int64_t(r.w)*r.h))continue;
+            // A costume merge can even absorb the name as ruby. Such
+            // invalid-height boxes never reach selectStory.
+            if(match || (!old.ruby.empty() && validStoryHeight(a,view)))return;
+            match=&old;
+        }
+        if(first && match!=first)continue;
+        if(match && validStoryHeight(match->box,view) && japanese(match->ja)){
+            auto a=match->box;
+            bool oversized=a.h>=h*7/4 || a.w>=ink.w+2*h;
+            auto canonical=[](Str s){
+                std::replace(s.begin(),s.end(),L'！',L'!');
+                std::replace(s.begin(),s.end(),L'？',L'?');
+                return s;
+            };
+            auto original=canonical(match->ja),candidate=canonical(row.ja);
+            // Compare the raw bounds, before uniting the retry with ink.
+            bool covers=r.x<=ink.x && r.right()>=ink.right();
+            if(candidate==original){
+                bool tighter=oversized && r.w<=a.w && r.h<=a.h &&
+                             (r.w<a.w || r.h<a.h) && row.confidence>=match->confidence;
+                bool repairs=covers && (a.x>ink.x || a.right()<ink.right());
+                if(!tighter && !repairs)continue;
+                // Repair erase geometry without downgrading recognition.
+                row.ja=match->ja;
+                row.confidence=std::max(row.confidence,match->confidence);
+            }else{
+                if(!covers || row.confidence<.70f)continue;
+                constexpr std::wstring_view terminal=L"!?…。」、";
+                // Restore one terminal mark only when ink actually extends
+                // past the original right edge. Padding is not missing ink.
+                bool tail=ink.right()-a.right()>=std::max(2,h/32) &&
+                          candidate.size()==original.size()+1 && candidate.starts_with(original) &&
+                          terminal.contains(candidate.back());
+                // A costume merge can invent kana after a complete sentence
+                // in several empty character cells. This is not a valid text
+                // span. Never shorten punctuation, even on an oversized box.
+                bool costume=a.h>=h*7/4 && a.right()-ink.right()>=4*h &&
+                             r.w<=ink.w+h && r.h<a.h && row.confidence>match->confidence &&
+                             original.starts_with(candidate) && std::wstring_view(L"!?。").contains(candidate.back()) &&
+                             scalarCount(original)>size_t(ink.w/h+1) &&
+                             std::ranges::all_of(std::wstring_view(original).substr(candidate.size()),
+                                [](wchar_t c){return c>=L'ぁ' && c<=L'ん';});
+                if(!tail && !costume)continue;
+                if(tail)row.ja=match->ja+row.ja.back();
+            }
+        }
+        row.box=united(r,ink);
+        row.lines={row.box};
+        if(match)*match=std::move(row);
+        else rows.push_back(std::move(row));
+        std::ranges::sort(rows,{},[](const Block& b){return 2*b.box.y+b.box.h;});
+        break;
+    }
+}
+
 // A short first line can disappear in the wide detector pass even though
 // its strokes are as tall as the longer line. Count separated ink bands
 // before spending a single extra inference on the missing baseline.
@@ -711,6 +827,8 @@ Blocks Ocr::scanGpu(const Frame& f,Rect view,const Config& cfg,bool ui,bool skil
         }
     }
     std::optional<Block> name,body;
+    if(!cfg.subtitles && !cinematic)
+        recoverStoryHead(f,view,dialogue,rows,[&](const Frame& frame,Rect roi){return gpu->story(frame,roi,*this,false);});
     if(!selectStory(f,view,cfg,speaker,rows,name,body))return {};
     if(body && !cfg.subtitles && unclosedDialogue(body->ja) && body->lines.size()>=2){
         // The narrow recognizer sometimes loses the end of a long second line.

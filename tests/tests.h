@@ -71,6 +71,7 @@ public:
     void routing();
     void workerRegressions();
     void battleRefresh();
+    void storyShort();
     void windowsReplay();
     void clipRegressions();
     void sceneModel();
