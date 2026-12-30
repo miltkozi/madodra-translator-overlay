@@ -158,6 +158,7 @@ std::optional<Blocks> ScanState::retireLabels(){
 }
 
 bool ScanState::uiDue(Clock::time_point now) const {
+    if(anchors.showingUi && anchors.ui.waitingForSpeech())return false;
     if(popup.pending())return scheduler.automatic.pending && now>=popup.deadline();
     if (route == ScanRoute::Skills) return scheduler.automatic.pending && now>=anchors.skills.next;
     if (anchors.banner && scheduler.automatic.pending && now-scheduler.automatic.firstChange >= 600ms) return true;
@@ -198,7 +199,7 @@ bool ScanState::scheduleRefresh(Clock::time_point now, bool interrupted, bool re
     const bool commandChange=route==ScanRoute::Commands && (!anchors.showingUi || interrupted || anchors.ui.selectionChanged);
     bool immediate=!(corridor && anchors.panel.w) &&
         (retryNow || anchors.hudChanged || corridor || commandChange ||
-         (anchors.showingUi && (anchors.ui.collectionMoved || anchors.ui.bodyArrived())));
+         (anchors.showingUi && (anchors.ui.collectionMoved || anchors.ui.bodyArrived() || anchors.ui.speechReady)));
     if (interrupted || (anchors.showingUi && anchors.ui.partyChanged)) scheduler.automatic.lastStarted = {};
     if (interrupted || immediate || !scheduler.automatic.pending || (!anchors.showingUi && !scheduler.automatic.urgent && !anchors.banner))
         scheduler.automatic.changed(now, immediate);

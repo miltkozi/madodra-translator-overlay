@@ -110,7 +110,7 @@ struct Hud {
         }
         return count>=28;
     }
-    bool ring(int x,int y,bool compact=false)const{
+    bool ring(int x,int y,bool compact=false,int contrast=30,int resizingRadius=0)const{
         // Sample the glowing rim (radius 100), not the bright icon or the
         // stage behind it. Both inactive buttons shrink to radius ~67.
         constexpr int offsets[]{100,92,71,38,0,-38,-71,-92,-100,-92,-71,-38,0,38,71,92};
@@ -120,9 +120,15 @@ struct Hud {
                 auto scale=[&](int d){return (d*radius+(d<0?-50:50))/100;};
                 return lum(x+scale(offsets[i]),y+scale(offsets[(i+4)%16]));
             };
+            if(resizingRadius){
+                // A shrinking Tab ring briefly overshoots the compact
+                // radius. Require a coherent rim at a single radius.
+                if(sample(resizingRadius)>sample(resizingRadius-5)+contrast && ++hits>=12)return true;
+                continue;
+            }
             if(compact){
                 int rim=std::max({sample(65),sample(66),sample(67),sample(68),sample(69)});
-                if(rim>sample(61)+30 && ++hits>=9)return true;
+                if(rim>sample(61)+contrast && ++hits>=9)return true;
                 continue;
             }
             int peak=std::max({sample(98),sample(100),sample(102)});

@@ -123,7 +123,7 @@ bool selectStory(const Frame& f,Rect view,const Config& cfg,Rect speaker,Blocks&
     const auto dialogue=cfg.regions[1].pixels(view);
     for(auto& row:rows){
         auto r=row.box;
-        if(r.h<view.h/60 || r.h>view.h/12)continue;
+        if(!validStoryHeight(r,view))continue;
         auto& s=row.ja;
         if(!cfg.subtitles && inside(r,speaker) && !name){
             auto first=s.find_first_not_of(L"◇◆+ ー・");

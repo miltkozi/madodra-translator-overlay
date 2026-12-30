@@ -212,6 +212,16 @@ static bool carouselLayout(const Blocks& rows,Rect view){
 }
 static int questDivider(const Frame& f,Rect v,const Blocks& rows){
     if(!supportedView(v.w,v.h))return 0;
+    // The centered Rank dialog has two short divider segments in the
+    // same column, well to the left of the sliding party panel.
+    bool rank=std::ranges::any_of(rows,[&](const Block& b){
+        return b.ja.contains(L"クエストRank") && inside(b.box,hudBox(v,1430,230,2420,455));
+    });
+    if(rank){
+        int a=verticalRule(f,hudBox(v,1758,886,1806,953),16,180,11);
+        int b=verticalRule(f,hudBox(v,1758,1097,1806,1160),16,180,11);
+        if(a && b && abs(a-b)<=std::max(2,v.w/600))return std::max(a,b);
+    }
     bool anchored=false;
     int power=0,party=0,condition=0;
     for(const auto& b:rows){
@@ -251,6 +261,27 @@ static void questRowCaption(Block& b,Rect view,int divider,bool carousel){
         b.box.w=std::min(b.box.w,scaledInt(156,view.w,3840));
         b.lines={b.box};
         b.singleLine=b.clipped=true;
+    }
+    if(divider && divider<view.x+view.w/2){
+        if(guideRow(b.box,view) || b.lines.size()>1 || b.ja.contains(L'\n'))return;
+        bool stats=inside(b.box,hudBox(view,1080,850,2120,1210));
+        if(stats && b.box.right()>divider){
+            auto pos=b.ja.find(L"パーティ");
+            if(b.ja.ends_with(L"推奨属性")){
+                b.ja=L"推奨属性";
+                b.ko=L"추천 속성";
+            }else if(pos!=Str::npos && b.ja.find_first_not_of(L" 　0123456789０１２３４５６７８９",pos+4)==Str::npos){
+                auto number=trim(b.ja.substr(pos+4));
+                b.ja=L"パーティ"+number;
+                b.ko=L"파티"+number;
+            }else return;
+            inset(b,divider+scaledInt(16,view.w,3840));
+            b.clipped=true;
+            b.ruby.clear();
+            b.inkHeight=scaledInt(46,view.h,2160);
+            b.singleLine=true;
+        }
+        return;
     }
     if(!divider || !inside(b.box,hud::questLabels.pixels(view)))return;
     const int rightCol=divider+scaledInt(20,view.w,3840);

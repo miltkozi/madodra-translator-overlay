@@ -18,6 +18,36 @@ bool renderValidatedUi(Current current,Render render){
     return current().has_value();
 }
 
+// One observer survives switches between the command and action routes.
+// Only the desktop worker reads these crops. The normal scan remains
+// available for manual full-screen requests.
+struct BattleHud {
+    struct Plate {
+        Rect region{};
+        Block label{3,{},{},{}};
+        Frame::Hash ink{};
+        bool confirmed=false;
+        Clock::time_point next{};
+    };
+    Plate title,action,follow,ultimate;
+    struct Effect {Block tag;Clock::time_point expires;};
+    std::vector<Effect> ticker;
+    Blocks shown;
+    Clock::time_point nextEffect{};
+    bool active=false,ordinary=false;
+    size_t effectCursor=0;
+    CommandSelection expanded=CommandSelection::None;
+    using Lookup=std::function<Str(const Str&)>;
+    Blocks observe(const Frame&,Rect,Clock::time_point,const ReadRegion&,const Lookup&);
+    bool different(const Blocks&)const;
+    template<class Clear> bool validateScene(SceneKind scene,Clear clear){
+        if(scene==SceneKind::BattleAction || scene==SceneKind::BattleCommand)return true;
+        clear();
+        *this={};
+        return false;
+    }
+};
+
 // Only the worker thread owns these resources. Its lifetime is nested in
 // the COM apartment, and all UI messages carry the current generation.
 struct AppController::Worker {
@@ -38,6 +68,8 @@ struct AppController::Worker {
     State task;
     Config& cfgNow = task.config;
     ScanState s;
+    BattleHud combat;
+    void processBattle(const Frame&);
     Clock::time_point nextHealth = Clock::now(), now{};
     Rect region{}, view{}, panel{};
     Config layout;

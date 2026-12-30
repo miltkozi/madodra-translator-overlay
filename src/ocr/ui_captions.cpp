@@ -104,7 +104,24 @@ void pickup(const Frame& f,Block& b,Rect v){
         if(!label.empty())b.ko=label+L" × "+count;
     }
 }
-void homeCaptions(Blocks& rows,Rect v){
+void homeCaptions(const Frame& f,Blocks& rows,Rect v){
+    Block speech{3,{}, {},{}};
+    const bool talking=homeSpeechVisible(f,v);
+    if(talking){
+        auto crop=hud::homeSpeech.pixels(v);
+        std::erase_if(rows,[&](const Block& b){
+            if(!inside(b.box,crop))return false;
+            if(b.box.x<crop.x+crop.w/5 && japanese(b.ja) && !b.ja.contains(L"章スタ")){
+                for(auto c:b.ja)if(c!=L'\n')speech.ja+=c;
+                if(b.lines.empty())speech.lines.push_back(b.box);
+                else speech.lines.append_range(b.lines);
+                speech.ruby.append_range(b.ruby);
+            }
+            return true;
+        });
+        speech.box=crop;
+        speech.leading=speech.clipped=true;
+    }
     auto logo=hud::homeLogo.pixels(v);
     auto snsLogo=hud::snsLogo.pixels(v);
     auto snsLink=hud::snsLink.pixels(v);
@@ -146,6 +163,7 @@ void homeCaptions(Blocks& rows,Rect v){
         b.ja=L"受取";b.ko=L"수령";b.clipped=true;
         inset(b,b.box.right()-scaledInt(123,v.w,3840));
     }
+    if(!speech.ja.empty())rows.push_back(std::move(speech));
 }
 // Repeated punctuation collapses in CTC. Restore three dots only when
 // the light bubble actually shows three small, evenly spaced dark marks.
@@ -256,6 +274,7 @@ void battleCaptions(const Frame& f,Blocks& rows,Rect v,GuideLayout layout){
     }
 }
 }
+void fitBattleAction(Block& b,Rect v){fitAction(b,v);}
 void finishUi(const Frame& f,Rect v,Blocks& rows,bool skills){
     auto layout=guideLayout(f,v);
     if(!skills){
@@ -273,7 +292,7 @@ void finishUi(const Frame& f,Rect v,Blocks& rows,bool skills){
         }
         bool homeNav=!front.bounds.w && !front.close && !shopEvidence && navHits>=2 &&
                      std::ranges::any_of(rows,[&](const Block& b){return b.ja==textRules::homeEntry && inside(b.box,navBand);});
-        if((layout==GuideLayout::Home || homeNav) && !front.bounds.w && !shopEvidence)homeCaptions(rows,v);
+        if((layout==GuideLayout::Home || homeNav) && !front.bounds.w && !shopEvidence)homeCaptions(f,rows,v);
         else if(layout==GuideLayout::Corridor && !front.toast)corridorCaptions(f,v,rows);
         else if(SceneRouter::anchors(f,v)==SceneKind::BattleCommand)battleCaptions(f,rows,v,layout);
         else resultCaptions(f,v,rows,front.reward);

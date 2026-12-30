@@ -1,6 +1,7 @@
 #include "frame_observations.h"
 #include "config.h"
 #include "hud_sampler.h"
+#include <bit>
 
 namespace md {
 using hud_detail::Hud;
@@ -10,6 +11,23 @@ CommandSelection underlinedCommand(const Frame& f,Rect v){
     if(h.underline(hud::attackRule.x,hud::attackRule.y))return CommandSelection::Attack;
     if(h.underline(hud::skillRule.x,hud::skillRule.y))return CommandSelection::Skill;
     return CommandSelection::None;
+}
+BattleSurface battleSurface(const Frame& f,Rect v){
+    using enum GuideLayout;
+    auto strip=guideLayout(f,v);
+    if(!battleStrip(strip))return BattleSurface::None;
+    if(strip==Cinema || strip==PauseOnly)return BattleSurface::Cinema;
+    Hud h{f,v};
+    // During ultimate selection the cancel key and underline can arrive
+    // on different frames. Either must veto both ordinary button slots.
+    if(strip==Target || strip==SingleTarget || h.bright(1780,860,90,34)>26 || h.underline(1622,730))
+        return BattleSurface::Target;
+    auto ring=[&](Point p){
+        if(h.ring(p.x,p.y,true,6) || h.ring(p.x,p.y))return true;
+        return (strip==Tab || strip==SingleTab) &&
+               (h.ring(p.x,p.y,false,15,71) || h.ring(p.x,p.y,false,15,99));
+    };
+    return ring(hud::attackRing) && ring(hud::skillRing)?BattleSurface::Ordinary:BattleSurface::Inactive;
 }
 bool compactCommands(const Frame& f,Rect v){
     Hud h{f,v};
@@ -41,6 +59,37 @@ bool storyKeys(const Frame& f,Rect v){
     auto layout=guideLayout(f,v);
     return layout==GuideLayout::Story || layout==GuideLayout::ShortStory;
 }
+bool homeSpeechVisible(const Frame& f,Rect v){
+    if(guideLayout(f,v)!=GuideLayout::Home)return false;
+    auto front=foreground(f,v);
+    if(front.bounds.w || front.close || front.toast || pairedModal(f,v) || gachaMenu(f,v))return false;
+    auto r=hud::homeSpeech.pixels(v);
+    // The dark card spans both the logo and chapter link. Its left-aligned
+    // text starts well to the left of either, even for a short utterance.
+    int dark=0,left=0,edge=0,structured=0,changes=0;
+    std::array<int,24> above{};
+    unsigned columns=0;
+    for(int j=0;j<48;++j){
+        auto row=f.pixels().data()+size_t(r.y+(2*j+1)*r.h/96)*f.w+r.x;
+        int last=0,edges=0;
+        for(int i=0;i<80;++i){
+            int lum=luminance(row[(2*i+1)*r.w/160]);
+            dark+=lum<100;
+            if(i<24){
+                if(lum>165){++left;columns|=1u<<i;}
+                edges+=i && abs(lum-last)>80;
+                changes+=j && abs(lum-above[i])>80;
+                above[i]=lum;
+            }
+            last=lum;
+        }
+        edge+=edges;
+        structured+=edges>=4;
+    }
+    return dark>=2920 && left>=14 && edge>=20 && structured>=3 &&
+           changes>=14 && std::popcount(columns)>=6;
+}
+
 bool letterboxMovie(const Frame& f,Rect v){
     if(!supportedView(v.w,v.h))return false;
     Hud h{f,v};

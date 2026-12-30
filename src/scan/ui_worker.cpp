@@ -55,10 +55,89 @@ void AppController::Worker::retryUi(bool interrupted,const ScanTicket& ticket) {
 
 ScanState::ManualTrigger AppController::Worker::beginUiScan(const Frame& frame) {
     if(storyMode)return Trigger::None;
+    if(s.anchors.showingUi && s.anchors.ui.waitingForSpeech())return Trigger::None;
     if(task.manual)return s.beginManual(now);
     if(s.scheduler.manualStarted() || !autoUi || task.skipUi || !s.uiDue(now) || !s.canScanUi(frame,view,now))
         return Trigger::None;
     return s.popupPending()?Trigger::Popup:Trigger::Ordinary;
+}
+
+void AppController::Worker::processBattle(const Frame& frame){
+    auto lookup=[&](const Str& text){
+        auto label=cache.get(server.cacheKeys().ui+text);
+        return label.empty()?glossaryLabel(text):label;
+    };
+    auto present=[&](const Frame& source,Blocks rows){
+        if(stop())return;
+        if(!combat.different(rows)){
+            refreshVisible(&source,Clock::now());
+            return;
+        }
+        if(rows.empty()){
+            clear();
+            combat.shown.clear();
+            return;
+        }
+        RefreshLayer staged;
+        auto layer=render(source,rows,cfgNow.bgRefresh>0?&staged:nullptr,rows);
+        if(!publishLayer(std::move(layer),staged,true))return;
+        refreshLayer=std::move(staged);
+        s.anchors.showingUi=true;
+        combat.shown=std::move(rows);
+    };
+    // Remove occluded buttons before starting even a cropped inference.
+    // Reacquire after OCR: the capture DIB is borrowed until the next grab.
+    auto sample=[&](const Frame& source,Clock::time_point time){
+        present(source,combat.observe(source,view,time,{},lookup));
+        bool scanned=false;
+        auto read=[&](const Frame& src,Rect r){
+            scanned=true;
+            return engine.battleCrop(src,r);
+        };
+        auto rows=combat.observe(source,view,time,read,lookup);
+        if(!engine.notice.empty())app.reportOcr(engine,seen);
+        if(stop())return false;
+        if(!scanned){
+            present(source,std::move(rows));
+            return true;
+        }
+        auto fresh=analysis.capture(region);
+        if(!fresh)return false;
+        auto next=SceneRouter::anchors(*fresh,view);
+        if(!combat.validateScene(next,[&]{clear();}))return false;
+        present(*fresh,combat.observe(*fresh,view,Clock::now(),{},lookup));
+        return true;
+    };
+    if(!sample(frame,now) || stop())return;
+    // Confirm uncached text twice. While a provider works, keep servicing
+    // the other independent bands on the worker's normal capture clock.
+    for(auto plate:{&combat.title,&combat.ultimate,&combat.action}){
+        if(!plate->confirmed || !plate->label.ko.empty() || plate->label.ja.empty() ||
+           Clock::now()<plate->next)continue;
+        if(cfgNow.provider!=TranslateProvider::Local && (!server.isConfiguredReady() ||
+           server.failure().blocked(Clock::now())))return;
+        Blocks request{plate->label};
+        auto batch=server.beginBatch(request);
+        auto last=Clock::now();
+        auto cancelled=[&]{
+            if(stop() || plate->label.ja!=request.front().ja)return true;
+            if(ms(last)<pollMs())return false;
+            auto fresh=analysis.capture(region);
+            last=Clock::now();
+            if(!fresh)return true;
+            auto next=SceneRouter::anchors(*fresh,view);
+            if(!combat.validateScene(next,[&]{clear();}) || !sample(*fresh,last))return true;
+            return plate->label.ja!=request.front().ja;
+        };
+        auto result=translateUi(request,cache,[&](const Str& text,const Cancel& cancel){
+            return server.translate(text,{},cancel,true,batch);
+        },cancelled,{},1,true,server.cacheKeys());
+        if(!stop() && plate->label.ja==request.front().ja){
+            if(result)plate->label.ko=request.front().ko;
+            else plate->next=Clock::now()+1s;
+        }
+        return;
+    }
 }
 
 void AppController::Worker::processUi(const Frame& frame) {

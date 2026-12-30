@@ -7,6 +7,7 @@ namespace md {
 struct Config;
 inline constexpr bool supportedView(int width,int height){return width>=320 && height>=180;}
 bool letterboxMovie(const Frame&,Rect);
+bool homeSpeechVisible(const Frame&,Rect);
 Rect mobileSubtitlePill(const Frame&,Rect);
 Config storyLayout(const Config&,const Frame&,Rect);
 void splitResultLabels(const Frame&,Rect,Blocks&);

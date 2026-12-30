@@ -6,6 +6,7 @@ void AppController::Worker::resetScan(bool sameWindow) {
     engine.clearTitle();
     refreshLayer.clear();
     s.reset(sameWindow);
+    combat={};
 }
 
 bool AppController::Worker::retireHeading(const Frame& frame, Clock::time_point time) {
@@ -63,6 +64,22 @@ bool AppController::Worker::classifyFrame(const Frame& frame) {
     autoUi = cfgNow.autoUi && !task.manual;
     storyMode = s.route == ScanRoute::Dialogue && (cfgNow.story || autoUi);
     screen = frame.hash(frame.rect(), false);
+    if(combat.active && !battle){
+        combat={};
+        clear();
+    }
+    if(autoUi && battle && !task.skipUi && (combat.active || battleStrip(guideLayout(frame,view)))){
+        if(!combat.active){
+            clear();
+            s.dialogue.cancelPending();
+            s.dialogue.guides.clear();
+            s.dialogue.display.commit({},now);
+            combat.active=true;
+        }
+        s.initialized=true;
+        s.anchors.screen=screen;
+        return true;
+    }
     panel = (battle && !task.skipUi) || gachaMenu(frame, view) ? Rect{} : frame.speechPanel(view);
     bool panelChange = s.anchors.observePanel(frame, panel);
     bool visual = s.observeUi(frame, view, screen, now, panelChange, task.skipUi);
@@ -87,6 +104,7 @@ bool AppController::Worker::classifyFrame(const Frame& frame) {
             s.scheduler.rearm();
         bool popup=!interrupted && s.anchors.showingUi && s.route==ScanRoute::Full &&
                    (s.anchors.ui.popupAppeared || s.popupPending());
+        if(s.anchors.showingUi && s.anchors.ui.speechReady)s.scheduler.rearm();
         if (task.manual && s.scheduler.manualStarted() && !popup) {
             if (!interrupted && s.anchors.showingUi && ((panelChange && panel.w) || s.anchors.ui.growth)) {
                 // Delay OCR, not capture. A speaker change must still clear the old panel.
@@ -164,9 +182,13 @@ void AppController::Worker::tick(Clock::time_point started,CaptureCadence::Pass 
     if (!grab) throw std::runtime_error(utf(grab.error().message));
     if(pass.analyze)now=Clock::now();
     const bool scan=pass.analyze && classifyFrame(*grab);
+    if(scan && combat.active){
+        processBattle(*grab);
+        return;
+    }
     // A paused frame may still own translated guides. Refresh before
     // synchronous OCR or revalidation can reuse the captured DIB.
-    refreshVisible(&*grab,started,pass.deadline);
+    if(!combat.active)refreshVisible(&*grab,started,pass.deadline);
     if(!scan)return;
     if(cfgNow.provider!=TranslateProvider::Local){
         const auto failure=server.failure();

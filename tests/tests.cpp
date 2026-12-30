@@ -17,6 +17,7 @@ constexpr SuiteEntry suites[]{
     {L"routing",&TestSuite::routing,true},
     {L"workerRegressions",&TestSuite::workerRegressions,true},
     {L"battleRefresh",&TestSuite::battleRefresh,true},
+    {L"windowsReplay",&TestSuite::windowsReplay},
     {L"clipRegressions",&TestSuite::clipRegressions,true},
     {L"timing",&TestSuite::timing,true},
     {L"video4",&TestSuite::video4,true},

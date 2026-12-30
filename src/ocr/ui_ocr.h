@@ -24,6 +24,9 @@ void repairSpeaker(Str&);
 void recoverUnknownSpeaker(const Frame&,Rect,Rect,Blocks&);
 bool unknownSpeaker(std::wstring_view);
 bool latinSpeaker(std::wstring_view);
+inline bool validStoryHeight(Rect line,Rect view){
+    return line.h>=view.h/60 && line.h<=view.h/12;
+}
 bool subtitleCandidate(const Frame&,Rect,const Block&);
 void repairDialogue(Str&);
 bool unclosedDialogue(std::wstring_view);
@@ -33,6 +36,7 @@ bool numberedEpisode(std::wstring_view);
 void repairSkillCost(Str&);
 void applyHudCaptions(const Frame&,Rect,Blocks&,bool skills);
 void finishUi(const Frame&,Rect,Blocks&,bool skills);
+void fitBattleAction(Block&,Rect);
 bool cleanUiLine(Block&,float confidence=1,Rect view={},bool battle=false);
 Blocks joinNarration(Blocks);
 Blocks narration(Blocks,Rect);

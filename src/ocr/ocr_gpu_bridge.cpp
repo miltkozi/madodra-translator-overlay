@@ -459,6 +459,103 @@ Rect cinematicBand(const Frame& f,Rect view,Rect band){
     return center;
 }
 }
+Blocks Ocr::battleCrop(const Frame& f,Rect r){
+    lastUi=true;
+    auto& failure=failures[1];
+    if(gpu && Clock::now()<failure.retry)return {};
+    Blocks rows;
+    if(gpu){
+        auto result=attempt([&]{return gpu->read(f,r,false,*this,true);});
+        if(!result){
+            auto& error=result.error().message;
+            if(failure.failed(Clock::now(),error.contains(L"DEVICE_REMOVED") || error.contains(L"DEVICE_HUNG")))fallback();
+            return {};
+        }
+        failure={};
+        rows=std::move(*result);
+    }else rows=read(f,r,false,false);
+    for(auto& row:rows){
+        row.kind=3;
+        repair(row.ja,true);
+        row.singleLine=row.clipped=true;
+    }
+    normalizeGlossary(rows);
+    return rows;
+}
+
+// A short first line can disappear in the wide detector pass even though
+// its strokes are as tall as the longer line. Count separated ink bands
+// before spending a single extra inference on the missing baseline.
+static Rect missingFilmLine(const Frame& f,Rect band,const Blocks& rows){
+    std::vector<Rect> runs;
+    const int gap=std::max(2,band.h/24);
+    for(int y=band.y;y<band.bottom();++y){
+        auto row=f.pixels().data()+size_t(y)*f.w;
+        int left=band.right(),right=0,bright=0,dark=0;
+        for(int x=band.x;x<band.right();++x){
+            int l=luminance(row[x]);
+            dark+=l<95;
+            if(l<135)continue;
+            left=std::min(left,x);
+            right=x+1;
+            ++bright;
+        }
+        if(dark*2<band.w || bright<std::max(2,band.w/700))continue;
+        Rect line{left,y,right-left,1};
+        if(!runs.empty() && y-runs.back().bottom()<=gap)runs.back()=united(runs.back(),line);
+        else runs.push_back(line);
+    }
+    // A pointer tip at the upper crop edge can produce a tiny third run.
+    std::erase_if(runs,[&](Rect r){return r.h<band.h/8;});
+    if(runs.size()!=2 || std::min(runs[0].h,runs[1].h)*3<2*std::max(runs[0].h,runs[1].h))return {};
+    for(auto r:runs){
+        if(r.h<band.h/7 || r.w<r.h || abs(2*(r.x-band.x)+r.w-band.w)>band.w/5)return {};
+    }
+    auto missing=[&](Rect r){
+        return std::ranges::none_of(rows,[&](const Block& b){
+            return validStoryHeight(b.box,f.view()) && abs(b.box.y+b.box.h/2-r.y-r.h/2)<r.h/2 &&
+                   subtitleCandidate(f,f.view(),b);
+        });
+    };
+    if(missing(runs[0])==missing(runs[1]))return {};
+    auto r=missing(runs[0])?runs[0]:runs[1];
+    int pad=std::min(r.h/3,(runs[1].y-runs[0].bottom())/2);
+    int left=std::max(band.x,r.x-r.h),top=std::max(band.y,r.y-pad);
+    return {left,top,std::min(band.right(),r.right()+r.h)-left,std::min(band.bottom(),r.bottom()+pad)-top};
+}
+
+void recoverFilmLine(const Frame& f,Rect band,Blocks& rows,const std::function<Blocks(const Frame&)>& retry){
+    auto r=missingFilmLine(f,band,rows);
+    if(!r.w)return;
+    Frame mask(r.w,r.h);
+    for(int y=0;y<r.h;++y)for(int x=0;x<r.w;++x){
+        auto p=f.pixels()[size_t(r.y+y)*f.w+r.x+x];
+        auto v=std::clamp((luminance(p)-74)*2,0,255);
+        mask.data[size_t(y)*r.w+x]=0xff000000u|uint32_t(v)*0x010101u;
+    }
+    auto view=f.view();
+    for(auto& line:retry(mask)){
+        auto& box=line.box;
+        box.x+=r.x;box.y+=r.y;
+        if(!validStoryHeight(box,view) || !inside(box,r) || !subtitleCandidate(f,view,line))continue;
+        auto overlap=[&](Rect other){
+            int common=std::min(other.right(),box.right())-std::max(other.x,box.x);
+            return validStoryHeight(other,view) && common*2>=std::min(other.w,box.w) &&
+                   abs(other.y+other.h/2-box.y-box.h/2)<std::min(other.h,box.h)/2;
+        };
+        // Include earlier hits from this retry. A height-rejected detection
+        // cannot own the baseline or prevent a valid replacement.
+        if(std::ranges::any_of(rows,[&](const Block& old){
+            return validStoryHeight(old.box,view) && subtitleCandidate(f,view,old) &&
+                   (overlap(old.box) || std::ranges::any_of(old.lines,overlap));
+        }))continue;
+        line.lines={box};
+        for(auto& ruby:line.ruby){ruby.x+=r.x;ruby.y+=r.y;}
+        rows.push_back(std::move(line));
+    }
+    std::ranges::sort(rows,{},[](const Block& b){return b.box.y;});
+}
+
 Blocks Ocr::scanGpu(const Frame& f,Rect view,const Config& cfg,bool ui,bool skills,NarrationScan mode){
     if(ui){
         Blocks lines;
@@ -599,6 +696,8 @@ Blocks Ocr::scanGpu(const Frame& f,Rect view,const Config& cfg,bool ui,bool skil
     const bool extended=plate.w>speaker.w;
     if(extended)speaker=plate;
     auto rows=gpu->story(f,band,*this,cfg.subtitles,cfg.subtitles?Rect{}:speaker);
+    if(cfg.subtitles && f.film(view) && !f.movie(view))
+        recoverFilmLine(f,band,rows,[&](const Frame& mask){return gpu->story(mask,mask.rect(),*this,false);});
     if(!cfg.subtitles){
         gpu->recoverRubyBase(f,band,rows,*this,speaker);
         // A long plate extends beyond the configured short-name ROI.

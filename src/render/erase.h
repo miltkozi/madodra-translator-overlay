@@ -53,6 +53,7 @@ struct EraseEnv {
             int dy=guide?0:std::max(radius,std::clamp(r.h/8,2,9)+2);
             int x=std::max(0,r.x-dx),y=std::max(0,r.y-dy);
             int limit=b.kind==1 && !cfg.subtitles?strip:src.h;
+            if(b.eraseBottom)limit=std::min(limit,b.eraseBottom);
             Rect area{x,y,std::min(src.w,r.right()+dx)-x,std::min(limit,r.bottom()+dy)-y};
             if(area.w>0 && area.h>0)result=result.w?united(result,area):area;
         };

@@ -151,7 +151,7 @@ void protectUltimateKey(Blocks& rows,Rect v,Rect ultimate){
     }
 }
 
-void recoverBattle(const Frame& f,Rect v,Blocks& rows,const ReadRegion& read){
+void recoverBarriers(const Frame& f,Rect v,Blocks& rows,const ReadRegion& read){
     if(guideLayout(f,v)!=GuideLayout::Battle)return;
     // The strip below party HP consists of square blue buff icons.
     // Full-page detection sometimes returns them as a row of ideographs.
@@ -213,6 +213,11 @@ void recoverBattle(const Frame& f,Rect v,Blocks& rows,const ReadRegion& read){
         if(found)recovered.push_back({3,slot,L"バリア付与",{},{slot},true});
     }
     replaceBarriers(rows,recovered);
+}
+void recoverBattle(const Frame& f,Rect v,Blocks& rows,const ReadRegion& read){
+    if(guideLayout(f,v)!=GuideLayout::Battle)return;
+    recoverBarriers(f,v,rows,read);
+    // A numbered ready prompt is independent of barrier application.
     // Exclude the numbered keycap from the ultimate baseline.
     for(auto& b:rows){
         if(!inside(b.box,hud::barrierRows.pixels(v)))continue;
@@ -277,6 +282,42 @@ static void recoverCardTitles(const Frame& f,Blocks& rows,const ReadRegion& read
 
 void recoverUiRegions(const Frame& f,Rect v,Blocks& rows,const ReadRegion& read,bool hasConfidence){
     if(!supportedView(v.w,v.h))return;
+    if(homeSpeechVisible(f,v)){
+        auto crop=hud::homeSpeech.pixels(v);
+        // Suppress the translucent Latin wordmark underneath the speech.
+        Frame mask(crop.w,crop.h);
+        for(int y=0;y<crop.h;++y)for(int x=0;x<crop.w;++x){
+            auto p=f.pixels()[size_t(y+crop.y)*f.w+x+crop.x];
+            int value=std::clamp((luminance(p)-100)*2,0,255);
+            mask.data[size_t(y)*crop.w+x]=0xff000000u|uint32_t(value)*0x010101u;
+        }
+        auto native=read(mask,mask.rect());
+        for(auto& b:native){
+            b.box.x+=crop.x;b.box.y+=crop.y;
+            b.lines={b.box};
+            for(auto& ruby:b.ruby){ruby.x+=crop.x;ruby.y+=crop.y;}
+        }
+        // The faint, occluded link can survive a full-frame pass. Only
+        // the bright left-aligned baselines belong to the speaker.
+        auto speech=[&](const Block& b){
+            return inside(b.box,crop) && b.box.x<crop.x+crop.w/5 &&
+                   b.box.h>=v.h/65 && japanese(b.ja) && !b.ja.contains(L"章スタ");
+        };
+        if(std::ranges::any_of(native,speech)){
+            std::erase_if(rows,[&](const Block& b){return inside(b.box,crop);});
+            for(auto& row:native)if(speech(row)){
+                row.kind=3;
+                rows.push_back(std::move(row));
+            }
+        }
+    }else if(guideLayout(f,v)==GuideLayout::Home && !has(rows,L"章スタ")){
+        for(auto& row:read(f,hud::chapterLink.pixels(v))){
+            if(!row.ja.contains(L"章スタ"))continue;
+            row.kind=3;
+            rows.push_back(std::move(row));
+            break;
+        }
+    }
     // A selected Mission tab is gold on a moving gold highlight. Give the
     // native detector just the lettering, excluding the star and red dot.
     auto area=hud::challengeTab.pixels(v);

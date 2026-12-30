@@ -81,12 +81,17 @@ class UiSnapshot {
     Blocks visible;
     Rect sourceView{};
     ContentWatch content;
+    bool homeSpeaking=false, speechPending=false;
+    Frame::Hash homeInk{},pendingInk{};
+    Clock::time_point speechSince{};
+    bool speechChanged(const Frame&)const;
     std::vector<size_t> changedLabels;
     Rect panel{};
     Frame::Hash writingInk{};
     Foreground front{};
     MapHud map{};
     GuideLayout strip=GuideLayout::None;
+    BattleSurface surface=BattleSurface::None;
     CommandSelection selected = CommandSelection::None;
     CommandSelection underline = CommandSelection::None;
     std::optional<BannerPage> banner;
@@ -114,6 +119,8 @@ class UiSnapshot {
     std::optional<Blocks> retireChanged();
     bool canPrune() const{return !changedLabels.empty() && !visible.empty();}
     bool growth = false;
+    bool speechReady=false;
+    bool waitingForSpeech()const{return speechPending && !speechReady;}
     bool popupAppeared = false;
     bool hasArrival()const{return !arrivals.empty();}
     bool rememberArrival(const Blocks&,const Frame*,uint64_t capturedThrough);

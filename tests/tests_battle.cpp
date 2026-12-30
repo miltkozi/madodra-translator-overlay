@@ -1,10 +1,356 @@
 #include "test_frames.h"
+#include "worker.h"
 #include "translation.h"
 #include "tests.h"
 #include "scan_state.h"
 #include "ui_ocr.h"
 
 namespace md {
+void TestSuite::windowsReplay(){
+    auto& engine=preparedOcr(replayGpu(),L"v6m");
+    test(engine.accelerated() && engine.tier==L"v6M",L"Windows gameplay GPU "+engine.adapter);
+    auto movieFrame=[&](int n){return Frame::load(dir/L"vid_204116"/(std::to_wstring(n)+L".png"));};
+    auto shot=[&](const Str& name){return Frame::load(dir/(name+L"_2026-12-30.jpg"));};
+    auto readUi=[&](const Frame& f){
+        auto rows=engine.scan(f,f.view(),cfg,true).value();
+        splitResultLabels(f,f.view(),rows);
+        return rows;
+    };
+    auto has=[](const Blocks& rows,std::wstring_view label){
+        return std::ranges::find(rows,label,&Block::ja)!=rows.end();
+    };
+    auto transparent=[](const Frame& layer,Rect r){
+        for(int y=r.y;y<r.bottom();++y)for(int x=r.x;x<r.right();++x)
+            if(layer.pixels()[size_t(y)*layer.w+x]>>24)return false;
+        return true;
+    };
+    {
+        auto f=shot(L"home_character_speech_bubble");
+        auto other=shot(L"home_character_speech_bubble_overlay");
+        auto v=f.view();
+        auto rows=readUi(f);
+        auto it=std::ranges::find(rows,L"知らない魔法少女と出会ったときに気をつけることってある？",&Block::ja);
+        test(homeSpeechVisible(f,v) && it!=rows.end() && it->leading && it->clipped &&
+             it->lines.size()==4 && !has(rows,L"3章スタート"),L"Home native four-line speech replaces chapter");
+        auto next=readUi(other);
+        test(has(next,L"みんなに迷惑をかけて生きていくのかなって不安だった") &&
+             !has(next,L"3章スタート"),L"Home overlay reference recovers second speech");
+        auto idle=f;
+        auto region=hud::homeSpeech.pixels(v);
+        for(int y=region.y;y<region.bottom();++y)
+            std::fill_n(idle.data.data()+size_t(y)*idle.w+region.x,region.w,0xff8c8c8cu);
+        auto stripe=idle;
+        for(int y=region.y;y<region.bottom();++y){
+            auto row=stripe.data.data()+size_t(y)*stripe.w+region.x;
+            std::fill_n(row,region.w,0xff282828u);
+            row[region.w*9/160]=0xffffffffu;
+        }
+        test(!homeSpeechVisible(stripe,v),L"Home rejects a single bright vertical edge");
+        auto modal=f;
+        for(int j=-24;j<=24;++j){
+            int y=(51+j)*v.h/1080;
+            auto row=modal.data.data()+size_t(y)*modal.w;
+            std::fill_n(row+1802*v.w/1920,68*v.w/1920,0xff202020u);
+            if(abs(j)>4)for(int sign:{-1,1})row[(1835+sign*j)*v.w/1920]=0xfff7f4d5u;
+        }
+        test(guideLayout(modal,v)==GuideLayout::Home && foreground(modal,v).close &&
+             !homeSpeechVisible(modal,v),L"Home keyboard does not bypass foreground close");
+        auto link=hud::chapterLinkText.pixels(v);
+        Blocks menu{{3,link,L"3章スター",L"3장 시작",{link}}};
+        finishUi(idle,v,menu,false);
+        auto state=std::make_unique<ScanState>();
+        auto& snap=state->anchors.ui;
+        state->anchors.showingUi=true;
+        snap.begin(idle,idle.hash(v,false),menu);
+        snap.published(menu);
+        auto start=Clock::now();
+        auto hash=f.hash(v,false);
+        bool changed=snap.stale(f,hash,UiPhase::displayed,false,start);
+        auto kept=snap.retireChanged();
+        Blocks missing;
+        snap.reconcile(f,missing);
+        test(changed && kept && !kept->empty() && !has(*kept,L"3章スタート") && !has(missing,L"3章スタート") &&
+             snap.waitingForSpeech() && !snap.canRepaint(f),L"Home occlusion retires old link only");
+        state->scheduler.automatic.lastStarted=start;
+        snap.stale(f,hash,UiPhase::displayed,false,start+70ms);
+        bool early=state->uiDue(start+70ms);
+        snap.stale(f,hash,UiPhase::displayed,false,start+90ms);
+        state->scheduleRefresh(start+90ms,false);
+        test(!early && state->uiDue(start+90ms),L"Home 85 ms settle bypasses ordinary cooldown");
+        if(it!=rows.end())it->ko=L"모르는 마법소녀를 만났을 때 조심해야 할 게 있어?";
+        snap.begin(f,hash,rows);snap.published(rows);
+        test(snap.stale(other,other.hash(v,false),UiPhase::autoRequest),L"Home replacement cancels old translation");
+        bool ended=snap.stale(idle,idle.hash(v,false),UiPhase::displayed,false,start+200ms);
+        Frame layer(f.w,f.h);
+        test(ended && snap.speechReady && has(menu,L"3章スタート") && draw(layer,idle,menu,cfg) &&
+             transparent(layer,{1762,383,16,26}),L"Home dismissal restores link and preserves chevron");
+    }
+    for(int n:{400,544,547,560,632,640}){
+        auto f=movieFrame(n);
+        auto layout=storyLayout(cfg,f,f.view());
+        auto rows=engine.scan(f,f.view(),layout,false).value();
+        Str expected=n==400?L"あんたは自業自得なだけでしょ":n==640?
+            L"自分のためにだけ生きてれば\nなにもかも自分のせいだ":L"そうだよ\n自業自得にしちゃえばいいのさ";
+        test(layout.subtitles && rows.size()==1 && rows.front().ja==expected &&
+             rows.front().lines.size()==(n==400?1u:2u),L"Deep film complete cue F"+std::to_wstring(n));
+    }
+    {
+        auto f=movieFrame(560);
+        auto v=f.view();
+        auto layout=storyLayout(cfg,f,v);
+        Rect shortTop{1785,1871,272,30},bottom{1424,1954,989,66};
+        Blocks rows{{1,shortTop,L"そうだよ",{},{shortTop}},{1,bottom,L"自業自得にしちゃえばいいのさ",{},{bottom}}};
+        int calls=0;
+        recoverFilmLine(f,layout.regions[1].pixels(v),rows,[&](const Frame& mask){
+            ++calls;
+            auto r=mask.rect();
+            return Blocks{{1,r,L"そうだよ",{},{r}},{1,r,L"そうだよ",{},{r}}};
+        });
+        test(calls==1,L"Height-rejected film detection does not block a native retry");
+        std::optional<Block> name,body;
+        test(selectStory(f,v,layout,{},rows,name,body) && body && body->lines.size()==2 &&
+             body->ja==L"そうだよ\n自業自得にしちゃえばいいのさ",L"Duplicate film retry cannot append the same baseline twice");
+    }
+    {
+        auto f=shot(L"quest_modal_raw");
+        auto rows=readUi(f);
+        for(auto& b:rows)if(b.ko.empty())b.ko=L"번역";
+        Frame layer(f.w,f.h);
+        test(has(rows,L"推奨属性") && has(rows,L"パーティ2") && draw(layer,f,rows,cfg) &&
+             transparent(layer,{794,450,139,161}),L"Centered quest native power and both divider rules");
+        test(transparent(layer,{1020,1077,68,32}) && transparent(layer,{774,1072,120,40}) &&
+             coveredGlyphs(f,layer,{1002,1080,12,27}),L"Quest guide covers ト but leaves Rank and keycap native");
+        bool fitted=true;
+        for(auto label:{L"推奨属性",L"パーティ2"}){
+            auto it=std::ranges::find(rows,label,&Block::ja);
+            fitted&=it!=rows.end() && it->inkHeight>0 && it->inkHeight<=26 && it->singleLine;
+        }
+        test(fitted,L"Only compact centered quest statistics get the numeric font cap");
+        Rect heading{713,74,542,43},first{710,305,280,33},second{710,343,260,33};
+        Blocks extra{{3,{843,167,226,42},L"クエストRank",{}},{3,heading,L"特別なお知らせ",{}, {heading}},
+                     {3,united(first,second),L"説明の一行目\n説明の二行目",{}, {first,second}},
+                     {3,{799,459,265,44},L"4,850 推奨属性",{}}};
+        arrangeUi(f,f.view(),extra);
+        auto head=std::ranges::find(extra,L"特別なお知らせ",&Block::ja);
+        auto desc=std::ranges::find(extra,L"説明の一行目\n説明の二行目",&Block::ja);
+        test(has(extra,L"推奨属性") && head!=extra.end() && !head->singleLine && !head->inkHeight &&
+             desc!=extra.end() && desc->lines.size()==2 && !desc->singleLine && !desc->inkHeight,
+             L"Rank dialog preserves unrelated headings and wrapped descriptions");
+    }
+    {
+        auto f=shot(L"result_oriko_raw");
+        auto rows=readUi(f);
+        for(auto& b:rows)b.ko=b.ja==L"美国織莉子"?L"미쿠니 오리코":L"번역";
+        RefreshLayer layer;
+        bool ok=drawCached(layer,f,rows,cfg);
+        for(int y:{279,421,562,704,846})
+            ok=ok && transparent(*layer.image(),{1216,y,385,6});
+        test(ok && has(rows,L"美国織莉子") && std::ranges::count_if(rows,[](const Block& b){return b.eraseBottom>0;})==5 &&
+            coveredGlyphs(f,*layer.image(),{1218,815,121,22}),L"Result protects five EXP bars while erasing Oriko");
+        for(int fill:{0,48}){
+            auto partial=f;
+            for(int y:{279,421,562,704,846})for(int j=y;j<y+6;++j){
+                auto line=partial.data.data()+size_t(j)*partial.w+1216;
+                std::fill(line+fill,line+385,0xff261d20u);
+            }
+            auto partialRows=rows;
+            for(auto& b:partialRows)b.eraseBottom=0;
+            splitResultLabels(partial,partial.view(),partialRows);
+            auto large=cfg;
+            large.scale=1.75;
+            large.opacity=.3;
+            RefreshLayer rendered;
+            bool safe=drawCached(rendered,partial,partialRows,large);
+            int protectedRows=0;
+            if(safe)for(size_t i=0;i<partialRows.size();++i){
+                auto ceiling=partialRows[i].eraseBottom;
+                if(!ceiling)continue;
+                ++protectedRows;
+                const auto& patch=rendered.regions()[i];
+                safe&=patch.bounds.bottom()<=ceiling && patch.layout.bottom()<=ceiling;
+            }
+            auto contrast=partial;
+            for(int y:{279,421,562,704,846}){
+                for(int j=y-23;j<y;++j)std::fill_n(contrast.data.data()+size_t(j)*contrast.w+1216,260,0xfff2f2f2u);
+                safe=safe && transparent(*rendered.image(),{1216,y,385,6});
+            }
+            if(safe){
+                rendered.setBudget(2s);
+                safe=refreshBackground(rendered,contrast,rendered.refreshedAt()+1s);
+                for(int y:{279,421,562,704,846})safe&=transparent(*rendered.image(),{1216,y,385,6});
+            }
+            test(safe && protectedRows==5,fill?L"Partial EXP tracks survive erase, enlarged text and contrast refresh":
+                                               L"Empty EXP tracks survive erase, enlarged text and contrast refresh");
+        }
+    }
+    BattleHud combat;
+    auto time=Clock::now();
+    Cache memory;
+    memory.set(L"ui|隣接無ダメージ[中]・行動順ダウン[少]",L"인접 무속성 피해[중] · 행동 순서 감소[소]");
+    memory.set(L"ui|隣接光ダメージ[中]",L"인접 빛 피해[중]");
+    memory.set(L"ui|リフラクション・フェード",L"리프랙션 페이드");
+    auto lookup=[&](const Str& text){
+        auto value=memory.get(L"ui|"+text);
+        return value.empty()?glossaryLabel(text):value;
+    };
+    auto crop=[&](const Frame& source,Rect r){return engine.battleCrop(source,r);};
+    auto replay=[&](const Frame& f){
+        time+=600ms;
+        auto rows=combat.observe(f,f.view(),time,crop,lookup);
+        for(int i=1;i<=5;++i)rows=combat.observe(f,f.view(),time+i*65ms,crop,lookup);
+        return rows;
+    };
+    auto buttons=[&](const Blocks& b){return has(b,L"通常攻撃") && has(b,L"戦闘スキル");};
+    auto tags=replay(shot(L"battle_buff_float"));
+    test(buttons(tags) && has(tags,L"単体攻撃") && has(tags,L"弱点属性ダメージUP") && has(tags,L"与ダメージUP") &&
+         std::ranges::count_if(tags,&Block::noErase)==2,L"Two distinct non-erasing effects over moving portraits");
+    auto banner=replay(shot(L"battle_skill_banner"));
+    test(buttons(banner) && has(banner,L"隣接攻撃") && !has(banner,L"単体攻撃") &&
+         has(banner,L"ペネトランスサジッタ"),L"Expanded ring recovers full skill and replaces descriptor");
+    for(int n:{5921,5980,6009,6070,6099,23080,23160,23207,23208,23224,24072,24073,24110,24222,24234,24235,24298,58590,58910}){
+        auto f=movieFrame(n);
+        auto v=f.view();
+        auto rows=replay(f);
+        bool ok=true;
+        if(n==5921)ok=buttons(rows) && has(rows,L"ペネトランスサジッタ") && has(rows,L"隣接攻撃");
+        if(n==5980)ok=buttons(rows) && has(rows,L"ブレイクゲージ削減量UP") && !has(rows,L"ペネトランスサジッタ");
+        if(n==6009 || n==6099)ok=has(rows,L"隣接無ダメージ[中]・行動順ダウン[少]");
+        if(n==6070)ok=!has(rows,L"隣接無ダメージ[中]・行動順ダウン[少]");
+        if(n==23080)ok=buttons(rows) && has(rows,L"必殺技");
+        if(n==23160)ok=buttons(rows) && has(rows,L"追撃") && !has(rows,L"必殺技");
+        if(n==23207 || n==24235 || n==24298)ok=buttons(rows);
+        if(n>=23208 && n<=24234){
+            ok=!has(rows,L"通常攻撃") && !has(rows,L"戦闘スキル");
+            if(n==23224 || n==24072)ok&=has(rows,L"必殺技") && has(rows,L"キャンセル");
+            if(n==24110)ok&=has(rows,L"ソウル・サルベーション");
+            if(n==24222){
+                // During the impact the rings are gone. Isolate the same
+                // live badges with a restored pair to verify both crops.
+                ok&=std::ranges::none_of(rows,&Block::noErase);
+                auto restored=f,buttonsFrame=movieFrame(23207);
+                for(int y=1450;y<2010;++y)
+                    std::copy_n(buttonsFrame.data.data()+size_t(y)*v.w+2880,960,restored.data.data()+size_t(y)*v.w+2880);
+                auto effects=replay(restored);
+                test(buttons(effects) && has(effects,L"攻撃力UP") && has(effects,L"被ダメージUP"),
+                     L"Impact badges F24222 require restored command rings for the ticker");
+            }
+            if(n==23208 || n==24073 || n==24222 || n==24234){
+                Frame layer(f.w,f.h);
+                ok&=draw(layer,f,rows,cfg) && transparent(layer,hud::attackLabel.pixels(v)) &&
+                    transparent(layer,hud::skillLabel.pixels(v));
+            }
+        }
+        if(n==58590)ok=buttons(rows) && has(rows,L"リフラクション・フェード");
+        if(n==58910)ok=has(rows,L"隣接光ダメージ[中]");
+        Str detail;
+        if(!ok)for(auto& row:rows)detail+=L" "+row.ja;
+        test(ok,L"Battle steady state F"+std::to_wstring(n)+detail);
+    }
+    auto f=movieFrame(5921);
+    combat={};
+    auto partial=combat.observe(f,f.view(),time+1s,crop,[](const Str&){return Str{};});
+    test(buttons(partial) && has(partial,L"隣接攻撃") && !combat.title.label.ja.empty() &&
+         combat.title.label.ko.empty(),L"Uncached sibling cannot delay command publication");
+    combat={};
+    auto attack=movieFrame(6009);
+    auto immediate=combat.observe(attack,attack.view(),time,crop,lookup);
+    auto cached=combat.observe(attack,attack.view(),time+25ms,{},lookup);
+    test(has(immediate,L"隣接無ダメージ[中]・行動順ダウン[少]") &&
+         std::ranges::find(cached,L"인접 무속성 피해[중] · 행동 순서 감소[소]",&Block::ko)!=cached.end(),
+         L"Enemy cache hit on first crop survives fresh-frame validation");
+    auto step=[&](int n,int offset){
+        auto frame=movieFrame(n);
+        return combat.observe(frame,frame.view(),time+offset*1ms,{},lookup);
+    };
+    bool live=buttons(step(23207,100));
+    for(auto [n,offset]:{std::pair{23208,133},std::pair{23224,167},std::pair{24072,200},
+                         std::pair{24073,233},std::pair{24110,267},std::pair{24234,300}}){
+        auto rows=step(n,offset);
+        live&=!has(rows,L"通常攻撃") && !has(rows,L"戦闘スキル");
+    }
+    test(live && buttons(step(24235,333)),L"Ultimate suppression wins before OCR and requires both rings on return");
+    {
+        auto base=movieFrame(23207);
+        auto v=base.view();
+        auto paint=[](Frame& frame,Rect r,uint32_t color){
+            for(int y=r.y;y<r.bottom();++y)std::fill_n(frame.data.data()+size_t(y)*frame.w+r.x,r.w,color);
+        };
+        auto noButtons=[&](const Frame& altered){
+            combat={};
+            auto before=combat.observe(base,v,time,{},lookup);
+            auto after=combat.observe(altered,v,time+25ms,{},lookup);
+            Frame layer(v.w,v.h);
+            return buttons(before) && !has(after,L"通常攻撃") && !has(after,L"戦闘スキル") &&
+                   draw(layer,altered,after,cfg) && transparent(layer,hud::attackLabel.pixels(v)) &&
+                   transparent(layer,hud::skillLabel.pixels(v));
+        };
+        auto altered=base;
+        paint(altered,{3560,1720,180,68},0xfffafafau);
+        test(noButtons(altered),L"Raised cancel alone suppresses commands and masks");
+        altered=base;
+        paint(altered,{3080,1440,330,34},0xff181818u);
+        paint(altered,{3080,1459,330,5},0xfffafafau);
+        test(noButtons(altered),L"Ultimate underline alone suppresses commands and masks");
+        altered=base;
+        paint(altered,{2930,1545,466,300},0xff181818u);
+        test(noButtons(altered),L"One surviving ring grants no grace period");
+        auto movie=movieFrame(24110);
+        combat={};
+        int calls=0;
+        auto wrong=[&](const Frame&,Rect){
+            ++calls;
+            return Blocks{{3,{3071,1841,185,60},L"通常攻撃",{}},{3,{3440,1661,225,67},L"戦闘スキル",{}}};
+        };
+        auto filtered=combat.observe(movie,v,time,wrong,lookup);
+        test(calls && combat.ultimate.label.ja.empty() && !has(filtered,L"通常攻撃") && !has(filtered,L"戦闘スキル"),
+             L"Cinematic OCR cannot reintroduce button labels");
+        auto tab=movieFrame(24298),target=movieFrame(23224);
+        auto candidate=std::make_unique<UiSnapshot>();
+        candidate->begin(tab,tab.hash(v,false),{{3,hud::attackLabel.pixels(v),L"通常攻撃",L"일반 공격"}});
+        auto invalid=[&](const Frame& frame){
+            return candidate->changedHud(frame,UiPhase::manualRequest) &&
+                   candidate->stale(frame,frame.hash(v,false),UiPhase::manualRequest);
+        };
+        test(invalid(target) && invalid(movie) && invalid(altered) &&
+             !candidate->stale(base,base.hash(v,false),UiPhase::manualRequest),
+             L"Manual Tab revalidation rejects target, movie and ring loss but permits compact commands");
+        candidate->begin(target,target.hash(v,false),{});
+        test(invalid(tab) && invalid(movie),L"Manual target request cannot cross into commands or cinema");
+        combat={};
+        auto siblings=[](const Frame&,Rect){
+            return Blocks{{3,{1330,354,1180,77},L"未知の長い攻撃の名前",{}},
+                          {3,{1432,365,976,62},L"隣接無ダメージ[中]・行動順ダウン[少]",{}}};
+        };
+        auto known=combat.observe(attack,v,time,siblings,lookup);
+        test(has(known,L"隣接無ダメージ[中]・行動順ダウン[少]") && combat.title.confirmed,
+             L"Cached banner wins over wider unknown candidate");
+        auto tagsAt=[&](int offset,const Str& text){
+            Block tag{3,{},text,text,{},true,false,true};
+            tag.noErase=true;
+            combat.ticker.push_back({tag,time+offset*1ms});
+        };
+        tagsAt(100,L"攻撃力UP");tagsAt(360,L"被ダメージUP");
+        auto later=combat.observe(base,v,time+150ms,{},lookup);
+        test(!has(later,L"攻撃力UP") && has(later,L"被ダメージUP") && combat.ticker.size()==1,
+             L"Older ticker expires independently");
+        auto removed=combat.observe(altered,v,time+175ms,{},lookup);
+        test(combat.ticker.empty() && !has(removed,L"被ダメージUP"),L"Ring loss immediately retires ticker");
+        combat.active=true;
+        combat.shown=later;
+        tagsAt(440,L"攻撃力UP");
+        bool cleared=false;
+        test(!combat.validateScene(SceneKind::MenuPopup,[&]{cleared=true;}) && cleared && !combat.active &&
+             combat.shown.empty() && combat.ticker.empty(),L"Provider cancellation on scene exit clears the presentation");
+    }
+    auto resizing=Frame::load(dir/L"v5-replay/c03_074.png");
+    test(battleSurface(resizing,resizing.view())==BattleSurface::Ordinary,
+         L"Tab animation admits a measured second ring at the overshoot radius");
+    auto buff=shot(L"battle_buff_float");
+    replay(buff);
+    auto expired=combat.observe(buff,buff.view(),time+1s,{},lookup);
+    test(std::ranges::none_of(expired,&Block::noErase),L"Ticker expires without another OCR pass");
+    test(engine.accelerated(),L"Gameplay replay completed without GPU fallback");
+}
 namespace {
 Frame battleHud(bool keyboard, bool single, CommandSelection active) {
     Frame f(1920, 1080);

@@ -10,6 +10,7 @@ struct OcrModel {std::wstring_view value,label,folder,tier;};
 const OcrModel& ocrModelChoice(std::wstring_view,int step=0);
 Path ocrModels(const Path&,int adapterIndex,uint64_t vramMiB,std::wstring_view model=L"auto");
 Str previewOcrTier(const Config&,const Path& directory=root/L"ocr_gpu");
+void recoverFilmLine(const Frame&,Rect,Blocks&,const std::function<Blocks(const Frame&)>&);
 class OcrGpu;
 struct OcrFailures{
     unsigned count=0;
@@ -45,6 +46,7 @@ public:
     double inferenceMs=0;
     int reused=0;
     bool accelerated()const{return bool(gpu);}
+    Blocks battleCrop(const Frame&,Rect);
     Clock::time_point retryAt()const{return gpu?failures[lastUi].retry:Clock::time_point{};}
     void prepare(const Str&,const Path& directory=root/L"ocr_gpu",const Str& model=L"auto",Cancel cancelled=[]{return false;});
     Result<Blocks> scan(const Frame&,Rect,const Config&,bool,bool skills=false,NarrationScan narrationMode=NarrationScan::Auto);

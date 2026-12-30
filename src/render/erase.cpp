@@ -337,6 +337,36 @@ CaptionInk sampleLabel(const Frame& f,Rect box,int background){
     return ink;
 }
 
+// A partially filled EXP track changes polarity at the fill boundary.
+// Find the leading horizontal edge across the whole width. A completely
+// transparent track still has the same pitch as the five portrait rows.
+static int resultCeiling(const Frame& f,Rect v,Rect name){
+    int center=name.y+name.h/2;
+    int cy=scaledInt(center-v.y,2160,v.h);
+    int index=std::clamp((cy-498+136)/272,0,4);
+    bool fixed=abs(cy-(498+272*index))<=22 && abs(scaledInt(name.x-v.x,3840,v.w)-2336)<=65;
+    int expected=fixed?v.y+scaledInt(536+272*index,v.h,2160):center+name.h/2;
+    int start=std::max(center,expected-std::max(3,name.h/4));
+    int stop=std::min(v.bottom(),expected+std::max(4,name.h/4));
+    int distance=std::max(1,scaledInt(8,v.h,2160));
+    int width=std::min(v.right()-name.x,scaledInt(720,v.w,3840));
+    if(width<=0 || start-distance<v.y)return 0;
+    for(int y=start;y<stop;++y){
+        int edges=0;
+        auto line=f.pixels().data()+size_t(y)*f.w+name.x;
+        auto above=line-size_t(distance)*f.w;
+        for(int j=0;j<48;++j){
+            int x=(2*j+1)*width/96;
+            edges+=abs(luminance(line[x])-luminance(above[x]))>=22;
+        }
+        if(edges>=30){
+            expected=fixed?std::min(expected,y):y;
+            return expected-std::max(1,v.h/720);
+        }
+    }
+    return fixed?expected-std::max(1,v.h/720):0;
+}
+
 // A reading belongs above its base. On a shared baseline prefer horizontal
 // overlap, then the nearest center for a reading in the gap between labels.
 void distributeRuby(std::vector<Rect> readings,Block& first,Block& second){
@@ -429,7 +459,9 @@ void splitResultLabels(const Frame& f,Rect v,Blocks& rows){
                (closest && z.y>=closest->box.y))continue;
             if(sampleLabel(f,z,luminance(backdrop(f,z))).color==0xfff6f7fb)closest=&name;
         }
-        if(closest)closest->leading=true;
+        if(!closest)continue;
+        closest->leading=true;
+        closest->eraseBottom=resultCeiling(f,v,closest->box);
     }
 }
 
@@ -474,6 +506,7 @@ bool eraseBlock(Frame& dst,const Frame& src,const Block& b,const Blocks& all,con
     }
     bool guide=env.tight(b,box);
     int limit=b.kind==1 && !cfg.subtitles?env.strip:dst.h;
+    if(b.eraseBottom)limit=std::min(limit,b.eraseBottom);
     bool darkGuide=b.kind==3 && (guideRow(box,env.view) || env.darkPickup(box));
     bool cardStrip=b.kind==3 && b.lines.size()>1 && !darkGuide;
     auto rgb=backdrop(src,box,darkGuide,cardStrip);

@@ -20,6 +20,8 @@ constexpr ScanRoute routeFor(SceneKind kind,bool manual=false){
 }
 enum class GuideLayout { None, Story, ShortStory, Movie, Home, Cinema, Target, SingleTarget, Corridor, Battle, PauseOnly, Tab, SingleTab };
 GuideLayout guideLayout(const Frame&,Rect);
+enum class BattleSurface { None, Ordinary, Inactive, Target, Cinema };
+BattleSurface battleSurface(const Frame&,Rect);
 GuideLayout storyKeyboard(const Frame&,Rect);
 inline bool actionStrip(GuideLayout strip){
     return strip==GuideLayout::Cinema || strip==GuideLayout::PauseOnly || strip==GuideLayout::Battle;

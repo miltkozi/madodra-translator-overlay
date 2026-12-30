@@ -105,6 +105,7 @@ inline constexpr Roi chapterTop=box(248,1070,581,1138);
 inline constexpr Roi chapterBottom=box(248,1166,581,1234);
 
 inline constexpr Roi skillText=box(3499,1272,3680,1344);
+inline constexpr Roi homeSpeech=box(2640,523,3350,873);
 inline constexpr Roi homeLogo=box(2880,455,3560,686);
 inline constexpr Roi snsLogo=box(130,250,960,450);
 inline constexpr Roi snsLink=box(130,440,960,580);

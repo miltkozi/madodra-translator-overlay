@@ -78,7 +78,7 @@ static bool colorsChanged(const Frame& f,const Block& b,const EraseEnv& env,cons
 // The translated raster can be wider than the detector box and can wrap
 // differently. Recover the actual nontransparent runs, including shadows,
 // once after drawing. Divide small gaps between adjacent lines equally.
-static void measureLines(RefreshLayer::Patch& patch,RasterView text,Rect erase){
+static void measureLines(RefreshLayer::Patch& patch,RasterView text,Rect erase,int ceiling){
     auto r=patch.layout;
     patch.bounds=patch.leading?united(erase,r):erase;
     patch.lines.clear();
@@ -87,7 +87,8 @@ static void measureLines(RefreshLayer::Patch& patch,RasterView text,Rect erase){
     // layout box. Restrict clipped plates to their true drawing area.
     int overhang=patch.leading || patch.layout==erase?0:std::clamp(r.h/16,2,8);
     int x0=std::max(0,r.x-overhang),y0=std::max(0,r.y-overhang);
-    r={x0,y0,std::min(text.w,r.right()+overhang)-x0,std::min(text.h,r.bottom()+overhang)-y0};
+    int limit=ceiling?std::min(text.h,ceiling):text.h;
+    r={x0,y0,std::min(text.w,r.right()+overhang)-x0,std::min(limit,r.bottom()+overhang)-y0};
     auto pixels=text.pixels();
     for(int y=r.y;y<r.bottom();++y){
         auto row=pixels.data()+size_t(y)*text.w;
@@ -122,7 +123,7 @@ static void measureLines(RefreshLayer::Patch& patch,RasterView text,Rect erase){
 // Evaluate the visible background after erasure, not the source glyphs.
 // Hysteresis is per rendered line. Only a material contrast loss warrants
 // extra opacity, even if a low-opacity theme crosses a luma bucket.
-static void protectText(Frame& dst,const Frame& src,RefreshLayer::Patch& patch,double opacity){
+static void protectText(Frame& dst,const Frame& src,RefreshLayer::Patch& patch,double opacity,int ceiling){
     int ink=luminance(patch.ink.color);
     bool light=ink>=145;
     auto px=src.pixels();
@@ -144,6 +145,7 @@ static void protectText(Frame& dst,const Frame& src,RefreshLayer::Patch& patch,d
         // with a soft feathered apron outside the line box so edges blend.
         const int apron=std::clamp(r.h/8,3,6);
         int y0=std::max(0,r.y-apron),y1=std::min(src.h,r.bottom()+apron);
+        if(ceiling)y1=std::min(y1,ceiling);
         int x0=std::max(0,r.x-apron),x1=std::min(src.w,r.right()+apron);
         if(patch.leading){
             // Keep contrast protection inside the same obstacle-safe clip
@@ -246,9 +248,9 @@ bool composeCaptions(Frame& dst,const Frame& src,const Blocks& blocks,const Conf
     const auto text=cache.text();
     for(size_t i=0;i<blocks.size();++i){
         auto& patch=cache.patches[i];
-        measureLines(patch,text,env.dirtyBounds(src,blocks[i],cfg));
+        measureLines(patch,text,env.dirtyBounds(src,blocks[i],cfg),blocks[i].eraseBottom);
         if(retain)rememberSamples(src,blocks[i],env,patch);
-        protectText(dst,src,patch,cfg.opacity);
+        protectText(dst,src,patch,cfg.opacity,blocks[i].eraseBottom);
     }
     compositeOverRect(dst,text,dst.rect());
     return true;
@@ -392,13 +394,13 @@ bool refreshBackground(RefreshLayer& cache,const Frame& src,Clock::time_point no
             auto& patch=cache.patches[i];
             CaptionInk ignored;
             eraseBlock(dst,src,cache.blocks[i],cache.blocks,cache.cfg,env,ignored,&patch.ink,false);
-            if(refitted)measureLines(patch,cache.text(),env.dirtyBounds(src,cache.blocks[i],cache.cfg));
+            if(refitted)measureLines(patch,cache.text(),env.dirtyBounds(src,cache.blocks[i],cache.cfg),cache.blocks[i].eraseBottom);
             else patch.bounds=current[i];
             rememberSamples(src,cache.blocks[i],env,patch);
             dirty[i]=false;
         }
         for(size_t i=0;i<n;++i)if(included[i])
-            protectText(dst,src,cache.patches[i],cache.cfg.opacity);
+            protectText(dst,src,cache.patches[i],cache.cfg.opacity,cache.blocks[i].eraseBottom);
         compositeOverRect(dst,cache.text(),area);
         painted=true;
     }

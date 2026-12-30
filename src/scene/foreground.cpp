@@ -15,7 +15,7 @@ Foreground foreground(const Frame& f,Rect v){
         // remain at distinct heights even over a blurred, still-visible Result.
         auto layout=guideLayout(f,v);
         Foreground toast{stoneBand.pixels(v),true,false};
-        if(layout==GuideLayout::Corridor || layout==GuideLayout::Home)return stone?toast:Foreground{};
+        if(layout==GuideLayout::Corridor)return stone?toast:Foreground{};
         // Subpixel caps and rails blend with their surroundings on small
         // clients. Scale the contrast floor, retaining independent evidence
         // from the upper rail, lower rail, dark half and advance label.

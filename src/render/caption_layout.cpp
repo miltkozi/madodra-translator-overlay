@@ -131,6 +131,14 @@ bool drawTextBlocks(TextRaster& dst,const Frame& src,const Blocks& blocks,const 
         }else if(!clipped){
             r=paddedCaption(r,src,height,sampled.margin);
         }
+        // Limit the actual DirectWrite clip as well as the layout metrics.
+        // Shadows may otherwise spill past a fitted baseline onto the track.
+        if(b.eraseBottom){
+            r.h=std::min(r.h,b.eraseBottom-r.y);
+            if(r.h<2)continue;
+            height=std::min(height,r.h);
+            clipped=true;
+        }
         auto ink=sampled.color;
         bool bounded=b.kind==1 && !cfg.subtitles;
         if(bounded)c.clip({0,0,src.w,env.strip});
@@ -140,6 +148,7 @@ bool drawTextBlocks(TextRaster& dst,const Frame& src,const Blocks& blocks,const 
         const double ratio=b.kind==0 ? .80 : b.kind==1 ? .93 :
                            b.battleBanner ? .76 : 1.07;
         double em=height*cfg.scale*ratio;
+        if(b.inkHeight)em=std::min(em,b.inkHeight*cfg.scale*1.10);
         bool resultGold=ink==0xfff2e0a8 && b.kind==3 && b.lines.size()<=1 &&
                         b.box.x>=view.x+view.w/2 && b.box.h*100<=view.h*6;
         if(b.leading){

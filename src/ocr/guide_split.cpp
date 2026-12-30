@@ -141,7 +141,16 @@ void splitGuides(const Frame& f,Rect view,Blocks& blocks){
             if(word==L"次" && (s.contains(L"Enter") || s.contains(L"^") || b.box.right()>view.x+view.w*97/100))word=L"次へ";
             if(uiLabel(word))captions.emplace_back(std::move(word),i);
         }
+        // The proportional Latin run is much narrower than four kana.
+        // Keep native Rank and both keycaps outside the two masks.
+        bool rank=s.contains(L"Rank") && s.contains(L"クエスト") && s.contains(L"の変更") &&
+                  b.box.x<view.x+view.w/2 && b.box.right()>view.x+view.w*56/100;
         for(auto& [word,pos]:captions){
+            if(rank && (word==L"クエスト" || word==L"の変更")){
+                auto r=word==L"クエスト"?hudBox(view,1738,2061,1954,2136):hudBox(view,2090,2061,2256,2136);
+                output.push_back({3,r,word,word==L"クエスト"?L"퀘스트":L"의 변경",{r},true,false,true});
+                continue;
+            }
             int edge=b.box.x+int(scalarCount(std::wstring_view(s).substr(0,pos))*b.box.w/scalarCount(s));
             if(captions.size()==1)edge=b.box.right();
             // Match the end of the text run, excluding leading key and mouse icons.

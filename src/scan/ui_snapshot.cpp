@@ -151,6 +151,10 @@ void UiSnapshot::begin(const Frame& f, const Frame::Hash& hash, const Blocks& fo
     std::optional<MapHud> scratch;
     map=FrameAnalysis::mapFor(f,view,scratch);
     strip=guideLayout(f,view);
+    surface=battleSurface(f,view);
+    homeSpeaking=strip==GuideLayout::Home && homeSpeechVisible(f,view);
+    speechPending=speechReady=false;
+    if(homeSpeaking)homeInk=f.hash(hud::homeSpeech.pixels(view),true,false);
     if(strip==GuideLayout::Corridor && panel.w){
         auto writing=f.speechInkBounds(panel);
         if(std::ranges::none_of(found,[&](const Block& b){return inside(b.box,writing);}))panel={};
@@ -299,10 +303,12 @@ void UiSnapshot::retainTranslated(const Blocks& found) {
 // Preserve an omission only with positive per-line evidence. A new or
 // regrouped OCR row always owns its occupied space.
 void UiSnapshot::reconcile(const Frame& f,Blocks& rows)const{
-    if(visible.empty() || banner || newModal(f) || changedHud(f))return;
+    if(visible.empty() || banner || battleStrip(strip) || newModal(f) || changedHud(f))return;
     for(size_t i=0;i<visible.size();++i){
         const auto& old=visible[i];
         if(old.ko.empty() || old.noErase || guideRow(old.box,sourceView))continue;
+        if(strip==GuideLayout::Home && inside(old.box,hud::homeSpeech.pixels(sourceView)) &&
+           (homeSpeaking || homeSpeechVisible(f,sourceView)))continue;
         if(std::ranges::any_of(rows,[&](const Block& row){
             return inside(row.box,old.box) || inside(old.box,row.box);
         }))continue;
@@ -364,9 +370,12 @@ bool UiSnapshot::changedHud(const Frame& f,UiPhase phase) const {
     if(current==GuideLayout::Corridor || strip==GuideLayout::Corridor || map.active())
         return current!=strip || map.changed(FrameAnalysis::mapFor(f,view,scratch));
     if(current==GuideLayout::None && FrameAnalysis::mapFor(f,view,scratch).path==PathChoice::Single)return true;
-    // Manual battle scans tolerate a moving camera and command-layout
-    // changes. Disappearing map text above must still cancel publication.
-    if(phase==UiPhase::manualRequest && battleStrip(strip) && battleStrip(current))return false;
+    // Tab and compact commands may swap during a camera move. Never
+    // carry the command masks across targeting, a lost ring or a movie.
+    if(battleStrip(strip) || battleStrip(current)){
+        if(surface!=battleSurface(f,view))return true;
+        if(phase==UiPhase::manualRequest)return false;
+    }
     return current!=strip && (actionStrip(current) || actionStrip(strip) ||
         current==GuideLayout::SingleTarget || strip==GuideLayout::SingleTarget ||
         current==GuideLayout::Target || strip==GuideLayout::Target);
@@ -640,9 +649,16 @@ bool UiSnapshot::retainsPlate(const Frame& f,Rect plate)const{
            LabelInk::recoveredStrokes(old->samples,cur,plate.h);
 }
 
+bool UiSnapshot::speechChanged(const Frame& f)const{
+    if(strip!=GuideLayout::Home || guideLayout(f,f.view())!=strip)return false;
+    return homeSpeaking!=homeSpeechVisible(f,f.view()) ||
+           (homeSpeaking && Frame::changed(homeInk,f.hash(hud::homeSpeech.pixels(f.view()),true,false),true));
+}
+
 // Paint-only wakes must not advance a popup, debounce or OCR candidate.
 // Revalidate the displayed surfaces without mutating any observer.
 bool UiSnapshot::canRepaint(const Frame& f,Rect plate)const{
+    if(speechChanged(f))return false;
     if(!sourceView.w)return true;
     if(changedHud(f) || speakerChanged(f) || newModal(f))return false;
     if(strip!=GuideLayout::None && guideLayout(f,sourceView)!=strip)return false;
@@ -723,11 +739,36 @@ bool UiSnapshot::stale(const Frame& f,const Frame::Hash& hash,UiPhase phase,bool
         }
         return growth;
     }
-    // A manual request uses Full even in battle. Only an actual battle
-    // strip may tolerate command and camera changes during translation.
-    if(phase==UiPhase::manualRequest && (battle || (battleStrip(strip) && battleStrip(guideLayout(f,view)))))
+    // changedHud already validated the battle surface on the fresh frame.
+    if(phase==UiPhase::manualRequest && battleStrip(strip))
         return false;
     bool anchoredHome=strip==GuideLayout::Home && guideLayout(f,view)==GuideLayout::Home;
+    if(!anchoredHome && observed)speechPending=speechReady=false;
+    if(anchoredHome && speechChanged(f)){
+        // Retire occluded ink on the first observation. Only the analysis
+        // clock can advance the settle timer or request a replacement.
+        auto region=hud::homeSpeech.pixels(view);
+        bool active=homeSpeechVisible(f,view);
+        for(size_t i=0;i<visible.size();++i)
+            if(!visible[i].ko.empty() && inside(visible[i].box,region))changedLabels.push_back(i);
+        if(phase!=UiPhase::displayed)return true;
+        if(observed){
+            auto ink=active?f.hash(region,true,false):Frame::Hash{};
+            if(!speechPending || Frame::changed(pendingInk,ink,true)){
+                pendingInk=ink;
+                speechSince=*observed;
+            }
+            speechPending=true;
+            speechReady=!active || *observed-speechSince>=85ms;
+        }
+        return speechReady || !changedLabels.empty();
+    }
+    if(anchoredHome && observed && speechPending){
+        // A very short tap can end before the scheduled read. Restore
+        // the retired chapter link even when the original ink is back.
+        speechReady=true;
+        return true;
+    }
     if(collection){
         auto cur=sample(f,*collection);
         collectionMoved=strokesChanged(collectionInk,cur) && !(anchoredHome && collectionInkHeld(collectionInk,cur));

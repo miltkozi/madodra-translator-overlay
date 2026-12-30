@@ -195,7 +195,14 @@ void autoFormationElements(Blocks& rows,const Frame& f,Rect v){
 void applyHudCaptions(const Frame& f,Rect v,Blocks& rows,bool skills){
     auto layout=guideLayout(f,v);
     auto fixed=battleSlots(layout);
-    if(layout==GuideLayout::Battle && compactCommands(f,v))commandButtons(rows,v);
+    const auto surface=battleSurface(f,v);
+    if(surface!=BattleSurface::None && surface!=BattleSurface::Ordinary){
+        std::erase_if(rows,[&](const Block& b){
+            return (inside(b.box,hud::attackLabel.pixels(v)) || inside(b.box,hud::skillLabel.pixels(v))) &&
+                   (b.ja==L"通常攻撃" || b.ja==L"戦闘スキル" || b.ja==L"戦闘ス");
+        });
+    }
+    if(surface==BattleSurface::Ordinary && layout==GuideLayout::Battle && compactCommands(f,v))commandButtons(rows,v);
     if(skills){
         if(actionStrip(layout))addSlots(rows,f,v,fixed);
         return;
