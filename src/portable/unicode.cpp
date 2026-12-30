@@ -2,8 +2,13 @@
 
 namespace md {
 Str trim(Str s){
-    auto a=s.find_first_not_of(L" \t\r\n　");
-    return a==Str::npos?L"":s.substr(a,s.find_last_not_of(L" \t\r\n　")-a+1);
+    // Unicode White_Space plus BOM. Avoid locale-dependent iswspace on the
+    // two platforms, including when checking cached and direct JNI replies.
+    constexpr std::wstring_view spaces=L" \t\r\n\v\f\u0085\u00a0\u1680"
+        L"\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a"
+        L"\u2028\u2029\u202f\u205f\u3000\ufeff";
+    auto a=s.find_first_not_of(spaces);
+    return a==Str::npos?L"":s.substr(a,s.find_last_not_of(spaces)-a+1);
 }
 
 bool validTranslationText(std::wstring_view s)noexcept{

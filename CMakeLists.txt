@@ -14,6 +14,8 @@ add_library(MadodraPortableCore STATIC
     src/portable/frame.cpp
     src/portable/mobile_engine.cpp
     src/portable/unicode.cpp
+    src/portable/protocol_json.cpp
+    src/portable/translation_protocol.cpp
     src/ocr/half_row.cpp
     src/ocr/postprocess.cpp
     src/translate/cache.cpp
@@ -64,11 +66,13 @@ endfunction()
 embed_test_bytes(reviewedGlossary android/app/src/main/assets/glossaries/madoka_exedra.txt)
 embed_test_bytes(glossaryCases tests/glossary_cases.txt)
 target_include_directories(madodra_portable_tests PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/fixtures")
+if(WIN32)
+    target_compile_definitions(MadodraPortableCore PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _WIN32_WINNT=0x0A00)
+    target_link_libraries(MadodraPortableCore PUBLIC ws2_32)
+endif()
 if(MSVC)
     set_property(TARGET MadodraPortableCore madodra_portable_tests PROPERTY MSVC_RUNTIME_LIBRARY MultiThreaded)
-    target_compile_definitions(MadodraPortableCore PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _WIN32_WINNT=0x0A00)
     target_compile_options(MadodraPortableCore PUBLIC "$<$<COMPILE_LANGUAGE:CXX>:/utf-8;/W4;/WX;/permissive-;/EHsc;/Zc:__cplusplus>")
-    target_link_libraries(MadodraPortableCore PUBLIC ws2_32)
 else()
     target_compile_options(MadodraPortableCore PUBLIC -Wall -Wextra -Werror)
 endif()

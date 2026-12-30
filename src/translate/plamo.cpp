@@ -1,6 +1,7 @@
 #include "translation.h"
 #include "core/log.h"
-#include "glossary.h"
+#include "portable/translation_protocol.h"
+#include <format>
 #include "server_process.h"
 #include "setup_downloader.h"
 
@@ -93,41 +94,6 @@ static void ensurePortableGlossary(const Path& file){
     }
     CloseHandle(raw);
 }
-// PFN and local PLaMo share the translation template. PFN accepts only
-// complete source/translation pairs followed by the current source.
-static JsonObject plamoTemplate(const Str& text,const History& history,bool ui,const GlossaryMatcher* terms,
-                                const Str& model){
-    JsonArray messages;
-    auto add=[&](auto role,const Str& content){
-        JsonObject m;put(m,L"role",role);put(m,L"content",content);messages.Append(m);
-    };
-    if(!ui)for(auto& [src,dst]:history){add(L"user",src);add(L"assistant",dst);}
-    add(L"user",text);
-    JsonObject body;put(body,L"model",model);body.SetNamedValue(L"messages",messages);
-    JsonObject languages;put(languages,L"source_lang",L"ja");put(languages,L"target_lang",L"ko");
-    if(terms){
-        // Let the translation template serialize its own PFML markers.
-        Str context;
-        for(auto message:messages)context+=str(message.GetObject(),L"content")+L"\n";
-        auto matched=terms->translationTerms(context);
-        JsonArray entries;
-        for(const auto& [source,target]:matched){
-            JsonObject pair;put(pair,L"source",source);put(pair,L"target",target);entries.Append(pair);
-        }
-        if(entries.Size())languages.SetNamedValue(L"glossary",entries);
-    }
-    body.SetNamedValue(L"chat_template_kwargs",languages);
-    num(body,L"temperature",0);
-    return body;
-}
-JsonObject payload(const Str& text,const History& history,bool ui,const GlossaryMatcher* terms){
-    auto body=plamoTemplate(text,history,ui,terms,L"plamo-3-translate");
-    flag(body,L"cache_prompt",true);flag(body,L"stream",false);
-    if(ui)num(body,L"max_tokens",double(std::clamp<size_t>(text.size()*3+12,24,256)));
-    JsonArray stops;
-    for(auto token:{L"<|plamo:tag|>",L"<|plamo:bos|>"})stops.Append(JsonValue::CreateStringValue(token));
-    body.SetNamedValue(L"stop",stops);return body;
-}
 void TranslationGate::failed(const TranslationFailure& error,Clock::time_point now,
                              std::wstring_view batch,std::wstring_view item){
     std::lock_guard guard(lock);
@@ -203,7 +169,7 @@ void Server::configure(const Config& cfg){
         endpoint=translationEndpoint(cfg);
         if(provider==OpenAiCompat)require(!model.empty(),"모델 이름을 입력하세요.");
         if(provider!=Local){
-            if(provider==RemotePlamo && model.empty())model=L"plamo-3-translate";
+            if(provider==RemotePlamo && model.empty())model=protocol::plamoModel;
             if(provider==PfnPlamo && model.empty())model=pfnPlamoModel;
             if(!editableChat(provider))model.clear();
             Str escaped;
@@ -245,73 +211,32 @@ void Server::retryInitialization(){
         gate.failed(TranslationFailure(FailureKind::Transient,utf(configurationError).c_str()));
     }
 }
-static Str responseText(std::string_view data){
-    require(!data.contains('\0'),"Invalid JSON");
-    return decodeUtf8(data);
-}
 Str Server::testConnection(Cancel stop,Clock::time_point limit)try{
     if(endpoint.openRouter || provider==TranslateProvider::AzureTranslator || provider==TranslateProvider::GoogleTranslate ||
        provider==TranslateProvider::PfnPlamo)
         gate.check();
     bool missing=false;
     limit=std::min(limit,Clock::now()+6s);
-    std::string probe;
-    if(provider==TranslateProvider::AzureTranslator)probe=utf(azurePayload(L"あ").Stringify());
-    if(provider==TranslateProvider::PfnPlamo){
-        auto body=plamoTemplate(L"こんにちは。",{},true,nullptr,model);
-        num(body,L"max_tokens",32);
-        probe=utf(body.Stringify());
+    auto check=protocol::probe(provider,endpoint,model);
+    auto data=request(check,stop,check.fallbackOn404?&missing:nullptr,limit);
+    if(missing)data=request(protocol::probe(provider,endpoint,model,true),stop,nullptr,limit);
+    auto result=protocol::parseProbe(provider,endpoint,model,data,missing);
+    using enum TranslateProvider;
+    switch(provider){
+    case AzureTranslator:return L"연결 성공 · Azure 번역 확인됨";
+    case PfnPlamo:return L"연결 성공 · PFN PLaMo 번역 확인됨";
+    case GoogleTranslate:return L"연결 성공 · Google 번역 확인됨";
+    case DeepL:return std::format(L"연결 성공 · 사용량 {:.0f} / {:.0f}자",result.used,result.limit);
+    case OpenAiCompat:{
+        if(!endpoint.openRouter)return result.matched?L"연결 성공 · 모델 확인됨":L"연결 성공 · 모델 목록에서 미확인";
+        // The desktop also displays an optional model confirmation after key validation.
+        auto route=openRouterModelRoute(model);
+        constexpr auto unverified=L"연결 성공 · API 키 확인됨 · 모델 미확인";
+        if(route.empty())return unverified;
+        auto entry=request({route,{},{}},stop,&missing,limit);
+        return !missing && protocol::routerModelMatches(entry,model)?L"연결 성공 · API 키와 모델 확인됨":unverified;
     }
-    auto data=request(endpoint.testRoute,probe,stop,provider==TranslateProvider::RemotePlamo?&missing:nullptr,limit);
-    if(missing)data=request(endpoint.modelsRoute,{},stop,nullptr,limit);
-    if(provider==TranslateProvider::Local)return L"연결 성공";
-    try{
-        if(provider==TranslateProvider::AzureTranslator || provider==TranslateProvider::PfnPlamo){
-            const bool pfn=provider==TranslateProvider::PfnPlamo;
-            auto ko=pfn?parseResponse(JsonObject::Parse(responseText(data))):parseAzure(responseText(data));
-            require(std::ranges::any_of(ko,[](wchar_t ch){return ch>=L'가' && ch<=L'힣';}),"Expected Korean");
-            return pfn?L"연결 성공 · PFN PLaMo 번역 확인됨":L"연결 성공 · Azure 번역 확인됨";
-        }
-        auto json=JsonObject::Parse(responseText(data));
-        if(provider==TranslateProvider::DeepL)return deepLUsage(json);
-        require(!json.HasKey(L"error"),"Server reported error");
-        if(endpoint.openRouter){
-            auto key=json.GetNamedObject(L"data");
-            require(!trim(str(key,L"label")).empty() || key.GetNamedNumber(L"usage",-1)>=0,
-                    "Invalid OpenRouter key metadata");
-            auto route=openRouterModelRoute(model);
-            constexpr auto unverified=L"연결 성공 · API 키 확인됨 · 모델 미확인";
-            if(route.empty())return unverified;
-            auto entry=request(route,{},stop,&missing,limit);
-            if(missing)return unverified;
-            auto record=JsonObject::Parse(responseText(entry)).GetNamedObject(L"data");
-            return str(record,L"id")==model?L"연결 성공 · API 키와 모델 확인됨":unverified;
-        }
-        if(provider==TranslateProvider::GoogleTranslate){
-            auto languages=json.GetNamedObject(L"data").GetNamedArray(L"languages");
-            require(languages.Size()>0,"Empty language list");
-            for(auto entry:languages)
-                require(!trim(Str(entry.GetObject().GetNamedString(L"language"))).empty(),"Missing language code");
-            return L"연결 성공 · Google 번역 확인됨";
-        }
-        if(provider==TranslateProvider::RemotePlamo && !missing){
-            const bool status=json.HasKey(L"status"),ok=json.HasKey(L"ok");
-            require(!json.HasKey(L"data") && (status || ok) &&
-                    (!status || json.GetNamedString(L"status")==L"ok") &&
-                    (!ok || json.GetNamedBoolean(L"ok")),"Unhealthy remote server");
-            return L"연결 성공";
-        }
-        bool matched=false;
-        for(auto entry:json.GetNamedArray(L"data")){
-            auto id=Str(entry.GetObject().GetNamedString(L"id"));
-            require(!trim(id).empty(),"Invalid model ID");
-            matched|=id==model;
-        }
-        if(provider==TranslateProvider::RemotePlamo)return L"연결 성공";
-        return matched?L"연결 성공 · 모델 확인됨":L"연결 성공 · 모델 목록에서 미확인";
-    }catch(const TranslationFailure&){throw;}
-    catch(...){
-        throw TranslationFailure(FailureKind::Protocol,"서버 응답 형식을 확인하세요.");
+    default:return L"연결 성공";
     }
 }catch(const TranslationFailure& error){
     if((endpoint.openRouter || provider==TranslateProvider::AzureTranslator || provider==TranslateProvider::GoogleTranslate ||
@@ -497,17 +422,6 @@ void Server::reportProtocolFailure(std::wstring_view batch,std::wstring_view ite
     gate.failed(TranslationFailure(FailureKind::Protocol,"번역 응답이 비어 있거나 올바르지 않습니다."),
                 gate.current(),batch.empty()?item:batch,item);
 }
-std::optional<int> providerSpeed(double value) noexcept {
-    if(!std::isfinite(value) || value<0 || value>INT_MAX)return {};
-    return static_cast<int>(value);
-}
-std::optional<int> providerSpeed(const JsonObject& json) noexcept {
-    try{
-        if(json.HasKey(L"timings"))
-            return providerSpeed(json.GetNamedObject(L"timings").GetNamedNumber(L"predicted_per_second",-1));
-    }catch(...){/* Optional diagnostics cannot invalidate a translation. */}
-    return {};
-}
 Str Server::translate(const Str& ja,const History& h,Cancel cancel,bool ui,std::wstring_view batch,bool deferAck)try{
     using enum TranslateProvider;
     if(ui && (provider==AzureTranslator || provider==GoogleTranslate || provider==DeepL)){
@@ -518,54 +432,24 @@ Str Server::translate(const Str& ja,const History& h,Cancel cancel,bool ui,std::
         if(batch.empty())gate.observe(ja);
         gate.check();
     }
-    std::string body;
-    if(provider==AzureTranslator){
-        if(ja.size()>50000)throw TranslationFailure(FailureKind::Input,"Azure 번역은 한 번에 50,000자까지 가능합니다.");
-        body=utf(azurePayload(ja).Stringify());
-    }else if(provider==GoogleTranslate){
-        constexpr auto tooLarge="Google 번역 요청이 100,000바이트를 초과했습니다.";
-        if(ja.size()>100000)throw TranslationFailure(FailureKind::Input,tooLarge);
-        body=utf(googlePayload(ja).Stringify());
-        if(body.size()>100000)throw TranslationFailure(FailureKind::Input,tooLarge);
-    }
-    else if(provider==OpenAiCompat)body=utf(openAiPayload(ja,h,ui,model).Stringify());
-    else if(provider==PfnPlamo)body=utf(plamoTemplate(ja,h,ui,currentGlossary().get(),model).Stringify());
-    else if(provider==DeepL)body=utf(deepLPayload(ja,h,ui).Stringify());
-    else{
-        // Managed Fast selects from its own glossary in the packaged server.
-        // Both matchers share tests/glossary_cases.txt, including kana boundaries.
-        auto terms=provider==RemotePlamo || activeBackend()==SetupBackend::LlamaCppVulkan?currentGlossary():nullptr;
-        auto json=payload(ja,h,ui,terms.get());
-        if(provider==RemotePlamo && !model.empty())put(json,L"model",model);
-        body=utf(json.Stringify());
-    }
-    auto reply=request(endpoint.chatRoute,body,cancel);
+    // Managed Fast selects terms in the packaged server.
+    auto terms=editableChat(provider) || (provider==Local && activeBackend()==SetupBackend::LlamaCppVulkan)
+        ?currentGlossary():nullptr;
+    auto task=protocol::snapshot(ja,h,ui,terms.get());
+    auto reply=request(protocol::translation(provider,endpoint,model,task),cancel);
     // A translation may span a child exit and a replacement on the same
     // port. Never return that response to a plan holding the managed keys.
     require(!launchedKeys || ownsJob(),"관리 서버가 종료되어 번역을 취소했습니다.");
-    try{
-        Str text;
-        if(provider==AzureTranslator)text=parseAzure(responseText(reply));
-        else{
-            auto json=JsonObject::Parse(responseText(reply));
-            if(provider==OpenAiCompat)text=parseOpenAi(json);
-            else if(provider==PfnPlamo)text=parseResponse(json);
-            else if(provider==DeepL)text=parseDeepL(json);
-            else if(provider==GoogleTranslate)text=parseGoogle(json);
-            else{
-                text=parseResponse(json);
-                if(auto reading=providerSpeed(json))speed=*reading;
-            }
-        }
-        if(provider!=Local && !deferAck)gate.succeeded(gate.current(),ja);
-        return text;
-    }catch(...){
-        constexpr auto invalid="번역 응답이 비어 있거나 올바르지 않습니다.";
-        if(provider!=Local)throw TranslationFailure(FailureKind::Protocol,invalid);
-        throw std::runtime_error(invalid);
-    }
+    auto result=protocol::parse(provider,reply);
+    if((provider==Local || provider==RemotePlamo) && result.speed)speed=*result.speed;
+    if(provider!=Local && !deferAck)gate.succeeded(gate.current(),ja);
+    return result.text;
 }catch(const TranslationFailure& error){
-    gate.failed(error,gate.current(),batch.empty()?std::wstring_view(ja):batch,ja);
+    // The UI queue stops on provider failures. A malformed local completion
+    // belongs to just this label, like other local server errors.
+    if(provider==TranslateProvider::Local && error.kind==FailureKind::Protocol)
+        throw std::runtime_error(error.what());
+    if(provider!=TranslateProvider::Local)gate.failed(error,gate.current(),batch.empty()?std::wstring_view(ja):batch,ja);
     throw;
 }
 }

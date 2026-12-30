@@ -1,5 +1,6 @@
 #include "ocr.h"
 #include "translation.h"
+#include "glossary.h"
 #include "core/log.h"
 namespace md {
 // Only the caller reads the desktop, renders, or mutates blocks. Pool threads
@@ -7,6 +8,8 @@ namespace md {
 Result<void> translateUi(Blocks& blocks,Cache& cache,LabelRequest ask,Cancel stop,Progress render,unsigned slots,bool replacing,
                          const TranslationKeys& keys){
     return attempt([&]{
+        auto dictionary=currentGlossary();
+        GlossaryScope scope(dictionary);
         Blocks visible;
         auto tasks=planLabels(blocks,cache,keys,visible);
         // A replacement must not temporarily erase uncached labels from a
@@ -22,6 +25,7 @@ Result<void> translateUi(Blocks& blocks,Cache& cache,LabelRequest ask,Cancel sto
         std::atomic_bool halt=false;
         std::vector<std::jthread> workers;
         auto worker=[&](std::stop_token token){
+            GlossaryScope workerScope(dictionary);
             std::optional<Apartment> apartment;
             Str initError;
             try{apartment.emplace();}catch(...){initError=errorText();}
@@ -61,8 +65,8 @@ Result<void> translateUi(Blocks& blocks,Cache& cache,LabelRequest ask,Cancel sto
             std::vector<Finished> batch;
             {
                 std::unique_lock guard(mutex);
-                // An error stops the queue. Already completed replies can
-                // still arrive from other slots, so drain them before exit.
+                // Provider failures stop claims. Individual label errors leave
+                // the queue running. Drain completed replies in either case.
                 cv.wait_for(guard,15ms,[&]{return !running || !done.empty();});
                 if(!running && done.empty())break;
                 batch.swap(done);

@@ -24,6 +24,10 @@ inline uint32_t scalarAt(std::wstring_view text,size_t index){
     text.remove_prefix(index);
     return takeScalar(text);
 }
+inline size_t utf16Length(std::wstring_view s){
+    if constexpr(sizeof(wchar_t)==2)return s.size();
+    else return s.size()+size_t(std::ranges::count_if(s,[](uint32_t ch){return ch>0xffff;}));
+}
 inline size_t scalarCount(std::wstring_view s){
     if constexpr(sizeof(wchar_t)==4)return s.size();
     size_t n=0;

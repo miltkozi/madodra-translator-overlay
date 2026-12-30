@@ -1,13 +1,8 @@
 #include "translation.h"
 #include "ui_ocr.h"
+#include "glossary.h"
 
 namespace md {
-Str parseResponse(const JsonObject& json){
-    auto choice=json.GetNamedArray(L"choices").GetObjectAt(0);
-    require(str(choice,L"finish_reason")==L"stop","Translation incomplete");
-    auto result=trim(str(choice.GetNamedObject(L"message"),L"content"));
-    validateTranslationText(result);return result;
-}
 namespace {
 // Desktop inspection in stop() belongs to the scan thread. Workers only
 // observe the shared cancellation flag and write their own result slots.
@@ -56,12 +51,15 @@ Result<void> translateStory(Blocks& blocks,const StoryRequest& ask,Cache& cache,
                             Cancel stop,PendingWrites* staged,const TranslationKeys& keys,
                             const ValidationCallback& onValidated){
     return attempt([&]{
+        auto dictionary=currentGlossary();
+        GlossaryScope scope(dictionary);
         StoryPlan batch;
         if(!batch.prepare(blocks,cache,keys,stop))return;
         auto& pending=batch.pending;
         auto& plan=batch.items;
         const History empty;
         if(!dispatchStory(pending.size(),stop,[&](size_t index,const Cancel& cancel){
+            GlossaryScope workerScope(dictionary);
             auto i=pending[index];
             auto& item=plan[i];
             bool dialogue=blocks[i].kind==BlockKind::Dialogue;

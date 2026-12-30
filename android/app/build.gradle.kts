@@ -70,6 +70,33 @@ val generateJniSchema by tasks.registering {
 }
 tasks.named("preBuild") { dependsOn(extractEmulatorOrt, extractQnnAssets, generateJniSchema) }
 
+// Unit tests run on the development machine. Do not load a cross-compiled
+// Android .so or duplicate the provider contract in a JVM-only fallback.
+val hostJni = layout.buildDirectory.dir("hostJni")
+val hostLibrary = hostJni.map { it.file("lib/${System.mapLibraryName("madodra_android")}") }
+val hostCmakeFiles = files("src/main/cpp/CMakeLists.txt", "../../CMakeLists.txt",
+    "src/main/assets/glossaries/madoka_exedra.txt", "../../tests/glossary_cases.txt")
+val hostCmakeCache = hostJni.map { it.file("CMakeCache.txt") }
+val configureHostJni by tasks.registering(Exec::class) {
+    val jdk = file(System.getProperty("java.home")).invariantSeparatorsPath
+    inputs.files(hostCmakeFiles)
+    inputs.property("jdk", jdk)
+    inputs.property("architecture", System.getProperty("os.arch"))
+    outputs.file(hostCmakeCache)
+    commandLine("cmake", "-S", file("src/main/cpp"), "-B", hostJni.get().asFile,
+        "-DCMAKE_BUILD_TYPE=Release", "-DJAVA_HOME=$jdk")
+}
+val buildHostJni by tasks.registering(Exec::class) {
+    dependsOn(configureHostJni)
+    // CMakeLists changes can alter build rules without changing CMakeCache.txt.
+    inputs.files(hostCmakeFiles, hostCmakeCache)
+    inputs.dir("src/main/cpp")
+    inputs.files(fileTree("../../src") { include("**/*.cpp", "**/*.h", "**/*.hpp", "**/*.inc", "**/*.def") })
+    outputs.file(hostLibrary)
+    commandLine("cmake", "--build", hostJni.get().asFile, "--config", "Release",
+        "--target", "madodra_android", "--parallel")
+}
+
 android {
     namespace = "dev.miltkozi.madodra"
     compileSdk = 35
@@ -116,6 +143,9 @@ android {
     // Map only the selected detector and shared recognizer directly from the APK.
     androidResources { noCompress += "onnx" }
     testOptions.unitTests.all {
+        it.dependsOn(buildHostJni)
+        it.inputs.file(hostLibrary)
+        it.systemProperty("java.library.path", hostJni.get().dir("lib").asFile.absolutePath)
         it.inputs.dir("src/main/assets/ocr_v6_small")
         it.inputs.dir("src/main/assets/ocr_5s")
         it.inputs.files(fileTree("../../qa") { include("s23u_story_half_translated_2026-12-30.png") })

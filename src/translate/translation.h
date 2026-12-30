@@ -7,6 +7,7 @@
 
 namespace md {
 class GlossaryMatcher;
+namespace protocol {struct Request;}
 JsonObject payload(const Str&,const History&,bool ui=false,const GlossaryMatcher* terms=nullptr);
 bool managedEndpoint(const Config&);
 Path glossaryPath(const Path& base,const Path& launcher,SetupBackend backend);
@@ -26,7 +27,6 @@ JsonArray azurePayload(const Str&);
 JsonObject googlePayload(const Str&);
 Str parseAzure(const Str&);
 Str parseGoogle(const JsonObject&);
-void validateTranslationText(std::wstring_view);
 Str parseOpenAi(const JsonObject&);
 Str parseDeepL(const JsonObject&);
 Str deepLUsage(const JsonObject&);
@@ -83,7 +83,7 @@ class Server{
     std::function<bool()> childActive;
     void recordLaunch(const Config&,std::function<bool()>);
     Path launchedGlossary;
-    std::string request(const Str&,std::string_view,const Cancel&,bool* missing=nullptr,
+    std::string request(const protocol::Request&,const Cancel&,bool* missing=nullptr,
                         Clock::time_point limit=Clock::time_point::max());
 public:
     explicit Server(const Str&);

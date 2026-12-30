@@ -115,65 +115,10 @@ class Translator internal constructor(
 
     init { if (ep.needsKey && key.isBlank()) fail(Failure.Auth) }
 
-
-    private fun payload(task: JSONObject): ByteArray {
-        val input = task.getString("input")
-        require(input.isNotBlank())
-        input.utf8()
-        val body = when (provider) {
-            Provider.AZURE -> {
-                if (input.length > 50000) fail(Failure.Input)
-                JSONArray().put(JSONObject().put("Text", input))
-            }
-            Provider.GOOGLE -> JSONObject().put("q", JSONArray().put(input))
-                .put("source", "ja").put("target", "ko").put("format", "text")
-            Provider.DEEPL -> JSONObject().put("text", JSONArray().put(input))
-                .put("source_lang", "JA").put("target_lang", "KO").apply {
-                    val history = history(task)
-                    if (history.isNotEmpty()) put("context", history.joinToString("\n") { it.getString("source") })
-                }
-            else -> chat(task, input)
-        }.toString().utf8()
-        if (provider == Provider.GOOGLE && body.size > 100_000) fail(Failure.Input)
-        return body
-    }
-
-    private fun history(task: JSONObject) = if (task.optBoolean("dialogue"))
-        task.optJSONArray("context")?.mapObjects { it }?.takeLast(4).orEmpty() else emptyList()
-
-    private fun chat(task: JSONObject, input: String, probe: Boolean = false): JSONObject {
-        val terms = task.optJSONArray("terms") ?: JSONArray()
-        val messages = JSONArray()
-        fun add(role: String, value: String) {
-            messages.put(JSONObject().put("role", role).put("content", value))
-        }
-        val pfn = provider == Provider.PFN_PLAMO
-        val body = JSONObject().put("model", config.model).put("temperature", 0)
-        if (!pfn) body.put("stream", false)
-        if (pfn || provider == Provider.PLAMO) {
-            val kwargs = JSONObject().put("source_lang", "ja").put("target_lang", "ko")
-            if (terms.length() > 0) kwargs.put("glossary", terms)
-            body.put("chat_template_kwargs", kwargs)
-            if (!pfn) body.put("cache_prompt", true)
-                .put("stop", JSONArray().put("<|plamo:tag|>").put("<|plamo:bos|>"))
-        } else {
-            val glossary = terms.mapObjects { it.getString("source") + " => " + it.getString("target") }
-            add("system", "Translate Japanese game dialogue and labels to natural Korean. " +
-                "Return only the translation. Preserve line breaks and speaker tone.\n" + glossary.joinToString("\n"))
-        }
-        history(task).forEach { add("user", it.getString("source")); add("assistant", it.getString("target")) }
-        add("user", input)
-        // PFN sizes normal translations from the input token count.
-        if (probe) body.put("max_tokens", 16)
-        else if (!pfn) body.put("max_tokens", (input.length * 3 + 32).coerceIn(64, 4096))
-        return body.put("messages", messages)
-    }
-
     private fun request(
-        path: String, payload: ByteArray?, generation: CaptureGeneration, ticket: Long,
-        deadline: Long? = null, allowMissing: Boolean = false
-    ): String? {
-        val builder = Request.Builder().url(ep.origin + path)
+        spec: ProviderRequest, generation: CaptureGeneration, ticket: Long, deadline: Long? = null
+    ): ByteArray? {
+        val builder = Request.Builder().url(ep.origin + spec.path)
         when (provider) {
             Provider.GOOGLE -> builder.header("X-Goog-Api-Key", key)
             Provider.AZURE -> {
@@ -183,43 +128,29 @@ class Translator internal constructor(
             Provider.DEEPL -> builder.header("Authorization", "DeepL-Auth-Key $key")
             else -> if (key.isNotEmpty()) builder.header("Authorization", "Bearer $key")
         }
-        if (payload != null) {
-            val type = if (provider == Provider.PFN_PLAMO) "application/json" else "application/json; charset=utf-8"
-            builder.post(payload.toRequestBody(type.toMediaType()))
-        }
+        if (spec.method == "POST") builder.post(spec.body.toRequestBody(spec.type.toMediaType()))
         if (provider == Provider.PLAMO) builder.header("Connection", "close")
         return execute(builder, generation, ticket, deadline) { response ->
-            if (allowMissing && response.code == 404) return@execute null
-            if (response.code in 300..399) fail(Failure.Protocol)
+            if (spec.fallbackOn404 && response.code == 404) return@execute null
             if (!response.isSuccessful) {
-                // Only these cloud responses can refine the status with provider-specific codes.
-                val refine = when (provider) {
-                    Provider.GOOGLE, Provider.AZURE -> response.code == 400 || response.code == 403
-                    Provider.PFN_PLAMO -> response.code == 400
-                    else -> false
-                }
-                if (!refine) fail(classify(provider, response.code, ""))
-                val detail = try {
-                    val body = response.body
-                    val cap = 16L * 1024
-                    if (body == null || body.contentLength() > cap || body.source().request(cap + 1)) ""
-                    else body.source().readByteArray().strictText()
-                } catch (_: IOException) {
-                    "" // A reset or invalid UTF-8 cannot turn a known HTTP error into a network retry.
-                } catch (_: IllegalArgumentException) {
-                    ""
-                }
-                fail(classify(provider, response.code, detail))
+                // An interrupted or oversized error body must preserve the known status.
+                val detail = if (MobileCore.usesDetail(provider, response.code)) try {
+                    response.bounded(JniSchema.HTTP_DETAIL_LIMIT)
+                } catch (_: IOException) { null } else null
+                fail(MobileCore.classify(provider, response.code, detail ?: ByteArray(0)))
             }
-            val body = response.body ?: fail(Failure.Protocol)
-            val cap = 512L * 1024
-            if (body.contentLength() > cap || body.source().request(cap + 1)) fail(Failure.Protocol)
-            body.source().readByteArray().strictText()
+            response.bounded(JniSchema.HTTP_SUCCESS_LIMIT) ?: fail(Failure.Protocol)
         }
     }
 
+    private fun Response.bounded(limit: Int): ByteArray? {
+        val value = body ?: return null
+        if (value.contentLength() > limit || value.source().request(limit + 1L)) return null
+        return value.source().readByteArray()
+    }
+
     private fun execute(builder: Request.Builder, generation: CaptureGeneration, ticket: Long,
-                        deadline: Long?, read: (Response) -> String?): String? {
+                        deadline: Long?, read: (Response) -> ByteArray?): ByteArray? {
         val end = deadline ?: (System.nanoTime() + TimeUnit.SECONDS.toNanos(30))
         fun newCall(exchange: Exchange?): Call {
             val call = client.newCall(builder.tag(Exchange::class.java, exchange).build())
@@ -252,26 +183,9 @@ class Translator internal constructor(
         fail(Failure.Protocol)
     }
 
-    private fun JSONArray.singleObject(): JSONObject {
-        require(length() == 1)
-        return getJSONObject(0)
-    }
-
-    private fun parse(text: String): String {
-        val obj = if (provider == Provider.AZURE) JSONArray(text).singleObject() else JSONObject(text)
-        val value = when (provider) {
-            Provider.PLAMO, Provider.PFN_PLAMO, Provider.OPENAI -> {
-                val choice = obj.getJSONArray("choices").getJSONObject(0)
-                if (provider == Provider.PFN_PLAMO) require(choice.opt("finish_reason") == "stop")
-                else require(choice.optString("finish_reason") in listOf("", "stop"))
-                choice.getJSONObject("message").get("content")
-            }
-            Provider.GOOGLE -> obj.getJSONObject("data").getJSONArray("translations").singleObject().get("translatedText")
-            else -> obj.getJSONArray("translations").singleObject().get("text")
-        }
-        require(value is String && value.isNotBlank())
-        value.utf8()
-        return value.trim()
+    private fun translateOne(task: JSONObject, generation: CaptureGeneration, ticket: Long): ByteArray {
+        val spec = MobileCore.translation(config, ep, task)
+        return MobileCore.parse(provider, ep, requireNotNull(request(spec, generation, ticket)))
     }
 
     internal fun translateUi(
@@ -289,8 +203,7 @@ class Translator internal constructor(
                 val index = batch.claim() ?: return
                 try {
                     val bytes = checked {
-                        val response = request(ep.chat, payload(tasks[index]), generation, ticket)
-                        parse(requireNotNull(response)).utf8()
+                        translateOne(tasks[index], generation, ticket)
                     }
                     batch.finish(index, bytes)
                 } catch (e: TranslationError) {
@@ -338,9 +251,7 @@ class Translator internal constructor(
                 replies.ensureRoom(inputs.size - i)
                 try {
                     checked {
-                        val body = payload(requests.getJSONObject(i))
-                        val response = request(ep.chat, body, generation, ticket)
-                        replies.add(parse(requireNotNull(response)))
+                        replies.add(translateOne(requests.getJSONObject(i), generation, ticket).strictText())
                     }
                 } catch (e: TranslationError) {
                     // A cancelled call must not impose a network cooldown on the next capture.
@@ -368,52 +279,15 @@ class Translator internal constructor(
     internal fun translate(task: JSONObject): String =
         translateBatch(JSONArray().put(task), CaptureGeneration(), 0).array().single().strictText()
 
-    private fun validText(value: Any?) = value is String && value.isNotBlank() && value.utf8().isNotEmpty()
-    private fun number(value: Any?): Double {
-        require(value is Number)
-        return value.toDouble().also { require(it.isFinite() && it >= 0) }
-    }
-
-    private fun entries(array: JSONArray, key: String) {
-        require(array.length() > 0)
-        for (i in 0 until array.length()) require(validText(array.getJSONObject(i).get(key)))
-    }
-
-    fun probe() = gate.run(null) { checkProbe() }
-
-    private fun checkProbe() = checked {
-        val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(probeMs)
-        val generation = CaptureGeneration()
-        val body = when (provider) {
-            Provider.AZURE -> payload(JSONObject().put("input", "あ"))
-            Provider.PFN_PLAMO -> chat(JSONObject(), "こんにちは。", probe = true).toString().utf8()
-            else -> null
-        }
-        val text = request(ep.probe, body, generation, 0, deadline, allowMissing = provider == Provider.PLAMO)
-        if (provider == Provider.AZURE || provider == Provider.PFN_PLAMO) {
-            require(parse(requireNotNull(text)).any { it in '가'..'힣' })
-        } else {
-            val response = text ?: run {
-                require(ep.models.isNotBlank())
-                requireNotNull(request(ep.models, null, generation, 0, deadline))
-            }
-            val obj = JSONObject(response)
-            require(!obj.has("error"))
-            when (provider) {
-                Provider.OPENAI -> if (ep.probe == "/api/v1/key") {
-                    val data = obj.getJSONObject("data")
-                    require(validText(data.opt("label")) || number(data.opt("usage")) >= 0)
-                } else entries(obj.getJSONArray("data"), "id")
-                Provider.PLAMO -> if (text == null) entries(obj.getJSONArray("data"), "id") else {
-                    require(!obj.has("data") && (obj.has("ok") || obj.has("status")))
-                    if (obj.has("ok")) require(obj.get("ok") == true)
-                    if (obj.has("status")) require(obj.get("status") == "ok")
-                }
-                Provider.GOOGLE -> entries(obj.getJSONObject("data").getJSONArray("languages"), "language")
-                Provider.DEEPL -> for (field in listOf("character_count", "character_limit"))
-                    require(number(obj.get(field)) % 1.0 == 0.0)
-                else -> error("Provider")
-            }
+    fun probe() = gate.run(null) {
+        checked {
+            val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(probeMs)
+            val generation = CaptureGeneration()
+            fun send(fallback: Boolean) = request(MobileCore.probe(config, ep, fallback), generation, 0, deadline)
+            val first = send(false)
+            val body = first ?: requireNotNull(send(true))
+            MobileCore.parse(provider, ep, body, probe = true, fallback = first == null)
+            Unit
         }
     }
 }

@@ -55,9 +55,45 @@ internal fun decodeEndpoint(provider: Provider, data: ByteArray): Endpoint {
     return ep
 }
 
+internal data class ProviderRequest(val method: String, val path: String, val type: String,
+                                    val fallbackOn404: Boolean, val body: ByteArray)
+
+internal fun decodeRequest(data: ByteArray): ProviderRequest {
+    val fields = data.strictText().split('\n', limit = 6)
+    if (fields.first() != "0") throw TranslationError(decodeFailure(fields.first().toInt()))
+    require(fields.size == 6 && fields[1] in listOf("GET", "POST") && fields[2].startsWith("/") &&
+        fields[4] in listOf("0", "1"))
+    val post = fields[1] == "POST"
+    require(post == fields[3].isNotEmpty() && post == fields[5].isNotEmpty())
+    return ProviderRequest(fields[1], fields[2], fields[3], fields[4] == "1", fields[5].utf8())
+}
+
 class MobileCore : Closeable {
     companion object {
         init { System.loadLibrary("madodra_android") }
+        // Stateless calls use standard UTF-8, independent of the frame session and its lock.
+        private fun Endpoint.routes() = arrayOf(chat.utf8(), probe.utf8(), models.utf8())
+        internal fun translation(config: Configuration, ep: Endpoint, task: JSONObject) =
+            decodeRequest(nativeTranslationV1(config.provider.key.utf8(), ep.routes(), config.model.utf8(),
+                task.toString().utf8()))
+        internal fun probe(config: Configuration, ep: Endpoint, fallback: Boolean) =
+            decodeRequest(nativeProbeV1(config.provider.key.utf8(), ep.routes(), config.model.utf8(), fallback))
+        internal fun parse(provider: Provider, ep: Endpoint, body: ByteArray,
+                           probe: Boolean = false, fallback: Boolean = false) =
+            nativeParseV1(provider.key.utf8(), ep.routes(), body, probe, fallback)
+        internal fun usesDetail(provider: Provider, status: Int) = nativeUsesDetailV1(provider.key.utf8(), status)
+        internal fun classify(provider: Provider, status: Int, detail: ByteArray) =
+            decodeFailure(nativeClassifyV1(provider.key.utf8(), status, detail))
+
+        @JvmStatic private external fun nativeTranslationV1(key: ByteArray, paths: Array<ByteArray>,
+                                                            model: ByteArray, task: ByteArray): ByteArray
+        @JvmStatic private external fun nativeProbeV1(key: ByteArray, paths: Array<ByteArray>,
+                                                      model: ByteArray, fallback: Boolean): ByteArray
+        @JvmStatic private external fun nativeParseV1(key: ByteArray, paths: Array<ByteArray>, body: ByteArray,
+                                                      probe: Boolean, fallback: Boolean): ByteArray
+        @JvmStatic private external fun nativeUsesDetailV1(key: ByteArray, status: Int): Boolean
+        @JvmStatic private external fun nativeClassifyV1(key: ByteArray, status: Int, detail: ByteArray): Int
+
         fun bundled(context: Context) = context.assets.open("glossaries/madoka_exedra.txt").use { it.readBytes() }
     }
 

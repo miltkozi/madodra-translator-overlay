@@ -10,6 +10,14 @@ Both the Windows worker (through `ScanState`) and `MobileEngine` keep a [RoutePo
 
 Edit [madodra_layout.h](../src/scene/madodra_layout.h) for HUD geometry, key positions and fixed bilingual caption slots. Edit [madodra_text_rules.h](../src/ocr/madodra_text_rules.h) for recognition exceptions and ordered text substitutions. Both tables compile into the portable core.
 
+## Translation protocol
+
+[translation_protocol.h](../src/portable/translation_protocol.h) defines the shared UTF-8 request and reply contract. Capture glossary matches and dialogue pairs with `protocol::snapshot` while the job owns its glossary. Pass this snapshot to `protocol::translation` or build a separate `protocol::probe`. The returned route, method, content type, body and health fallback policy are identical for WinHTTP and OkHttp. The platform supplies credentials, enforces deadlines and cancels calls. Desktop can additionally display an OpenRouter model confirmation after the key check.
+
+Bound success bodies to 512 KiB. For statuses accepted by `protocol::usesErrorDetail`, pass only a complete error body of at most 16 KiB to `protocol::classify`. Interrupted or oversized detail falls back to the status. PFN probes request 32 tokens. Unrecognized HTTP 400 responses are input failures, with Google's existing API configuration exception. A structured model or template error can suspend the configuration.
+
+Android's stateless JNI v1 methods run independently of frame tickets. Gradle builds the same JNI source for host JVM tests in `app/build/hostJni` using CMake on PATH, a native C++23 compiler and the test JDK. Both unit-test variants load that library. APK native builds use the Android NDK.
+
 ## Calling the bridge from a JNI adapter
 
 Use [mobile_engine.h](../src/portable/mobile_engine.h) as a C++ interface inside a single NDK build. The caller owns the engine and must finish outstanding calls before destroying it. Each instance serializes calls and has its own glossary, translation cache and context. Keep one engine per translation configuration. Changing providers, models or languages should start a fresh instance.
@@ -77,10 +85,10 @@ adb -s 127.0.0.1:58526 shell /data/local/tmp/madodra_portable_tests
 
 ## Milestone 1 source inventory
 
-The target definition in CMake is authoritative. This snapshot covers the 30 compilation units and their local headers under `src/`.
+The target definition in CMake is authoritative. This snapshot covers the 32 compilation units and their local headers under `src/`.
 
 - `src/` — `block.h`, `config.h`, `frame.h`, `geometry.h`, `result.h`
-- `src/portable/` — `frame.cpp`, `mobile_engine.cpp`, `mobile_engine.h`, `simd.h`, `unicode.cpp`, `unicode.h`
+- `src/portable/` — `frame.cpp`, `mobile_engine.cpp`, `mobile_engine.h`, `protocol_json.cpp`, `protocol_json.h`, `simd.h`, `translation_protocol.cpp`, `translation_protocol.h`, `unicode.cpp`, `unicode.h`
 - `src/scene/` — `banner_page.h`, `foreground.cpp`, `frame_analysis.cpp`, `frame_observations.h`, `hud_geometry.h`, `madodra_layout.h`, `hud_layout.cpp`, `hud_sampler.h`, `plate_projection.h`, `scene_router.cpp`, `scene_router.h`
 - `src/ocr/` — `guide_split.cpp`, `half_row.cpp`, `hud_captions.cpp`, `japanese_char.h`, `madodra_text_rules.h`, `narration.cpp`, `ocr_text.cpp`, `ocr_text.h`, `postprocess.cpp`, `ui_captions.cpp`, `ui_cells.cpp`, `ui_grouping.cpp`, `ui_ocr.cpp`, `ui_ocr.h`, `ui_recovery.cpp`, `ui_text_detail.h`
 - `src/scan/` — `content_watch.h`, `label_ink.h`, `popup_evidence.cpp`, `route_policy.h`, `scan_guards.cpp`, `scan_samples.h`, `scan_scheduler.h`, `scan_state.cpp`, `scan_state.h`, `skill_banner.cpp`, `story_tracker.cpp`, `story_tracker.h`, `ui_anchor_observer.cpp`, `ui_anchor_observer.h`, `ui_snapshot.cpp`, `ui_snapshot.h`

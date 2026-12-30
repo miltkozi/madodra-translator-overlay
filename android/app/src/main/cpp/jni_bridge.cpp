@@ -1,6 +1,7 @@
 #include <jni.h>
 #include "portable/mobile_engine.h"
 #include "portable/unicode.h"
+#include "portable/protocol_json.h"
 #include "glossary.h"
 #include "translation_plan.h"
 
@@ -143,6 +144,72 @@ auto strings(JNIEnv* env, jobjectArray values, size_t limit, size_t total) {
     return out;
 }
 
+TranslateProvider externalProvider(JNIEnv* env, jbyteArray key) {
+    using enum TranslateProvider;
+    auto name = utf8ToStr(bytes(env, key, 32));
+    for (auto p : {RemotePlamo, PfnPlamo, OpenAiCompat, AzureTranslator, GoogleTranslate, DeepL})
+        if (providerKey(p) == name) return p;
+    throw std::invalid_argument("Provider");
+}
+static_assert(wire::HTTP_SUCCESS_LIMIT == protocol::successLimit && wire::HTTP_DETAIL_LIMIT == protocol::errorLimit);
+int failureId(FailureKind kind) {
+    switch (kind) {
+        case FailureKind::None: return 0;
+        case FailureKind::Auth: return wire::HTTP_AUTH;
+        case FailureKind::Quota: return wire::HTTP_QUOTA;
+        case FailureKind::Endpoint: return wire::HTTP_ENDPOINT;
+        case FailureKind::RateLimit: return wire::HTTP_RATE_LIMIT;
+        case FailureKind::Transient: return wire::HTTP_TRANSIENT;
+        case FailureKind::Protocol: return wire::HTTP_PROTOCOL;
+        case FailureKind::Input: return wire::HTTP_INPUT;
+    }
+    throw ProtocolError{};
+}
+Endpoint routes(JNIEnv* env, jobjectArray paths) {
+    require(length(env, paths) == 3, "Routes");
+    auto values = strings(env, paths, 4096, 3 * 4096);
+    Endpoint ep;
+    ep.chatRoute = utf8ToStr(values[0]);
+    ep.testRoute = utf8ToStr(values[1]);
+    ep.modelsRoute = utf8ToStr(values[2]);
+    ep.openRouter = ep.testRoute == L"/api/v1/key";
+    return ep;
+}
+TranslationTask taskFromJson(std::string_view data) {
+    auto json = protocol::readJson(data);
+    const auto& dialogue = json[L"dialogue"];
+    require(!json.has(L"dialogue") || dialogue.type == protocol::Json::Boolean, "Dialogue");
+    TranslationTask task{strToUtf8(json[L"input"].string()), dialogue.value == L"true", {}, {}};
+    auto pairs = [&](const wchar_t* key, std::vector<TextPair>& out, size_t maxPairs) {
+        auto& list = json[key];
+        require(!json.has(key) || list.type == protocol::Json::Array, "Pairs");
+        auto count = list.items.size();
+        for (size_t i = count - std::min(count, maxPairs); i < count; ++i) {
+            const auto& pair = list.items[i];
+            out.push_back({strToUtf8(pair[L"source"].string()), strToUtf8(pair[L"target"].string())});
+        }
+    };
+    if (task.dialogue) pairs(L"context", task.context, MobileOptions{}.contextTurns);
+    pairs(L"terms", task.terms, 65536);
+    return task;
+}
+// V1 success carries a fixed four-line header followed by the UTF-8 body.
+// Provider failures carry only a typed id, never server text or credentials.
+template<class F>
+jbyteArray requestWire(JNIEnv* env, F build) {
+    return boundary<jbyteArray>(env, [&] {
+        try {
+            auto spec = build();
+            require(spec.route.starts_with(L"/") && !spec.route.starts_with(L"//") &&
+                spec.route.find_first_of(L"\r\n\\") == Str::npos, "Route");
+            return encode(env, "0\n" + std::string(spec.method()) + "\n" + strToUtf8(spec.route) +
+                "\n" + std::string(spec.contentType) + (spec.fallbackOn404 ? "\n1\n" : "\n0\n") + spec.body);
+        } catch (const TranslationFailure& failure) {
+            return encode(env, std::to_string(failureId(failure.kind)));
+        }
+    });
+}
+
 int selfTest(const std::string& glossary) {
     using namespace std::chrono_literals;
     MobileEngine engine({DisplayMode::InPlace});
@@ -232,11 +299,11 @@ NATIVE(void, nativeIngestFrameRgbaV2)(JNIEnv* env, jobject, jlong h, jobject buf
     });
 }
 NATIVE(jbyteArray, nativeSubmitOcr)(JNIEnv* env, jobject, jlong h, jlong ticket,
-                                   jobjectArray labels, jfloatArray geometry) {
+                                   jobjectArray ocrLabels, jfloatArray geometry) {
     return boundary<jbyteArray>(env, [&] {
-        auto n = length(env, labels);
+        auto n = length(env, ocrLabels);
         require(n <= 4096 && length(env, geometry) == n * wire::BOX_SIZE, "Geometry");
-        auto text = strings(env, labels, MobileLimits::ocrBox, MobileLimits::ocrBatch);
+        auto text = strings(env, ocrLabels, MobileLimits::ocrBox, MobileLimits::ocrBatch);
         std::vector<float> coords(n * wire::BOX_SIZE);
         if (n) env->GetFloatArrayRegion(geometry, 0, n * wire::BOX_SIZE, coords.data());
         check(env);
@@ -280,16 +347,10 @@ NATIVE(void, nativeResetCapture)(JNIEnv* env, jobject, jlong h) {
 }
 NATIVE(jbyteArray, nativeValidateEndpoint)(JNIEnv* env, jobject, jbyteArray key, jbyteArray url, jbyteArray region) {
     return boundary<jbyteArray>(env, [&] {
-        using enum TranslateProvider;
-        auto name = utf8ToStr(bytes(env, key, 32));
-        for (auto provider : {RemotePlamo, PfnPlamo, OpenAiCompat, AzureTranslator, GoogleTranslate, DeepL}) {
-            if (providerKey(provider) != name) continue;
-            auto ep = MobileEngine::validateEndpoint(provider, bytes(env, url, 2048), bytes(env, region, 32));
-            // Native policy restricts these fields to printable ASCII without newlines.
-            return encode(env, strToUtf8(ep.origin + L"\n" + ep.chatRoute + L"\n" + ep.testRoute) +
-                (requiresKey(provider, ep) ? "\n1\n" : "\n0\n") + strToUtf8(ep.modelsRoute));
-        }
-        throw std::runtime_error("Provider");
+        auto provider = externalProvider(env, key);
+        auto ep = MobileEngine::validateEndpoint(provider, bytes(env, url, 2048), bytes(env, region, 32));
+        return encode(env, strToUtf8(ep.origin + L"\n" + ep.chatRoute + L"\n" + ep.testRoute) +
+            (requiresKey(provider, ep) ? "\n1\n" : "\n0\n") + strToUtf8(ep.modelsRoute));
     });
 }
 NATIVE(void, nativeReset)(JNIEnv* env, jobject, jlong h, jlong id) {
@@ -308,4 +369,49 @@ NATIVE(void, nativeClearCache)(JNIEnv* env, jobject, jlong h) {
 }
 NATIVE(jint, nativeSelfTest)(JNIEnv* env, jobject, jbyteArray data) {
     return boundary(env, [&] { return selfTest(bytes(env, data, MobileLimits::glossary)); });
+}
+
+// No engine handle or capture lock. Parallel OkHttp workers use owned job snapshots.
+NATIVE(jbyteArray, nativeTranslationV1)(JNIEnv* env, jclass, jbyteArray key, jobjectArray paths,
+                                       jbyteArray model, jbyteArray task) {
+    return requestWire(env, [&] {
+        auto provider = externalProvider(env, key);
+        auto ep = routes(env, paths);
+        auto name = utf8ToStr(bytes(env, model, 4096));
+        return protocol::translation(provider, ep, name, taskFromJson(bytes(env, task, 4 * 1024 * 1024)));
+    });
+}
+NATIVE(jbyteArray, nativeProbeV1)(JNIEnv* env, jclass, jbyteArray key, jobjectArray paths,
+                                 jbyteArray model, jboolean fallback) {
+    return requestWire(env, [&] {
+        auto provider = externalProvider(env, key);
+        auto ep = routes(env, paths);
+        return protocol::probe(provider, ep, utf8ToStr(bytes(env, model, 4096)), fallback == JNI_TRUE);
+    });
+}
+NATIVE(jbyteArray, nativeParseV1)(JNIEnv* env, jclass, jbyteArray key, jobjectArray paths,
+                                 jbyteArray body, jboolean probe, jboolean fallback) {
+    return boundary<jbyteArray>(env, [&] {
+        auto provider = externalProvider(env, key);
+        auto ep = routes(env, paths);
+        auto data = bytes(env, body, protocol::successLimit);
+        if (probe == JNI_TRUE) {
+            protocol::parseProbe(provider, ep, {}, data, fallback == JNI_TRUE);
+            return encode(env, {});
+        }
+        return encode(env, strToUtf8(protocol::parse(provider, data).text));
+    });
+}
+NATIVE(jboolean, nativeUsesDetailV1)(JNIEnv* env, jclass, jbyteArray key, jint status) {
+    return boundary<jboolean>(env, [&] {
+        return jboolean(protocol::usesErrorDetail(externalProvider(env, key), status));
+    });
+}
+NATIVE(jint, nativeClassifyV1)(JNIEnv* env, jclass, jbyteArray key, jint status, jbyteArray detail) {
+    return boundary(env, [&] {
+        auto provider = externalProvider(env, key);
+        std::string data;
+        if (size_t(length(env, detail)) <= protocol::errorLimit) data = bytes(env, detail, protocol::errorLimit);
+        return failureId(protocol::classify(provider, status, data));
+    });
 }

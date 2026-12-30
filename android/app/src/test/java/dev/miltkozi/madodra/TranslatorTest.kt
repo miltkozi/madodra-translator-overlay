@@ -177,7 +177,8 @@ class TranslatorTest {
         assertEquals(if (probe) fields + "max_tokens" else fields, body.keys().asSequence().toSet())
         assertEquals("plamo-3.0-translate-trial", body.getString("model"))
         assertEquals(0, body.getInt("temperature"))
-        if (probe) assertEquals(16, body.getInt("max_tokens"))
+        // Shared desktop/mobile PFN probe budget. Normal requests leave sizing to PFN.
+        if (probe) assertEquals(32, body.getInt("max_tokens"))
         else assertFalse(body.has("max_tokens"))
         val kwargs = body.getJSONObject("chat_template_kwargs")
         assertEquals("ja", kwargs.getString("source_lang"))
@@ -236,13 +237,16 @@ class TranslatorTest {
         assertEquals(1, server.requestCount)
     }
 
-    @Test fun pfnExplicitTextErrorAllowsDifferentInputWhileUnknownBadRequestSuspends() {
+    @Test fun pfnGenericBadRequestIsInputAndOnlyExplicitConfigurationErrorsSuspend() {
         val c = client(Provider.PFN_PLAMO)
         reply("""{"error":{"param":"messages[0].content"}}""", 400)
         failure(Failure.Input) { c.translate(task) }
         reply(chat)
         assertEquals("번역", c.translate(JSONObject().put("input", "別の台詞")))
-        assertEquals(Failure.Endpoint, classify(Provider.PFN_PLAMO, 400, ""))
+        // Shared desktop/mobile policy. Unknown 400 blocks only this input.
+        // Explicit model/template errors still suspend the entire configuration.
+        assertEquals(Failure.Input, classify(Provider.PFN_PLAMO, 400, ""))
+        assertEquals(Failure.Input, classify(Provider.PFN_PLAMO, 400, """{"detail":"invalid"}"""))
         assertEquals(Failure.Endpoint, classify(Provider.PFN_PLAMO, 400, """{"error":{"param":"chat_template_kwargs"}}"""))
     }
 
@@ -341,6 +345,39 @@ class TranslatorTest {
         val messages = obj.getJSONArray("messages")
         assertEquals(10, messages.length())
         assertTrue(messages.getJSONObject(0).getString("content").contains("魔法 => 마법"))
+    }
+
+    @Test fun hostJniUsesPortablePromptAndUtf16Budgets() {
+        val ep = Endpoint("https://example.com", "/v1/chat/completions", "/health", false)
+        fun payload(provider: Provider, value: String, dialogue: Boolean): JSONObject {
+            val config = Configuration(provider, model = if (provider == Provider.PLAMO) "" else "test")
+            val spec = MobileCore.translation(config, ep, task.put("input", value).put("dialogue", dialogue))
+            assertEquals("POST", spec.method)
+            assertEquals(ep.chat, spec.path)
+            return JSONObject(spec.body.strictText())
+        }
+        val story = payload(Provider.OPENAI, "1234567890𠮷", true)
+        assertEquals(68, story.getInt("max_tokens"))
+        val prompt = story.getJSONArray("messages").getJSONObject(0).getString("content")
+        assertTrue(prompt.contains("Magia Exedra"))
+        assertTrue(prompt.endsWith("without explanations, notes or quotation marks.\nGlossary:\n魔法 => 마법"))
+        assertEquals(512, payload(Provider.OPENAI, "あ".repeat(2000), false).getInt("max_tokens"))
+        val remote = payload(Provider.PLAMO, "123𠮷", false)
+        assertEquals("plamo-3-translate", remote.getString("model"))
+        assertEquals(27, remote.getInt("max_tokens"))
+        assertFalse(payload(Provider.PLAMO, "台詞", true).has("max_tokens"))
+    }
+
+    @Test fun hostJniRejectsInvalidMessagesAndRefinesCompleteErrorsOnly() {
+        val ep = Endpoint("https://example.com", "/chat", "/health", false)
+        for (body in listOf(chat.replace("\"stop\"", "null"), chat + "x", chat.replace("\"번역\"", "1"))) {
+            assertThrows(CoreProtocolError::class.java) { MobileCore.parse(Provider.OPENAI, ep, body.utf8()) }
+        }
+        val detail = """{"error":{"code":"insufficient_quota"}}""".padEnd(16384)
+        assertEquals(Failure.Quota, classify(Provider.OPENAI, 429, detail))
+        assertEquals(Failure.RateLimit, classify(Provider.OPENAI, 429, detail + " "))
+        assertEquals(Failure.Quota, classify(Provider.DEEPL, 403, """{"message":"Quota exceeded"}"""))
+        assertEquals(Failure.Input, classify(Provider.OPENAI, 400, "{}"))
     }
 
     @Test fun openRouterQuotaSuspends() {
@@ -454,6 +491,20 @@ class TranslatorTest {
         }
         failure(Failure.Protocol) { client(Provider.OPENAI).translate(task.put("input", "\ud800")) }
         assertEquals(4, server.requestCount)
+    }
+
+    @Test fun rejectsUnicodeWhitespaceOnlyBeforePublishing() {
+        for (blank in listOf("\u00a0", "\u2003", "\u3000\ufeff")) {
+            reply(chat.replace("번역", blank))
+            client(Provider.PLAMO).use { translator ->
+                failure(Failure.Protocol) {
+                    translator.translateBatch(JSONArray().put(task), CaptureGeneration(), 0) {
+                        fail("Blank reply reached publication")
+                    }
+                }
+            }
+        }
+        assertEquals(3, server.requestCount)
     }
 
     @Test fun rejectsTruncatedReply() {

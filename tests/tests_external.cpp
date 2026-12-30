@@ -921,6 +921,21 @@ void transport(TestSuite& suite,const History& h){
                    client.translate(source,h,running)==translated && local.count==2,
                    L"Local PLaMo rejects malformed UTF-8 in JSON and accepts the next valid reply");
     }
+    {
+        // One slot forces the sibling to be claimed after the malformed reply.
+        Mock local({{200,R"({"choices":[{"message":{"content":"잘린"},"finish_reason":"length"}]})",{}},ok});
+        Server client(Config{});
+        ServerTestAccess::loopback(client,local.url);
+        Cache cache;
+        Blocks labelsToTranslate{{BlockKind::Ui,{},L"最初の項目",{}},{BlockKind::Ui,{},L"次", {}}};
+        auto result=translateUi(labelsToTranslate,cache,[&](const Str& label,const Cancel& cancel){
+            return client.translate(label,{},cancel,true);
+        },running,{},1);
+        suite.test(!result && local.count==2 && client.failure().kind==FailureKind::None &&
+            labelsToTranslate[0].ko.empty() && labelsToTranslate[1].ko==translated &&
+            cache.get(L"ui|最初の項目").empty() && cache.get(L"ui|次")==translated,
+            L"Malformed local PLaMo label preserves later UI requests and caches only successful replies");
+    }
     Mock chat({ok,models});
     auto c=chat.config(OpenAiCompat);
     Server server(c);

@@ -1,4 +1,5 @@
 #include "portable/mobile_engine.h"
+#include "portable/protocol_json.h"
 #include "portable/simd.h"
 #include "frame_observations.h"
 #include "erase.h"
@@ -30,6 +31,119 @@ void rejectsStale(auto fn,const char* label){
     throw std::runtime_error(label);
 }
 
+void translationProtocol(){
+    using enum TranslateProvider;
+    using namespace protocol;
+    GlossaryMatcher glossary(L"昨日 => 어제\n魔法 => 마법\n今日 => 오늘");
+    History history{{L"昨日",L"어제 魔法"}};
+    const auto storyTask=snapshot(L"今日",history,false,&glossary);
+    const auto uiTask=snapshot(L"今日",history,true,&glossary);
+    history.clear();
+    check(storyTask.terms.size()==3 && storyTask.context.size()==1 && uiTask.context.empty() &&
+          uiTask.terms.size()==1,"immutable terms cover current, source and target only in dialogue");
+    auto ep=parseEndpoint(RemotePlamo,localUrl);
+    auto payload=[&](TranslateProvider p,const TranslationTask& task){
+        return readJson(translation(p,ep,p==OpenAiCompat?L"model":L"",task).body);
+    };
+    auto open=payload(OpenAiCompat,storyTask);
+    auto& messages=open[L"messages"].items;
+    check(messages.size()==4 && messages[1][L"content"].string()==L"昨日" &&
+        messages[2][L"content"].string()==L"어제 魔法" && messages[3][L"content"].string()==L"今日","paired history");
+    auto& system=messages.front()[L"content"].string();
+    check(system.contains(L"Magia Exedra") && system.contains(L"without explanations, notes or quotation marks.") &&
+        system.ends_with(L"\nGlossary:\n昨日 => 어제\n魔法 => 마법\n今日 => 오늘"),"canonical OpenAI prompt");
+    for(auto p:{OpenAiCompat,RemotePlamo,Local,PfnPlamo}){
+        auto ui=payload(p,uiTask),story=payload(p,storyTask);
+        check(ui[L"messages"].items.size()==size_t(p==OpenAiCompat?2:1),"UI excludes history");
+        if(p==OpenAiCompat)continue;
+        check(story[L"chat_template_kwargs"][L"glossary"].items.size()==3 &&
+            !story.has(L"max_tokens"),"PLaMo story template");
+        if(p==PfnPlamo)check(!ui.has(L"max_tokens") && !ui.has(L"stream") && !ui.has(L"stop"),"PFN options");
+        else check(ui[L"model"].string()==L"plamo-3-translate" && ui[L"stop"].items.size()==2,"PLaMo defaults");
+    }
+    auto tokens=[&](TranslateProvider p,const Str& input,bool ui){
+        return payload(p,snapshot(input,{},ui,nullptr))[L"max_tokens"].number();
+    };
+    for(auto ui:{false,true}){
+        check(tokens(OpenAiCompat,L"a",ui)==64 && tokens(OpenAiCompat,L"1234567890𠮷",ui)==68 &&
+            tokens(OpenAiCompat,Str(2000,L'a'),ui)==(ui?512:4096),"OpenAI UTF-16 budget");
+    }
+    check(tokens(RemotePlamo,L"a",true)==24 && tokens(RemotePlamo,L"123𠮷",true)==27 &&
+        tokens(RemotePlamo,Str(200,L'あ'),true)==256,"remote UTF-16 budget");
+    check(payload(DeepL,storyTask)[L"context"].string()==L"昨日" && !payload(DeepL,uiTask).has(L"context"),"DeepL context");
+    check(payload(AzureTranslator,uiTask).single()[L"Text"].string()==L"今日" &&
+        payload(GoogleTranslate,uiTask)[L"q"].single().string()==L"今日","cloud payloads");
+    for(auto p:{GoogleTranslate,AzureTranslator}){
+        try{payload(p,snapshot(Str(50000,L'あ')+L"𠮷",{},true,nullptr));check(false,"oversize input");}
+        catch(const TranslationFailure& e){check(e.kind==FailureKind::Input,"input limit classification");}
+    }
+    for(auto p:{PfnPlamo,AzureTranslator,RemotePlamo,OpenAiCompat,DeepL,GoogleTranslate}){
+        auto spec=probe(p,ep,{});
+        check(spec.route==ep.testRoute && spec.method()==(p==PfnPlamo || p==AzureTranslator?"POST":"GET"),"probe metadata");
+        if(p==PfnPlamo)check(readJson(spec.body)[L"max_tokens"].number()==32 &&
+            spec.contentType=="application/json","paid PFN probe");
+        if(p==AzureTranslator)check(readJson(spec.body).single()[L"Text"].string()==L"あ","Azure probe");
+        check(spec.fallbackOn404==(p==RemotePlamo),"only remote health falls back");
+    }
+    check(probe(RemotePlamo,ep,{},true).route==ep.modelsRoute,"models fallback");
+    auto chat=[](std::string content,std::string suffix=""){
+        return "{\"choices\":[{\"message\":{\"content\":"+content+"}"+suffix+"}]}";
+    };
+    const std::string good=chat(R"("  \ud842\udfb7 번역\n")",R"(,"finish_reason":"stop")");
+    for(auto p:{OpenAiCompat,RemotePlamo,PfnPlamo,Local}){
+        check(parse(p,good).text==L"𠮷 번역","escaped supplementary response");
+        for(auto invalid:{"null","true","0","[]","{}",R"("")",R"("　")",R"("\u00a0")",R"("\u2003")",
+            R"("\t\u0085\u1680\u2000\u200a\u2028\u2029\u202f\u205f\ufeff")",
+            R"("\u0000")",R"("\ud800")",R"("\udc00")"})
+            rejects([&]{parse(p,chat(invalid,R"(,"finish_reason":"stop")"));},"invalid content with valid finish");
+        for(auto reason:{"false","null","1",R"("length")",R"("content_filter")"})
+            rejects([&]{parse(p,chat("\"ok\"",std::string(",\"finish_reason\":")+reason));},"invalid finish");
+        for(auto suffix:{"",R"(,"finish_reason":"")"}){
+            if(p==OpenAiCompat)check(parse(p,chat("\"ok\"",suffix)).text==L"ok","compatible optional finish");
+            else rejects([&]{parse(p,chat("\"ok\"",suffix));},"PLaMo requires stop");
+        }
+    }
+    for(auto data:{good+"x",good+'\0',good+"\xff"})
+        rejects([&]{parse(OpenAiCompat,data);},"strict JSON");
+    auto nested=[](size_t depth){return std::string(depth,'[')+"0"+std::string(depth,']');};
+    check(readJson(nested(48)).type==Json::Array,"JSON at depth limit");
+    rejects([&]{readJson(nested(49));},"JSON exceeds depth limit");
+    rejects([]{readJson(R"({"id":1,"id":2})");},"duplicate key");
+    rejects([]{readJson(R"({"id":1,"\u0069d":2})");},"duplicate key after unescaping");
+    rejects([]{parse(OpenAiCompat,R"({"choices":[{"message":{"content":"one"}},{"message":{"content":"two"}}]})");},
+            "multiple otherwise valid choices");
+    check(parse(DeepL,R"({"translations":[{"text":"\u00a0한\u2003글\ufeff"}]})").text==L"한\u2003글",
+          "trim Unicode edges and preserve internal spaces");
+    Cache blank;
+    blank.set(L"a",L"\u00a0");blank.set(L"b",L"\u2003");
+    check(blank.size()==0,"Unicode whitespace is never cached");
+    for(auto n:{"-1","2147483648","1e999",R"("3")","null","false","12.9"}){
+        auto data=good.substr(0,good.size()-1)+R"(,"timings":{"predicted_per_second":)"+n+"}}";
+        auto reply=parse(RemotePlamo,data);
+        check(reply.text==L"𠮷 번역" && (std::string_view(n)=="12.9"?reply.speed==12:!reply.speed),"optional speed");
+    }
+    auto full=good+std::string(successLimit-good.size(),' ');
+    check(!parse(PfnPlamo,full).text.empty(),"success boundary");
+    rejects([&]{parse(PfnPlamo,full+" ");},"success overflow");
+    rejects([&]{parseProbe(DeepL,ep,{},R"({"character_count":"0","character_limit":1})");},"usage coercion");
+    rejects([&]{parseProbe(RemotePlamo,ep,{},R"({"status":"ok","ok":false})");},"contradictory health");
+    using enum FailureKind;
+    for(auto p:{RemotePlamo,PfnPlamo,AzureTranslator,OpenAiCompat,DeepL}){
+        for(auto [code,kind]:{std::pair{400,Input},{401,Auth},{402,Quota},{403,Auth},{404,FailureKind::Endpoint},
+            {429,RateLimit},{456,Quota},{503,Transient},{302,Protocol}})
+            check(classify(p,code,"bad")==kind,"portable HTTP defaults");
+    }
+    std::string detail=R"({"error":{"code":"insufficient_quota"}})";
+    detail.resize(errorLimit,' ');
+    check(classify(OpenAiCompat,429,detail)==Quota && classify(OpenAiCompat,429,detail+" ")==RateLimit,"error boundary");
+    check(classify(PfnPlamo,400,R"({"error":{"param":"model"}})")==FailureKind::Endpoint &&
+        classify(PfnPlamo,400,R"({"detail":"bad input"})")==Input,"PFN scoped 400");
+    check(classify(AzureTranslator,400,R"({"error":{"code":403001}})")==Quota &&
+        classify(AzureTranslator,400,R"({"error":{"code":"403001"}})")==Input,"Azure numeric code");
+    check(classify(GoogleTranslate,403,R"({"error":{"message":"Rate Limit Exceeded","status":"RESOURCE_EXHAUSTED"}})")==RateLimit,
+          "Google precedence");
+    check(classify(DeepL,403,R"({"message":"Quota exceeded"})")==Quota,"DeepL quota refinement");
+}
 void unicode(){
     for(std::string s:{"ASCII","日本語 한국어","𠮷野 🚀","\x7f\xc2\x80\xdf\xbf\xe0\xa0\x80\xf4\x8f\xbf\xbf"})
         check(strToUtf8(utf8ToStr(s))==s,"UTF-8 round trip");
@@ -2086,7 +2200,7 @@ int main(int argc,char** argv){
             return 2;
         }
         frameOwnership();copyParity();eraseParity();projectionParity();motionParity();hashParity();
-        unicode();glossaryBoundaries();images();routing();endpoints();atejiRuby();story();cinemaDialogue();cancellation();overlay();autoRoute();
+        translationProtocol();unicode();glossaryBoundaries();images();routing();endpoints();atejiRuby();story();cinemaDialogue();cancellation();overlay();autoRoute();
         gameplay(nullptr);titleLogo();movieRegressions();touchDialogue();resultFade();platformParity();vacancyGrowth();
         if(argc==2)gameplay(argv[1]);
         opening(540);opening(720);

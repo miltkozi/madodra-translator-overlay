@@ -1,5 +1,5 @@
 #pragma once
-#include "endpoint_policy.h"
+#include "portable/translation_protocol.h"
 #include "block.h"
 #include "scene_router.h"
 
@@ -43,12 +43,7 @@ struct FrameDecision {
     int64_t nextDueMs=-1; // Relative, rounded up. -1 means no pending UI pass.
     bool needsOcr()const{return ticket!=0;}
 };
-struct TextPair { std::string source,target; };
-struct MobileRequest {
-    std::string input;
-    bool dialogue{};
-    std::vector<TextPair> context,terms;
-};
+using MobileRequest=TranslationTask;
 struct MobileCaption {
     BlockKind kind{};
     TextPair text;

@@ -1,4 +1,5 @@
 #include "portable/mobile_engine.h"
+#include "portable/protocol_json.h"
 #include "erase.h"
 #include "frame_observations.h"
 #include "scan_scheduler.h"
@@ -207,15 +208,7 @@ struct MobileEngine::State {
         return *job;
     }
     MobileRequest request(const Str& input,bool dialogue)const{
-        MobileRequest result{strToUtf8(input),dialogue,{},{}};
-        Str context;
-        if(dialogue)for(auto& [source,target]:history){
-            result.context.push_back({strToUtf8(source),strToUtf8(target)});
-            context+=source+L"\n";
-        }
-        for(auto& [source,target]:glossary->translationTerms(context+input))
-            result.terms.push_back({strToUtf8(source),strToUtf8(target)});
-        return result;
+        return protocol::snapshot(input,history,!dialogue,glossary.get());
     }
     int64_t delay(Clock::time_point now)const{
         auto deadline=automatic.nextDue(options.mode==DisplayMode::AutoRoute?400ms:0ms);
@@ -536,19 +529,7 @@ Endpoint MobileEngine::validateEndpoint(TranslateProvider provider,std::string_v
 }
 
 namespace {
-std::string quote(std::string_view text){
-    constexpr char hex[]="0123456789abcdef";
-    std::string s="\"";
-    for(char c:text){
-        auto byte=uint8_t(c);
-        if(byte<32){s+="\\u00";s+=hex[byte>>4];s+=hex[byte&15];}
-        else{
-            if(c=='"' || c=='\\')s+='\\';
-            s+=c;
-        }
-    }
-    return s+'"';
-}
+using protocol::quote;
 std::string rectJson(Rect r){
     return "["+std::to_string(r.x)+","+std::to_string(r.y)+","+std::to_string(r.w)+","+std::to_string(r.h)+"]";
 }
