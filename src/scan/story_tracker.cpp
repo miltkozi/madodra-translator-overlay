@@ -434,7 +434,7 @@ bool StoryTracker::acceptStoryRead(const Blocks& rows,bool centered,NarrationSca
 
 bool StoryTracker::refreshGuides(const Frame& frame, Rect view, bool enabled, Cache& cache, Clock::time_point now,const TranslationKeys& keys) {
     auto strip=enabled?guideLayout(frame,view):GuideLayout::None;
-    if(strip!=GuideLayout::Movie && frame.film(view))strip=GuideLayout::None;
+    if(!playerStrip(strip) && frame.film(view))strip=GuideLayout::None;
     bool changed=false;
     if(strip!=guideStrip || strip==GuideLayout::None){
         guideCheck={};
@@ -442,8 +442,8 @@ bool StoryTracker::refreshGuides(const Frame& frame, Rect view, bool enabled, Ca
         guides.clear();
         guideStrip=strip;
     }
-    if(strip!=GuideLayout::Story && strip!=GuideLayout::ShortStory && strip!=GuideLayout::Movie)return changed;
-    size_t count=strip==GuideLayout::Movie?2:strip==GuideLayout::Story?5:3;
+    if(strip!=GuideLayout::Story && strip!=GuideLayout::ShortStory && !playerStrip(strip))return changed;
+    size_t count=playerStrip(strip)?playerSlots(strip).size():strip==GuideLayout::Story?5:3;
     if(guides.size()==count || (guideCheck!=Clock::time_point{} && now-guideCheck<120ms))return changed;
     guideCheck=now;
     // Confirm each slot once. A transient flare can hide arbitrary subsets.

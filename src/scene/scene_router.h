@@ -18,8 +18,14 @@ constexpr ScanRoute routeFor(SceneKind kind,bool manual=false){
     default:return ScanRoute::Full;
     }
 }
-enum class GuideLayout { None, Story, ShortStory, Movie, Home, Cinema, Target, SingleTarget, Corridor, Battle, PauseOnly, Tab, SingleTab };
+enum class GuideLayout { None, Story, ShortStory, Movie, Home, Cinema, Target, SingleTarget, Corridor, Battle, PauseOnly, Tab, SingleTab, SkipOnly };
 GuideLayout guideLayout(const Frame&,Rect);
+inline bool playerStrip(GuideLayout strip){
+    return strip==GuideLayout::Movie || strip==GuideLayout::SkipOnly;
+}
+inline auto playerSlots(GuideLayout strip){
+    return std::span(hud::captions::movieControls).last(strip==GuideLayout::SkipOnly?1:2);
+}
 enum class BattleSurface { None, Ordinary, Inactive, Target, Cinema };
 bool touchUltimate(const Frame&,Rect);
 bool battlePresence(const Frame&,Rect);

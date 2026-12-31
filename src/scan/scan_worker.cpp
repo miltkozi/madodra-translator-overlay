@@ -29,6 +29,7 @@ bool AppController::ScanServices::pauseFrame(bool paused, const Frame& frame) {
 void AppController::ScanServices::clear(bool dismiss) {
     engine.clearTitle();
     refreshLayer.clear();
+    s.dialogue.clearGuides();
     if (s.anchors.showingUi && isSkills()) s.anchors.skills.detached(Clock::now());
     app.publish({seen, {}, {}, dismiss});
     s.clearUi();
@@ -89,13 +90,20 @@ std::shared_ptr<const OwnedFrame> AppController::ScanServices::render(const Fram
 
 // The coordinator reuses its fresh DIB whenever possible. Paint wakes never run OCR.
 void AppController::ScanServices::refreshVisible(const Frame* captured,Clock::time_point started,Clock::time_point limit){
-    if(cfgNow.bgRefresh<=0 || !refreshLayer.due(started) || stop())return;
+    if(cfgNow.bgRefresh<=0 || stop())return;
     auto interval=refreshInterval(cfgNow.bgRefresh);
     std::optional<BorrowedFrame> extra;
     if(!captured){
+        if(!refreshLayer.due(started))return;
         auto fresh=analysis.capture(region);
         if(!fresh){refreshLayer.beginAttempt(started);return;}
         captured=&extra.emplace(std::move(*fresh));
+    }
+    // A captured frame can retire a guide even while the old surface is
+    // leased. Only in-place background refresh has to wait for its readers.
+    if(isStoryMode() && !s.dialogue.guidesPresent(*captured,frameContext.view)){
+        StoryPipeline{*this}.observePending(*captured,Clock::now());
+        return;
     }
     // Keep enough time for validation and one atomic repaint even when
     // BitBlt or classification consumed most of the foreground interval.

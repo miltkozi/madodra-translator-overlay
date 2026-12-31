@@ -50,6 +50,8 @@ bool hasLabel(const Blocks& rows,std::wstring_view word){
 }
 }
 void TestSuite::replay5(TimedOcr& engine){
+    // MSVC reserves the independent ScanState locals together, leaving
+    // too little of the 1 MiB stack for the nested OCR and rendering calls.
     auto folder=dir/L"v5-replay";
     if(!fs::exists(folder/L"c02_069.png")){
         recordSkip(L"V5 production transitions / run tools/extract_v5_fixtures.ps1");
@@ -104,7 +106,8 @@ void TestSuite::replay5(TimedOcr& engine){
         auto beforeOwner=beforeBatch.next(),movingOwner=beforeBatch.next();
         const auto& before=*beforeOwner,&moving=*movingOwner;
         auto home=scan(before);
-        ScanState collection;
+        auto collectionOwner=std::make_unique<ScanState>();
+        auto& collection=*collectionOwner;
         prime(collection,before,home);
         auto moved=moving.hash(moving.rect(),false);
         for(auto& b:home)if(b.ko.empty())b.ko=L"번역";
@@ -119,7 +122,8 @@ void TestSuite::replay5(TimedOcr& engine){
         auto fOwner=load(L"c02_069");
         const auto& f=*fOwner;
         auto rows=scan(f);
-        ScanState state;
+        auto stateOwner=std::make_unique<ScanState>();
+        auto& state=*stateOwner;
         prime(state,f,rows);
         auto nextOwner=load(L"c02_103");
         const auto& next=*nextOwner;
@@ -163,7 +167,8 @@ void TestSuite::replay5(TimedOcr& engine){
         auto fBatch=prefetch({L"c03_008",L"c03_016"});
         auto fOwner=fBatch.next(),gOwner=fBatch.next();
         const auto& f=*fOwner,&g=*gOwner;
-        ScanState state;
+        auto stateOwner=std::make_unique<ScanState>();
+        auto& state=*stateOwner;
         auto attack=scan(f);
         prime(state,f,attack);
         auto hash=g.hash(g.rect(),false);
@@ -177,7 +182,8 @@ void TestSuite::replay5(TimedOcr& engine){
             auto beforeBatch=prefetch({prior,flip,rest});
             auto beforeOwner=beforeBatch.next(),movingOwner=beforeBatch.next(),afterOwner=beforeBatch.next();
             const auto& before=*beforeOwner,&moving=*movingOwner,&after=*afterOwner;
-            ScanState live;
+            auto liveOwner=std::make_unique<ScanState>();
+            auto& live=*liveOwner;
             prime(live,before,scan(before));
             auto observe=[&](const Frame& frame,Clock::time_point now){
                 auto screen=frame.hash(frame.rect(),false);
@@ -263,7 +269,8 @@ void TestSuite::replay5(TimedOcr& engine){
         auto portalBatch=prefetch({L"c05_106",L"c05_110"});
         auto portalOwner=portalBatch.next(),movingOwner=portalBatch.next();
         const auto& portal=*portalOwner,&moving=*movingOwner;
-        ScanState dismissed;
+        auto dismissedOwner=std::make_unique<ScanState>();
+        auto& dismissed=*dismissedOwner;
         dismissed.route=ScanRoute::Map;
         bool skip=true;
         auto observe=[&](const Frame& image){
@@ -286,7 +293,8 @@ void TestSuite::replay5(TimedOcr& engine){
         auto baseOwner=load(L"c05_100");
         const auto& base=*baseOwner;
         auto first=scan(base);
-        ScanState state;
+        auto stateOwner=std::make_unique<ScanState>();
+        auto& state=*stateOwner;
         prime(state,base,first);
         {
             const std::initializer_list<Str> ids{L"c05_055",L"c05_100",L"c05_106",L"c05_111",L"c05_117"};
@@ -323,7 +331,8 @@ void TestSuite::replay5(TimedOcr& engine){
         auto closedOwner=load(L"c06_265");
         const auto& closed=*closedOwner;
         auto hash=closed.hash(closed.rect(),false);
-        ScanState manual;
+        auto manualOwner=std::make_unique<ScanState>();
+        auto& manual=*manualOwner;
         manual.route=ScanRoute::Full;
         UiObserver candidate;
         candidate.begin(partial,partial.hash(partial.rect(),false),rows);
@@ -338,7 +347,8 @@ void TestSuite::replay5(TimedOcr& engine){
     for(auto [first,opening,panel,after]:std::initializer_list<std::tuple<Str,Str,Str,Str>>{
         {L"c07_077",L"c07_104",L"c07_155",L"c07_177"},
         {L"c08_073",L"c08_100",L"c08_138",L"c08_168"}}){
-        ScanState state;
+        auto stateOwner=std::make_unique<ScanState>();
+        auto& state=*stateOwner;
         auto fBatch=prefetch({first,opening,panel,after});
         auto fOwner=fBatch.next(),introOwner=fBatch.next(),fullOwner=fBatch.next(),gOwner=fBatch.next();
         const auto& f=*fOwner,&intro=*introOwner,&full=*fullOwner,&g=*gOwner;

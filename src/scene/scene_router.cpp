@@ -30,7 +30,10 @@ bool touchMenu(const Frame& f,Rect v){
     return links>=5 && strong>=3 && ink(50,20,440,90)>=60 && ink(700,20,510,90)>=14;
 }
 static bool detectTransition(const Frame& f,Rect v,const LayoutProfile& profile){
-    if((profile.keyboard && storyKeys(f,v)) || (profile.movie && profile.keyboard && f.movie(v)))return false;
+    if(profile.keyboard){
+        auto strip=guideLayout(f,v);
+        if(strip==GuideLayout::Story || strip==GuideLayout::ShortStory || (profile.movie && playerStrip(strip)))return false;
+    }
     if(f.whiteout(v))return !(profile.movie && profile.touch && mobileSubtitlePill(f,v,profile.keyboard).w) &&
         !rewardToast(f,v) && !(profile.keyboard && actionStrip(guideLayout(f,v)));
     if(v.w<=0 || v.h<=0)return false;
@@ -86,10 +89,10 @@ SceneKind combatAnchor(const Hud& h,const LayoutProfile& profile){
 SceneKind detectAnchors(const Frame& f,Rect v,const LayoutProfile& profile,bool mixed){
     using enum SceneKind;
     using enum LayoutProfile::Detector;
-    if(profile.movie && profile.keyboard && f.movie(v))return Story;
+    auto layout=profile.keyboard?guideLayout(f,v):GuideLayout::None;
+    if(profile.movie && playerStrip(layout))return Story;
     if(mixed?transition(f,v):detectTransition(f,v,profile))return Transition;
     if(profile.touch && !profile.keyboard && touchMenu(f,v))return MenuPopup;
-    auto layout=profile.keyboard?guideLayout(f,v):GuideLayout::None;
     Hud h{f,v};
     std::optional<MapHud> scratch;
     std::optional<bool> letterbox;

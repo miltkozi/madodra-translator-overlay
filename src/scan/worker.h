@@ -132,11 +132,15 @@ struct AppController::ScanServices {
 struct AppController::StoryPipeline {
     ScanServices& scan;
     void observeFrame(const Frame&,bool switched);
+    bool observePending(const Frame&,Clock::time_point);
     void refreshPaused(const Frame&,Clock::time_point,bool entered);
     void process(const Frame&);
 private:
+    friend struct WorkerTestAccess;
+    bool refreshGuides(const Frame&,Clock::time_point);
+    bool refreshStoryLayer(const Frame&,Clock::time_point);
     bool retireHeading(const Frame& frame, Clock::time_point time);
-    bool modalInterrupted(SceneKind hud);
+    bool sceneInterrupted(const Frame&,SceneKind);
     bool storyLayoutChanged(const Frame& fresh);
     bool publishStory(const Frame& frame, const Blocks& text);
     bool retireLine(const Frame& frame, Clock::time_point time);

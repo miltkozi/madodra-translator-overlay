@@ -632,6 +632,76 @@ void addKeycaps(OwnedFrame& image,std::span<const int> keys){
     }
 }
 
+void soloSkip(){
+    OwnedFrame image(1920,1080);
+    const auto v=image.rect();
+    constexpr uint32_t white=0xffe6e0d4, dark=0xff404040;
+    auto paint=[&](Rect r,uint32_t color){
+        for(int y=r.y;y<r.bottom();++y)std::fill_n(image.data.data()+y*v.w+r.x,r.w,color);
+    };
+    auto player=[&]{
+        paint(v,0xffcccccc);
+        paint({0,1020,1920,60},dark);
+        paint({1688,1030,36,35},white);
+        for(int i=0;i<9;++i)for(int dx:{-1,1})paint({1704+dx*(8-i),1038+i,3,1},dark);
+        paint({1704,1046,3,11},dark);
+        paint({1737,1030,19,35},white);
+        paint({1760,1030,18,35},0xffe5c485);
+        paint({1750,1034,15,20},dark);
+        paint({1754,1037,7,14},white);
+        for(int x=1790;x<1900;x+=20)paint({x,1038,9,22},white);
+    };
+    player();
+    FrameAnalysis facts;
+    for(auto profile:{LayoutProfile::keyboardOnly(),LayoutProfile::mixed()}){
+        auto f=facts.borrow(image,profile);
+        check(!f.movie(v) && !f.film(v) && guideLayout(f,v)==GuideLayout::SkipOnly &&
+              SceneRouter::anchors(f,v)==SceneKind::Story && !transition(f,v),"solo Skip routes without bars");
+        StoryTracker tracker;
+        Cache cache;
+        auto now=Clock::time_point{}+10s;
+        check(tracker.refreshGuides(f,v,true,cache,now) && tracker.guides.size()==1 &&
+              tracker.guides[0].ko==L"건너뛰기" && tracker.guides[0].box==hudBox(v,3575,2050,3810,2146),
+              "solo Skip publishes only the player Skip slot");
+        paint({0,0,1920,1000},0xff909090);
+        auto moving=facts.borrow(image,profile);
+        check(!tracker.refreshGuides(moving,v,true,cache,now+50ms) && tracker.guidesPresent(moving,v),
+              "animation does not remove or duplicate Skip");
+        paint({1735,1030,44,36},dark);
+        auto gone=facts.borrow(image,profile);
+        check(tracker.refreshGuides(gone,v,true,cache,now+80ms) && tracker.guides.empty(),"missing mouse retires Skip");
+        player();
+    }
+    for(auto profile:{LayoutProfile::touchOnly(),LayoutProfile::hybrid(),LayoutProfile::controllerOnly()}){
+        auto f=facts.borrow(image,profile);
+        check(guideLayout(f,v)==GuideLayout::None && storyGuides(f,v).empty() &&
+              SceneRouter::anchors(f,v)!=SceneKind::Story,"solo Skip requires keyboard input");
+    }
+    auto reject=[&](const char* label){
+        check(guideLayout(image,v)!=GuideLayout::SkipOnly && storyGuides(image,v).empty(),label);
+        player();
+    };
+    paint({1688,1030,36,35},dark);reject("missing Y");
+    paint({1688,1030,36,35},white);reject("blank cap");
+    paint({1696,1037,19,9},white);reject("stem without Y arms");
+    paint({1754,1037,7,14},dark);reject("missing mouse wheel");
+    paint({1760,1030,18,35},white);reject("ordinary white second cap");
+    paint({1754,1053,6,12},white);reject("missing mouse split");
+    paint({1724,1030,13,35},white);reject("joined controls");
+    paint({1785,1030,120,36},white);reject("flat Skip caption");
+    for(int x:{hud::playerKeys[0]/2,hud::otherKeys[0]/2,hud::otherKeys[1]/2,hud::key::space,
+               hud::key::home[0],hud::key::battle,hud::key::speed,hud::key::tab,hud::key::singleTab}){
+        addKeycaps(image,std::span(&x,1));
+        reject("another footer cap excludes solo Skip");
+    }
+    paint({1795,10,80,80},dark);
+    for(int d:{-1,1})for(int i=-21;i<=21;++i)paint({1834+i*d,51+i,3,1},white);
+    reject("close glyph excludes solo Skip");
+    for(int y:{150,222,294})paint({36,y-24,78,52},white);
+    for(int x:{195,411,627})paint({x,965,80,1},0xff00dd00);
+    reject("battle formation excludes solo Skip");
+}
+
 void layoutProfiles(){
     using enum SceneKind;
     constexpr auto keyboard=LayoutProfile::keyboardOnly(),touch=LayoutProfile::touchOnly();
@@ -3215,7 +3285,7 @@ int main(int argc,char** argv){
         battleTransactions();battleScheduling();battleViewports();movingEnemy();towerIsolation();
         battleHudSnapshots();frameOwnership();copyParity();eraseParity();projectionParity();motionParity();hashParity();
         translationProtocol();unicode();glossaryBoundaries();images();routing();endpoints();atejiRuby();story();cinemaDialogue();cancellation();overlay();autoRoute();
-        layoutProfiles();gameplay(nullptr);titleLogo();movieRegressions();touchDialogue();resultFade();platformParity();vacancyGrowth();
+        layoutProfiles();soloSkip();gameplay(nullptr);titleLogo();movieRegressions();touchDialogue();resultFade();platformParity();vacancyGrowth();
         if(argc==2)gameplay(argv[1]);
         opening(540);opening(720);
         fullHeightMovie(540);fullHeightMovie(720);

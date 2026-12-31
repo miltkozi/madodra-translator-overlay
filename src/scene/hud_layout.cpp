@@ -100,6 +100,47 @@ CommandSelection commandSelection(const Frame& f,Rect v,bool keyboard){
         return CommandSelection::None;
     });
 }
+bool Hud::skipOnly()const{
+    // The full-frame player shares Y with Home and the Enter + Skip strip.
+    // Require the dark Y stem between two filled sides and isolated gaps
+    // before the cap, between the controls and before the caption.
+    if(lum(1695,1052)<195 || lum(1716,1052)<195 || !inputProfile(f).movie)return false;
+    // Rounding the viewport can move a thin stem by a physical pixel.
+    // Sample across the junction and the light notch above it. At six
+    // pixels per cap one arm may vanish between two sample columns.
+    if(bright(1691,1037,30,24,195)<39 || bright(1703,1034,5,7,182)<40)return false;
+    const int stem=bright(1703,1045,6,10,176);
+    int left=bright(1697,1036,7,8,176),right=bright(1708,1036,7,8,176);
+    if(v.h<300){
+        // The stem can occupy just one of the six sampled rows. Still
+        // require separate dark evidence in the arms and in the stem.
+        if(stem>50 || left+right>96)return false;
+    }else if(stem>42 || std::max(left,right)>50)return false;
+    for(int x:{1676,1727,1781})if(bright(x,1044,5,16,155)>6)return false;
+
+    // The mouse has an ivory button, a dark split below the wheel and
+    // a gold button. Two ordinary white caps must never suffice.
+    if(bright(1740,1042,9,18,190)<46 || bright(1754,1039,7,9,185)<36 ||
+       bright(1755,1051,6,10,165)>34)return false;
+    int gold=0;
+    for(int y=1042;y<=1060;y+=3)for(int x=1768;x<=1775;x+=2){
+        auto p=at(x,y);
+        int r=p>>16&255,g=p>>8&255,b=p&255;
+        gold+=r>185 && g>150 && r>g && g>b+24;
+    }
+    if(gold<22 || f.strokeCount(hud::movieSkip.pixels(v))<18)return false;
+
+    // Veto even one additional cap (including player Space, otherKeys,
+    // Tab and the wide Enter key) anywhere left of Y.
+    for(int x=4;x<1676;x+=6){
+        int lit=0;
+        for(int y=1035;y<=1060;y+=5)lit+=lum(x,y)>185;
+        if(lit>=4)return false;
+    }
+    // Do not re-enter guideLayout while checking the foreground.
+    const auto front=foreground(f,v,false);
+    return !front.close && !front.bounds.w && !gachaMenu(f,v) && !pairedModal(f,v) && !battlePresence(f,v);
+}
 GuideLayout storyKeyboard(const Frame& f,Rect v){
     if(!inputProfile(f).keyboard)return GuideLayout::None;
     return FrameAnalysis::get(f,v,&FrameAnalysis::keyboard,[&]() -> GuideLayout {

@@ -4,6 +4,7 @@
 #include "tests.h"
 #include "scan_state.h"
 #include "ui_ocr.h"
+#include <set>
 
 namespace md {
 namespace {
@@ -12,13 +13,15 @@ OwnedFrame bilinearBattle(const OwnedFrame& source,int width){
     if(width==source.w)return source.clone();
     OwnedFrame reduced(width,width*9/16);
     for(int y=0;y<reduced.h;++y)for(int x=0;x<width;++x){
-        const double sx=(x+.5)*source.w/width-.5,sy=(y+.5)*source.h/reduced.h-.5;
+        // Clamp both sides of the footprint when enlarging a capture.
+        const double sx=std::max(0.,(x+.5)*source.w/width-.5),sy=std::max(0.,(y+.5)*source.h/reduced.h-.5);
         auto src=source.data.data()+size_t(sy)*source.w+int(sx);
+        int dx=int(sx)+1<source.w?1:0,dy=int(sy)+1<source.h?source.w:0;
         uint32_t rgb=0xff000000u;
         for(int shift:{0,8,16}){
             auto channel=[&](int offset){return double((src[offset]>>shift)&255);};
-            auto line=[&](int j){return std::lerp(channel(j),channel(j+1),sx-int(sx));};
-            rgb|=uint32_t(std::lerp(line(0),line(source.w),sy-int(sy))+.5)<<shift;
+            auto line=[&](int j){return std::lerp(channel(j),channel(j+dx),sx-int(sx));};
+            rgb|=uint32_t(std::lerp(line(0),line(dy),sy-int(sy))+.5)<<shift;
         }
         reduced.data[size_t(y)*width+x]=rgb;
     }
@@ -881,6 +884,34 @@ void TestSuite::battleRefresh() {
 }
 
 void TestSuite::battleReferenceExclusivity(){
+    constexpr int widths[]{320,352,368,384,432,448,854,856,960,1020,1032,1280,1368,1920,2000,2560,3840};
+    std::set<int> sweep(std::begin(widths),std::end(widths));
+    for(int width=320;width<=1920;width+=16)sweep.insert(width);
+    auto soloScales=[&](const OwnedFrame& original,const Str& name){
+        FrameAnalysis facts;
+        for(int width:sweep){
+            auto frame=bilinearBattle(original,width);
+            auto view=frame.view();
+            auto label=std::format(L"{} / {}x{}",name,width,frame.h);
+            bool recognized=true,isolated=true;
+            for(auto profile:{LayoutProfile::keyboardOnly(),LayoutProfile::mixed()}){
+                auto f=facts.borrow(frame,profile);
+                auto rows=storyGuides(f,view);
+                recognized&=!f.movie(view) && guideLayout(f,view)==GuideLayout::SkipOnly &&
+                    SceneRouter::anchors(f,view)==SceneKind::Story && rows.size()==1 &&
+                    rows.front().ja==L"スキップ" && rows.front().ko==L"건너뛰기" &&
+                    rows.front().box==hudBox(view,3575,2050,3810,2146);
+            }
+            for(auto profile:{LayoutProfile::touchOnly(),LayoutProfile::hybrid(),LayoutProfile::controllerOnly()}){
+                auto f=facts.borrow(frame,profile);
+                isolated&=guideLayout(f,view)==GuideLayout::None && storyGuides(f,view).empty();
+            }
+            test(recognized,L"Solo Y + mouse on PC / "+label);
+            test(isolated,L"No solo guide without keyboard / "+label);
+        }
+    };
+    const auto solo=dir/L"cutscene_solo_skip_2026-12-31.jpg";
+    if(hasFixture(solo))soloScales(OwnedFrame::load(solo),L"full frame");
     const auto folder=root/L"refs/jp";
     if(!replayInputs({folder}))return;
     std::vector<Path> expected,actual;
@@ -913,6 +944,25 @@ void TestSuite::battleReferenceExclusivity(){
         if(command && detected)++positives;
         if(!command && !detected)++negatives;
         test(detected==command,L"Command exclusivity / "+name);
+        // 220357 has the same lone Y + mouse below two film subtitles.
+        const bool skip=guideLayout(*shot,shot->view())==GuideLayout::SkipOnly;
+        if(name.ends_with(L"220357")){
+            soloScales(*shot,L"letterbox");
+            StoryTracker tracker;
+            Cache cache;
+            test(skip && storyLayout(cfg,*shot,shot->view()).subtitles &&
+                 tracker.refreshGuides(*shot,shot->view(),true,cache,Clock::now()) &&
+                 tracker.guides.size()==1 && tracker.guides.front().ko==L"건너뛰기",
+                 L"Solo Skip with letterboxed subtitles / "+name);
+        }else{
+            test(!skip,L"No solo Skip / "+name);
+            for(int width:widths){
+                if(width==shot->w)continue;
+                auto scaled=bilinearBattle(*shot,width);
+                test(guideLayout(scaled,scaled.view())!=GuideLayout::SkipOnly,
+                     std::format(L"No scaled solo Skip / {} / {}",name,width));
+            }
+        }
     }
     test(positives==2 && negatives==49,std::format(L"refs/jp {}/51 · positive {}/2 · negative {}/49",
                                                   positives+negatives,positives,negatives));

@@ -146,12 +146,15 @@ class StoryTracker {
     Clock::time_point firstDirty{}, lastGrowth{}, stable{}, centerStable{};
     Signature story{};
 public:
-    void leaveDialogue(Clock::time_point now,bool filmEnded=false){
-        if(filmEnded && display.showingFilm)display.filmExitUntil=now+3s;
-        cancelPending();
+    void clearGuides(){
         guideCheck={};
         guideStrip=GuideLayout::None;
         guides.clear();
+    }
+    void leaveDialogue(Clock::time_point now,bool filmEnded=false){
+        if(filmEnded && display.showingFilm)display.filmExitUntil=now+3s;
+        cancelPending();
+        clearGuides();
         display.commit({},now);
     }
     bool ready()const{return display.inStory() && !storyPending;}

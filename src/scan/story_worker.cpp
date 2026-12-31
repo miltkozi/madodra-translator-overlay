@@ -44,16 +44,33 @@ void AppController::StoryPipeline::refreshPaused(const Frame& frame,Clock::time_
     }
 }
 
+bool AppController::StoryPipeline::refreshGuides(const Frame& frame,Clock::time_point time){
+    return scan.s.dialogue.refreshGuides(frame,scan.frameContext.view,scan.cfgNow.story,scan.cache,time,scan.server.cacheKeys());
+}
+
+bool AppController::StoryPipeline::refreshStoryLayer(const Frame& frame,Clock::time_point time){
+    const bool changed=refreshGuides(frame,time);
+    if(retireLine(frame,time))return true;
+    if(retireHeading(frame,time) || changed)publishStory(frame,scan.s.dialogue.display.layer);
+    return false;
+}
+
 void AppController::StoryPipeline::observeFrame(const Frame& frame,bool switched){
-    bool updateGuides=scan.s.dialogue.refreshGuides(frame,scan.frameContext.view,scan.cfgNow.story,scan.cache,scan.frameContext.now,scan.server.cacheKeys());
-    bool retired = retireLine(frame, scan.frameContext.now);
-    if (!retired && (retireHeading(frame,scan.frameContext.now) || updateGuides)) publishStory(frame, scan.s.dialogue.display.layer);
+    const bool retired=refreshStoryLayer(frame,scan.frameContext.now);
     const auto observation=scan.s.dialogue.observeFrame(frame,scan.frameContext.view,scan.frameContext.layout,scan.frameContext.now,!scan.s.initialized || switched || retired,
                                                    scan.s.dialogue.emptyLower(),scan.router.provisional(),scan.s.routing.subtitleBar);
     if(observation.emptyBar && !retired)publishStory(frame,{});
 }
 
-bool AppController::StoryPipeline::modalInterrupted(SceneKind hud) {
+bool AppController::StoryPipeline::sceneInterrupted(const Frame& frame,SceneKind hud) {
+    // A guide-only repaint must not carry the old dialogue onto a battle or map.
+    if((hud==SceneKind::BattleAction || hud==SceneKind::BattleCommand || hud==SceneKind::MapExplore) &&
+       !scan.s.dialogue.guidesPresent(frame,scan.frameContext.view)){
+        scan.s.dialogue.leaveDialogue(Clock::now(),scan.s.dialogue.display.showingFilm);
+        scan.s.initialized=false;
+        scan.clear();
+        return true;
+    }
     return scan.s.dismissForModal(hud, Clock::now(), [&] {
         scan.router.reset();
         scan.clear();
@@ -66,11 +83,20 @@ bool AppController::StoryPipeline::storyLayoutChanged(const Frame& fresh) {
     if (film == scan.frameContext.layout.subtitles && (film || letterbox == scan.frameContext.cinema)) return false;
     auto time = Clock::now();
     if (scan.s.dialogue.expireStoryLayout(film, letterbox, time)) scan.clear();
+    if(refreshGuides(fresh,time))publishStory(fresh,scan.s.dialogue.display.layer);
     scan.s.dialogue.dirtyStory(time);
     return true;
 }
 
+bool AppController::StoryPipeline::observePending(const Frame& frame,Clock::time_point time){
+    if(scan.flash(frame) || sceneInterrupted(frame,SceneRouter::anchors(frame,scan.frameContext.view)))return true;
+    return storyLayoutChanged(frame) || refreshStoryLayer(frame,time);
+}
+
 bool AppController::StoryPipeline::publishStory(const Frame& frame, const Blocks& text) {
+    // A fast reply may reach publication before the first coordinator poll.
+    // Paused frames have their own eligibility policy in refreshPaused().
+    if(scan.isStoryMode())refreshGuides(frame,Clock::now());
     Blocks combined = text;
     combined.append_range(scan.s.dialogue.guides);
     if (combined.empty()) { scan.clear(); return false; }
@@ -96,9 +122,10 @@ std::optional<BorrowedFrame> AppController::StoryPipeline::storyCurrent(const Pe
     if (!fresh || scan.flash(*fresh)) return {};
     if (scan.isStoryMode()) {
         auto hud = SceneRouter::anchors(*fresh, scan.frameContext.view);
-        if (modalInterrupted(hud) || storyLayoutChanged(*fresh) || !storyAllowed(hud)) return {};
+        if (sceneInterrupted(*fresh,hud) || !storyAllowed(hud) || storyLayoutChanged(*fresh)) return {};
         auto stamp=Clock::now();
-        if(retireHeading(*fresh,stamp))publishStory(*fresh,scan.s.dialogue.display.layer);
+        if(!scan.s.dialogue.guidesPresent(*fresh,scan.frameContext.view))refreshStoryLayer(*fresh,stamp);
+        else if(retireHeading(*fresh,stamp))publishStory(*fresh,scan.s.dialogue.display.layer);
         if(scan.s.dialogue.display.validatePendingTitle(source,*fresh,proposed,stamp)){
             scan.engine.clearTitle();
             if(proposed.empty())return {};
@@ -163,10 +190,8 @@ void AppController::StoryPipeline::process(const Frame& frame) {
                 if (ms(lastSceneCheck) >= scan.pollMs()) {
                     auto fresh = scan.analysis.capture(scan.region);
                     lastSceneCheck = Clock::now();
-                    if (fresh && (scan.flash(*fresh) || modalInterrupted(SceneRouter::anchors(*fresh, scan.frameContext.view)))) return;
                     if (fresh) {
-                        layoutChanged = storyLayoutChanged(*fresh) || retireLine(*fresh, lastSceneCheck);
-                        if(!layoutChanged && retireHeading(*fresh,lastSceneCheck))publishStory(*fresh,scan.s.dialogue.display.layer);
+                        layoutChanged = observePending(*fresh,lastSceneCheck);
                         if(!layoutChanged)scan.refreshVisible(&*fresh,lastSceneCheck);
                     }
                 }else scan.refreshVisible(nullptr,Clock::now());

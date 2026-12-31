@@ -240,7 +240,7 @@ int cli(const std::vector<Str>& args, const Config& cfg) {
     summary.SetNamedValue(L"vram_delta_mib", allocation);
     t = Clock::now();
     bool translated = false;
-    const bool showGuides=!ui && (!layout.subtitles || f.movie(view)) && SceneRouter::anchors(f,view)==SceneKind::Story;
+    const bool showGuides=!ui && (!layout.subtitles || playerStrip(guideLayout(f,view))) && SceneRouter::anchors(f,view)==SceneKind::Story;
     Blocks guides,obstacles;
     if(ui)splitResultLabels(f,view,blocks);
     if (live) {

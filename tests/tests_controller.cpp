@@ -104,6 +104,79 @@ static_assert(!std::is_copy_assignable_v<ui::Paint> && !std::is_copy_assignable_
               !std::is_copy_assignable_v<ui::SavedDC>);
 struct WorkerTestAccess {
     using JobState=translation_detail::JobState;
+    static void soloGuide(TestSuite& suite){
+        const auto path=suite.dir/L"cutscene_solo_skip_2026-12-31.jpg";
+        if(!suite.hasFixture(path))return;
+        auto shown=OwnedFrame::load(path),hidden=shown.clone();
+        auto view=shown.view();
+        auto footer=hudBox(view,3340,2040,3840,2160);
+        for(int y=footer.y;y<footer.bottom();++y)
+            std::fill_n(hidden.data.data()+size_t(y)*hidden.w+footer.x,footer.w,0xff505050u);
+        auto slot=hudBox(view,3575,2050,3810,2146);
+        auto body=hudBox(view,1500,1680,2340,1770);
+        Blocks rows{{BlockKind::Dialogue,body,L"同じ台詞",L"같은 대사",{body}}};
+        AppController app;
+        app.cfg.cache=(suite.scratch/L"solo-guide.json").wstring();
+        AppController::Worker worker(app,app.cfg,true);
+        worker.seen=app.generation;
+        worker.region=shown.rect();
+        worker.s.route=ScanRoute::Dialogue;
+        worker.cfgNow.bgRefresh=0;
+        auto& context=worker.frameContext;
+        context.view=view;
+        context.now=Clock::now();
+        context.layout=storyLayout(worker.cfgNow,shown,view);
+        auto& story=worker.s.dialogue;
+        AppController::StoryPipeline pipeline{worker};
+        auto painted=[&](Rect box){
+            if(!app.reply || !app.reply->layer)return false;
+            const auto& layer=*app.reply->layer;
+            for(int y=box.y;y<box.bottom();++y)for(int x=box.x;x<box.right();++x)
+                if(layer.data[size_t(y)*layer.w+x]>>24)return true;
+            return false;
+        };
+        auto prime=[&]{
+            story.display.publish(rows,false,false,context.now);
+            story.display.rememberInk(shown,view);
+            require(pipeline.publishStory(shown,rows) && painted(body) && painted(slot),"Visible solo guide and dialogue");
+            app.reply.reset();
+        };
+        prime();
+        suite.test(!pipeline.observePending(hidden,context.now+40ms) && story.guides.empty() &&
+                   story.display.inStory() && painted(body) && !painted(slot),
+                   L"Translation poll retires only the vanished solo guide");
+        prime();
+        suite.test(pipeline.publishStory(hidden,rows) && story.guides.empty() && painted(body) && !painted(slot),
+                   L"Fast translation reply cannot republish a stale solo guide before the first poll");
+        worker.cfgNow.bgRefresh=context.layout.bgRefresh=1;
+        prime();
+        const auto paintAt=Clock::now()+1s;
+        require(worker.refreshLayer.due(paintAt),"Expected a scheduled background refresh");
+        worker.refreshVisible(&hidden,paintAt);
+        suite.test(story.guides.empty() && painted(body) && !painted(slot),
+                   L"Paint-only recapture retires solo guide without waiting for translation");
+        prime();
+        auto held=worker.refreshLayer.snapshot();
+        worker.refreshVisible(&hidden,Clock::now());
+        suite.test(held && story.guides.empty() && painted(body) && !painted(slot) && held!=app.reply->layer,
+                   L"Fresh capture retires the solo guide while the previous surface is leased");
+        prime();
+        story.display.setLayer(rows,true,false);
+        suite.test(worker.classifyFrame(shown) && story.display.layer.empty() &&
+                   story.guides.size()==1 && painted(slot) && !painted(body),
+                   L"Film exit clears dialogue and immediately republishes the unchanged solo guide");
+        prime();
+        for(int x:{hud::key::battle,hud::key::speed,hud::key::pause}){
+            const auto cap=hudBox(view,2*x,2060,2*(x+hud::key::width),2120);
+            for(int y=cap.y;y<cap.bottom();++y)
+                std::fill_n(hidden.data.data()+size_t(y)*hidden.w+cap.x,cap.w,0xffeeeeeeu);
+        }
+        suite.test(SceneRouter::anchors(hidden,view)==SceneKind::BattleAction &&
+                   pipeline.observePending(hidden,Clock::now()) && story.guides.empty() &&
+                   !story.display.inStory() && app.reply && !app.reply->layer,
+                   L"Leaving the solo guide for combat cannot repaint dialogue over battle");
+    }
+
     static void managedExit(TestSuite& suite){
         Server server(Config{});
         server.job.attach(CreateJobObjectW(nullptr,nullptr));
@@ -1089,6 +1162,7 @@ void TestSuite::controller() {
     test(tooltipPublication(TooltipCase::Adjacent),L"Separate ink beside a spanning tooltip keeps the right tile and its retry");
     test(tooltipPublication(TooltipCase::Dense),L"Dense 250 px translated tooltip leaves unchanged background clear of phantom arrivals");
     test(tooltipPublication(TooltipCase::DenseAdjacent),L"Separate ink beside a dense translated tooltip still gets its own retry");
+    WorkerTestAccess::soloGuide(*this);
     WorkerTestAccess::generationCommit(*this);
     WorkerTestAccess::battleCommit(*this);
     WorkerTestAccess::apartmentRetry(*this);

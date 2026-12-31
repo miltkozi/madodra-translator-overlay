@@ -25,7 +25,10 @@ void addSlots(Blocks& out,const Frame& f,Rect v,std::span<const Slot> slots,Cach
 Blocks storyGuides(const Frame& f,Rect v,Cache* cache,const TranslationKeys& keys){
     auto layout=guideLayout(f,v);
     Blocks out;
-    if(layout==GuideLayout::Movie){addSlots(out,f,v,movieControls,cache,false,keys);return out;}
+    if(playerStrip(layout)){
+        addSlots(out,f,v,playerSlots(layout),cache,false,keys);
+        return out;
+    }
     if(layout!=GuideLayout::Story && layout!=GuideLayout::ShortStory)return {};
     addSlots(out,f,v,std::span(story).subspan(layout==GuideLayout::Story?0:2),cache,true,keys);
     return out;

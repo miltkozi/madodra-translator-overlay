@@ -51,6 +51,7 @@ struct Hud {
         }
         return GuideLayout::None;
     }
+    bool skipOnly()const;
     GuideLayout layout()const{
         using enum GuideLayout;
         if(!supportedView(v.w,v.h))return None;
@@ -86,6 +87,7 @@ struct Hud {
         if(keys(hud::key::corridor))return Corridor;
         auto keyboard=storyKeyboard();
         if(keyboard==Story || (keyboard==ShortStory && f.cinema(v)))return keyboard;
+        if(keyboard==None && skipOnly())return SkipOnly;
         if(!key(hud::key::pause) || key(hud::key::autoPlay))return None;
 
         // Space and I survive both targeting variants. The raised BS/Esc
