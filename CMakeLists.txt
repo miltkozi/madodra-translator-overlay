@@ -13,6 +13,9 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 add_library(MadodraPortableCore STATIC
     src/portable/frame.cpp
     src/portable/mobile_engine.cpp
+    src/portable/mobile_story.cpp
+    src/portable/mobile_ui.cpp
+    src/portable/mobile_battle.cpp
     src/portable/unicode.cpp
     src/portable/protocol_json.cpp
     src/portable/translation_protocol.cpp
@@ -55,6 +58,13 @@ target_include_directories(MadodraPortableCore PUBLIC
 )
 add_executable(madodra_portable_tests tests/portable_tests.cpp)
 target_link_libraries(madodra_portable_tests PRIVATE MadodraPortableCore)
+if(WIN32)
+    # Keep the existing test runner name for scripts and device parity.
+    add_custom_target(MadodraPortableTests
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:madodra_portable_tests>"
+                "$<TARGET_FILE_DIR:madodra_portable_tests>/MadodraPortableTests.exe"
+        DEPENDS madodra_portable_tests VERBATIM)
+endif()
 # Device tests run from a single pushed executable. Track the reviewed input
 # files so editing either automatically regenerates the test-only byte arrays.
 function(embed_test_bytes name path)

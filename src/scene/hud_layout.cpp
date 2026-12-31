@@ -312,8 +312,8 @@ Rect mobileSubtitlePill(const Frame& f,Rect v,bool keyboard){
 }
 LayoutConfig storyLayout(const LayoutConfig& cfg,const Frame& f,Rect v){
     const auto profile=inputProfile(f);
-    bool player=profile.keyboard && f.movie(v);
-    bool film=player || f.film(v,profile.keyboard);
+    bool player=profile.movie && profile.keyboard && f.movie(v);
+    bool film=player || (profile.movie && f.film(v,profile.keyboard));
     // The Soul Gem on a black intertitle also lights the middle of the
     // legacy deep-letterbox probe. Its full story keyboard remains visible.
     if(film && !player && storyKeys(f,v)){
@@ -321,8 +321,8 @@ LayoutConfig storyLayout(const LayoutConfig& cfg,const Frame& f,Rect v){
         if(std::ranges::count_if(center,[](int l){return l<20;})>int(center.size())/2)film=false;
     }
     auto layout=cfg.layout(f.cinema(v,profile.keyboard),film);
-    auto pill=mobileSubtitlePill(f,v,profile.keyboard);
-    if(player || pill.w || letterboxMovie(f,v)){
+    auto pill=profile.movie && profile.touch?mobileSubtitlePill(f,v,profile.keyboard):Rect{};
+    if(player || pill.w || (profile.movie && letterboxMovie(f,v,profile.hybridMask))){
         layout.subtitles=true;
         layout.episode=layout.choices=false;
         layout.regions[1]=player?movieBand:pill.w?Roi::ratio(pill,v):letterboxBand;

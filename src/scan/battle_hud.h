@@ -10,8 +10,8 @@ struct BattleHud {
         bool confirmed=false; // OCR agreement only.
         bool needsTranslation()const{return confirmed && !label.ja.empty() && label.ko.empty();}
         uint64_t signature{};
-        unsigned misses{},translationMisses{};
-        Clock::time_point next{};
+        unsigned misses{},legacyFailures{};
+        Clock::time_point next{},providerAt{};
     };
     Plate title,action,follow,ultimate;
     enum class Side { Ally, Enemy };

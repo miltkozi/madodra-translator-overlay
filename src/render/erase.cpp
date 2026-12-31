@@ -448,6 +448,7 @@ void distributeRuby(std::vector<Rect> readings,Block& first,Block& second){
 // so a reply without a line break cannot flatten the two original styles.
 void splitResultLabels(const Frame& f,Rect v,Blocks& rows){
     const auto content=resultView(f,v);
+    const bool allowRoster=!gachaMenu(f,v) && !foreground(f,v).close;
     std::optional<int> rosterX;
     for(size_t i=0;i<rows.size();++i){
         auto& b=rows[i];
@@ -468,7 +469,7 @@ void splitResultLabels(const Frame& f,Rect v,Blocks& rows){
                 continue;
             }
         }
-        if(b.kind!=BlockKind::Ui || b.lines.size()!=2 || !b.ko.empty() || b.box.x<content.x+content.w/2)continue;
+        if(!allowRoster || b.kind!=BlockKind::Ui || b.lines.size()!=2 || !b.ko.empty() || b.box.x<content.x+content.w/2)continue;
         auto split=b.ja.find(L'\n');
         if(split==Str::npos || split==0 || split+1>=b.ja.size())continue;
         auto a=b.lines[0],z=b.lines[1];
@@ -487,7 +488,6 @@ void splitResultLabels(const Frame& f,Rect v,Blocks& rows){
     }
     // A recognizer may return only standalone titles. Look for the repeated
     // left edge and regular row pitch independently of vertical grouping.
-    const bool allowRoster=!gachaMenu(f,v) && !foreground(f,v).close;
     v=content;
     if(!rosterX && allowRoster){
         std::vector<Rect> titles;

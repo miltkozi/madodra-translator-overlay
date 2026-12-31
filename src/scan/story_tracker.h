@@ -192,6 +192,8 @@ public:
     struct Observation { bool invalidated, emptyBar; };
     Observation observeFrame(const Frame&,Rect,const LayoutConfig&,Clock::time_point,bool force,
                              bool watchCenter,bool provisional,bool subtitleBar);
+    Observation observeSignature(const Signature&,const LayoutConfig&,Clock::time_point,bool force,
+                                 bool watchCenter,bool provisional,bool subtitleBar);
     bool confirmRead(const Blocks&,bool centered,NarrationScan,const Frame&,Rect,const LayoutConfig&,bool cinema,Clock::time_point);
     bool observeStory(const Signature&, Clock::time_point, bool force, bool watchCenter=true);
     std::optional<NarrationScan> storyPass(Clock::time_point, int debounce, bool diamond, bool subtitles = false) const;

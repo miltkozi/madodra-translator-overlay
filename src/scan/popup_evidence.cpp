@@ -136,7 +136,20 @@ std::vector<UiObserver::Arrival> UiObserver::disconnected(std::vector<Rect> seed
 
 bool UiObserver::inheritArrival(const UiObserver& old,uint64_t capturedThrough,std::span<const Block> rendered){
     generation=std::max(generation,old.generation);
-    if(old.arrivals.empty() || baseline.sourceView!=old.baseline.sourceView)return false;
+    if(baseline.sourceView!=old.baseline.sourceView)return false;
+    // Exhausted cards no longer have an Arrival. Seeding from a frame
+    // that still contains A would make A the quiet backdrop when B is
+    // published. Transfer both the confirmed ink and the vacancy count,
+    // only for slots that remain unoccupied in the new snapshot.
+    for(const auto& tile:old.emptyTiles)if(tile.rejection!=CardRejection::None){
+        auto slot=std::ranges::find(emptyTiles,tile.region,&PopupTile::region);
+        if(slot!=emptyTiles.end())*slot=tile;
+    }
+    for(const auto& probe:old.collectionProbes)if(probe.state==CollectionState::Rejected){
+        auto slot=std::ranges::find(collectionProbes,probe.slot,&CollectionProbe::slot);
+        if(slot!=collectionProbes.end())*slot=probe;
+    }
+    if(old.arrivals.empty())return false;
     std::vector<Rect> explained;
     for(const auto& b:old.pendingCard.required)explained.push_back(b.box);
     // A replacement can read a tooltip before the displayed observer has
@@ -472,6 +485,12 @@ bool UiObserver::observeTiles(const Frame& f,bool pan){
         appeared=true;
     }
     return appeared;
+}
+
+bool UiObserver::hasPopupEvidence()const{
+    return hasArrival() || hasRejectedCard() || std::ranges::any_of(emptyTiles,[](const PopupTile& tile){
+        return tile.rejection==CardRejection::Rearmed;
+    });
 }
 
 bool UiObserver::hasRejectedCard()const{

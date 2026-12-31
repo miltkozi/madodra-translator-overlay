@@ -207,6 +207,7 @@ bool selectStory(const Frame& f,Rect view,const LayoutConfig& cfg,Rect speaker,B
                  std::optional<Block>& name,std::optional<Block>& body){
     const auto dialogue=cfg.regions[1].pixels(view);
     const auto evidence=storyEvidence(f,view,dialogue,rows,cfg.subtitles);
+    std::vector<const Block*> fragments;
     for(size_t i=0;i<rows.size();++i){
         auto& row=rows[i];
         auto r=row.box;
@@ -240,8 +241,26 @@ bool selectStory(const Frame& f,Rect view,const LayoutConfig& cfg,Rect speaker,B
         if(floorLabel(s,r,view) || textRules::matches(s,textRules::nonDialogue))return false;
         if(!cfg.subtitles && r.y>dialogue.bottom()-r.h-1 && r.h<view.h/40)continue;
         std::replace(s.begin(),s.end(),L'~',L'〜');
-        if(body)joinStory(*body,row);
-        else body=row;
+        fragments.push_back(&row);
+    }
+    // Anchor each baseline before sorting it horizontally. A tolerance
+    // inside a sort comparator would not define a strict weak ordering.
+    std::ranges::sort(fragments,{},[](const Block* b){
+        return std::tuple{2*b->box.y+b->box.h,b->box.x,b->box.h};
+    });
+    for(auto first=fragments.begin();first!=fragments.end();){
+        auto end=first+1;
+        const auto anchor=(*first)->box;
+        while(end!=fragments.end()){
+            const auto r=(*end)->box;
+            if(2*(r.y-anchor.y)+r.h-anchor.h>=std::max(anchor.h,r.h)/2)break;
+            ++end;
+        }
+        std::stable_sort(first,end,[](const Block* a,const Block* b){return a->box.x<b->box.x;});
+        for(;first!=end;++first){
+            if(body)joinStory(*body,**first);
+            else body=**first;
+        }
     }
     return true;
 }

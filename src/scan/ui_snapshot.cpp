@@ -277,11 +277,31 @@ void UiObserver::begin(const Frame& f, const Frame::Hash& hash, const Blocks& fo
     baseline=std::move(next);
 }
 
-void UiObserver::published(const Blocks& rows){
-    auto next=baseline;
-    next.visible=rows;
-    next.retired.clear();
-    baseline=std::move(next);
+UiSnapshot::LabelStamp::LabelStamp(const Frame& f,const Block& source)
+    :row(source),ink(sample(f,source.box)){}
+
+bool UiSnapshot::LabelStamp::unchanged(const Frame& f,bool requireInk)const{
+    const auto current=sample(f,row.box);
+    // A uniform background can match itself, but cannot corroborate a miss.
+    // Require surviving edges of the original polarity on either axis.
+    if(requireInk){
+        auto retained=[&](size_t i,size_t j){
+            const int before=ink[i]-ink[j],after=current[i]-current[j];
+            return (before>=48 && after>=32) || (before<=-48 && after<=-32);
+        };
+        int edges=0;
+        for(size_t i=0;i<current.size() && edges<6;++i){
+            if(i%48)edges+=retained(i,i-1);
+            if(i>=48)edges+=retained(i,i-48);
+        }
+        if(edges<6)return false;
+    }
+    return sameBackdrop(ink,current) || LabelInk::compare(ink,current).stationary();
+}
+
+void UiObserver::published(Blocks rows)noexcept{
+    baseline.visible=std::move(rows);
+    baseline.retired.clear();
 }
 
 std::optional<Blocks> UiObserver::retirePlate(Rect plate){
@@ -443,7 +463,8 @@ bool UiSnapshot::changedHud(const Frame& f,UiPhase phase) const {
 bool UiSnapshot::speakerChanged(const Frame& f) const {
     if (!panel.w) return false;
     auto next = f.speechPanel(f.view());
-    return !next.w || (panel.x < f.w / 2) != (next.x < f.w / 2) ||
+    const int center=sourceView.x+sourceView.w/2;
+    return !next.w || (panel.x<center)!=(next.x<center) ||
            (strip==GuideLayout::Corridor && !samePanel(panel,next,sourceView));
 }
 

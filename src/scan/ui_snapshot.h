@@ -60,6 +60,13 @@ class UiSnapshot {
     static bool retainedInk(const Box&,const Frame&,const Samples&,Registration=Registration::Label);
 
 public:
+    // Preserve a failed label's original samples across unrelated publications.
+    struct LabelStamp {
+        Block row;
+        Samples ink;
+        LabelStamp(const Frame&,const Block&);
+        bool unchanged(const Frame&,bool requireInk=false)const;
+    };
     void reconcile(const Frame&,Blocks&)const;
     bool withdrawn(const Blocks&,const Frame&)const;
     void stabilizeExchangeHeading(const Frame&,Rect,Blocks&) const;
@@ -159,7 +166,7 @@ public:
     const UiSnapshot& snapshot()const{return baseline;}
     void begin(const Frame&,const Frame::Hash&,const Blocks&,const UiObserver* previous=nullptr);
     void retainTranslated(const Blocks&);
-    void published(const Blocks& rows);
+    void published(Blocks rows)noexcept;
     std::optional<Blocks> retirePlate(Rect);
     std::optional<Blocks> retireChanged(const UiChangeSet&);
     bool waitingForSpeech()const{return speechPending && !speechSettled;}
@@ -169,6 +176,7 @@ public:
     bool remoteUpdate(const Blocks&,const Blocks* translated=nullptr)const;
     bool inheritArrival(const UiObserver&,uint64_t capturedThrough,std::span<const Block> rendered);
     bool hasRejectedCard()const;
+    bool hasPopupEvidence()const;
     void clearPopups();
     uint64_t arrivalGeneration()const{return generation;}
     bool retryArrivals(uint64_t capturedThrough);

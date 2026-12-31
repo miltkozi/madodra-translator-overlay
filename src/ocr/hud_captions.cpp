@@ -197,6 +197,10 @@ void autoFormationElements(Blocks& rows,const Frame& f,Rect v){
     }
 }
 void applyHudCaptions(const Frame& f,Rect v,Blocks& rows,bool skills){
+    // Only keyboard layouts can recover key legends from Latin guide OCR.
+    if(!inputProfile(f).keyboard)std::erase_if(rows,[&](const Block& row){
+        return row.ko.empty() && guideRow(row.box,v) && !japanese(row.ja);
+    });
     auto layout=guideLayout(f,v);
     auto fixed=battleSlots(layout);
     const auto surface=battleSurface(f,v);

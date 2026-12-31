@@ -197,8 +197,9 @@ bool StoryDisplay::followMotion(const Frame& f){
 Signature storyHashes(const Frame& f, Rect view, const LayoutConfig& cfg) {
     Signature sig{};
     if(cfg.subtitles){
-        auto r=mobileSubtitlePill(f,view);
-        if(r.w){
+        const auto profile=inputProfile(f);
+        auto r=profile.movie && profile.touch?mobileSubtitlePill(f,view,profile.keyboard):Rect{};
+        if(r.w && r==cfg.regions[1].pixels(view)){
             // Keep a fixed sampling grid as the measured edges move by a
             // pixel. Average only the light stroke contribution, including
             // antialiased pink. Neither video flank contributes to the hash.
@@ -271,7 +272,11 @@ void StoryTracker::acceptVerified(const Signature& next,NarrationScan mode){
 
 StoryTracker::Observation StoryTracker::observeFrame(const Frame& frame,Rect view,const LayoutConfig& layout,
         Clock::time_point now,bool force,bool watchCenter,bool provisional,bool subtitleBar){
-    const auto next=storyHashes(frame,view,layout);
+    return observeSignature(storyHashes(frame,view,layout),layout,now,force,watchCenter,provisional,subtitleBar);
+}
+
+StoryTracker::Observation StoryTracker::observeSignature(const Signature& next,const LayoutConfig& layout,
+        Clock::time_point now,bool force,bool watchCenter,bool provisional,bool subtitleBar){
     const bool invalidated=observeStory(next,now,force,watchCenter);
     if(provisional && !storyPending)dirtyStory(now);
     if(layout.subtitles && subtitleBar){
@@ -343,13 +348,14 @@ bool StoryTracker::observeStory(const Signature& next, Clock::time_point now, bo
         centerStable=now;
         centerPending=true;
     }
-    // Accumulate sub-threshold changes against the last accepted title
-    // signature instead of continually moving the baseline with each tick.
-    auto baseline=story[3],middle=story[7];
-    story=next;
-    if(!center)story[7]=middle;
-    if(!force && baseline.front()==next[3].front() && changedCells(baseline,next[3])<=42)
-        story[3]=baseline;
+    // Center animation must not advance the lower OCR baseline. A few
+    // replaced cells per poll can add up to an entirely different line.
+    if(lower){
+        for(int i:{0,1,2,4,5,6})story[i]=next[i];
+        if(force || story[3].front()!=next[3].front() || changedCells(story[3],next[3])>42)
+            story[3]=next[3];
+    }
+    if(center)story[7]=next[7];
     return lower || (watchCenter && center);
 }
 

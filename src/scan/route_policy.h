@@ -16,8 +16,9 @@ struct RoutePolicy {
         if(!manual && live){
             const auto v=live->view();
             auto profile=inputProfile(*live);
-            subtitleBar=scene==SceneKind::Story && (mobileSubtitlePill(*live,v,profile.keyboard).w ||
-                                                   letterboxMovie(*live,v,profile.hybridMask));
+            subtitleBar=profile.movie && scene==SceneKind::Story &&
+                ((profile.touch && mobileSubtitlePill(*live,v,profile.keyboard).w) ||
+                 letterboxMovie(*live,v,profile.hybridMask));
             if(subtitleBar)movieUntil=now+1350ms;
             else if(now<movieUntil && (provisional || scene==SceneKind::Transition || scene==SceneKind::Story) &&
                     guideLayout(*live,v)==GuideLayout::None && !live->hasAdvanceDiamond(v,live->cinema(v,profile.keyboard)) &&

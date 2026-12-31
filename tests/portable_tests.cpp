@@ -10,11 +10,26 @@
 #include "ui_text_detail.h"
 #include "translation_plan.h"
 #include <cstdio>
+#include <cstdlib>
+#include <new>
 #include <thread>
 #include <fstream>
 #include <sstream>
 #include "reviewedGlossary.h"
 #include "glossaryCases.h"
+
+// Fault injection is local to this test executable and the calling thread.
+// Run the public commit API with each successive allocation failing once.
+namespace { thread_local int failAllocationAfter=-1; }
+void* operator new(std::size_t size){
+    if(failAllocationAfter>=0 && failAllocationAfter--==0)throw std::bad_alloc();
+    if(void* p=std::malloc(size?size:1))return p;
+    throw std::bad_alloc();
+}
+void operator delete(void* p)noexcept{std::free(p);}
+#ifdef __cpp_sized_deallocation
+void operator delete(void* p,std::size_t)noexcept{std::free(p);}
+#endif
 
 namespace {
 using namespace md;
@@ -773,6 +788,9 @@ void layoutProfiles(){
         paint({380,470,200,36},0xff202020);
         for(int x=400;x<560;x+=4)paint({x,479,2,18},0xffeeeeee);
         check(SceneRouter::anchors(image,v,touch)==Story,"unobstructed subtitle pill");
+        check(!storyLayout(LayoutConfig{},facts.borrow(image,noMovie),v).subtitles &&
+              !storyLayout(LayoutConfig{},facts.borrow(image,controller),v).subtitles,
+              "movie and touch gates also control subtitle layout");
         addKeycaps(image,hud::key::home);
         auto pill=facts.borrow(image);
         check(guideLayout(pill,v)==GuideLayout::Home && !mobileSubtitlePill(pill,v).w &&
@@ -843,6 +861,9 @@ void battleTransactions(){
     auto step=[&](auto delta,bool available=true){return engine.ingestFrame(scene.input(),t+delta,available);};
     auto pending=step(0ms);
     MobileBox up{"攻撃力UP",{304,784,150,23}};
+    for(auto bad:{MobileBox{"\xff",{304,784,150,23},.1f},MobileBox{"\xff",{1,1,10,10}},
+                  MobileBox{"魔法",{1,NAN,10,10},.1f}})
+        rejects([&]{engine.ingestOcr(pending.ticket,std::span(&bad,1),t);},"battle validates even discarded OCR");
     check(pending.battleCrop && engine.ingestOcr(pending.ticket,std::span(&up,1),t).requests.empty(),
           "stage fixed effect");
     check(!step(5ms,false).hudChanged,"no speculative effect in pending snapshot");
@@ -874,7 +895,7 @@ void battleTransactions(){
     check(cancelled.cancelledTicket==moved && !cancelled.clear && !cancelled.hudChanged,
           "changed background retires translation without clearing stable HUD");
     rejectsStale([&]{engine.completeUi(moved,{},UiStatus::Partial,t+1380ms);},"late partial rejected");
-    auto retry=request(1860ms,1);
+    auto retry=request(1381ms,1);
     IndexedReply answer{0,"미지의 마법"};
     engine.completeUi(retry,std::span(&answer,1),UiStatus::Complete,t+1860ms);
     check(!step(1900ms,false).hudChanged,"translated plate is staged");
@@ -2212,6 +2233,14 @@ void splitRuby(){
     splitResultLabels(frame,frame.rect(),rows);
     check(rows.size()==2 && rows[0].ruby==std::vector{first,more} && rows[1].ruby==std::vector{second},
           "roster readings follow the nearest baseline without loss or duplication");
+    for(int x:{86,108})for(int y:{929,949,969})frame.data[(y/2)*frame.w+x/2]=0xffeeeeee;
+    addKeycaps(frame,std::array{hud::key::gacha});
+    check(gachaMenu(frame,frame.rect()),"gacha roster exclusion fixture");
+    rows={{BlockKind::Ui,united(title,name),L"魔法少女\n鹿目まどか",{},{title,name}},
+          {BlockKind::Ui,{550,420,185,18},L"条件パーティ12345",{}}};
+    splitResultLabels(frame,frame.rect(),rows);
+    check(rows.size()==3 && rows[0].lines.size()==2 && !rows[0].leading && rows[1].ja==L"条件" &&
+          rows[2].ja==L"パーティ","gacha preserves two-line text while splitting party condition");
 }
 void towerHelpTail(){
     for(int width:{1280,1920,3840}){
@@ -2902,9 +2931,10 @@ void battleProviderDelay(){
         check(out.nextDueMs==delay,"provider deadline measured from completion");
     };
     fail(2200ms,2000,true);
+    scene.paint({810,145,36,22}); // same title, changed crop background
     for(int i=1;i<=6;++i)check(!step(2250ms+i*320ms).ticket,"503 does not spend budget before provider recovery");
     check(!step(4249ms).ticket,"cooldown lasts through final millisecond");
-    for(int i=0;i<4;++i)fail(4250ms+i*400ms,350,false);
+    for(int i=0;i<4;++i)fail(4250ms+i*400ms,350,i!=1);
     fail(5850ms,4000,true);
     check(!step(9899ms).ticket,"429 extended cooldown");
     auto recovered=request(9900ms);
@@ -2973,6 +3003,436 @@ void retryAndReplacement(){
     }
     check(!engine.ingestFrame(scene.input(),t+14799ms).ticket &&
           engine.ingestFrame(scene.input(),t+14800ms).ticket,"quiet interval follows last label retirement");
+}
+
+void mobilePopupLifecycle(){
+    // A fixed guide is intentionally omitted from replacement OCR. It
+    // must still retire immediately while an unrelated provider retries.
+    for(bool missing:{false,true}){
+        Capture f;
+        auto paint=[&](Rect r,bool enabled,int dx,int dy){
+            for(int y=r.y;y<r.bottom();++y)for(int x=r.x;x<r.right();++x)
+                std::fill_n(&f.data[(960*y+x)*4],3,uint8_t(enabled && ((x-r.x)/dx+(y-r.y)/dy)%2?210:64));
+        };
+        const Rect label{640,508,100,20},card{172,164,153,110};
+        paint(label,true,3,3);
+        MobileEngine engine({DisplayMode::AutoRoute});
+        auto step=[&](int ms){return engine.ingestFrame(f.view,f.t+std::chrono::milliseconds(ms));};
+        const std::array rows{MobileBox{"魔法少女",{640,508,100,20}}};
+        step(0);
+        auto ticket=step(400).ticket;
+        check(engine.ingestOcr(ticket,rows).requests.size()==1,"guide fixture");
+        engine.complete(ticket,std::array{std::string("마법소녀")},f.t+410ms);
+        paint(card,true,13,9);
+        check(!step(700).ticket && !step(1000).ticket,"popup settles with guide still published");
+        auto first=step(1400);
+        check(first.needsOcr() && !first.clear,"popup refresh retains published guide");
+        if(!missing){
+            const std::array replacement{MobileBox{"新しい魔法",{180,183,135,24}}};
+            auto request=engine.ingestOcr(first.ticket,replacement);
+            check(request.requests.size()==1 && request.identity.size()==1,"replacement omits the guide");
+            engine.setUiRetry(first.ticket,4000);
+            auto failed=engine.completeUi(first.ticket,{},UiStatus::Partial,f.t+1410ms);
+            check(!failed.replace && failed.nextDueMs==4000,"failed refresh preserves display");
+            auto waiting=step(1550);
+            check(!waiting.ticket && !waiting.clear && waiting.nextDueMs==3860,
+                  "same popup cannot bypass provider deadline");
+            paint(label,false,3,3);
+            auto loss=step(1700);
+            check(loss.clear || (loss.hudChanged && loss.snapshot().captions.empty()),
+                  "old guide retired before unrelated retry");
+            continue;
+        }
+        check(engine.ingestOcr(first.ticket,rows,f.t+1410ms).replace,"missed popup retains cached guide");
+        int retries=0;
+        for(int ms=1600;ms<=31600;ms+=200){
+            auto d=step(ms);
+            check(!d.clear,"stationary guide survives popup miss");
+            if(!d.ticket)continue;
+            ++retries;
+            engine.ingestOcr(d.ticket,rows,f.t+std::chrono::milliseconds(ms));
+        }
+        check(retries==1 && step(31800).nextDueMs==-1,"missed popup exhausts one retry over thirty seconds");
+        // A stays visible while another, disconnected card B is translated.
+        // Republishing B must retain A's quiet image and rejection state.
+        paint({631,164,153,110},true,13,9);
+        step(32000);step(32200);
+        auto second=step(32600);
+        check(second.needsOcr(),"new popup B still eligible beside exhausted A");
+        auto b=engine.ingestOcr(second.ticket,std::array{rows.front(),MobileBox{"星の記憶",{650,183,110,24}}});
+        check(b.requests.size()==1,"independent popup B request");
+        engine.complete(second.ticket,std::array{std::string("별의 기억")},f.t+32610ms);
+        check(step(33000).nextDueMs==-1 && step(33200).nextDueMs==-1,"B does not rearm stationary A");
+        paint(card,false,13,9);
+        step(33400);step(33600);
+        paint(card,true,13,9);
+        step(33800);step(34000);step(34200);
+        check(step(34400).needsOcr(),"confirmed vacancy rearms A after B publication");
+    }
+}
+
+void mobileFailedGrowth(){
+    for(int delayMs:{0,4000}){
+        Capture f;
+        MobileEngine engine({DisplayMode::AutoRoute});
+        auto step=[&](int ms){return engine.ingestFrame(f.view,f.t+std::chrono::milliseconds(ms));};
+        auto stripes=[&](int x,bool horizontal){
+            for(int y=508;y<528;++y)for(int i=x;i<x+100;++i)
+                std::fill_n(&f.data[(y*960+i)*4],3,uint8_t(((horizontal?y:i)/3)%2?255:64));
+        };
+        stripes(420,false);
+        step(0);
+        auto first=step(400);
+        engine.ingestOcr(first.ticket,std::array{MobileBox{"少女の記憶",{420,508,100,20}}});
+        engine.complete(first.ticket,std::array{std::string("기억")},f.t+410ms);
+        // These stripes light the original guide's neighbor probes forever.
+        stripes(520,false);
+        step(700);step(1000);
+        auto refresh=step(1400);
+        check(refresh.needsOcr() && !refresh.clear,"guide growth triggers refresh");
+        auto batch=engine.ingestOcr(refresh.ticket,std::array{MobileBox{"新しい魔法",{520,508,100,20}}});
+        check(batch.requests.size()==1 && batch.identity.size()==1,"unrelated replacement only");
+        engine.setUiRetry(refresh.ticket,delayMs);
+        auto failed=engine.completeUi(refresh.ticket,{},UiStatus::Partial,f.t+1410ms);
+        check(!failed.replace,"growth failure keeps displayed guide");
+        for(int elapsed=100;elapsed<=(delayMs?3900:30000);elapsed+=100){
+            auto d=step(1410+elapsed);
+            check(!d.ticket && !d.clear && d.nextDueMs==(delayMs?delayMs-elapsed:-1),
+                  "repeated published growth cannot bypass provider parking or delay");
+        }
+        if(delayMs){
+            check(!step(5409).ticket,"provider waits full four seconds");
+            auto resume=step(5410);
+            check(resume.ticket && resume.reuseUi && engine.ingestOcr(resume.ticket,{}).requests.size()==1,
+                  "growth retry reuses observed rows at deadline");
+        }else{
+            stripes(520,true);
+            step(31600);
+            check(step(32000).needsOcr(),"fresh ink on parked replacement wakes OCR");
+        }
+    }
+}
+
+enum class ParkedRead { Same, Jitter, Omitted, Blank, NewText, Duplicate };
+void mobileParkedSibling(ParkedRead read){
+    Capture f;
+    MobileEngine engine({DisplayMode::AutoRoute});
+    std::array boxes{MobileBox{"少女の記憶",{150,200,96,24}},MobileBox{"星の記憶",{400,200,96,24}},
+                     MobileBox{"新しい魔法",{610,200,96,24}}};
+    auto stripe=[&](int x,bool horizontal){
+        for(int y=200;y<224;++y)for(int i=x;i<x+96;++i)
+            std::fill_n(&f.data[(y*960+i)*4],3,uint8_t(((horizontal?y:i)/3)%2?255:64));
+    };
+    stripe(150,false);
+    stripe(400,false);
+    if(read!=ParkedRead::Blank)stripe(610,false);
+    engine.ingestFrame(f.view,f.t);
+    auto id=engine.ingestFrame(f.view,f.t+400ms).ticket;
+    auto batch=engine.ingestOcr(id,boxes);
+    check(batch.requests.size()==3,"three independently parked rows");
+    std::vector<IndexedReply> replies;
+    for(size_t i=0;i<3;++i)if(batch.requests[i].input!=boxes[2].text)replies.push_back({i,"번역"});
+    engine.setUiRetry(id,0);
+    engine.completeUi(id,replies,UiStatus::Partial,f.t+410ms);
+    stripe(150,true);
+    engine.ingestFrame(f.view,f.t+1s);
+    auto refresh=engine.ingestFrame(f.view,f.t+1400ms);
+    boxes[0].text="少女の秘密";
+    auto detected=std::vector<MobileBox>(boxes.begin(),boxes.end());
+    if(read==ParkedRead::Jitter)detected[2].bounds.x=611;
+    if(read==ParkedRead::Omitted || read==ParkedRead::Blank){
+        detected.pop_back();
+        engine.ingestFrame(f.view,f.t+1405ms,false);
+    }
+    if(read==ParkedRead::NewText)detected[2].text="新しい世界";
+    if(read==ParkedRead::Duplicate)detected.push_back({boxes[2].text,{752,200,96,24}});
+    auto sibling=engine.ingestOcr(refresh.ticket,detected);
+    if(read==ParkedRead::Blank){
+        check(sibling.identity.size()==2 && sibling.requests.size()==1,"flat pixels cannot restore a phantom obstacle");
+        return;
+    }
+    if(read==ParkedRead::NewText || read==ParkedRead::Duplicate){
+        check(sibling.requests.size()==2 &&
+              std::ranges::find(sibling.requests,detected.back().text,&MobileRequest::input)!=sibling.requests.end(),
+              "different text or another slot is not blocked by a parked label");
+        return;
+    }
+    check(sibling.identity.size()==3 && sibling.requests.size()==1 && sibling.requests[0].input==boxes[0].text,
+          read==ParkedRead::Jitter?"one pixel of OCR jitter must not resubmit a parked label":
+          read==ParkedRead::Omitted?"unchanged ink keeps an omitted label parked and tracked":
+          "sibling change cannot resubmit parked label");
+    auto result=engine.complete(refresh.ticket,std::array{std::string("비밀")},f.t+1410ms);
+    check(result.captions.size()==3 && result.captions.back().text.target.empty(),
+          "republication preserves parked obstacle");
+    auto quiet=engine.ingestFrame(f.view,f.t+1800ms);
+    check(!quiet.ticket && quiet.nextDueMs==-1,"sibling publication remains parked");
+    stripe(610,true);
+    auto changed=engine.ingestFrame(f.view,f.t+2s);
+    check(changed.nextDueMs==400,"first changed frame starts the replacement deadline");
+    auto next=engine.ingestFrame(f.view,f.t+2400ms);
+    check(next.needsOcr(),"parked label change schedules fresh OCR after a missed or jittered read");
+    auto retry=engine.ingestOcr(next.ticket,boxes);
+    check(retry.requests.size()==1 && retry.requests.front().input==boxes[2].text,
+          "changed ink unblocks even identical OCR text");
+}
+
+void mobileParkedOcrRace(){
+    enum class Read { Omitted, Deferred, Covered };
+    for(auto read:{Read::Omitted,Read::Deferred,Read::Covered}){
+        const bool deferred=read==Read::Deferred;
+        Capture f;
+        MobileOptions options{DisplayMode::AutoRoute};
+        options.deferCommit=deferred;
+        MobileEngine engine(options);
+        auto step=[&](int ms,bool available=true){
+            return engine.ingestFrame(f.view,f.t+std::chrono::milliseconds(ms),available);
+        };
+        auto stripe=[&](int x,bool horizontal){
+            for(int y=200;y<224;++y)for(int i=x;i<x+96;++i)
+                std::fill_n(&f.data[(y*960+i)*4],3,uint8_t(((horizontal?y:i)/3)%2?255:64));
+        };
+        std::array boxes{MobileBox{"少女の記憶",{150,200,96,24}},MobileBox{"星の記憶",{350,200,96,24}},
+                         MobileBox{"新しい魔法",{610,200,96,24}},MobileBox{"星の世界",{780,200,96,24}}};
+        for(int x:{150,350,610,780})stripe(x,false);
+        step(0);
+        auto first=step(400).ticket;
+        auto batch=engine.ingestOcr(first,boxes,f.t+405ms);
+        check(batch.requests.size()==4,"four independent labels before parked OCR race");
+        std::vector<IndexedReply> replies;
+        for(size_t i=0;i<batch.requests.size();++i)if(batch.requests[i].input!=boxes[2].text)
+            replies.push_back({i,"번역"});
+        engine.setUiRetry(first,0);
+        engine.completeUi(first,replies,UiStatus::Partial,f.t+410ms);
+        if(deferred)engine.commit(first);
+
+        stripe(150,true);
+        step(1000);
+        auto refresh=step(1450);
+        check(refresh.needsOcr(),"changed sibling starts fresh OCR");
+        stripe(610,true);
+        auto loss=step(1550,false);
+        check(loss.hudChanged && !loss.clear && !loss.cancelledTicket,
+              "parked label retires while sibling OCR is outstanding");
+        boxes[0].text="少女の秘密";
+        if(read==Read::Covered){
+            // A transient change can revert before submission. The full
+            // detection now validates against the latest frame.
+            stripe(610,false);
+            step(1560,false);
+            auto covered=engine.ingestOcr(refresh.ticket,boxes,f.t+1570ms);
+            check(covered.requests.size()==2,"full OCR can resolve both changed regions");
+            auto done=engine.complete(refresh.ticket,std::array{std::string("비밀"),std::string("마법")},f.t+1600ms);
+            check(done.nextDueMs==-1 && !step(3000).ticket,"validated coverage needs no additional pass");
+            continue;
+        }
+        const std::array omitted{boxes[0],boxes[1],boxes[3]};
+        auto sibling=engine.ingestOcr(refresh.ticket,omitted,f.t+1570ms);
+        check(sibling.identity.size()==3 && sibling.requests.size()==1 && sibling.requests[0].input==boxes[0].text,
+              "sibling OCR omits the changed parked region");
+        auto staged=engine.complete(refresh.ticket,std::array{std::string("비밀")},f.t+1600ms);
+        check(staged.nextDueMs==750,"omitted unparked label keeps the next scan deadline");
+        if(deferred){
+            check(step(1650,false).nextDueMs==-1,"parked rescan remains private until commit");
+            engine.commit(refresh.ticket);
+        }
+        for(int ms:{1700,1800,1900,2000,2100,2200,2349}){
+            auto d=step(ms);
+            check(!d.ticket && d.nextDueMs==2350-ms,"quiet frames preserve the one follow-up");
+        }
+        auto next=step(2350);
+        check(next.needsOcr(),"missed unparked region receives a fresh scan");
+        boxes[2].text="新しい世界";
+        auto recovered=engine.ingestOcr(next.ticket,boxes,f.t+2360ms);
+        check(recovered.requests.size()==1 && recovered.requests.front().input==boxes[2].text,
+              "only the missed row requires translation");
+        engine.complete(next.ticket,std::array{std::string("새 세계")},f.t+2370ms);
+        if(deferred)engine.commit(next.ticket);
+        auto settled=step(4000);
+        check(!settled.ticket && settled.nextDueMs==-1,"successful recovery consumes the rescan");
+    }
+}
+
+void mobileParkedRows(){
+    for(bool partial:{false,true}){
+        Capture f;
+        MobileEngine engine({DisplayMode::AutoRoute});
+        auto stroke=[&](int x,bool horizontal){
+            for(int y=200;y<224;++y)for(int i=x;i<x+96;++i)
+                std::fill_n(&f.data[(y*960+i)*4],3,uint8_t(((horizontal?y:i)/3)%2?255:64));
+        };
+        stroke(400,false);
+        stroke(610,false);
+        std::array detections{MobileBox{"少女の記憶",{400,200,96,24}},MobileBox{"新しい魔法",{610,200,96,24}}};
+        engine.ingestFrame(f.view,f.t);
+        auto id=engine.ingestFrame(f.view,f.t+400ms).ticket;
+        auto batch=engine.ingestOcr(id,detections);
+        check(batch.requests.size()==2,"park fixture has independent detections");
+        engine.setUiRetry(id,0);
+        std::vector<IndexedReply> replies;
+        if(partial)replies.push_back({0,"번역"});
+        auto result=engine.completeUi(id,replies,UiStatus::Partial,f.t+405ms);
+        check(result.replace==partial && result.nextDueMs==-1 && !engine.ingestFrame(f.view,f.t+5s).ticket,
+              "unchanged failed detections stay parked");
+        stroke(610,true);
+        engine.ingestFrame(f.view,f.t+6s);
+        auto next=engine.ingestFrame(f.view,f.t+6500ms);
+        check(next.needsOcr(),"changed untranslated row rearms OCR");
+        detections[1].text="新しい世界";
+        auto changed=engine.ingestOcr(next.ticket,detections);
+        check(std::ranges::find(changed.requests,detections[1].text,&MobileRequest::input)!=changed.requests.end(),
+              "new text at parked position is translatable");
+    }
+}
+
+void mobileStoryBaselines(){
+    Capture f;
+    const auto full=LayoutConfig{}.regions[1].pixels({0,0,960,540});
+    const Rect quadrant{full.x,full.y,full.w/2,full.h/2};
+    auto dot=[&](int cell,bool lit){
+        const int x=quadrant.x+(cell*4+1)*quadrant.w/384;
+        const int y=quadrant.y+quadrant.h/96;
+        std::fill_n(&f.data[(y*960+x)*4],3,uint8_t(lit?255:64));
+    };
+    for(int cell=8;cell<16;++cell)dot(cell,true);
+    MobileOptions options;
+    options.deferCommit=true;
+    MobileEngine engine(options);
+    engine.ingestFrame(f.view,f.t);
+    auto id=engine.ingestFrame(f.view,f.t+250ms).ticket;
+    const std::array line{MobileBox{"魔法少女です。",{230,442,300,24}}};
+    check(engine.ingestOcr(id,line).requests.size()==1,"gradual-change dialogue fixture");
+    engine.complete(id,std::array{std::string("마법소녀")});
+    auto previous=f.view.copy().hash(quadrant,true);
+    for(int tick=0;tick<2;++tick){
+        for(int i=0;i<2;++i){
+            dot(8+tick*2+i,false);
+            dot(30+tick*2+i,true);
+        }
+        auto current=f.view.copy().hash(quadrant,true);
+        check(changedCells(previous,current)==4 && !Frame::changed(previous,current,true),"balanced four-cell step");
+        previous=current;
+        auto live=engine.ingestFrame(f.view,f.t+300ms+tick*50ms,false);
+        check(live.clear==(tick==1),"lower signature accumulates changes across frames");
+    }
+    rejectsStale([&]{engine.commit(id);},"cumulative change rejects stale story commit");
+
+    // Put the ink between columns of the broad signature. Only the
+    // committed OCR line's higher-resolution samples can see it vanish.
+    Capture local,blank;
+    for(int x=230;x<302;++x){
+        bool sampled=false;
+        for(int i=0;i<192;++i)sampled|=x==quadrant.x+(2*i+1)*quadrant.w/384;
+        if(!sampled)for(int y=443;y<460;++y)std::fill_n(&local.data[(y*960+x)*4],3,uint8_t(255));
+    }
+    check(local.view.copy().hash(quadrant,true)==blank.view.copy().hash(quadrant,true),"wide hash misses local loss");
+    MobileEngine ink;
+    ink.ingestFrame(local.view,f.t);
+    auto shown=ink.ingestFrame(local.view,f.t+250ms);
+    ink.ingestOcr(shown.ticket,line);
+    ink.complete(shown.ticket,std::array{std::string("마법소녀")});
+    check(!ink.ingestFrame(local.view,f.t+300ms).clear && ink.ingestFrame(blank.view,f.t+350ms).clear,
+          "mobile revalidates displayed dialogue ink independently");
+
+    for(bool beforeOcr:{false,true}){
+        MobileEngine staged(options);
+        staged.ingestFrame(local.view,f.t);
+        auto pending=staged.ingestFrame(local.view,f.t+250ms);
+        if(beforeOcr)staged.ingestFrame(blank.view,f.t+260ms,false);
+        staged.ingestOcr(pending.ticket,line);
+        staged.complete(pending.ticket,std::array{std::string("사라진 대사")});
+        if(!beforeOcr)staged.ingestFrame(blank.view,f.t+300ms,false);
+        rejectsStale([&]{staged.commit(pending.ticket);},"vanished local ink rejects deferred publication");
+        rejectsStale([&]{staged.commit(pending.ticket);},"vanished ticket retired");
+        auto again=staged.ingestFrame(local.view,f.t+650ms);
+        auto request=staged.ingestOcr(again.ticket,line);
+        check(request.requests.size()==1 && request.requests.front().context.empty(),
+              "vanished dialogue writes neither cache nor history");
+    }
+
+    for(double jitter:{0.,1.}){
+        const std::array pieces{MobileBox{"魔法",{230,442,60,24}},MobileBox{"少女",{300,442-2*jitter,60,24}},
+                                MobileBox{"です。",{370,442-jitter,72,24}}};
+        std::array order{0,1,2};
+        do{
+            MobileEngine reader;
+            reader.ingestFrame(f.view,f.t);
+            auto d=reader.ingestFrame(f.view,f.t+250ms);
+            auto text=reader.ingestOcr(d.ticket,std::array{pieces[order[0]],pieces[order[1]],pieces[order[2]]});
+            check(text.requests.size()==1 && text.requests.front().input=="魔法　少女　です。",
+                  "dialogue fragments read left to right in all permutations");
+        }while(std::next_permutation(order.begin(),order.end()));
+    }
+}
+
+void mobileCommitFaults(){
+    Capture f;
+    MobileOptions opts{DisplayMode::AutoRoute};
+    opts.deferCommit=true;
+    MobileEngine engine(opts);
+    auto step=[&](int ms){return engine.ingestFrame(f.view,f.t+std::chrono::milliseconds(ms));};
+    const std::array rows{MobileBox{"魔法少女",{640,508,100,20}},MobileBox{"星の記憶",{670,194,110,24}}};
+    step(0);
+    auto ticket=step(400).ticket;
+    engine.ingestOcr(ticket,std::span(rows).first(1));
+    engine.complete(ticket,std::array{std::string("마법소녀")},f.t+410ms);
+    engine.commit(ticket);
+    for(int y=164;y<274;++y)for(int x=172;x<325;++x)
+        if(((x-172)/13+(y-164)/9)%2)std::fill_n(&f.data[(y*960+x)*4],3,uint8_t(210));
+    step(700);step(1000);
+    ticket=step(1400).ticket;
+    check(engine.ingestOcr(ticket,rows).requests.size()==1,"commit fixture has a write and unresolved popup");
+    engine.complete(ticket,std::array{std::string("별의 기억")},f.t+1410ms);
+    int failures=0;
+    for(;;){
+        failAllocationAfter=failures;
+        try{
+            engine.commit(ticket);
+            failAllocationAfter=-1;
+            break;
+        }catch(const std::bad_alloc&){
+            failAllocationAfter=-1;
+            if(++failures>1024)throw;
+            // The original observer and staged candidate must still be usable.
+            auto d=step(1420);
+            require(!d.clear && !d.hudChanged && !d.ticket && !d.cancelledTicket && d.nextDueMs==-1,
+                    "failed commit leaked state");
+        }
+    }
+    check(failures>0,"allocation faults exercised before atomic publication");
+    rejectsStale([&]{engine.commit(ticket);},"recovered commit consumes ticket once");
+    check(step(1600).nextDueMs==700,"failed preparations did not consume the popup retry");
+    auto retry=step(2300);
+    check(retry.needsOcr(),"unresolved popup receives its one retry");
+    // Empty OCR input needs no detection buffer. Fail the first allocation
+    // while applying the committed batch, then resubmit on the same ticket.
+    failAllocationAfter=0;
+    try{
+        engine.ingestOcr(retry.ticket,{});
+        failAllocationAfter=-1;
+        throw std::runtime_error("cache allocation fault was not reached");
+    }catch(const std::bad_alloc&){failAllocationAfter=-1;}
+    auto cached=engine.ingestOcr(retry.ticket,rows);
+    check(cached.requests.empty() && cached.captions.size()==2,"recovered publication preserves both cache entries");
+    engine.commit(retry.ticket);
+    check(step(2500).nextDueMs==-1 && !step(3400).ticket,"recovered retry exhausts only the original arrival");
+}
+
+void mobileStaging(){
+    Capture f;
+    MobileOptions options{DisplayMode::AutoRoute};
+    options.deferCommit=true;
+    MobileEngine engine(options);
+    engine.ingestFrame(f.view,f.t);
+    auto id=engine.ingestFrame(f.view,f.t+400ms).ticket;
+    const std::array noise{MobileBox{"ABCD",{702,509,92,21}}};
+    auto staged=engine.ingestOcr(id,noise,f.t+400ms);
+    check(staged.requests.empty() && staged.captions.empty() && staged.nextDueMs==900,
+          "touch guide noise still schedules empty verification");
+    check(engine.ingestFrame(f.view,f.t+500ms,false).nextDueMs==-1,"staged verification stays private");
+    rejects([&]{engine.setUiRetry(id,10);},"cannot reschedule staged result");
+    rejects([&]{engine.complete(id,{});},"cannot complete staged result twice");
+    engine.commit(id);
+    check(engine.ingestFrame(f.view,f.t+500ms,false).nextDueMs==800,"commit releases staged verification");
 }
 
 void snapshotObstacles(){
@@ -3428,6 +3888,11 @@ int main(int argc,char** argv){
                                 "--opening 540.rgba 720.rgba | --play2 540.rgba 720.rgba]\n");
             return 2;
         }
+        mobileFailedGrowth();mobileCommitFaults();
+        for(auto read:{ParkedRead::Same,ParkedRead::Omitted,ParkedRead::Jitter,ParkedRead::Blank,
+                       ParkedRead::NewText,ParkedRead::Duplicate})
+            mobileParkedSibling(read);
+        mobileParkedRows();mobileParkedOcrRace();mobilePopupLifecycle();mobileStoryBaselines();mobileStaging();
         homeBeforeNavigation();homePanelPublication();battleProviderDelay();retryAndReplacement();snapshotObstacles();ocrVariants();touchRoster();mobileHomeSequence();resultGeometry();battleTargetAndLimits();
         battleTransactions();battleScheduling();battleViewports();movingEnemy();towerIsolation();
         battleHudSnapshots();frameOwnership();copyParity();eraseParity();projectionParity();motionParity();hashParity();

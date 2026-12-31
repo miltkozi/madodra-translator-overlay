@@ -746,7 +746,10 @@ void arrangeUi(const Frame& f,Rect view,Blocks& lines){
     for(auto& line:lines){
         if(line.ja.empty() || rejectOrFitStatus(f,line))continue;
         Rect r=line.box;
-        if(!line.ko.empty() || guideRow(r,view)){groups.push_back(std::move(line));continue;}
+        if(!line.ko.empty() || (guideRow(r,view) && (inputProfile(f).keyboard || japanese(line.ja)))){
+            groups.push_back(std::move(line));
+            continue;
+        }
         if(!cleanUiLine(line,1.f,view,battle))continue;
         if(line.lines.empty())line.lines.push_back(line.box);
         if(standaloneRow(line) || (battle && actionBanner(r,view)) ||

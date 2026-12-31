@@ -255,14 +255,16 @@ void BattleHud::observeFrame(const Frame& f,Rect v,Clock::time_point time){
         if(p.region!=region){p={};p.region=region;}
         if(p.label.box.w && !sameLetters(p.ink,f.hash(p.label.box,true),band==Band::Action)){
             p.label={BlockKind::Ui,{},{},{}};
-            p.next={};p.confirmed=false;p.translationMisses=0;
+            p.next=p.providerAt={};p.confirmed=false;p.legacyFailures=0;p.misses=0;
         }
         // A returning plate must match the entire crop including prefix,
         // not just the dense core used to detect its presence.
         auto& crop=candidates.emplace_back(Crop{band,region,{},0,signature(f,region)});
         if(p.signature!=crop.signature){
             p.signature=crop.signature;
-            if(p.misses || p.translationMisses){p.misses=p.translationMisses=0;p.next={};}
+            // Background motion can release an OCR miss, never a provider
+            // deadline on a label whose measured lettering still matches.
+            if(p.misses){p.misses=0;p.next={};}
         }
         if(p.label.ja.empty()){
             auto cached=std::ranges::find(recent,crop,&CachedPlate::crop);
@@ -380,7 +382,8 @@ std::vector<BattleHud::Crop> BattleHud::planCrops(size_t budget,bool retryTransl
         cursor=(cursor+1)%candidates.size();
         if(eligible && !eligible(crop.region))continue;
         if(auto p=plate(crop.band)){
-            if(p->misses<5 && now>=p->next && (!p->confirmed || (retryTranslation && p->translationMisses<3 && p->needsTranslation())))
+            if(p->misses<5 && now>=p->next && now>=p->providerAt &&
+               (!p->confirmed || (retryTranslation && p->legacyFailures<3 && p->needsTranslation())))
                 pending.push_back(crop);
         }else{
             auto r=std::ranges::find(readings,crop,&Reading::crop);
@@ -422,6 +425,10 @@ BattleHud::Plate BattleHud::readPlate(const Frame& f,const Crop& crop,Blocks hit
     }
     best.singleLine=best.clipped=true;
     p.misses=0;
+    if(p.label.ja!=best.ja || !best.ko.empty()){
+        p.legacyFailures=0;
+        p.providerAt={};
+    }
     p.confirmed=!best.ko.empty() || p.label.ja==best.ja;
     p.label=std::move(best);
     p.ink=f.hash(p.label.box,true);
@@ -438,9 +445,15 @@ void BattleHud::commitPlate(const Crop& crop,Plate result){
 }
 
 void BattleHud::retry(const Crop& crop,bool attempted,std::optional<Clock::time_point> deadline){
-    if(auto p=plate(crop.band);p && p->region==crop.region && p->label.ko.empty()){
-        if(attempted && p->needsTranslation() && valid(crop))++p->translationMisses;
-        p->next=deadline.value_or(now+320ms);
+    auto* p=plate(crop.band);
+    if(!p || !valid(crop) || p->signature!=crop.signature || !p->label.ko.empty())return;
+    if(deadline){
+        p->providerAt=*deadline;
+        p->next={};
+        p->legacyFailures=0;
+    }else{
+        if(attempted && p->needsTranslation())++p->legacyFailures;
+        p->next=now+320ms;
     }
 }
 
