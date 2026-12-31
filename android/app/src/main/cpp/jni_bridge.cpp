@@ -250,7 +250,7 @@ int selfTest(const std::string& glossary) {
     engine.loadGlossary(glossary);
     auto raw = utf8ToStr(glossary);
     auto terms = GlossaryMatcher(raw).translationTerms(raw);
-    require(terms.size() == 870, "Glossary");
+    require(terms.size() == 1043, "Glossary");
     std::vector<uint8_t> pixels(960 * 540 * 4, 64);
     for (size_t i = 3; i < pixels.size(); i += 4) pixels[i] = 255;
     FrameView frame{pixels, 960, 540, 3840};

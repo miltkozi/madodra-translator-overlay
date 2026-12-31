@@ -43,7 +43,7 @@ class DeviceTest {
 
     @Test fun bundledSelfTest() = MobileCore().use { core ->
         core.load(glossary)
-        assertEquals(870, core.selfTest(glossary))
+        assertEquals(1043, core.selfTest(glossary))
     }
 
     @Test fun directBufferBoundsAndLifecycle() {
