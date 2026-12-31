@@ -3,7 +3,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20x64-0078D6.svg)](https://github.com/miltkozi/madodra-translator-overlay/releases/latest)
 [![Android](https://img.shields.io/badge/Android-12%2B%20Beta%20(Unstable)-f59e0b.svg)](https://github.com/miltkozi/madodra-translator-overlay/blob/main/android/README.md)
-[![Release](https://img.shields.io/badge/Release-v8.4.0-2ea44f.svg)](https://github.com/miltkozi/madodra-translator-overlay/releases/latest)
+[![Release](https://img.shields.io/badge/Release-v9.0.0-2ea44f.svg)](https://github.com/miltkozi/madodra-translator-overlay/releases/latest)
 [![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-Support-FFDD00?logo=buy-me-a-coffee&logoColor=black)](https://buymeacoffee.com/miltkozir)
 
 **마기아 엑세드라의 일본어 스토리·선택지·메뉴·전투를 한국어로 실시간 번역**해 게임 화면 위에 보여 주는 무료 비공식 팬 앱입니다. 화면만 캡처해 글자를 읽으며 게임 파일과 프로세스 메모리에 접근하지 않습니다.

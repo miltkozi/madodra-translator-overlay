@@ -28,7 +28,7 @@ void metadataTests(TestSuite& suite){
     for(auto version:{L"v8.0.0",L"v7.9.9"})suite.test(!isNewerVersion(version,L"8.0.0"),L"Same or older "+Str(version));
     for(auto version:{L"",L"v8",L"8.1",L"v8.1.2-beta.1",L"8.00.1",L"9..1",L"9.1.2.3",L"1.0.0 ",L"4294967296.1.1"})
         suite.test(!parseVersion(version),L"Reject invalid stable version "+Str(version));
-    Str zip=L"MadodraOverlay-v9-win64.zip",tag=L"v9.0.0";
+    Str zip=L"MadodraOverlay-v10-win64.zip",tag=L"v10.0.0";
     auto prefix=Str(releasePage)+L"download/"+tag+L"/";
     suite.test(allowedUpdateUrl(latestRelease) && allowedUpdateUrl(prefix+zip),L"Pinned repository and release URL");
     for(auto host:{L"objects.githubusercontent.com",L"release-assets.githubusercontent.com",L"github-releases.githubusercontent.com"}){
@@ -56,7 +56,7 @@ void metadataTests(TestSuite& suite){
         json.SetNamedValue(L"assets",assets);return json;
     };
     auto info=parseReleaseJson(release());
-    suite.test(info.available && info.latestVersion==L"9.0.0" && info.filename==zip &&
+    suite.test(info.available && info.latestVersion==L"10.0.0" && info.filename==zip &&
         info.notes.size()==8192 && info.notes.ends_with(L"…") && info.zip.sha256.empty(),L"Release identity / safe UTF-16 summary");
     for(auto key:{L"draft",L"prerelease"}){
         auto json=release();flag(json,key,true);
