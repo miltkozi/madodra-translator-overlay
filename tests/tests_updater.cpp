@@ -1,6 +1,7 @@
 #include "tests.h"
 #include "download_fixtures.h"
 #include "settings_window.h"
+#include "window_painter.h"
 #include "update_window.h"
 #include <format>
 
@@ -334,6 +335,12 @@ void windowTests(TestSuite& suite,const Path& work){
         (GetWindowLongPtrW(GetDlgItem(h,104),GWL_STYLE)&ES_READONLY),L"Update capture exclusion / protected notes / disabled install");
     Status status;
     Config settingsConfig;
+    const auto configPath=work/L"legacy-obs.json";
+    constexpr auto legacy=LR"({"obs_overlay":true,"obs_port":6000,"managed_port":18082,"original":true})";
+    saveFile(configPath,legacy);
+    settingsConfig.load(configPath);
+    suite.test(settingsConfig.obsOverlay && settingsConfig.obsPort==18089 && settingsConfig.original &&
+               readFile(configPath)==legacy,L"Updated settings recover a blocked OBS port without rewriting user config");
     SettingsWindow settings(settingsConfig,status);
     settings.createHidden(instance);
     settings.command=[](int){};
@@ -355,6 +362,23 @@ void windowTests(TestSuite& suite,const Path& work){
             settings.preview(work/L"settings.png",scale,&area);
             suite.test(good && rects.size()==5,std::format(L"Settings + update layout {}x{} at {} DPI",area.right,area.bottom,scale));
         }
+    }
+    settingsConfig.font=L"Noto Sans KR";
+    settingsConfig.scale=1.5;
+    settingsConfig.obsOverlay=true;
+    RECT desktop{0,0,2560,1440};
+    for(unsigned dpi:{96u,120u,144u,168u,192u}){
+        settings.preview(work/L"settings.png",dpi,&desktop);
+        ui::MemoryDC surface;
+        ui::Painter painter{surface.dc,settings.dpi};
+        auto area=painter.area(SettingsWindow::fontPreview);
+        ui::GdiObject font(CreateFontW(-painter.px(int(17*settingsConfig.scale)),0,0,0,FW_BOLD,0,0,0,
+            DEFAULT_CHARSET,0,0,CLEARTYPE_QUALITY,0,settingsConfig.font.c_str()));
+        ui::Selection selected(surface.dc,font.handle);
+        TEXTMETRICW metrics{};
+        suite.test(settings.dpi==dpi && SettingsWindow::fontPreview.h>=36 &&
+                   GetTextMetricsW(surface.dc,&metrics) && metrics.tmHeight<area.bottom-area.top,
+                   std::format(L"Settings preview / Noto Sans KR 150% fits with bottom padding at {} DPI",dpi));
     }
     MSG esc{h,WM_KEYDOWN,VK_ESCAPE};
     suite.test(updateWindow.dispatch(esc) && !updateWindow.handle(),L"Esc closes updater");
@@ -394,10 +418,12 @@ void TestSuite::updater(){
     wchar_t module[32768]{};
     winrt::check_bool(GetModuleFileNameW(nullptr,module,DWORD(std::size(module))));
     auto exe=Path(module).parent_path()/executable;
-    metadataTests(*this);
-    downloadTests(*this,work);
-    glossaryTests(*this);
-    archiveTests(*this,work,exe);
+    if(selected(L"updater")){
+        metadataTests(*this);
+        downloadTests(*this,work);
+        glossaryTests(*this);
+        archiveTests(*this,work,exe);
+    }
     windowTests(*this,work);
     audit(*this,exe);
     fs::remove_all(work);

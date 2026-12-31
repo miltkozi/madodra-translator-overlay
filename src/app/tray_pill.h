@@ -8,7 +8,13 @@ inline UINT showSettingsMessage(){
 }
 class TrayPill{
     HWND window{},popup{};
-    std::vector<std::pair<int,Str>> rows;
+    struct MenuRow {
+        int id;
+        Str label;
+        const wchar_t* literal{};
+        const wchar_t* text()const{return literal?literal:label.c_str();}
+    };
+    std::vector<MenuRow> rows;
     int hot=-1,rowHeight=0;
     static LRESULT CALLBACK menuProc(HWND,UINT,WPARAM,LPARAM);
     NOTIFYICONDATAW tray{};

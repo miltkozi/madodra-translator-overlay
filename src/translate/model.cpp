@@ -1,6 +1,8 @@
 #include "hud_geometry.h"
 #include "portable/unicode.h"
 #include "config.h"
+#include "obs_bridge.h"
+#include "core/log.h"
 #include "endpoint_policy.h"
 #include "ocr.h"
 #include "cache.h"
@@ -155,7 +157,17 @@ void DesktopConfig::load(const Path& f){
     ocrBackend=validBackend(backend)?backend:L"auto";
     ocrModel=ocrModelChoice(str(o,L"ocr_model",L"auto")).value;
     serverCtx=integer(L"server_ctx",4096,9,INT_MAX);
-    managedPort=integer(L"managed_port",18082,1,65535);
+    // The managed server is pinned to the same endpoint as validateEndpoint().
+    if(o.HasKey(L"managed_port"))require(o.GetNamedNumber(L"managed_port")==18082,"Invalid managed port");
+    managedPort=18082;
+    obsOverlay=o.GetNamedBoolean(L"obs_overlay",false);
+    obsPort=defaultObsPort;
+    if(o.HasKey(L"obs_port")){
+        auto value=o.GetNamedValue(L"obs_port");
+        const double n=value.ValueType()==JsonValueType::Number?value.GetNumber():0;
+        if(n>=0 && n<=65535 && std::floor(n)==n && validObsPort(unsigned(n),managedPort))obsPort=unsigned(n);
+        else diag::warn(L"config",L"Invalid obs_port, using {}",defaultObsPort);
+    }
     installed.reset();
     if(o.HasKey(L"translation_server")){
         auto server=o.GetNamedObject(L"translation_server");
@@ -167,7 +179,6 @@ void DesktopConfig::load(const Path& f){
                                   server.GetNamedBoolean(L"blackwell",false),server.GetNamedBoolean(L"draft",false)};
         require(!installed->draft || (kind==L"plamo3-fast" && size==L"8b"),"Invalid draft setting");
     }
-    validateEndpoint(L"http://127.0.0.1:"+std::to_wstring(managedPort));
     require(!titles.empty() && !font.empty() && Path(cache).filename()==Path(cache) && cache.ends_with(L".json") &&
         _wcsicmp(cache.c_str(),L"config.json")!=0,"Invalid config");
     scale=std::clamp(o.GetNamedNumber(L"font_scale",1),.5,3.);
@@ -218,7 +229,11 @@ void DesktopConfig::save(const Path& f)const{
         put(o,L"api_key_dpapi",apiKeyDpapi);put(o,L"api_key_origin",apiKeyOrigin);
         flag(o,L"deepl_pro",deepLPro);
     }
+    require(savedPort.value_or(managedPort)==18082,"Invalid managed port");
     num(o,L"managed_port",savedPort.value_or(managedPort));
+    require(validObsPort(obsPort,managedPort) && validObsPort(obsPort,savedPort.value_or(managedPort)),
+            "Invalid OBS port");
+    flag(o,L"obs_overlay",obsOverlay);num(o,L"obs_port",obsPort);
     num(o,L"server_slots",serverSlots);num(o,L"server_ctx",serverCtx);
     if(installed){
         JsonObject server;

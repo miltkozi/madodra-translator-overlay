@@ -1,5 +1,6 @@
 #pragma once
 #include "presentation.h"
+#include "obs_bridge.h"
 #include "config.h"
 namespace md {
 int hitRegion(const Config&,Rect,int,int,int active=-1,bool cycle=false);
@@ -16,6 +17,7 @@ class OverlayWindow{
     void drawEditor();
     void cancelDrag();
 public:
+    ObsBridge obs;
     bool editing=false;
     void create(HINSTANCE,HWND);
     void show(Rect,const Frame&,unsigned generation=0,const Damage& damage={});

@@ -50,9 +50,12 @@ void TrayPill::paint() {
 
 void TrayPill::menu() {
     rows.clear();
-    auto add = [&](int id, Str s, bool checked = false) {
-        if (id <= 7) s += Str(L"\tAlt+") + cfg.keys[id - 1];
-        rows.emplace_back(id, (checked ? L"  ✓   " : L"       ") + s);
+    rows.reserve(19); // Includes optional OCR status and server controls.
+    auto add = [&](int id, std::wstring_view label, bool checked = false) {
+        auto& text = rows.emplace_back(id, Str{}).label;
+        text.reserve(7 + label.size() + (id <= 7 ? 6 : 0));
+        text.append(checked ? L"  ✓   " : L"       ").append(label);
+        if (id <= 7) text.append(L"\tAlt+").push_back(cfg.keys[id - 1]);
     };
     add(options, L"제어 및 설정");
     if (!info.ocrStatus.empty()) add(options, info.ocrStatus);
@@ -67,6 +70,7 @@ void TrayPill::menu() {
     add(episode, L"에피소드 제목", cfg.episode);
     add(choices, L"선택지 인식", cfg.choices);
     add(keep, L"다른 창에서도 표시 유지", cfg.always);
+    rows.emplace_back(obsOutput, Str{}, cfg.obsOverlay ? L"  ✓   OBS 녹화 출력" : L"       OBS 녹화 출력");
     if(cfg.provider==TranslateProvider::Local)add(launchAuto, L"실행 시 서버 시작", cfg.autostart);
     add(captureShot, L"오버레이 포함 캡처");
     add(openLogs, L"로그 폴더 열기");
@@ -133,7 +137,7 @@ LRESULT CALLBACK TrayPill::menuProc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
             SetDCBrushColor(dc, i == p->hot ? RGB(67, 55, 97) : RGB(23, 24, 34));
             FillRect(dc, &r, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
             SetTextColor(dc, i == p->hot ? RGB(201, 250, 235) : RGB(243, 238, 251));
-            DrawTextW(dc, items[i].second.c_str(), -1, &r, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_EXPANDTABS);
+            DrawTextW(dc, items[i].text(), -1, &r, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_EXPANDTABS);
         }
         return 0;
     }catch(...){ui::handlePaintFailure(w,m);return 0;}
@@ -168,7 +172,7 @@ LRESULT CALLBACK TrayPill::menuProc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
         }
         ShowWindow(w, SW_HIDE);
         SetForegroundWindow(p->window);
-        PostMessageW(p->window, WM_COMMAND, items[i].first, 0);
+        PostMessageW(p->window, WM_COMMAND, items[i].id, 0);
         return 0;
     }
     }

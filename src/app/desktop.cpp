@@ -388,6 +388,13 @@ private:
         }
     }
 
+    void setObsOutput(bool enabled) {
+        if (!enabled) overlay.obs.stop();
+        cfg.obsOverlay = enabled && overlay.obs.start(cfg.obsPort,cfg.managedPort);
+        if (enabled && !cfg.obsOverlay)
+            notice(L"OBS 출력을 시작할 수 없습니다. 포트 " + std::to_wstring(cfg.obsPort) + L" 사용 여부를 확인하세요.");
+    }
+
     void restoreDefaults() {
         Config restored;
         restored.savedEndpoint = cfg.savedEndpoint;
@@ -400,6 +407,7 @@ private:
         restored.keys = cfg.keys;
         restored.host = cfg.host;
         restored.managedPort = cfg.managedPort;
+        restored.obsPort = cfg.obsPort;
         restored.cache = cfg.cache;
         restored.windowClass = cfg.windowClass;
         restored.titles = cfg.titles;
@@ -408,6 +416,7 @@ private:
             info.ocrStatus.clear();
         }
         cfg = restored;
+        setObsOutput(false);
         info.hidden = false;
         notice(L"화면과 번역 설정을 기본값으로 복원했습니다.");
     }
@@ -494,6 +503,12 @@ private:
         }
         switch (id) {
         case openUpdate: return showUpdater();
+        case obsOutput:
+            setObsOutput(!cfg.obsOverlay);
+            persist();
+            if (cfg.obsOverlay && !overlay.editing && IsWindowVisible(overlay.handle())) sync();
+            else refresh();
+            return;
         case openExternal: return showExternalSettings();
         case openSetup: return showSetup();
         case quit: case options: case openLogs: case clearCache:
@@ -575,6 +590,10 @@ public:
             return;
         }
         if (!probe) {
+            if (cfg.obsOverlay && !overlay.obs.active()) {
+                setObsOutput(false);
+                notice(L"OBS 출력 연결이 중단되었습니다. 녹화 출력을 다시 켜 주세요.");
+            }
             if(!modal){
                 if(ms(boot)>=2500)updateWindow.startup();
                 updateWindow.poll();
@@ -612,6 +631,7 @@ public:
         tray.create(instance, probe);
         pill = tray.handle();
         overlay.create(instance, pill);
+        if (!probe && cfg.obsOverlay) setObsOutput(true);
         if(!updateToken.empty())settings.createHidden(instance);
         app.startThread(pill, probe);
         winrt::check_bool(SetTimer(pill, 1, 100, nullptr)!=0);

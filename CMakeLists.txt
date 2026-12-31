@@ -88,6 +88,7 @@ add_library(MadodraCore STATIC
     src/app/cli_tools.cpp
     src/app/desktop.cpp
     src/app/external_window.cpp
+    src/app/obs_bridge.cpp
     src/app/overlay_window.cpp
     src/app/settings_window.cpp
     src/app/setup_downloader.cpp
@@ -143,6 +144,9 @@ target_link_libraries(MadodraOverlay PRIVATE MadodraCore MadodraPortableCore)
 
 add_executable(MadodraTests WIN32
     src/app/main.cpp
+    # Link the instrumented object here instead of pulling the production
+    # obs_bridge object from the MadodraCore static archive.
+    src/app/obs_bridge.cpp
     src/app/dialog.rc
     # Start the longest replay compilations first after the shared PCH.
     tests/tests_video8_frames.cpp
@@ -161,6 +165,7 @@ add_executable(MadodraTests WIN32
     tests/tests_controller.cpp
     tests/tests_downloader.cpp
     tests/tests_model.cpp
+    tests/tests_obs.cpp
     tests/tests_ocr.cpp
     tests/tests_replay5.cpp
     tests/tests_replay6.cpp

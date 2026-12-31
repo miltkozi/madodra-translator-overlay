@@ -93,7 +93,7 @@ void SettingsWindow::paint(HDC dc){
         p.panel(r,primary?(hot?RGB(214,204,255):accent):(hot?RGB(66,72,95):sub),8);
         p.text(r,s,13,primary?bg:ink,true,primary);buttons.emplace_back(id,r);
     };
-    auto toggle=[&](int id,Rect r,const Str& name,bool on){
+    auto toggle=[&](int id,Rect r,std::wstring_view name,bool on){
         if(hoverId==id)p.panel(r,sub,6);
         p.text({r.x+4,r.y,r.w-49,r.h},name,14);
         p.panel({r.right()-39,r.y+(r.h-19)/2,35,19},on?accent:RGB(68,73,92),10);
@@ -141,17 +141,21 @@ void SettingsWindow::paint(HDC dc){
     };
     // Keep the device name's entire column free, even at fractional DPI.
     step(ocrPrev,112,L"OCR 엔진",ocrChoice(cfg.ocrBackend).label);
-    step(modelPrev,143,info.ocrTier.empty()?L"OCR 모델":L"OCR 모델 · "+info.ocrTier,
+    step(modelPrev,141,info.ocrTier.empty()?L"OCR 모델":L"OCR 모델 · "+info.ocrTier,
          Str(ocrModelChoice(cfg.ocrModel).label));
-    step(fontPrev,174,L"글꼴",cfg.font==L"Malgun Gothic"?fontNames[2]:cfg.font);
-    step(sizeDown,205,L"글자 크기",std::to_wstring(int(std::round(cfg.scale*100)))+L"%");
-    step(opacityDown,236,L"배경 불투명도",std::to_wstring(int(std::round(cfg.opacity*100)))+L"%");
-    step(bgRefreshPrev,267,L"배경 갱신",bgRefreshNames[std::clamp(cfg.bgRefresh,0,2)]);
+    step(fontPrev,170,L"글꼴",cfg.font==L"Malgun Gothic"?fontNames[2]:cfg.font);
+    step(sizeDown,199,L"글자 크기",std::to_wstring(int(std::round(cfg.scale*100)))+L"%");
+    step(opacityDown,228,L"배경 불투명도",std::to_wstring(int(std::round(cfg.opacity*100)))+L"%");
+    step(bgRefreshPrev,257,L"배경 갱신",bgRefreshNames[std::clamp(cfg.bgRefresh,0,2)]);
     int shade=int((1-cfg.opacity)*62);
-    p.panel({438,300,342,36},RGB(17+shade,20+shade,32+shade),9);
-    p.text({442,300,334,36},L"우리, 내일도 함께하자.",int(17*cfg.scale),ink,true,true,cfg.font.c_str());
-    toggle(cinema,{434,340,349,29},L"시네마틱 검은 띠 자동 보정",cfg.cinematic);
-    toggle(visible,{434,370,349,29},key(visible,L"오버레이 숨기기"),info.hidden);
+    p.panel(fontPreview,RGB(17+shade,20+shade,32+shade),9);
+    p.text({fontPreview.x+4,fontPreview.y,fontPreview.w-8,fontPreview.h},L"우리, 내일도 함께하자.",int(17*cfg.scale),ink,true,true,cfg.font.c_str());
+    toggle(cinema,{434,328,349,26},L"시네마틱 검은 띠 자동 보정",cfg.cinematic);
+    toggle(visible,{434,354,349,26},key(visible,L"오버레이 숨기기"),info.hidden);
+    toggle(obsOutput,{434,380,349,26},L"OBS 녹화 출력",cfg.obsOverlay);
+    wchar_t url[32]{};
+    swprintf_s(url,L"http://127.0.0.1:%u/",cfg.obsPort);
+    p.text({557,380,181,26},url,12,muted);
     p.panel({24,424,776,142},card,15);
     p.text({44,434,165,32},L"용어집과 캐시",17,ink,false,true);
     label(45,460,190,L"일본어 원문");label(259,460,190,L"한국어 번역");
@@ -347,6 +351,9 @@ void SettingsWindow::preview(const Path& path,unsigned scale,const RECT* work){
     if(work)winrt::check_bool(GetClientRect(window,&client));
     for(auto [id,r]:buttons){
         auto rect=p.area(r);
+        RECT overlap{};
+        auto sample=p.area(fontPreview);
+        require(!IntersectRect(&overlap,&rect,&sample),"Settings preview overlap");
         require(id && rect.left>=0 && rect.top>=0 && rect.right<=client.right && rect.bottom<=client.bottom,
                 "Settings layout overflow");
     }

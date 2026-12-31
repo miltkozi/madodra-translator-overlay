@@ -83,6 +83,7 @@ public:
     void controller();
     void downloader();
     void updater();
+    void obs();
     void timing();
     void snapshots();
     void overlay();

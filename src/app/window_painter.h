@@ -63,14 +63,15 @@ struct Painter{
         SetDCBrushColor(dc,color);
         RoundRect(dc,a.left,a.top,a.right+1,a.bottom+1,px(radius*2),px(radius*2));
     }
-    void text(Rect r,const Str& s,int size=14,COLORREF col=ink,bool center=false,bool bold=false,
+    void text(Rect r,std::wstring_view s,int size=14,COLORREF col=ink,bool center=false,bool bold=false,
               const wchar_t* font=L"Malgun Gothic")const{
+        if(s.empty())return;
         auto rect=area(r);
         auto face=CreateFontW(-px(size),0,0,0,bold?FW_BOLD:FW_NORMAL,0,0,0,DEFAULT_CHARSET,0,0,CLEARTYPE_QUALITY,0,font);
         GdiObject owner(face);
         Selection selected(dc,face);
         SetBkMode(dc,TRANSPARENT);SetTextColor(dc,col);
-        DrawTextW(dc,s.c_str(),-1,&rect,DT_VCENTER|DT_SINGLELINE|DT_NOPREFIX|DT_END_ELLIPSIS|(center?DT_CENTER:DT_LEFT));
+        DrawTextW(dc,s.data(),int(s.size()),&rect,DT_VCENTER|DT_SINGLELINE|DT_NOPREFIX|DT_END_ELLIPSIS|(center?DT_CENTER:DT_LEFT));
     }
 };
 }

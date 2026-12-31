@@ -5,7 +5,8 @@ enum Command:int{
     story=1,scan,edit,visible,original,terms,autoScan,
     serverToggle,options,quit,choices,keep,launchAuto,episode,cinema,
     fontPrev,fontNext,sizeDown,sizeUp,opacityDown,opacityUp,defaults,openTerms,clearCache,
-    ocrPrev,ocrNext,modelPrev,modelNext,bgRefreshPrev,bgRefreshNext,openSetup,openLogs,captureShot,openExternal,openUpdate,escape=40,enter,addTerm,cycleRegion
+    ocrPrev,ocrNext,modelPrev,modelNext,bgRefreshPrev,bgRefreshNext,openSetup,openLogs,captureShot,openExternal,openUpdate,
+    obsOutput,escape=40,enter,addTerm,cycleRegion
 };
 struct Status{
     bool busy=false,linked=false,online=false,hidden=false,scanning=false;
@@ -29,6 +30,7 @@ bool armKeys(bool editor,bool& esc,Bind bind,Release release){
     return true;
 }
 struct SettingsWindow{
+    static constexpr Rect fontPreview{438,287,342,40};
     HWND window{},src{},dst{};
     HFONT editFont{};
     HICON smallIcon{};

@@ -27,6 +27,7 @@ constexpr SuiteEntry suites[]{
     {L"controller",&TestSuite::controller},
     {L"downloader",&TestSuite::downloader},
     {L"updater",&TestSuite::updater},
+    {L"obs",&TestSuite::obs},
     {L"storage",&TestSuite::storage},
     {L"requests",&TestSuite::requests},
     {L"v7Units",&TestSuite::v7Units,true},
@@ -40,7 +41,7 @@ constexpr SuiteEntry suites[]{
     {L"winrtOcr",&TestSuite::winrtOcr},
 };
 constexpr std::wstring_view parts[]{
-    L"ocr.video6",L"ocr.video7",L"ocr.soak",L"video8.player",L"video8.acquire",L"video8.mouse",L"video8.bench"
+    L"updater.audit",L"ocr.video6",L"ocr.video7",L"ocr.soak",L"video8.player",L"video8.acquire",L"video8.mouse",L"video8.bench"
 };
 
 bool addFilters(TestSuite& suite,std::wstring_view tokens){

@@ -69,6 +69,9 @@ struct DesktopConfig : ScanPolicy {
         return ocrBackend==other.ocrBackend && ocrModel==other.ocrModel;
     }
     unsigned managedPort=18082;
+    static constexpr unsigned defaultObsPort=18089;
+    bool obsOverlay=false;
+    unsigned obsPort=defaultObsPort;
     unsigned serverSlots=4,serverCtx=4096;
     std::optional<Str> savedEndpoint;
     std::optional<unsigned> savedPort;
