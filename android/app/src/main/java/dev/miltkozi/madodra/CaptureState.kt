@@ -65,7 +65,11 @@ internal class CaptureState {
         else -> mode
     }
 
-    fun beginSession(api: Int, requested: Boolean, w: Int = 0, h: Int = 0, rotation: Int = 0) {
+    fun beginSession(api: Int, requested: Boolean, w: Int = 0, h: Int = 0, rotation: Int = 0,
+                     density: Int = 0, safe: SafeArea = SafeArea(), shown: SafeArea = SafeArea()) {
+        dpi = density
+        reserved = safe
+        visibleInsets = shown
         screenRotation = rotation
         screenWidth = w
         screenHeight = h

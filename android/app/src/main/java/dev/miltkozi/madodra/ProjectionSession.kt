@@ -365,16 +365,24 @@ internal class ProjectionSession(
         projection?.registerCallback(callback, main)
     }
 
+    fun begin(requested: Boolean) = sampleDisplay(requested)
+
     fun checkDisplay() {
-        if (projection == null || stopping()) return
+        if (projection != null && !stopping()) sampleDisplay(null)
+    }
+
+    private fun sampleDisplay(start: Boolean?) {
         // Match the overlay metrics sampled by the probe, not the selected task's size.
         val metrics = if (Build.VERSION.SDK_INT >= 34) wm.currentWindowMetrics else wm.maximumWindowMetrics
         val bounds = metrics.bounds
         val shown = metrics.windowInsets.getInsets(android.view.WindowInsets.Type.systemBars() or
             android.view.WindowInsets.Type.displayCutout())
-        if (state.configurationChanged(bounds.width(), bounds.height(), physicalDisplay.rotation,
-                context.resources.displayMetrics.densityDpi, metrics.safe(),
-                SafeArea(shown.left, shown.top, shown.right, shown.bottom))) restart()
+        val density = context.resources.displayMetrics.densityDpi
+        val visible = SafeArea(shown.left, shown.top, shown.right, shown.bottom)
+        if (start != null) state.beginSession(Build.VERSION.SDK_INT, start, bounds.width(), bounds.height(),
+            rotation, density, metrics.safe(), visible)
+        else if (state.configurationChanged(bounds.width(), bounds.height(), rotation, density, metrics.safe(), visible))
+            restart()
     }
 
     fun failCapture(id: CaptureGeneration) = main.post {

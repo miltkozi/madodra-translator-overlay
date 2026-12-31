@@ -329,4 +329,28 @@ class AppUpdaterTest {
         instance.close()
         assertThrows(CancellationException::class.java) { instance.check() }
     }
+
+    @Test fun restoredCandidateCanStillDownloadAfterMetadataRefreshFails() {
+        val verified = VerifiedRelease(parseRelease(valid(), "1.0.0")!!, hash)
+        val restored = VerifiedRelease.restore(verified.snapshot(), "1.0.0")
+        assertEquals(verified, restored)
+        updater(temp.newFolder()) { request ->
+            if (request.url.toString() == latest) throw IOException("offline metadata")
+            assertEquals(prefix + apk, request.url.toString())
+            request.reply(data)
+        }.use { client ->
+            assertThrows(IOException::class.java) { client.check() }
+            assertArrayEquals(data, client.download(requireNotNull(restored)) {}.readBytes())
+        }
+    }
+
+    @Test fun restorationRejectsMalformedOrObsoleteMetadata() {
+        val fields = VerifiedRelease(parseRelease(valid(), "1.0.0")!!, hash).snapshot()
+        assertNull(VerifiedRelease.restore(fields, tag))
+        assertNull(VerifiedRelease.restore(fields.drop(1).toTypedArray(), "1.0.0"))
+        for ((i, bad) in listOf(0 to "other", 1 to "../bad.apk", 1 to cdn, 1 to "other.zip",
+            2 to "0", 2 to "1.5", 3 to "65537", 4 to "bad")) {
+            assertNull(VerifiedRelease.restore(fields.clone().also { it[i] = bad }, "1.0.0"))
+        }
+    }
 }

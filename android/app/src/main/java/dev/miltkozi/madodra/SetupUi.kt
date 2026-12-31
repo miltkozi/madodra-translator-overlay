@@ -42,7 +42,8 @@ internal fun permissionState(api: Int, overlay: Boolean, notifications: Boolean)
 internal class ServerChecks {
     class Request(val config: Configuration, val begin: Boolean)
     private var pending: Request? = null
-    private var saving: Request? = null
+    @Volatile private var saving: Request? = null
+    fun stillSaving(request: Request) = saving === request
     val isSaving get() = saving != null
     val hasStart get() = pending?.begin == true || isSaving
 
@@ -79,7 +80,7 @@ internal data class ServerState(
 ) {
     val hasKey get() = key != StoredKey.MISSING
     val ready get() = configured && key != StoredKey.DAMAGED && (!needsKey || key == StoredKey.VALID)
-    fun collapsed(editing: Boolean) = ready && !editing
+    fun collapsed(editing: Boolean) = ready && !editing && key != StoredKey.ORPHANED
 }
 
 internal fun serverAddress(provider: Provider, url: String, deeplPro: Boolean) = when (provider) {

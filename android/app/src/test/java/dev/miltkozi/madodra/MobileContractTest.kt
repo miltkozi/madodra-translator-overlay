@@ -340,4 +340,51 @@ class MobileContractTest {
         assertEquals("ok", result.single().text)
         assertTrue(patches.single().right <= 72)
     }
+
+    @Test fun nextJobCanRetainAPreviouslyCommittedLayer() {
+        val id = CaptureGeneration()
+        id.select(ticket)
+        val layer = id.nextLayer()
+        var draws = 0
+        fun publish() = FramePublisher.present(id, ticket, CaptureState(), false, emptyList(),
+            { draws++ }, { fail() }, layer)
+        id.select(ticket + 1)
+        publish()
+        assertEquals(1, draws)
+        assertFalse(id.canPresent(ticket, 0))
+        id.nextLayer()
+        publish()
+        assertEquals(1, draws)
+        id.invalidate()
+        assertFalse(id.canPresent(ticket + 1, layer + 1))
+    }
+
+    @Test fun delayedInitializationCannotStartAStoppedOrReplacedSession() {
+        val startup = CaptureStartup()
+        val stopped = startup.begin()
+        startup.stop()
+        startup.complete(stopped) { fail() }
+        val replaced = startup.begin()
+        val current = startup.begin()
+        startup.complete(replaced) { fail() }
+        assertFalse(startup.ready)
+        var starts = 0
+        repeat(2) { startup.complete(current) { starts++ } }
+        assertEquals(1, starts)
+        startup.stop()
+        assertFalse(startup.ready)
+    }
+
+    @Test fun firstUnchangedDisplayEventPreservesTheScanAndTheProof() {
+        val state = CaptureState()
+        val safe = SafeArea(10, 0, 30, 1)
+        val visible = SafeArea(10, 0, 0, 0)
+        state.beginSession(34, true, 2400, 1080, 1, 420, safe, visible)
+        val epoch = state.proofEpoch
+        state.choose(Mode.SCAN_PENDING)
+        assertFalse(state.configurationChanged(2400, 1080, 1, 420, safe, visible))
+        assertEquals(epoch, state.proofEpoch)
+        assertEquals(Mode.SCAN_PENDING, state.active)
+        assertTrue(state.configurationChanged(2400, 1080, 1, 440, safe, visible))
+    }
 }

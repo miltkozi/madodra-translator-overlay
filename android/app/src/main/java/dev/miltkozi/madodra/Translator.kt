@@ -88,7 +88,8 @@ private class Exchange : EventListener() {
 class Translator internal constructor(
     private val config: Configuration, private val ep: Endpoint, private val key: String,
     private val gate: FailureGate = FailureGate(), private val probeMs: Long = 6000L,
-    private val parallelism: Int = 3
+    private val parallelism: Int = 3,
+    private val suspendSession: (Failure) -> Unit = {}
 ) : Closeable {
     private val http = Executors.newFixedThreadPool(parallelism.also { require(it in 2..4) }) {
         Thread(it, "ui-translation")
@@ -185,7 +186,13 @@ class Translator internal constructor(
 
     private fun translateOne(task: JSONObject, generation: CaptureGeneration, ticket: Long): ByteArray {
         val spec = MobileCore.translation(config, ep, task)
-        return MobileCore.parse(provider, ep, requireNotNull(request(spec, generation, ticket)))
+        return try {
+            MobileCore.parse(provider, ep, requireNotNull(request(spec, generation, ticket)))
+        } catch (error: TranslationError) {
+            // Notify the session immediately, before waiting for sibling HTTP calls.
+            if (error.kind.suspends) suspendSession(error.kind)
+            throw error
+        }
     }
 
     internal fun translateUi(
@@ -234,6 +241,8 @@ class Translator internal constructor(
             }
             return if (batch.budgetFull) TranslationError(Failure.BatchLimit) else batch.failure ?: batch.withheld
         } catch (e: TranslationError) {
+            // A terminal failure never enters frame staging or verification.
+            if (e.kind.suspends) throw e
             if (!generation.valid(ticket)) {
                 if (e.kind.authoritative) throw e
                 throw CancellationException()

@@ -264,16 +264,15 @@ class ParallelTranslationTest {
                 }
             }
         }
-        val error = translator.translateUi(tasks(), identity, generation, 17) { replies, status ->
-            assertEquals("late", replies.single().bytes.strictText())
-            assertEquals(UiStatus.PARTIAL, status)
+        val error = assertThrows(TranslationError::class.java) {
+            translator.translateUi(tasks(), identity, generation, 17) { _, _ -> fail("terminal publication") }
         }
-        assertEquals(Failure.Auth, error?.kind)
+        assertEquals(Failure.Auth, error.kind)
         now = 60000
-        val blocked = translator.translateUi(tasks(), listOf("different"), generation, 17) { rows, _ ->
-            assertTrue(rows.isEmpty())
+        val blocked = assertThrows(TranslationError::class.java) {
+            translator.translateUi(tasks(), listOf("different"), generation, 17) { _, _ -> fail("blocked") }
         }
-        assertTrue(blocked!!.suppressedRequest)
+        assertTrue(blocked.suppressedRequest)
         assertEquals(Failure.Auth, blocked.kind)
         assertEquals(3, server.requestCount)
     }
@@ -337,19 +336,36 @@ class ParallelTranslationTest {
     @Test fun stalePublicationCannotLoseAnAuthoritativeProviderSuspension() {
         for ((code, kind) in listOf(401 to Failure.Auth, 402 to Failure.Quota, 404 to Failure.Endpoint, 429 to Failure.RateLimit)) {
             val ep = Endpoint("http://127.0.0.1:" + server.port, "/chat", "", false)
-            Translator(Configuration(Provider.PLAMO), ep, "").use { client ->
+            val stops = mutableListOf<Failure>()
+            generation.select(17)
+            Translator(Configuration(Provider.PLAMO), ep, "", suspendSession = {
+                stops.add(it)
+                generation.select(18)
+            }).use { client ->
                 val before = server.requestCount
                 server.enqueue(MockResponse().setResponseCode(code))
-                assertThrows(StaleTicket::class.java) {
-                    client.translateUi(tasks(identity.take(1)), identity, generation, 17) { _, _ ->
-                        throw StaleTicket("screen changed")
+                fun attempt() = client.translateUi(tasks(identity.take(1)), identity, generation, 17) { _, _ ->
+                    if (kind.suspends) fail("terminal failure reached publication")
+                    throw StaleTicket("screen changed")
+                }
+                if (kind.suspends) {
+                    assertEquals(kind, assertThrows(TranslationError::class.java) { attempt() }.kind)
+                    assertEquals(listOf(kind), stops)
+                    assertFalse(generation.valid(17))
+                    generation.select(17)
+                    val blocked = assertThrows(TranslationError::class.java) { attempt() }
+                    assertTrue(blocked.suppressedRequest)
+                    assertEquals(kind, blocked.kind)
+                    assertEquals(1, stops.size)
+                } else {
+                    assertThrows(StaleTicket::class.java) { attempt() }
+                    assertTrue(stops.isEmpty())
+                    val blocked = client.translateUi(tasks(), listOf("other"), generation, 17) { rows, _ ->
+                        assertTrue(rows.isEmpty())
                     }
+                    assertTrue(blocked!!.suppressedRequest)
+                    assertEquals(kind, blocked.kind)
                 }
-                val blocked = client.translateUi(tasks(), listOf("other"), generation, 17) { rows, _ ->
-                    assertTrue(rows.isEmpty())
-                }
-                assertTrue(blocked!!.suppressedRequest)
-                assertEquals(kind, blocked.kind)
                 assertEquals(before + 1, server.requestCount)
             }
         }
@@ -363,5 +379,40 @@ class ParallelTranslationTest {
         assertFalse(failed("label2").suppressedRequest)
         assertFalse(failed("label3").suppressedRequest)
         assertTrue(failed("label3").suppressedRequest)
+    }
+
+    @Test fun unauthorizedResponseStopsTheSessionBeforeBlockedSiblingsDrain() {
+        val started = CountDownLatch(3)
+        val index = AtomicInteger()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val i = index.getAndIncrement()
+                started.countDown()
+                started.await(3, TimeUnit.SECONDS)
+                return if (i == 0) MockResponse().setResponseCode(401)
+                    else MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE)
+            }
+        }
+        val stopped = CountDownLatch(1)
+        val ep = Endpoint("http://127.0.0.1:" + server.port, "/chat", "", false)
+        val executor = Executors.newSingleThreadExecutor()
+        Translator(Configuration(Provider.PLAMO), ep, "", suspendSession = {
+            if (it == Failure.Auth) stopped.countDown()
+        }).use { client ->
+            try {
+                val result = executor.submit<Failure> {
+                    assertThrows(TranslationError::class.java) {
+                        client.translateUi(tasks(), identity, generation, 17) { _, _ -> fail("no publication") }
+                    }.kind
+                }
+                assertTrue(stopped.await(5, TimeUnit.SECONDS))
+                assertFalse(result.isDone)
+                generation.invalidate()
+                assertEquals(Failure.Auth, result.get(3, TimeUnit.SECONDS))
+            } finally {
+                generation.invalidate()
+                executor.shutdownNow()
+            }
+        }
     }
 }

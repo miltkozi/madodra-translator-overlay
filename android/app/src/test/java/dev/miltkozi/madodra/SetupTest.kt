@@ -206,4 +206,26 @@ class SetupTest {
         assertFalse(liveSwitchChecked(34, false))
         assertFalse(liveSwitchChecked(33, true))
     }
+
+    @Test fun leavingActivityCancelsQueuedSaveAndLateConsent() {
+        val checks = ServerChecks()
+        val config = Configuration(Provider.PLAMO)
+        val start = checks.request(config, begin = true)
+        assertTrue(checks.accept(start, config, ready = true))
+        assertTrue(checks.stillSaving(start))
+        checks.invalidate()
+        assertFalse(checks.stillSaving(start))
+        assertFalse(checks.finishStart(start, config))
+        assertFalse(checks.request(config).begin)
+    }
+
+    @Test fun rotationRetainsModelDraftsUpToTheJniByteLimit() {
+        for (value in listOf("x".repeat(2049), "x".repeat(4096), "가".repeat(1365) + "x", "😀".repeat(1024))) {
+            assertEquals(value, modelDraft(value))
+            assertNull(modelDraft(value.padEnd(4097, 'x')))
+        }
+        assertNull(modelDraft("가".repeat(1366)))
+        assertNull(modelDraft("😀".repeat(1024) + "a"))
+        assertNull(modelDraft("\ud800"))
+    }
 }

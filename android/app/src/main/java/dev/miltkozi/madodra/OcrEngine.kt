@@ -309,5 +309,5 @@ class MlKitJapaneseOcrEngine : OcrEngine {
             }
         }
     }
-    override fun close() = whenIdle { client.close() }
+    override fun close() = whenIdle(client::close)
 }

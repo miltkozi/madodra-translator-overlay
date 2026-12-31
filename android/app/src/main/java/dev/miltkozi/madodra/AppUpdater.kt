@@ -82,7 +82,33 @@ internal fun allowedUpdateUrl(url: String, hop: Int = 0): Boolean {
 
 internal data class ReleaseAsset(val name: String, val url: String, val size: Long)
 internal data class AndroidRelease(val tag: String, val apk: ReleaseAsset, val sums: ReleaseAsset)
-internal data class VerifiedRelease(val release: AndroidRelease, val sha256: String)
+internal data class VerifiedRelease(val release: AndroidRelease, val sha256: String) {
+    // Official asset URLs are deterministic. Never persist a signed redirect URL.
+    fun snapshot() = arrayOf(release.tag, release.apk.name, release.apk.size.toString(),
+        release.sums.size.toString(), sha256)
+
+    companion object {
+        fun restore(snapshot: Array<String>?, current: String): VerifiedRelease? {
+            if (snapshot == null || snapshot.size != 5) return null
+            return runCatching {
+                val (tag, name, apkSize, sumsSize, digest) = snapshot
+                require(compareVersions(current, tag) < 0 && name.endsWith(".apk", ignoreCase = true))
+                require(digest.matches(Regex("[0-9a-f]{64}")))
+                val release = AndroidRelease(tag, releaseAsset(tag, name, apkSize.toLong()),
+                    releaseAsset(tag, SUMS, sumsSize.toLong()))
+                VerifiedRelease(release, digest)
+            }.getOrNull()
+        }
+    }
+}
+
+private fun releaseAsset(tag: String, name: String, size: Long): ReleaseAsset {
+    val url = "$RELEASES/download/$tag/$name"
+    val limit = if (name == SUMS) MAX_SUMS else MAX_APK
+    verify(safeName(name) && allowedUpdateUrl(url) && size in 1..limit,
+        "배포 파일의 이름, 주소 또는 크기가 잘못되었습니다.")
+    return ReleaseAsset(name, url, size)
+}
 
 internal fun parseRelease(json: JSONObject, current: String): AndroidRelease? {
     val tag = json.opt("tag_name") as? String ?: throw UpdateError("릴리스 버전이 없습니다.")
@@ -98,13 +124,10 @@ internal fun parseRelease(json: JSONObject, current: String): AndroidRelease? {
         val checksum = name == SUMS
         if (!checksum && !name.endsWith(".apk", ignoreCase = true)) continue
         verify(if (checksum) sums == null else apk == null, "APK 또는 SHA256SUMS.txt가 중복됩니다.")
-        val url = "$RELEASES/download/$tag/$name"
         val size = asset.opt("size")
-        val limit = if (checksum) MAX_SUMS else MAX_APK
-        verify(safeName(name) && asset.opt("browser_download_url") == url && allowedUpdateUrl(url) &&
-            (size is Int || size is Long) && (size as Number).toLong() in 1..limit,
-            "배포 파일의 이름, 주소 또는 크기가 잘못되었습니다.")
-        val item = ReleaseAsset(name, url, (size as Number).toLong())
+        verify(size is Int || size is Long, "배포 파일 크기가 잘못되었습니다.")
+        val item = releaseAsset(tag, name, (size as Number).toLong())
+        verify(asset.opt("browser_download_url") == item.url, "배포 파일 주소가 잘못되었습니다.")
         if (checksum) sums = item else apk = item
     }
     return AndroidRelease(tag, apk ?: throw UpdateError("Android APK가 없습니다."),

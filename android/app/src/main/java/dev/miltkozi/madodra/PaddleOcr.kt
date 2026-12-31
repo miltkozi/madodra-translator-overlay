@@ -24,6 +24,21 @@ internal fun recognitionSize(box: Box, height: Int): Pair<Int, Int> {
     return minOf(width, pitch) to pitch
 }
 
+private fun String.chapterText() = trim().trimEnd('>', '＞', ' ', '　').map {
+    if (it in '０'..'９') '0' + (it - '０') else it
+}.joinToString("")
+
+private val chapterDigits = Regex("[0-9]{1,2}")
+private val completeChapter = Regex("[0-9]{1,2}章スタート")
+private val chapterFragment = Regex("([0-9]{0,2})章ス(?:タ(?:ー(?:ト)?)?)?")
+
+private fun Line.precedesChapter(fragment: Line): Boolean {
+    if (confidence < .80f || x >= fragment.x || !chapterDigits.matches(text.chapterText())) return false
+    val gap = fragment.x - (x + width)
+    val overlap = minOf(y + height, fragment.y + fragment.height) - maxOf(y, fragment.y)
+    return gap in -(width / 2)..fragment.height && overlap * 2 >= maxOf(height, fragment.height)
+}
+
 // Keep the accelerator's fixed detector shape. When independent Home links
 // establish the row, recognize just the missing slots from the original pixels.
 // A slot is a search area, never a source of text without recognizer evidence.
@@ -37,11 +52,44 @@ internal data class HomeProbe(val box: Box, val label: String?) {
             if (text != label && !playerVariant && !(label == "ユニオン" && text == "ュニオン")) return null
             return line.copy(text = label)
         }
-        val chapter = text.trimEnd('>', '＞', ' ').map {
-            if (it in '０'..'９') '0' + (it - '０') else it
-        }.joinToString("")
+        val chapter = text.chapterText()
         if (!Regex("[0-9]{1,2}章スター(?:ト)?").matches(chapter)) return null
         return line.copy(text = chapter.removeSuffix("ト") + "ト")
+    }
+
+    fun merge(lines: MutableList<Line>, candidate: Line) {
+        val accepted = accept(candidate) ?: return
+        val overlapping = lines.filter {
+            val dx = minOf(accepted.x + accepted.width, it.x + it.width) - maxOf(accepted.x, it.x)
+            val dy = minOf(accepted.y + accepted.height, it.y + it.height) - maxOf(accepted.y, it.y)
+            dx * 2 >= it.width && dy * 2 >= it.height
+        }
+        if (label == null) {
+            val number = accepted.text.substringBefore('章')
+            val originals = overlapping.filter { it.text.contains("章ス") }
+            if (originals.isEmpty()) return
+            val replaced = originals.toMutableSet()
+            for (line in originals) {
+                val text = line.text.chapterText()
+                val digits = chapterFragment.matchEntire(text)?.groupValues?.get(1) ?: return
+                if (completeChapter.matches(text) || accepted.confidence < line.confidence) return
+                // The fragment may already contain the units digit, e.g. "１" + "2章スタ".
+                val prefixes = lines.filter { it.precedesChapter(line) }
+                if (prefixes.size > 1) return
+                val prefix = prefixes.singleOrNull()
+                if (prefix != null) {
+                    if (prefix !in overlapping || accepted.confidence < prefix.confidence) return
+                    replaced.add(prefix)
+                }
+                val originalNumber = prefix?.text?.chapterText().orEmpty() + digits
+                if (originalNumber.isNotEmpty() && originalNumber != number) return
+            }
+            lines.removeAll(replaced)
+        } else {
+            if (overlapping.any { it.confidence > accepted.confidence }) return
+            lines.removeAll(overlapping.toSet())
+        }
+        lines.add(accepted)
     }
 }
 
@@ -59,7 +107,8 @@ internal fun homeProbes(lines: List<Line>, w: Int, h: Int): List<HomeProbe> {
     }
     val navigation = found.size >= 2 && (0 in found || found.size >= 3)
     val chapter = lines.any {
-        it.text.contains("章ス") && !it.text.matches(Regex("[0-9]{1,2}章スタート")) &&
+        val text = it.text.chapterText()
+        chapterFragment.matches(text) && !completeChapter.matches(text) &&
             abs(it.y + it.height / 2 - scale(253)) < scale(28) &&
             abs(it.x + it.width / 2 - (w / 2 + scale(492))) < scale(70)
     }

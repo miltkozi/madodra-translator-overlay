@@ -2,14 +2,12 @@ package dev.miltkozi.madodra
 
 import ai.onnxruntime.OnnxTensor
 import ai.onnxruntime.OrtEnvironment
-import ai.onnxruntime.OrtException
 import ai.onnxruntime.OrtProvider
 import ai.onnxruntime.OrtSession
 import android.content.Context
 import android.graphics.Bitmap
 import android.util.Log
 import java.io.Closeable
-import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.channels.FileChannel
@@ -72,8 +70,10 @@ internal class OnnxMobileOcrEngine(
     context: Context, choice: OcrChoice = OcrChoice.ONNX_V6_SMALL,
     accelerator: OcrAccelerator = OcrAccelerator.CPU, stats: OcrStats = OcrStats(),
     cpuEngine: OcrChoice = choice,
+    private val notifyShape: (String) -> Unit = {},
     notifyFallback: () -> Unit = {}
 ) : OcrEngine {
+    private var compatibility: OcrEngine? = null
     private val assets = context.applicationContext.assets
     private val pixels = PixelScratch()
     private val model = run {
@@ -95,310 +95,24 @@ internal class OnnxMobileOcrEngine(
         val h = bitmap.height
         val argb = pixels.get(w * h)
         bitmap.getPixels(argb, 0, w, 0, 0, w, h)
-        return model.recognize(argb, w, h, valid = valid)
+        return try {
+            model.recognize(argb, w, h, valid = valid)
+        } catch (failure: DynamicDetectorFallback) {
+            // Only this input shape needs ML Kit. Leave the fixed QNN pair warm.
+            val engine = compatibility ?: try {
+                MlKitJapaneseOcrEngine().also { compatibility = it }
+            } catch (error: Exception) { throw OcrInitException(error) }
+            if (failure.first) notifyShape("${failure.width}×${failure.height} 검출 실패 · 이 크기는 ML Kit로 전환됨")
+            engine.recognize(bitmap, valid)
+        }
     }
+
+    override fun whenIdle(action: () -> Unit) = compatibility?.whenIdle(action) ?: action()
 
     override fun close() {
         pixels.clear()
-        model.close()
+        try { model.close() } finally { compatibility?.close() }
     }
-}
-
-internal enum class OcrTier(val optimized: Boolean, val xnnpack: Boolean = false, val qnn: Boolean = false) {
-    QNN_ALL(true, qnn = true), QNN_BASIC(false, qnn = true),
-    XNNPACK_ALL(true, xnnpack = true), XNNPACK_BASIC(false, xnnpack = true),
-    CPU_ALL(true), CPU_BASIC(false);
-
-    companion object {
-        val accelerated = listOf(QNN_ALL, QNN_BASIC)
-        fun cpu(xnnpack: Boolean) = if (xnnpack) listOf(XNNPACK_ALL, XNNPACK_BASIC, CPU_BASIC)
-            else listOf(CPU_ALL, CPU_BASIC)
-    }
-}
-
-// Every session borrows its own options. The same stack unwinds a partial
-// construction, a failed warmup and normal shutdown in reverse order.
-internal class OcrSessions<O : AutoCloseable, S : AutoCloseable>(
-    private val options: () -> O,
-    private val configure: (O, OcrTier) -> Unit,
-    cpuTiers: List<OcrTier> = listOf(OcrTier.CPU_BASIC),
-    detectorTiers: List<OcrTier>? = null,
-    private val onFailure: (String, OcrTier, Throwable) -> Unit = { _, _, _ -> },
-    private val open: (String, O) -> S
-) : Closeable {
-    private val owned = ArrayDeque<AutoCloseable>()
-    val detector: S
-    val recognizer: S
-    private val dynamicTiers = cpuTiers
-    private var dynamic: S? = null
-    val dynamicDetector: S
-        get() = dynamic ?: create("det.onnx", dynamicTiers).also { dynamic = it }
-
-    // The dynamic detector is the only optional allocation and always
-    // owns the last two handles (session and its options) on this stack.
-    fun discardDynamic() {
-        if (dynamic == null) return
-        dynamic = null
-        owned.removeLast().closeNative()
-        owned.removeLast().closeNative()
-    }
-
-    init {
-        try {
-            detector = create("det.onnx", detectorTiers ?: cpuTiers)
-            recognizer = create("rec.onnx", cpuTiers)
-        } catch (failure: Throwable) {
-            close()
-            throw failure
-        }
-    }
-
-    // An unsupported kernel or missing XNNPACK symbol only invalidates this
-    // attempt. Keep the successfully compiled detector alive during rec retries.
-    private fun create(file: String, tiers: List<OcrTier>): S {
-        val stage = if (file == "det.onnx") "init_det" else "init_rec"
-        for ((index, tier) in tiers.withIndex()) {
-            try {
-                return attempt(file, tier)
-            } catch (failure: Throwable) {
-                if (failure !is Exception && failure !is LinkageError) throw failure
-                onFailure(stage, tier, failure)
-                val retry = failure is OrtException || (!tier.qnn && failure is LinkageError)
-                if (!retry || index == tiers.lastIndex) throw failure
-            }
-        }
-        error("Missing OCR session configuration")
-    }
-
-    private fun attempt(file: String, tier: OcrTier): S {
-        val owner = options()
-        try {
-            configure(owner, tier)
-            val session = open(file, owner)
-            owned.addLast(owner)
-            owned.addLast(session)
-            return session
-        } catch (failure: Throwable) {
-            owner.closeNative()
-            throw failure
-        }
-    }
-
-    private fun AutoCloseable.closeNative() {
-        try { close() } catch (_: LinkageError) {
-            // A missing JNI symbol must not prevent releasing the other handles.
-        } catch (_: Exception) { /* continue unwinding */ }
-    }
-
-    override fun close() {
-        while (owned.isNotEmpty()) owned.removeLast().closeNative()
-    }
-}
-
-private const val SAFE_LIBRARY = """lib(?:Qnn(?:Htp|Gpu|System|HtpPrepare)|cdsprpc|OpenCL)\.so"""
-
-// Spaces are legal in paths. Discard the entire tail from the first path,
-// except for an exact known library basename and optional loader error code.
-private fun stripDiagnosticPath(line: String): String {
-    val path = Regex("""[^\s"'()]*[\\/].*""").find(line) ?: return line
-    val basename = path.value.substringAfterLast('/').substringAfterLast('\\')
-    val library = Regex("""$SAFE_LIBRARY(?: error (?:0x[a-fA-F0-9]{1,8}|\d{1,6}))?""")
-    return line.take(path.range.first) + if (library.matches(basename)) basename else ""
-}
-
-// Vendor messages can include installation paths and arbitrary input. Keep only
-// diagnostic tokens from the first line, never a raw message or stack trace.
-private fun safeOrtDetail(failure: Throwable): String {
-    // Even the words before a separator can be part of a relative filename.
-    if (failure is IOException) return ""
-    val line = failure.message.orEmpty().lineSequence().first().take(1024)
-        .substringBefore(" node with name ").substringBefore(" Name:")
-        .replace(Regex("""node:'[^']*'"""), "")
-    val tokens = Regex(
-        """\b(?:unsupported_soc|provider_unavailable|backend_missing|nonfinite_output|no_qnn_nodes|""" +
-            """profile_path_empty|profile_path_invalid|profile_missing|profile_empty|endProfiling|""" +
-            """FileNotFoundException|IllegalStateException|OrtException|INVALID_ARGUMENT|NOT_IMPLEMENTED|""" +
-            """FAIL|RUNTIME_EXCEPTION|EP_FAIL|QNN|QNNExecutionProvider|XnnpackExecutionProvider|CPUExecutionProvider|""" +
-            """LayerNormalization|SimplifiedLayerNormalization|SkipLayerNormalization|FusedConv|NhwcFusedConv|""" +
-            """FastGelu|Gelu|Conv|MatMul|Gemm|Resize|Cast|Softmax|Clip|Transpose|Unsqueeze|Concat|ReduceMean|""" +
-            """(?i:could|implementation|kernel|opset|version|float16|MLFloat16|deterministic|xnnpack|nchwc|""" +
-            """shape|output|input|fastrpc|cdsp|htp|opencl|dlopen|$SAFE_LIBRARY|""" +
-            """(?:error|code|status)[ :=]+(?:0x[a-f0-9]{1,8}|\d{1,6})))\b"""
-    )
-    val code = (failure as? OrtException)?.code?.name
-    return (listOfNotNull(code) + tokens.findAll(stripDiagnosticPath(line)).map { it.value })
-        .distinct().joinToString(" ").take(160)
-}
-
-internal fun detectorFailureLog(choice: OcrChoice, failure: Exception): String {
-    val cause = when (failure) {
-        is OcrInitException, is DynamicDetectorCooldown -> failure.cause ?: failure
-        else -> failure
-    }
-    return "ocr detector failed choice=${choice.key} stage=runtime error=${cause.javaClass.simpleName} ${safeOrtDetail(cause)}"
-}
-
-internal fun OcrStats.acceleratorFallbackLog(requested: OcrAccelerator, stage: String, failure: Throwable): String {
-    val detail = safeOrtDetail(failure)
-    val type = failure.javaClass.simpleName
-    fallbackReason = "$stage: ${detail.ifEmpty { type }}"
-    return "ocr accel fallback requested=${requested.key} stage=$stage error=$type" +
-        if (detail.isEmpty()) "" else ": $detail"
-}
-
-// Record the original failure before attempting CPU initialization. Ownership
-// transfers to the caller only after the user notification succeeds.
-private fun <T : Closeable> recoverCpu(
-    cause: Throwable, cpu: () -> T, recordFailure: (Throwable) -> Unit, notifyFallback: (Throwable) -> Unit
-): T {
-    recordFailure(cause)
-    val replacement = cpu()
-    try {
-        notifyFallback(cause)
-        return replacement
-    } catch (failure: Throwable) {
-        replacement.close()
-        throw failure
-    }
-}
-
-internal fun <T : Closeable> validatedSessions(
-    accelerated: () -> T, warmup: (T) -> Unit, cpu: () -> T, notifyFallback: (Throwable) -> Unit,
-    recordFailure: (Throwable) -> Unit = {}
-): T {
-    val cause = try {
-        val sessions = accelerated()
-        try {
-            warmup(sessions)
-            return sessions
-        } catch (failure: Throwable) {
-            sessions.close()
-            throw failure
-        }
-    } catch (failure: LinkageError) {
-        failure
-    } catch (failure: Exception) {
-        failure
-    }
-    return recoverCpu(cause, cpu, recordFailure, notifyFallback)
-}
-
-// The detector and recognizer reuse a grow-only scores array. Only this
-// detector map's prefix belongs to the current inference.
-private fun FloatArray.checkDetectorOutput(width: Int, height: Int) {
-    for (i in 0 until minOf(size, width * height)) {
-        check(this[i].isFinite()) { "nonfinite_output" }
-    }
-}
-
-internal class DynamicDetectorCooldown(val delayMs: Long, cause: Throwable? = null) :
-    IllegalStateException("Dynamic CPU detector cooling down", cause)
-
-// One serial owner for the warmed pair and its optional, lazily opened CPU
-// detector. A failed accelerator pair is discarded even if CPU recovery fails.
-internal class DetectorSessions<O : AutoCloseable, S : AutoCloseable>(
-    private var pair: OcrSessions<O, S>, private var active: OcrAccelerator,
-    private val cpu: () -> OcrSessions<O, S>, private val notifyFallback: (Throwable) -> Unit,
-    private val recordFailure: (Throwable) -> Unit = {},
-    private val nowMs: () -> Long = { System.nanoTime() / 1_000_000 }
-) : Closeable {
-    private var terminal: OcrInitException? = null
-    val recognizer get() = pair.recognizer
-    val resolved get() = active
-
-    private data class Cooldown(val until: Long, val delay: Long)
-    private val cooldowns = linkedMapOf<Pair<Int, Int>, Cooldown>()
-
-    private fun detectDynamic(w: Int, h: Int, run: (S, Int, Int) -> FloatArray): FloatArray {
-        val shape = w to h
-        val prior = cooldowns[shape]
-        val now = nowMs()
-        if (prior != null && now < prior.until) throw DynamicDetectorCooldown(prior.until - now)
-        for (attempt in 0..1) {
-            val output = try {
-                run(pair.dynamicDetector, w, h).also { it.checkDetectorOutput(w, h) }
-            } catch (failure: Throwable) {
-                if (failure !is Exception && failure !is LinkageError) throw failure
-                if (failure is java.util.concurrent.CancellationException) throw failure
-                pair.discardDynamic()
-                if (attempt == 0) continue
-                val delay = minOf(30_000L, (prior?.delay ?: 1000L) * 2)
-                if (prior == null && cooldowns.size >= 32) cooldowns.remove(cooldowns.keys.first())
-                cooldowns[shape] = Cooldown(nowMs() + delay, delay)
-                throw DynamicDetectorCooldown(delay, failure)
-            }
-            cooldowns.remove(shape)
-            return output
-        }
-        error("No detector attempt")
-    }
-
-    private fun stop(cause: Throwable): Nothing {
-        pair.close()
-        throw OcrInitException(cause).also { terminal = it }
-    }
-
-    fun recognize(run: (S) -> FloatArray): FloatArray {
-        terminal?.let { throw it }
-        return try {
-            run(pair.recognizer)
-        } catch (failure: LinkageError) {
-            stop(failure)
-        }
-    }
-
-    fun detect(width: Int, height: Int, run: (S, Int, Int) -> FloatArray): FloatArray {
-        terminal?.let { throw it }
-        val dynamic = active != OcrAccelerator.CPU && (width != QNN_WIDTH || height != QNN_HEIGHT)
-        // A nonstandard crop runs on a separate lazy CPU detector. Report a
-        // failed frame without destroying the warmed fixed-shape accelerator.
-        if (dynamic) return detectDynamic(width, height, run)
-        val output = try {
-            run(pair.detector, width, height).also {
-                if (active != OcrAccelerator.CPU) it.checkDetectorOutput(width, height)
-            }
-        } catch (failure: LinkageError) {
-            if (active == OcrAccelerator.CPU) stop(failure)
-            return retryCpu(failure, width, height, run)
-        } catch (failure: Exception) {
-            if (active == OcrAccelerator.CPU) throw failure
-            return retryCpu(failure, width, height, run)
-        }
-        if (active == OcrAccelerator.CPU) output.checkDetectorOutput(width, height)
-        return output
-    }
-
-    private fun retryCpu(cause: Throwable, width: Int, height: Int, run: (S, Int, Int) -> FloatArray): FloatArray {
-        pair.close()
-        active = OcrAccelerator.CPU
-        try {
-            pair = recoverCpu(cause, cpu, recordFailure, notifyFallback)
-        } catch (failure: LinkageError) {
-            stop(failure)
-        } catch (failure: Exception) {
-            stop(failure)
-        }
-        val retry = try {
-            run(pair.detector, width, height)
-        } catch (failure: LinkageError) {
-            stop(failure)
-        } catch (failure: Exception) {
-            stop(failure)
-        }
-        retry.checkDetectorOutput(width, height)
-        return retry
-    }
-
-    override fun close() = pair.close()
-}
-
-internal fun configureCpuThreads(options: OrtSession.SessionOptions, xnnpack: Boolean): Int {
-    val threads = minOf(4, Runtime.getRuntime().availableProcessors())
-    options.setIntraOpNumThreads(threads)
-    options.setInterOpNumThreads(1)
-    // ORT fallback kernels still need the pool, but idle workers must yield to XNNPACK.
-    if (xnnpack) options.addConfigEntry("session.intra_op.allow_spinning", "0")
-    return threads
 }
 
 // All mutable buffers are local to the serial worker. Both networks share
@@ -525,7 +239,8 @@ internal class MobilePaddleOcr(
                 detect(detector, width, height, frame)
             }
         } catch (failure: Exception) {
-            if (context != null) Log.d("MadodraCapture", detectorFailureLog(activeEngine, failure))
+            if (context != null && (failure !is DynamicDetectorFallback || failure.first))
+                Log.d("MadodraCapture", detectorFailureLog(activeEngine, failure))
             throw failure
         }
         stats.resolved = sessions.resolved
@@ -542,11 +257,7 @@ internal class MobilePaddleOcr(
         } ?: return if (valid()) lines else emptyList()
         for (line in recovered) {
             val probe = probes.firstOrNull { it.box.x == line.x && it.box.y == line.y } ?: continue
-            val accepted = probe.accept(line) ?: continue
-            val box = probe.box
-            lines.removeAll { it.x + it.width / 2 in box.x until box.right &&
-                it.y + it.height / 2 in box.y until box.bottom }
-            lines.add(accepted)
+            probe.merge(lines, line)
         }
         return if (valid()) lines.sortedWith(compareBy<Line> { it.y }.thenBy { it.x }) else emptyList()
     }

@@ -7,7 +7,7 @@ import android.os.SystemClock
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.FutureTask
 import java.util.concurrent.ExecutorService
-import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.Semaphore
 
 internal const val NATIVE_FAILURE = "네이티브 모듈 오류 · 앱을 다시 설치하거나 재시작하세요"
@@ -26,7 +26,8 @@ internal class FrameJobRunner(
     private val frames: Handler,
     private val core: MobileCore,
     private val trace: CaptureTrace,
-    private val publisher: FramePublisher
+    private val publisher: FramePublisher,
+    private val jobs: ExecutorService
 ) {
     companion object {
         // Stop sharing even when the timed-out task never releases its input.
@@ -46,7 +47,6 @@ internal class FrameJobRunner(
         }
     }
 
-    private val jobs = Executors.newSingleThreadExecutor()
     private val bitmapSlot = Semaphore(1)
     private val captures = bitmapPool()
     private val scaled = bitmapPool()
@@ -54,14 +54,20 @@ internal class FrameJobRunner(
     private val patchPixels = PixelScratch()
     private var ocr: OcrEngine? = null
     private val ocrStats = OcrStats()
-    // Worker-only guard for frames queued before main processes the terminal failure.
-    private var ocrStartupFailed = false
+    private val terminal = AtomicBoolean()
+    private fun finish(message: String) {
+        if (terminal.compareAndSet(false, true)) publisher.finish(message)
+    }
+
+    private fun suspendSession(kind: Failure) =
+        finish(kind.description + " · 설정 확인 후 공유를 다시 시작하세요")
+
     private var translator: Translator? = null
     val available get() = bitmapSlot.availablePermits() > 0
 
     fun initialize(settings: Settings) {
         core.load(settings.glossary())
-        translator = settings.backend(core)
+        translator = settings.backend(core, ::suspendSession)
         ocr = ocrStats.open(context, settings.selection, publisher::notifyFallback)
     }
 
@@ -82,7 +88,7 @@ internal class FrameJobRunner(
             stream.started(decision, frame, now)
             frame.bitmap(decision.crop, captures)
         }, captures::release) { bitmap ->
-            jobs.execute { process(stream, decision, bitmap, w, h) }
+            jobs.execute { Job(stream, decision, bitmap, w, h).process() }
         }
     }
 
@@ -104,17 +110,47 @@ internal class FrameJobRunner(
         return accepted ?: throw StaleTicket("Screen changed")
     }
 
-    private fun process(stream: FrameStream, decision: Decision, bitmap: Bitmap, w: Int, h: Int) {
-        val id = stream.id
-        val scan = stream.scan
-        val inPlace = stream.inPlace
-        val ticket = decision.ticket
-        try {
-            if (ocrStartupFailed || !id.valid(ticket)) return
-            val crop = decision.crop
+    private inner class Job(
+        val stream: FrameStream, val decision: Decision, val bitmap: Bitmap, val w: Int, val h: Int
+    ) {
+        private val id = stream.id
+        private val scan = stream.scan
+        private val inPlace = stream.inPlace
+        private val ticket = decision.ticket
+        private val crop = decision.crop
+        private val battle = decision.cropKind == CropKind.BATTLE
+        private lateinit var batch: org.json.JSONObject
+        private var batchAt = 0L
+        private lateinit var lines: List<Line>
+        private var partial: TranslationError? = null
+        private var dueAt = -1L
+        private var captions = emptyList<Caption>()
+        private var revision = 0L
+
+        fun process() {
+            try {
+                if (terminal.get() || !id.valid(ticket)) return
+                val subtitle = recognize()
+                if (!stage(subtitle)) return
+                translate()
+                publish()
+            } catch (_: LinkageError) {
+                finish(NATIVE_FAILURE)
+            } catch (_: OcrInitException) {
+                finish("문자 인식 초기화 실패 · 앱을 다시 설치하거나 재시작하세요")
+            } catch (error: Exception) {
+                failed(error)
+            } finally {
+                // A pending ML Kit task may outlive the service indefinitely.
+                // Only the pool, bitmap and permit belong to its listener.
+                captures.releaseWhenIdle(bitmap, ocr, bitmapSlot::release)
+                if (!terminal.get()) stream.slotReleased()
+            }
+        }
+
+        private fun recognize(): SubtitlePass? {
             val engine = requireNotNull(ocr)
             ocrStats.beginTicket()
-            val battle = decision.cropKind == CropKind.BATTLE
             val subtitle = crop?.takeIf { decision.cropKind == CropKind.SUBTITLE }?.let {
                 val (x, y, width, height) = decision.viewport
                 nativeInference {
@@ -122,7 +158,7 @@ internal class FrameJobRunner(
                         stripPixels, scaled) { id.valid(ticket) }
                 }
             }
-            val lines = if (decision.reuseUi) emptyList() else subtitle?.lines ?: nativeInference {
+            lines = if (decision.reuseUi) emptyList() else subtitle?.lines ?: nativeInference {
                 val recognized = engine.recognize(bitmap) { id.valid(ticket) }
                 if (battle) recognized.restoreBattle(requireNotNull(crop))
                 else recoverSecondLine(recognized, decision) { ink ->
@@ -130,39 +166,45 @@ internal class FrameJobRunner(
                 }
             }
             ocrStats.report(ticket)
+            return subtitle
+        }
+
+        private fun stage(subtitle: SubtitlePass?): Boolean {
             if (!id.valid(ticket)) {
                 trace.result(ticket, lines.size, null, SystemClock.elapsedRealtime(), subtitle)
-                return
+                return false
             }
-            var batchAt = SystemClock.elapsedRealtime()
-            var batch = try {
+            batchAt = SystemClock.elapsedRealtime()
+            batch = try {
                 id.withTicket(ticket) { core.stageOcr(ticket, lines) }
             } catch (stale: StaleTicket) {
                 // A stale refresh has already been retired by native. Do not
                 // reset the observer that still owns the previous publication.
                 if (scan || !decision.ui || battle) throw stale
                 stream.failed(ticket)
-                return
-            }
-            var partial: TranslationError? = null
-            var dueAt = -1L
-            var captions = emptyList<Caption>()
-            var revision = 0L
-            fun accept() {
-                // Battle batches stage a single band and never replace the whole layer.
-                if (!battle && !decision.ui && !batch.getBoolean("replace")) return
-                if (!id.valid(ticket)) throw StaleTicket("Ticket retired")
-                val delay = batch.getLong("nextDueMs")
-                dueAt = if (delay < 0) -1 else batchAt + delay
-                captions = prepare(batch, { rows ->
-                    readCaptions(rows, bitmap, inPlace, !decision.ui, crop, w, h, decision.subtitlePill, patchPixels)
-                }) { revision = commit(stream, ticket, battle, batch.getBoolean("replace")) { stream.verify(lines) } }
+                return false
             }
             val requests = batch.getJSONArray("requests")
             trace.result(ticket, lines.size, requests.length(), SystemClock.elapsedRealtime(),
                 subtitle, batch.getBoolean("replace"), batch.getJSONArray("captions").length())
+            return true
+        }
+
+        private fun verifyAndCommit() {
+            // Battle batches stage a single band and never replace the whole layer.
+            if (!battle && !decision.ui && !batch.getBoolean("replace")) return
+            if (!id.valid(ticket)) throw StaleTicket("Ticket retired")
+            val delay = batch.getLong("nextDueMs")
+            dueAt = if (delay < 0) -1 else batchAt + delay
+            captions = prepare(batch, { rows ->
+                readCaptions(rows, bitmap, inPlace, !decision.ui, crop, w, h, decision.subtitlePill, patchPixels)
+            }) { revision = commit(stream, ticket, battle, batch.getBoolean("replace")) { stream.verify(lines) } }
+        }
+
+        private fun translate() {
+            val requests = batch.getJSONArray("requests")
             when {
-                requests.length() == 0 -> accept()
+                requests.length() == 0 -> verifyAndCommit()
                 decision.ui -> {
                     val identity = batch.getJSONArray("identity")
                     val sources = if (battle) requests.mapObjects { it.getString("input") }
@@ -173,28 +215,28 @@ internal class FrameJobRunner(
                         sources, id, ticket, retry = { ms, sent -> retryDelay = ms; attempted = sent }) { answers, status ->
                         batchAt = SystemClock.elapsedRealtime()
                         batch = id.withTicket(ticket) { core.completeUi(ticket, answers, status, retryDelay, attempted) }
-                        accept()
+                        verifyAndCommit()
                     }
                 }
                 else -> requireNotNull(translator).translateBatch(requests, id, ticket) { answers ->
                     batch = id.withTicket(ticket) { core.stageStory(ticket, answers) }
-                    accept()
+                    verifyAndCommit()
                 }
             }
+        }
+
+        private fun publish() {
             if (decision.ui && !battle && !scan) stream.published(ticket, captions.size, dueAt)
             if (battle || (!scan && !batch.getBoolean("replace"))) {
                 if (partial != null) publisher.failed(id, ticket, false, partial)
             } else if (batch.getBoolean("replace") || scan) {
                 publisher.publish(id, ticket, revision, captions, w, h, scan, inPlace, partial)
             }
-        } catch (_: LinkageError) {
-            ocrStartupFailed = true
-            publisher.finish(NATIVE_FAILURE)
-        } catch (_: OcrInitException) {
-            ocrStartupFailed = true
-            publisher.finish("문자 인식 초기화 실패 · 앱을 다시 설치하거나 재시작하세요")
-        } catch (e: Exception) {
-            if (finishIfTimedOut(e, publisher::finish)) return
+        }
+
+        private fun failed(e: Exception) {
+            if (e is TranslationError && e.kind.suspends) return suspendSession(e.kind)
+            if (finishIfTimedOut(e, ::finish)) return
             if (!id.valid(ticket)) return
             if (!scan && e is DynamicDetectorCooldown) {
                 // Retire just this job. With no selected ticket, retained frames
@@ -214,17 +256,10 @@ internal class FrameJobRunner(
             // Limit local OCR rechecks. FailureGate independently controls network eligibility.
             stream.failed(ticket)
             publisher.failed(id, ticket, scan, error)
-        } finally {
-            val slot = bitmapSlot
-            captures.releaseWhenIdle(bitmap, ocr) {
-                slot.release()
-                stream.slotReleased()
-            }
         }
     }
 
-    // Called from the tail of the projection queue after its last producer.
-    fun drain(afterClose: () -> Unit) = jobs.drainWorker(afterClose) {
+    fun close() {
         releaseAll(captures::discard, scaled::discard, stripPixels::clear, patchPixels::clear,
             { translator?.close() }, { closeDrainedWorker(core, ocr) })
     }

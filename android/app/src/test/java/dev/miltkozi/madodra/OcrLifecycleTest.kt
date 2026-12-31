@@ -650,4 +650,75 @@ class OcrLifecycleTest {
         }.close()
         assertEquals(listOf(OcrTier.CPU_ALL, OcrTier.CPU_BASIC, OcrTier.CPU_ALL, OcrTier.CPU_BASIC), attempts)
     }
+
+    @Test fun thirdFailedCycleFallsBackOnlyForTheAffectedSizeAndAnnouncesOnce() {
+        var now = 0L
+        var attempts = 0
+        val pair = detectorPair()
+        DetectorSessions(pair, OcrAccelerator.NPU, { error("unexpected replacement") }, { fail() },
+            nowMs = { now }).use { sessions ->
+            fun detect() = sessions.detect(960, 544) { _, _, _ -> attempts++; throw OrtException("dynamic") }
+            repeat(2) {
+                now += assertThrows(DynamicDetectorCooldown::class.java) { detect() }.delayMs
+            }
+            assertTrue(assertThrows(DynamicDetectorFallback::class.java) { detect() }.first)
+            now += 60000
+            assertFalse(assertThrows(DynamicDetectorFallback::class.java) { detect() }.first)
+            assertEquals(6, attempts)
+            sessions.detect(320, 192) { _, _, _ -> floatArrayOf(.8f) }
+            sessions.detect(QNN_WIDTH, QNN_HEIGHT) { detector, _, _ ->
+                assertSame(pair.detector, detector)
+                floatArrayOf(.9f)
+            }
+            assertEquals(OcrAccelerator.NPU, sessions.resolved)
+        }
+    }
+
+    @Test fun switchedShapeSurvivesTemporaryFailureQueueEviction() {
+        var now = 0L
+        val pair = detectorPair()
+        DetectorSessions(pair, OcrAccelerator.NPU, { error("unexpected replacement") }, { fail() },
+            nowMs = { now }).use { sessions ->
+            fun broken(w: Int, h: Int) = sessions.detect(w, h) { _, _, _ -> throw OrtException("dynamic") }
+            repeat(2) {
+                now += assertThrows(DynamicDetectorCooldown::class.java) { broken(960, 544) }.delayMs
+            }
+            assertTrue(assertThrows(DynamicDetectorFallback::class.java) { broken(960, 544) }.first)
+            repeat(40) {
+                assertThrows(DynamicDetectorCooldown::class.java) { broken(32 * (it % 20 + 1), 96 + 32 * (it / 20)) }
+            }
+            now += 60000
+            val fallback = assertThrows(DynamicDetectorFallback::class.java) {
+                sessions.detect(960, 544) { _, _, _ -> error("switched detector invoked again") }
+            }
+            assertFalse(fallback.first)
+        }
+    }
+
+    @Test fun switchedShapeStaysOnMlKitAfterFixedQnnFailureReplacesThePair() {
+        var now = 0L
+        val qnn = detectorPair()
+        val cpu = detectorPair()
+        DetectorSessions(qnn, OcrAccelerator.NPU, { cpu }, {}, nowMs = { now }).use { sessions ->
+            fun broken() = sessions.detect(960, 544) { _, _, _ -> throw OrtException("dynamic") }
+            repeat(2) {
+                now += assertThrows(DynamicDetectorCooldown::class.java) { broken() }.delayMs
+            }
+            assertTrue(assertThrows(DynamicDetectorFallback::class.java) { broken() }.first)
+            sessions.detect(QNN_WIDTH, QNN_HEIGHT) { detector, _, _ ->
+                if (detector === qnn.detector) throw OrtException("fixed")
+                assertSame(cpu.detector, detector)
+                floatArrayOf(.9f)
+            }
+            assertEquals(OcrAccelerator.CPU, sessions.resolved)
+            val fallback = assertThrows(DynamicDetectorFallback::class.java) {
+                sessions.detect(960, 544) { _, _, _ -> error("switched shape ran on CPU") }
+            }
+            assertFalse(fallback.first)
+            sessions.detect(320, 192) { detector, _, _ ->
+                assertSame(cpu.detector, detector)
+                floatArrayOf(.9f)
+            }
+        }
+    }
 }

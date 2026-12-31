@@ -584,4 +584,58 @@ class OnnxMobileOcrTest {
             assertTrue(speaker.y < text.y)
         }
     }
+
+    @Test fun chapterRecoveryChecksNormalizedDigitsConfidenceAndOverlap() {
+        val probe = HomeProbe(Box(1198, 238, 132, 31), null)
+        val candidate = Line("３章スター＞", 1198, 238, 132, 31, .94f)
+        val original = Line("３章スタ", 1221, 240, 67, 27, .88f)
+        val nearby = original.copy(text = "イベント", confidence = .99f)
+        for (protected in listOf(original.copy(text = "３章スタート＞", confidence = .99f),
+            original.copy(text = "４章スタ"), original.copy(confidence = .98f), original.copy(x = 1325))) {
+            val rows = mutableListOf(protected, nearby)
+            probe.merge(rows, candidate)
+            assertEquals(listOf(protected, nearby), rows)
+        }
+        val rows = mutableListOf(original, nearby)
+        probe.merge(rows, candidate)
+        assertEquals(listOf(nearby, candidate.copy(text = "3章スタート")), rows)
+        val links = listOf(Line("光の間", 209, 657, 63, 30), Line("ガチャ", 918, 662, 62, 30))
+        assertTrue(homeProbes(links + original.copy(text = "３章スタート ＞"), 1544, 720).none { it.label == null })
+    }
+
+    @Test fun splitChapterDigitsMustAgreeWithTheRecoveredNumber() {
+        val probe = HomeProbe(Box(1198, 238, 132, 31), null)
+        val candidate = Line("4章スタート", 1198, 238, 132, 31, .98f)
+        val fragment = Line("章スタ", 1221, 241, 67, 25, .86f)
+        val prefix = Line("３", 1201, 240, 17, 26, .96f)
+        for (original in listOf(prefix, prefix.copy(text = "3"), prefix.copy(text = "１３"),
+            prefix.copy(x = 1184), prefix.copy(text = "4", confidence = .99f))) {
+            val rows = mutableListOf(original, fragment)
+            probe.merge(rows, candidate)
+            assertEquals(listOf(original, fragment), rows)
+        }
+        val otherRow = prefix.copy(y = 205)
+        val unrelated = prefix.copy(x = 1290)
+        val rows = mutableListOf(otherRow, unrelated, prefix.copy(text = "４"), fragment)
+        probe.merge(rows, candidate)
+        assertEquals(listOf(otherRow, unrelated, candidate), rows)
+    }
+
+    @Test fun splitTensDigitCannotBeDroppedFromChapterRecovery() {
+        val probe = HomeProbe(Box(1198, 238, 132, 31), null)
+        val candidate = Line("2章スタート", 1198, 238, 132, 31, .98f)
+        for ((digit, rest) in listOf("1" to "２章スタ", "１" to "2章スタ")) {
+            val prefix = Line(digit, 1201, 240, 17, 26, .96f)
+            val fragment = Line(rest, 1221, 241, 82, 25, .86f)
+            val rows = mutableListOf(fragment, prefix)
+            probe.merge(rows, candidate)
+            assertEquals(listOf(fragment, prefix), rows)
+            probe.merge(rows, candidate.copy(text = "１２章スター"))
+            assertEquals(listOf(candidate.copy(text = "12章スタート")), rows)
+            val otherRow = prefix.copy(y = 205)
+            val separate = mutableListOf(otherRow, fragment)
+            probe.merge(separate, candidate)
+            assertEquals(listOf(otherRow, candidate), separate)
+        }
+    }
 }

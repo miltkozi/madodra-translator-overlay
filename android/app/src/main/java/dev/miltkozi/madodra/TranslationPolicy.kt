@@ -22,6 +22,10 @@ internal class CaptureGeneration {
     @Synchronized fun nextLayer(): Long = ++layer
     @Synchronized fun currentLayer(revision: Long) = active && layer == revision
 
+    // Selecting a new job does not retire the previously committed layer.
+    fun canPresent(ticket: Long, revision: Long) =
+        if (revision == 0L) valid(ticket) else currentLayer(revision)
+
     @Synchronized fun selectHud(revision: Long, visible: Boolean): Boolean {
         if (!active || revision < hudRevision || (visible && revision == hudRevision)) return false
         hudRevision = revision

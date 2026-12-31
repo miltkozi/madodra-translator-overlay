@@ -13,7 +13,8 @@ internal class FramePipeline(
     windows: () -> OverlayController?,
     private val diagnostic: Boolean,
     private val restart: () -> Unit,
-    private val finishWith: (String) -> Unit
+    private val finishWith: (String) -> Unit,
+    jobs: java.util.concurrent.ExecutorService
 ) {
     private val layers = lazy(windows)
     private val overlay by layers
@@ -23,12 +24,12 @@ internal class FramePipeline(
     private val core = MobileCore()
     private val trace = CaptureTrace { android.util.Log.d("MadodraCapture", it) }
     private val publisher = FramePublisher(context, session, state, layers, thermalStatus, restart, finishWith)
-    private val runner = FrameJobRunner(context, session.frames, core, trace, publisher)
+    private val runner = FrameJobRunner(context, session.frames, core, trace, publisher, jobs)
     private val reader = FrameReader(session, core, verifier, layers, thermalStatus, diagnostic, trace, runner, publisher)
 
     fun initialize(settings: Settings) = runner.initialize(settings)
     fun probeCleared() = publisher.cleared()
-    fun drain(afterClose: () -> Unit) = runner.drain(afterClose)
+    fun close() = runner.close()
 
     fun start(id: CaptureGeneration, w: Int, h: Int) {
         val active = state.active

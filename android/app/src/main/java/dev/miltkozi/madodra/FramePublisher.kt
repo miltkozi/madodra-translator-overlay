@@ -5,7 +5,7 @@ import android.graphics.Bitmap
 import android.widget.Toast
 import org.json.JSONArray
 
-/** Publishes only current tickets on main. A frozen scan gets a dismissal-only reader. */
+/** Publishes committed layers on main. A frozen scan gets a dismissal-only reader. */
 internal class FramePublisher(
     private val context: Context,
     private val session: ProjectionSession,
@@ -18,7 +18,7 @@ internal class FramePublisher(
     companion object {
         fun present(id: CaptureGeneration, ticket: Long, state: CaptureState, scan: Boolean,
                     captions: List<Caption>, show: () -> Unit, restart: () -> Unit, revision: Long = 0L) {
-            if (!id.valid(ticket) || (revision != 0L && !id.currentLayer(revision))) return
+            if (!id.canPresent(ticket, revision)) return
             if (scan) {
                 state.published(captions.isNotEmpty())
                 if (captions.isEmpty()) {
@@ -76,17 +76,13 @@ internal class FramePublisher(
     }
 
     fun notifyFallback(message: String) {
-        main.post { Toast.makeText(context, message, Toast.LENGTH_LONG).show() }
+        main.post { if (!session.stopping()) Toast.makeText(context, message, Toast.LENGTH_LONG).show() }
     }
 
     fun publish(id: CaptureGeneration, ticket: Long, revision: Long, captions: List<Caption>, w: Int, h: Int,
                 scan: Boolean, inPlace: Boolean, partial: TranslationError?) {
         main.post {
-            if (!id.valid(ticket) || (revision != 0L && !id.currentLayer(revision))) return@post
-            if (partial?.kind?.suspends == true) {
-                finishWith(partial.kind.description + " · 설정 확인 후 공유를 다시 시작하세요")
-                return@post
-            }
+            if (!id.canPresent(ticket, revision)) return@post
             if (partial != null && (scan || !partial.suppressedRequest))
                 Toast.makeText(context, partial.kind.description, Toast.LENGTH_SHORT).show()
             if (scan && captions.isEmpty() && partial == null)
@@ -107,13 +103,9 @@ internal class FramePublisher(
     fun failed(id: CaptureGeneration, ticket: Long, scan: Boolean, error: TranslationError?) {
         main.post {
             if (!id.valid(ticket)) return@post
-            if (error != null && error.kind.suspends) {
-                finishWith(error.kind.description + " · 설정 확인 후 공유를 다시 시작하세요")
-            } else {
-                if (scan) { state.choose(Mode.UI_IDLE); restart() }
-                if (scan || error?.suppressedRequest != true)
-                    Toast.makeText(context, error?.kind?.description ?: "인식 실패 · 다시 시도합니다", Toast.LENGTH_SHORT).show()
-            }
+            if (scan) { state.choose(Mode.UI_IDLE); restart() }
+            if (scan || error?.suppressedRequest != true)
+                Toast.makeText(context, error?.kind?.description ?: "인식 실패 · 다시 시도합니다", Toast.LENGTH_SHORT).show()
         }
     }
 

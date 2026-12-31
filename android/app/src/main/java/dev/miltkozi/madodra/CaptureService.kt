@@ -6,12 +6,31 @@ import android.content.pm.ServiceInfo
 import android.content.res.Configuration as DeviceConfiguration
 import android.os.*
 import android.widget.Toast
+import java.util.concurrent.Executors
+
+// Main-thread ownership. Display restarts reuse this session, never its startup token.
+internal class CaptureStartup {
+    private var current: Any? = null
+    var ready = false
+        private set
+
+    fun begin() = Any().also { current = it; ready = false }
+    fun stop() { current = null; ready = false }
+    fun complete(token: Any, start: () -> Unit) {
+        if (current !== token || ready) return
+        ready = true
+        start()
+    }
+}
 
 class CaptureService : Service() {
     private val main = Handler(Looper.getMainLooper())
     private val thread = HandlerThread("projection")
     private lateinit var session: ProjectionSession
     private lateinit var verifier: ExclusionVerifier
+    private val jobs = Executors.newSingleThreadExecutor()
+    private val startup = CaptureStartup()
+    // Written and closed on jobs. Main reads only after the startup handoff.
     private var pipeline: FramePipeline? = null
     private val status = ServiceStatus()
     private val state = CaptureState()
@@ -53,7 +72,7 @@ class CaptureService : Service() {
             return START_NOT_STICKY
         }
         val reply = intent.getParcelableExtra<ResultReceiver>("receiver")
-        if (session.opened) {
+        if (stopping || session.opened) {
             reply?.send(0, Bundle().apply { putString("status", "기존 공유를 먼저 중지하세요") })
             return START_NOT_STICKY
         }
@@ -62,11 +81,10 @@ class CaptureService : Service() {
             foreground()
             val token = requireNotNull(intent.getParcelableExtra<Intent>("consent"))
             session.open(token)
-            val bounds = session.wm.maximumWindowMetrics.bounds
             diagnostic = intent.getBooleanExtra("diagnostic", false)
             probeDiagnostic = diagnostic && intent.getBooleanExtra("probe", false)
             val requested = probeDiagnostic || (!diagnostic && intent.getBooleanExtra("place", true))
-            state.beginSession(Build.VERSION.SDK_INT, requested, bounds.width(), bounds.height(), session.rotation)
+            session.begin(requested)
             if (probeDiagnostic && state.exclusion != ExclusionState.PROBING) {
                 finishWith(unknownProbe.report())
                 return START_NOT_STICKY
@@ -74,9 +92,37 @@ class CaptureService : Service() {
             if (probeDiagnostic) main.postDelayed({
                 if (!stopping) finishWith(timeoutProbe.report())
             }, 12000)
-            val worker = FramePipeline(this, session, state, verifier, { overlay }, diagnostic, ::restart, ::finishWith)
+            val tokenId = startup.begin()
+            jobs.execute { initialize(tokenId) }
+        } catch (_: LinkageError) {
+            finishWith(NATIVE_FAILURE)
+        } catch (_: Exception) { finishWith("화면 공유 시작 실패 · 권한과 설정을 확인하세요") }
+        return START_NOT_STICKY
+    }
+
+    private fun initialize(token: Any) {
+        val failure = try {
+            val worker = FramePipeline(this, session, state, verifier, { overlay }, diagnostic,
+                ::restart, ::finishWith, jobs)
             pipeline = worker
             if (!diagnostic) worker.initialize(Settings(this))
+            null
+        } catch (_: LinkageError) {
+            NATIVE_FAILURE
+        } catch (e: TranslationError) {
+            e.kind.description
+        } catch (_: Exception) {
+            "화면 공유 시작 실패 · 권한과 설정을 확인하세요"
+        }
+        main.post {
+            startup.complete(token) {
+                if (failure != null) finishWith(failure) else startFrames()
+            }
+        }
+    }
+
+    private fun startFrames() {
+        try {
             if (!diagnostic || probeDiagnostic) {
                 overlay = OverlayController(session.visualContext, session.wm) { next ->
                     if (!diagnostic && state.exclusion != ExclusionState.PROBING) {
@@ -88,15 +134,13 @@ class CaptureService : Service() {
                 }
             }
             restart()
-        } catch (_: LinkageError) {
-            finishWith(NATIVE_FAILURE)
         } catch (_: Exception) { finishWith("화면 공유 시작 실패 · 권한과 설정을 확인하세요") }
-        return START_NOT_STICKY
     }
 
     private fun stopCapture(message: String = "화면 공유 중지됨") {
         if (stopping) return
         stopping = true
+        startup.stop()
         generation.invalidate()
         status.finish(message)
         stopSelf()
@@ -114,7 +158,7 @@ class CaptureService : Service() {
     }
 
     private fun restart() {
-        if (stopping) return
+        if (!startup.ready || stopping) return
         generation.invalidate()
         val id = CaptureGeneration().also { generation = it }
         try {
@@ -156,6 +200,7 @@ class CaptureService : Service() {
 
     override fun onDestroy() {
         stopping = true
+        startup.stop()
         generation.invalidate()
         status.finish("화면 공유 중지됨")
         session.unregister { overlay?.close() }
@@ -165,9 +210,7 @@ class CaptureService : Service() {
             try {
                 session.closeDisplay()
             } finally {
-                val worker = pipeline
-                if (worker == null) thread.quitSafely()
-                else worker.drain { thread.quitSafely() }
+                jobs.drainWorker({ thread.quitSafely() }) { pipeline?.close() }
             }
         }
         try { stopForeground(STOP_FOREGROUND_REMOVE) } finally { super.onDestroy() }

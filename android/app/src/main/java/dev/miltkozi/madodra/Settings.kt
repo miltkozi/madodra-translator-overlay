@@ -1,95 +1,14 @@
 package dev.miltkozi.madodra
 
-import android.annotation.SuppressLint
 import android.content.Context
-import android.content.SharedPreferences
-import android.security.keystore.KeyGenParameterSpec
-import android.security.keystore.KeyProperties
-import android.util.Base64
-import java.security.KeyStore
-import javax.crypto.Cipher
-import javax.crypto.KeyGenerator
-import javax.crypto.SecretKey
-import javax.crypto.spec.GCMParameterSpec
 
-private fun slot(provider: Provider, origin: String) = provider.key + "|" + origin
-
-// KTX edit(commit = true) discards the result. Report failed writes to the caller.
-@SuppressLint("UseKtx")
-private inline fun SharedPreferences.commitChecked(change: SharedPreferences.Editor.() -> Unit) {
-    val editor = edit()
-    editor.change()
-    check(editor.commit())
+internal fun modelDraft(value: String): String? = value.takeIf {
+    it.length <= 4096 && runCatching { it.utf8().size <= 4096 }.getOrDefault(false)
 }
 
-class KeyStoreSecretStore(context: Context) {
-    private val prefs = context.getSharedPreferences("credentials", Context.MODE_PRIVATE)
-    private val alias = "madodra.translation.v1"
-
-    private fun key(): SecretKey = synchronized(KeyStoreSecretStore::class.java) {
-        val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        store.getKey(alias, null) as? SecretKey ?: KeyGenerator.getInstance("AES", "AndroidKeyStore").run {
-            init(KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
-                .setKeySize(256).setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).build())
-            generateKey()
-        }
-    }
-
-    internal fun encrypt(provider: Provider, origin: String, value: String) =
-        SecretCipher(key()).encrypt(provider, origin, value)
-
-    internal fun decrypt(provider: Provider, origin: String, value: ByteArray) =
-        SecretCipher(key()).decrypt(provider, origin, value)
-
-    fun save(provider: Provider, origin: String, value: String) {
-        val encoded = Base64.encodeToString(encrypt(provider, origin, value), Base64.NO_WRAP)
-        prefs.commitChecked { putString(slot(provider, origin), encoded) }
-    }
-    fun read(provider: Provider, origin: String): String {
-        val raw = prefs.all[slot(provider, origin)] ?: return ""
-        val encoded = raw as? String ?: throw TranslationError(Failure.Auth)
-        return decrypt(provider, origin, Base64.decode(encoded, Base64.NO_WRAP))
-    }
-    fun remove(provider: Provider, origin: String) {
-        prefs.commitChecked { remove(slot(provider, origin)) }
-    }
-
-    internal fun status(provider: Provider, origin: String) = storedKeyStatus { read(provider, origin) }
-}
-
-internal enum class StoredKey { MISSING, VALID, DAMAGED }
-
-// Only the classification may leave the worker. A broken entry still needs a delete action.
-internal fun storedKeyStatus(read: () -> String): StoredKey = try {
-    val value = read()
-    when {
-        value.isEmpty() -> StoredKey.MISSING
-        value.isBlank() -> StoredKey.DAMAGED
-        else -> StoredKey.VALID
-    }
-} catch (_: Exception) {
-    StoredKey.DAMAGED
-}
-
-internal class SecretCipher(private val key: SecretKey) {
-    fun encrypt(provider: Provider, origin: String, value: String): ByteArray {
-        require(value.all { it.code in 33..126 } && value.length in 1..4096)
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.ENCRYPT_MODE, key)
-        cipher.updateAAD(slot(provider, origin).utf8())
-        check(cipher.iv.size == 12)
-        return cipher.iv + cipher.doFinal(value.utf8())
-    }
-
-    fun decrypt(provider: Provider, origin: String, value: ByteArray): String {
-        require(value.size > 28)
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, value, 0, 12))
-        cipher.updateAAD(slot(provider, origin).utf8())
-        return cipher.doFinal(value, 12, value.size - 12).strictText()
-    }
-
+internal fun Configuration.validateModel() {
+    require(modelDraft(model) != null)
+    if (provider == Provider.OPENAI || provider == Provider.PFN_PLAMO) require(model.isNotBlank())
 }
 
 enum class OcrChoice(val key: String, val title: String) {
@@ -179,6 +98,7 @@ class Settings(private val context: Context) {
     @androidx.annotation.WorkerThread
     internal fun serverState(config: Configuration): ServerState {
         val ep = try {
+            config.validateModel()
             MobileCore().use { it.validate(config) }
         } catch (_: Exception) {
             return ServerState()
@@ -190,20 +110,15 @@ class Settings(private val context: Context) {
         return ServerState(saved, ep.needsKey, secrets.status(config.provider, ep.origin))
     }
 
-    private fun SharedPreferences.Editor.advanced(terms: String, ocr: OcrSelection) {
-        putString("terms", terms)
-        if (ocr.automatic) {
-            remove(OcrChoice.PREFERENCE)
-            remove(OcrAccelerator.PREFERENCE)
-        } else {
-            putString(OcrChoice.PREFERENCE, ocr.engine.key)
-            putString(OcrAccelerator.PREFERENCE, ocr.accelerator.key)
-        }
-    }
+    private fun advanced(terms: String, ocr: OcrSelection) = mapOf(
+        "terms" to terms,
+        OcrChoice.PREFERENCE to ocr.engine.key.takeUnless { ocr.automatic },
+        OcrAccelerator.PREFERENCE to ocr.accelerator.key.takeUnless { ocr.automatic }
+    )
 
     internal fun saveAdvanced(terms: String, ocr: OcrSelection) {
         MobileCore().use { it.load(glossary(terms)) }
-        prefs.commitChecked { advanced(terms, ocr) }
+        PreferenceFile(prefs).commit(advanced(terms, ocr))
     }
 
     fun save(config: Configuration, key: String, terms: String, engine: OcrChoice? = null,
@@ -215,22 +130,25 @@ class Settings(private val context: Context) {
 
     internal fun saveServer(config: Configuration, key: String, terms: String = overrides,
                             ocr: OcrSelection = selection) = MobileCore().use { core ->
+        config.validateModel()
         val ep = core.validate(config)
         core.load(glossary(terms))
         val p = config.provider
-        if (p == Provider.OPENAI || p == Provider.PFN_PLAMO) require(config.model.isNotBlank())
-        if (key.isNotEmpty()) secrets.save(p, ep.origin, key)
-        else when (secrets.status(p, ep.origin)) {
-            StoredKey.DAMAGED -> throw TranslationError(Failure.Auth)
-            StoredKey.MISSING -> if (ep.needsKey) throw TranslationError(Failure.Auth)
-            StoredKey.VALID -> Unit
+        val changes = advanced(terms, ocr).toMutableMap().apply {
+            put("provider", p.key)
+            put(p.key + ".url", config.url)
+            put(p.key + ".model", config.model)
+            if (p == Provider.AZURE) put("region", config.region)
         }
-        prefs.commitChecked {
-            putString("provider", p.key)
-            putString(p.key + ".url", config.url)
-            putString(p.key + ".model", config.model)
-            advanced(terms, ocr)
-            if (p == Provider.AZURE) putString("region", config.region)
+        if (key.isNotEmpty()) secrets.save(p, ep.origin, key, changes)
+        else synchronized(SettingsLock) {
+            when (secrets.status(p, ep.origin)) {
+                StoredKey.DAMAGED -> throw TranslationError(Failure.Auth)
+                StoredKey.MISSING, StoredKey.ORPHANED -> if (ep.needsKey) throw TranslationError(Failure.Auth)
+                StoredKey.VALID -> Unit
+            }
+            PreferenceFile(prefs).commit(changes)
+            secrets.cleanupInactive(p, ep.origin)
         }
         reader.damaged = false
     }
@@ -239,12 +157,15 @@ class Settings(private val context: Context) {
         secrets.remove(config.provider, it.validate(config).origin)
     }
 
-    fun backend(core: MobileCore): Translator {
+    fun backend(core: MobileCore, suspendSession: (Failure) -> Unit = {}): Translator = synchronized(SettingsLock) {
         val config = configuration()
         if (needsRepair) throw TranslationError(Failure.Endpoint)
-        val ep = try { core.validate(config) } catch (_: IllegalArgumentException) {
+        val ep = try {
+            config.validateModel()
+            core.validate(config)
+        } catch (_: IllegalArgumentException) {
             throw TranslationError(Failure.Endpoint)
         }
-        return Translator(config, ep, secrets.read(config.provider, ep.origin))
+        Translator(config, ep, secrets.read(config.provider, ep.origin), suspendSession = suspendSession)
     }
 }

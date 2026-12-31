@@ -159,6 +159,24 @@ class DeviceTest {
         assertThrows(AEADBadTagException::class.java) { store.decrypt(Provider.OPENAI, "https://example.org:8443", data) }
     }
 
+    @Test fun legacyCiphertextIsReadableUntilAVersionedSaveSucceeds() {
+        val origin = "https://legacy-fixture.invalid:443"
+        val provider = Provider.PLAMO
+        val base = provider.key + "|" + origin
+        val store = KeyStoreSecretStore(context)
+        val prefs = context.getSharedPreferences("credentials", 0)
+        try {
+            val original = store.encrypt(provider, origin, "legacy-test")
+            val encoded = android.util.Base64.encodeToString(original, android.util.Base64.NO_WRAP)
+            assertTrue(prefs.edit().putString(base, encoded).commit())
+            assertEquals("legacy-test", store.read(provider, origin))
+            assertEquals(encoded, prefs.getString(base, null))
+            store.save(provider, origin, "updated-test")
+            assertFalse(prefs.contains(base))
+            assertEquals("updated-test", KeyStoreSecretStore(context).read(provider, origin))
+        } finally { store.remove(provider, origin) }
+    }
+
     @Test fun persistedSecretAndRemoval() {
         val origin = "https://fixture.invalid:443"
         val store = KeyStoreSecretStore(context)

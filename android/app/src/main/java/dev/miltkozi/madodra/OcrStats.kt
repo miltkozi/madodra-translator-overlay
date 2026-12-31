@@ -64,7 +64,7 @@ internal class OcrStats {
             val engine = if (actual == OcrChoice.MLKIT) {
                 resolved = OcrAccelerator.CPU
                 MlKitJapaneseOcrEngine().also { it.stats = this }
-            } else OnnxMobileOcrEngine(context, actual, accelerator, this, selection.cpuEngine) {
+            } else OnnxMobileOcrEngine(context, actual, accelerator, this, selection.cpuEngine, notify) {
                 val cpu = if (selection.cpuEngine != actual) "Hybrid 5S · CPU" else "CPU"
                 notify("${accelerator.name} 가속 미지원/실패 · $cpu 모드로 전환됨")
             }
