@@ -527,7 +527,8 @@ void repairLabel(Str& s){
         }
     }
     if(s.starts_with(L"条件")){
-        auto party=s.find_first_not_of(L" 　",2);
+        // The crossed swords between the two labels can decode as č.
+        auto party=s.find_first_not_of(L" 　č",2);
         if(party!=Str::npos && party>2 && View(s).substr(party).starts_with(L"パーティ"))
             s.erase(2,party-2);
     }

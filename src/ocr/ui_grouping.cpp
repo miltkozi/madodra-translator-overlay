@@ -50,27 +50,15 @@ void recoverTail(const Frame& f,Rect view,Block& b){
     }
 }
 }
-// The power value and the party number share a baseline. Never cover
-// the power value when the recognizer returns both in one box.
-static void partyCaption(Block& b, Rect view) {
-    auto& text=b.ja;
-    if(text.empty())return;
-    const size_t last=text.find_last_not_of(L"0123456789０１２３４５６７８９");
-    if(last==Str::npos || last+1==text.size())return;
-    std::wstring_view prefix(text.data(),last+1);
-    while(prefix.ends_with(L' ') || prefix.ends_with(L'　'))prefix.remove_suffix(1);
-    if(!textRules::partyPrefix(prefix))return;
-    Str number=text.substr(last+1);
-    auto& r=b.box;
-    int start=0;
-    if(inside(r,hud::leftPower.pixels(view)))start=view.x+view.w*hud::partyLeft/1000;
-    if(inside(r,hud::rightPower.pixels(view)))start=view.x+view.w*hud::partyRight/1000;
-    if(!start || r.right()<=start+r.h)return;
-    if(r.x<start){r.w=r.right()-start;r.x=start;}
-    b.lines={r};
-    text=Str(textRules::party)+number;
-    b.ko=Str(textRules::partyNumberKo)+number;
-    b.clipped=true;
+// Normalize only default names. A custom name may end in パーティ2.
+std::wstring_view defaultPartyNumber(std::wstring_view name){
+    while(name.starts_with(L' ') || name.starts_with(L'　'))name.remove_prefix(1);
+    if(name.starts_with(textRules::party))name.remove_prefix(4);
+    else if(name.starts_with(L"Party"))name.remove_prefix(5);
+    else return {};
+    while(name.starts_with(L' ') || name.starts_with(L'　'))name.remove_prefix(1);
+    while(name.ends_with(L' ') || name.ends_with(L'　'))name.remove_suffix(1);
+    return name.find_first_not_of(textRules::digits)==name.npos?name:std::wstring_view{};
 }
 static void eventBonus(Block& b,Rect view){
     // The E/up-arrow can be read as E, 回, or omitted from the text
@@ -234,8 +222,34 @@ static int questStatRule(const Frame& f,Rect v,Rect row){
     if(search.h<2 || search.y<0 || search.bottom()>f.h)return 0;
     return verticalRule(f,search,16,180,12);
 }
-static int questDivider(const Frame& f,Rect v,const Blocks& rows){
-    if(!supportedView(v.w,v.h))return 0;
+static size_t partyPowerEnd(const Block& b,Rect v,int divider);
+static bool explicitPartyDivider(std::wstring_view text,size_t start){
+    return text.substr(0,start).find_first_of(L"|｜¦")!=text.npos;
+}
+// A vertical stroke can cross several unrelated rows. Verify the name
+// boundary on this baseline both when finding the rule and when clipping.
+static size_t centeredPartyStart(const Block& b,Rect v,int rule,const Blocks& rows){
+    auto start=partyPowerEnd(b,v,rule);
+    if(!start || start==b.ja.size())return 0;
+    std::wstring_view text=b.ja;
+    if(explicitPartyDivider(text,start))return start;
+    auto name=text.substr(start);
+    for(std::wstring_view token:{L"パーティ",L"Party"}){
+        auto pos=name.rfind(token);
+        if(pos==name.npos)continue;
+        // Whitespace can also precede a quantity such as 100 回パーティ編成.
+        if(name.ends_with(token) || !defaultPartyNumber(name.substr(pos)).empty())return start;
+    }
+    const auto band=hud::carouselRewards.pixels(v);
+    for(const auto& anchor:rows){
+        auto r=anchor.box;
+        if(!inside(r,band) || abs(r.y+r.h/2-b.box.y-b.box.h/2)>=v.h/45)continue;
+        if((anchor.ja==textRules::party && r.right()<=b.box.x) ||
+           (anchor.ja==textRules::formation && r.x>=b.box.right()))return start;
+    }
+    return 0;
+}
+static int centeredQuestDivider(const Frame& f,Rect v,const Blocks& rows){
     // The centered Rank dialog has two short divider segments in the
     // same column, well to the left of the sliding party panel.
     bool rank=std::ranges::any_of(rows,[&](const Block& b){
@@ -249,14 +263,23 @@ static int questDivider(const Frame& f,Rect v,const Blocks& rows){
     // Rankless quests have only one rule. Follow the detected party
     // baseline instead of requiring the two fixed Rank-dialog heights.
     for(const auto& b:rows){
-        if(!b.ja.contains(textRules::party) || !inside(b.box,hud::questParty.pixels(v)))continue;
+        if(!inside(b.box,hud::questParty.pixels(v)) || b.ja.empty())continue;
+        const bool party=b.ja.contains(textRules::party) || b.ja.contains(L"Party");
+        const bool numbered=textRules::digits.contains(b.ja.front());
+        if(!party && !numbered)continue;
         int rule=questStatRule(f,v,b.box);
-        if(rule && b.box.right()>rule)return rule;
+        if(!rule || b.box.right()<=rule)continue;
+        if(!numbered)return rule;
+        if(centeredPartyStart(b,v,rule,rows))return rule;
     }
+    return 0;
+}
+struct PanelDivider { int x; bool measured; };
+static PanelDivider panelDivider(const Frame& f,Rect v,const Blocks& rows){
     for(auto& b:rows)if(b.ja.ends_with(textRules::attribute) && b.ja.find_first_of(L"？?")!=Str::npos &&
                          inside(b.box,hud::questLabels.pixels(v))){
         auto rule=verticalRule(f,hudBox(v,2670,1170,2790,1260),16,180,10);
-        if(rule)return rule;
+        if(rule)return {rule,true};
     }
     bool anchored=false;
     int power=0,party=0,condition=0;
@@ -271,7 +294,8 @@ static int questDivider(const Frame& f,Rect v,const Blocks& rows){
     // During entry the buttons are still off-screen. The aligned power
     // rows and condition travel together, including the numeric column.
     bool aligned=power && party && abs(power-party)<=v.w/80;
-    if(!anchored && !(aligned && condition && abs(condition-power-scaledInt(hud::powerOffset,v.w,3840))<=v.w/60))return 0;
+    anchored|=aligned && condition && abs(condition-power-scaledInt(hud::powerOffset,v.w,3840))<=v.w/60;
+    if(!anchored && !party)return {};
     const auto panel=hud::questDivider.pixels(v);
     auto search=panel;
     int expected=v.x+scaledInt(hud::questRule,v.w,3840);
@@ -288,9 +312,133 @@ static int questDivider(const Frame& f,Rect v,const Blocks& rows){
     if(!rule && search!=panel)rule=locate(panel);
     // Offsets refer to the centre of the four-pixel rule. At subpixel
     // widths protect the whole detected column on the numeric side.
-    return rule?rule+std::max(1,scaledInt(2,v.w,3840)):expected;
+    if(rule)return {rule+std::max(1,scaledInt(2,v.w,3840)),true};
+    return {anchored?expected:0,false};
 }
-static void questRowCaption(const Frame& f,Block& b,Rect view,int divider,bool carousel){
+static constexpr std::wstring_view partySeparators=L" 　\t|｜¦";
+// Return the first character after the power and optional rule. Reject
+// malformed thousands groups rather than consuming a digit from the name.
+static size_t partyPowerEnd(const Block& b,Rect v,int divider){
+    int width=divider-b.box.x;
+    if(width<v.w/40 || width>v.w/10)return 0;
+    std::wstring_view s=b.ja;
+    auto end=std::min(s.size(),s.find_first_not_of(L"0123456789０１２３４５６７８９,，"));
+    if(!end)return 0;
+    const bool attached=end<s.size() && !partySeparators.contains(s[end]);
+    auto value=s.substr(0,end);
+    auto comma=value.find_first_of(L",，");
+    if(comma==Str::npos){
+        if(end<3 || end>5)return 0;
+        if(attached){
+            // With no separator a leading name digit can join the power.
+            // Check the minimum source width including the thousands
+            // comma and gutter. Ones have a narrower advance in this font.
+            int advance=end>3?52:30;
+            for(auto digit:value)advance+=((digit==L'1' || digit==L'１')?28:44);
+            if(width<scaledInt(advance,v.w,3840))return 0;
+        }
+    }else if(!comma || comma>3 || end!=comma+4 || value.find_first_of(L",，",comma+1)!=Str::npos)return 0;
+    return std::min(s.size(),s.find_first_not_of(partySeparators,end));
+}
+
+// The moving quest panel shares a divider with the recommendation above.
+static Rect partyNameCell(Rect v,PanelDivider rule,const Blocks& rows){
+    const int divider=rule.x;
+    if(divider<=v.x+v.w/2)return {};
+    auto edit=std::ranges::find_if(rows,[&](const Block& b){
+        return b.ja==textRules::formation && inside(b.box,hud::formationButton.pixels(v));
+    });
+    const auto band=hud::partyLabel.pixels(v);
+    auto label=[&](const Block& b){
+        return b.ja==textRules::party && inside(b.box,band) && b.box.right()<divider-v.w/16;
+    };
+    // With only one control, require a physical rule and a merged power
+    // on the same baseline. Only the button can bound an empty OCR crop.
+    auto anchor=edit;
+    if(anchor==rows.end()){
+        if(!rule.measured)return {};
+        anchor=std::ranges::find_if(rows,label);
+        if(anchor==rows.end())return {};
+    }
+    const int cy=anchor->box.y+anchor->box.h/2;
+    const int left=divider+std::max(1,scaledInt(8,v.w,3840));
+    const int stop=edit!=rows.end()?edit->box.x:band.right();
+    const int right=edit!=rows.end()?stop-v.w/50:stop;
+    if(right-left<v.w/12 || right-left>v.w/4)return {};
+    const Rect cell{left,cy-v.h/36,right-left,v.h/18};
+    for(const auto& b:rows){
+        if(!inside(b.box,band) || abs(b.box.y+b.box.h/2-cy)>=v.h/45)continue;
+        if(edit!=rows.end() && label(b))return cell;
+        if(rule.measured && b.box.right()>left && b.box.right()<=stop){
+            auto end=partyPowerEnd(b,v,divider);
+            if(end && end<b.ja.size())return cell;
+        }
+    }
+    return {};
+}
+
+struct QuestColumns { int divider; Rect partyCell; };
+static QuestColumns questColumns(const Frame& f,Rect v,const Blocks& rows){
+    if(!supportedView(v.w,v.h))return {};
+    const auto divider=panelDivider(f,v,rows);
+    const auto cell=partyNameCell(v,divider,rows);
+    // The right panel's label also falls in the centered quest search
+    // area. A background stroke must not override two aligned controls.
+    if(!cell.w){
+        if(int rule=centeredQuestDivider(f,v,rows))return {rule,{}};
+    }
+    return {divider.x,cell};
+}
+
+static void partyCaption(Block& b,Rect view,int divider){
+    const auto r=b.box;
+    const bool centered=inside(r,hud::leftPower.pixels(view));
+    if(!centered && !inside(r,hud::rightPower.pixels(view)))return;
+    int start=view.x+view.w*(centered?hud::partyLeft:hud::partyRight)/1000;
+    auto digits=defaultPartyNumber(b.ja);
+    size_t prefix=0;
+    if(digits.empty()){
+        // A blurred rule or missing control can defeat normal splitting.
+        // In the known power column accept an explicit bar or exact default.
+        int pad=scaledInt(16,view.w,3840);
+        if(!divider || centered!=(divider<view.x+view.w/2))divider=start-pad;
+        prefix=partyPowerEnd(b,view,divider);
+        if(!prefix || prefix==b.ja.size())return;
+        digits=defaultPartyNumber(std::wstring_view(b.ja).substr(prefix));
+        if(digits.empty() && !explicitPartyDivider(b.ja,prefix))return;
+        start=std::max(start,divider+pad);
+    }
+    if(r.right()<=start+r.h)return;
+    inset(b,start);
+    b.lines={b.box};
+    b.ruby.clear();
+    if(digits.empty())b.ja.erase(0,prefix);
+    else{
+        Str number(digits);
+        b.ja=textRules::party+number;
+        b.ko=textRules::partyNumberKo+number;
+    }
+    b.clipped=b.singleLine=true;
+}
+
+Rect missingQuestPartyName(const Frame& f,Rect v,const Blocks& rows){
+    if(std::ranges::find(rows,textRules::formation,&Block::ja)==rows.end())return {};
+    const auto [divider,cell]=questColumns(f,v,rows);
+    if(!cell.w)return {};
+    bool power=false;
+    for(const auto& b:rows){
+        if(b.ja.empty() || !inside(b.box,{v.x,cell.y,v.w,cell.h}))continue;
+        if(abs(b.box.x+b.box.w/2-divider)<=v.w/100 && b.box.w<=v.w/50 &&
+           b.ja.find_first_not_of(partySeparators)==Str::npos)continue;
+        if(abs(b.box.right()-divider)<=v.w/50 && partyPowerEnd(b,v,divider)==b.ja.size())power=true;
+        // Latin and single-character names are occupied even when the
+        // general translation filter would keep their native lettering.
+        else if(b.box.x<cell.right() && b.box.right()>cell.x)return {};
+    }
+    return power?cell:Rect{};
+}
+
+static void questRowCaption(const Frame& f,Block& b,Rect view,int divider,Rect partyCell,bool carousel,const Blocks& rows){
     // A carousel recommendation precedes an icon and a native numeric value.
     if(carousel && recommendation(b,view)){
         b.ja=textRules::recommended;
@@ -312,15 +460,18 @@ static void questRowCaption(const Frame& f,Block& b,Rect view,int divider,bool c
         if(stats && b.box.right()>divider && (b.box.x<divider || numbered)){
             const int rule=questStatRule(f,view,b.box);
             if(!rule || abs(rule-divider)>std::max(2,view.w/600))return;
-            auto pos=b.ja.find(textRules::party);
             if(b.ja.ends_with(textRules::attribute)){
                 b.ja=textRules::attribute;
                 b.ko=textRules::attributeKo;
-            }else if(pos!=Str::npos && b.ja.find_first_not_of(L" 　0123456789０１２３４５６７８９",pos+4)==Str::npos){
-                auto number=trim(b.ja.substr(pos+4));
-                b.ja=textRules::party+number;
-                b.ko=textRules::partyKo+number;
-            }else return;
+            }else{
+                auto start=centeredPartyStart(b,view,rule,rows);
+                if(start)b.ja.erase(0,start);
+                Str number(defaultPartyNumber(b.ja));
+                if(!number.empty() || b.ja==textRules::party){
+                    b.ja=textRules::party+number;
+                    b.ko=textRules::partyKo+number;
+                }else if(!start)return;
+            }
             inset(b,rule+scaledInt(16,view.w,3840));
             b.clipped=true;
             b.ruby.clear();
@@ -339,7 +490,12 @@ static void questRowCaption(const Frame& f,Block& b,Rect view,int divider,bool c
         b.ko=textRules::attributeKo;
         inset(b,rightCol);
         b.clipped=b.singleLine=true;
-    }else if(b.ja.contains(textRules::party) && b.box.right()>rightCol){
+    }else if(b.box.right()>rightCol){
+        if(partyCell.w && b.box.x<partyCell.right() && inside(b.box,{view.x,partyCell.y,view.w,partyCell.h})){
+            auto start=partyPowerEnd(b,view,divider);
+            if(start && start<b.ja.size())b.ja.erase(0,start);
+            b.ruby.clear();
+        }else if(!b.ja.contains(textRules::party) || textRules::digits.contains(b.ja.front()))return;
         inset(b,rightCol);
         b.clipped=b.singleLine=true;
     }
@@ -631,7 +787,7 @@ void arrangeUi(const Frame& f,Rect view,Blocks& lines){
     const bool mission=std::ranges::any_of(lines,[&](const Block& b){
         return b.box.y<view.y+view.h*9/100 && b.box.x<view.x+view.w/4 && b.ja.ends_with(textRules::mission);
     });
-    const int divider=questDivider(f,storyView,lines);
+    const auto [divider,partyCell]=questColumns(f,storyView,lines);
     auto tab=hud::missionTab.pixels(view);
     auto chapter=hud::chapter.pixels(view);
     for(auto& b:lines){
@@ -646,14 +802,14 @@ void arrangeUi(const Frame& f,Rect view,Blocks& lines){
         headerArrowCaption(f,b,view);
         cardCaptions(b,view,unions,raid);
         if(!wide)statCaption(b,view);
-        questRowCaption(f,b,storyView,divider,carousel);
+        questRowCaption(f,b,storyView,divider,partyCell,carousel,lines);
         if(!wide && mission && hud::missionSidebar(b.box,view)){
             // Selected left-sidebar tab includes the glowing diamond star (x=1.8..4.8%).
             inset(b,view.x+scaledInt(hud::arrowEnd,view.w,3840));
             b.clipped=true;
         }
         eventBonus(b,view);
-        partyCaption(b,view);
+        partyCaption(b,storyView,divider);
         if(!inside(b.box,tab) || !b.ja.ends_with(textRules::memory))continue;
         auto digits=b.ja.find_first_not_of(L"0123456789０１２３４５６７８９");
         if((digits!=1 && !(inventory && digits==2)) || b.ja.size()!=digits+3)continue;

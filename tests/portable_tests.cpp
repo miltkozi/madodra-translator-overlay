@@ -1154,6 +1154,280 @@ void movingEnemy(){
     }
 }
 
+void questPartyNames(){
+    OwnedFrame f(2000,1333);
+    const Rect v{0,104,2000,1125},name{1427,687,148,35},power{1288,682,126,47};
+    // Only the upper rule is unobscured. The lower one may be over map artwork.
+    for(int y=572;y<615;++y)f.data[size_t(y)*f.w+1419]=0xff777777;
+    Blocks base{{BlockKind::Ui,{1049,575,98,36},L"推奨",{}},
+                {BlockKind::Ui,{1290,566,266,56},L"9,620|推奨属性",{}},
+                {BlockKind::Ui,{1044,684,164,48},L"パーティ",{}},
+                {BlockKind::Ui,{1821,681,75,45},L"編成",{}}};
+    auto verify=[&](Blocks rows,const Str& text,bool missing,int start=1427){
+        int reads=0;
+        auto read=[&](const Frame&,Rect crop){
+            ++reads;
+            check(crop.x>1420 && crop.x<=name.x && crop.right()>=name.right() && crop.right()<1821 &&
+                  crop.y<=name.y && crop.bottom()>=name.bottom(),"party retry excludes native power and edit button");
+            Rect padded{start,name.y,name.right()-start,name.h};
+            return Blocks{{BlockKind::Dialogue,padded,text,{},{padded}}};
+        };
+        recoverUiRegions(f,v,rows,read);
+        if(missing)check(rows.back().box.x>1420 && rows.back().lines==std::vector{rows.back().box},
+                         "recovery already clips padded text and mask to the name cell");
+        recoverUiRegions(f,v,rows,read);
+        check(reads==int(missing),"only retry a missing party cell once");
+        arrangeUi(f,v,rows);
+        Str expected=text.starts_with(L"Party")?L"パーティ"+trim(text.substr(5)):text;
+        auto it=std::ranges::find(rows,expected,&Block::ja);
+        check(rows.size()==5 && it!=rows.end() && it->kind==BlockKind::Ui && it->box.x>1420 &&
+              it->box.right()==name.right() && it->singleLine && it->clipped &&
+              it->lines==std::vector{it->box},"party name and mask stay right of divider");
+        if(expected.starts_with(L"パーティ"))check(it->ko==L"파티 "+expected.substr(4),"party number preserved");
+        else check(it->ko.empty(),"custom name reaches normal translation");
+        check(std::ranges::count(rows,L"パーティ",&Block::ja)==1 &&
+              std::ranges::count(rows,L"推奨属性",&Block::ja)==1 &&
+              std::ranges::count(rows,L"編成",&Block::ja)==1,"quest labels remain separate");
+    };
+    auto separate=base;
+    separate.push_back({BlockKind::Ui,power,L"10,186",{},{power}});
+    for(Str existing:{L"Party2",L"TEAM",L"炎"}){
+        auto rows=separate;
+        rows.push_back({BlockKind::Ui,name,existing,{},{name}});
+        int reads=0;
+        recoverUiRegions(f,v,rows,[&](const Frame&,Rect){
+            ++reads;
+            return Blocks{{BlockKind::Dialogue,name,L"パーティ2",{},{name}}};
+        });
+        check(!reads && rows.size()==6 && rows.back().ja==existing,"native party names occupy the cell without OCR");
+        arrangeUi(f,v,rows);
+        check(std::ranges::count(rows,L"パーティ2",&Block::ja)==int(existing==L"Party2"),
+              "existing party number is normalized only once");
+    }
+    for(int n=1;n<=10;++n)verify(separate,L"パーティ"+std::to_wstring(n),true);
+    for(Str english:{L"Party2",L"Party 2"})verify(separate,english,true);
+    for(Str rule:{L"|",L"｜",L"¦"}){
+        auto rows=separate;
+        rows.push_back({BlockKind::Ui,{1415,682,16,47},rule,{}});
+        verify(rows,L"パーティ2",true);
+    }
+    for(int y=682;y<730;++y)f.data[size_t(y)*f.w+927]=0xff777777;
+    verify(separate,L"パーティ2",true);
+    for(int y=682;y<730;++y)f.data[size_t(y)*f.w+927]=0;
+    for(int absent:{2,3}){
+        auto rows=base;
+        rows.erase(rows.begin()+absent);
+        auto r=united(power,name);
+        rows.push_back({BlockKind::Ui,r,L"10,186 パーティ2",{},{r}});
+        arrangeUi(f,v,rows);
+        auto it=std::ranges::find(rows,L"パーティ2",&Block::ja);
+        check(it!=rows.end() && it->ko==L"파티 2" && it->box.x>1420 && it->lines==std::vector{it->box},
+              "default party name survives one missing side-panel anchor");
+    }
+    auto verifyPartyMask=[&](Blocks rows,Rect merged,const Str& expected,int rule,int margin,const Str& ko=L""){
+        arrangeUi(f,v,rows);
+        auto it=std::ranges::find(rows,expected,&Block::ja);
+        check(it!=rows.end() && it->ko==ko && it->clipped && it->singleLine &&
+              it->box.x>=rule+margin && it->box.right()==merged.right() && it->lines==std::vector{it->box},
+              "custom name and erasure lines exclude power and rule");
+        OwnedFrame layer(f.w,f.h);
+        CaptionInk ink;
+        check(eraseBlock(layer,f,*it,rows,{},makeEraseEnv(f,v),ink) &&
+              layer.data[size_t(merged.y+merged.h/2)*f.w+rule+30]!=0,
+              "custom party mask covers the name");
+        for(int y=merged.y;y<merged.bottom();++y)for(int x=merged.x;x<=rule+1;++x)
+            require(!layer.data[size_t(y)*f.w+x],"custom party mask cannot erase power or divider");
+    };
+    Blocks noEdit{base[0],base[1],base[2],{BlockKind::Ui,{1701,1038,94,46},L"挑戦",{}}};
+    for(Str custom:{L"火力パーティ2",L"火力パーティ",L"炎の魔法少女"}){
+        auto rows=noEdit;
+        auto r=united(power,name);
+        Str prefix=custom.ends_with(L"2")?L"10,186 ":L"10,186 | ";
+        rows.push_back({BlockKind::Ui,r,prefix+custom,{},{r}});
+        verifyPartyMask(rows,r,custom,1420,10);
+    }
+    for(Str custom:{L"回復パーティ2",L"月光",L"体力",L"連携",L"炎の魔法少女"}){
+        const Rect r=united(power,name);
+        for(Str prefix:{L"10,186 ",L"10,186",L"10,186 | "}){
+            Block merged{BlockKind::Ui,r,prefix+custom,{},{r}};
+            for(bool otherRow:{false,true}){
+                Blocks rows{merged};
+                if(otherRow)rows.push_back(base[1]);
+                if(prefix.contains(L'|'))verifyPartyMask(rows,r,custom,1420,8);
+                rows.push_back(base[2]);
+                verifyPartyMask(rows,r,custom,1420,10);
+                rows.push_back(base[3]);
+                verifyPartyMask(rows,r,custom,1420,10);
+                rows.erase(rows.end()-2);
+                verifyPartyMask(rows,r,custom,1420,10);
+            }
+        }
+    }
+    // A visible rule and the formation button still locate a merged
+    // custom name when the left label is missing.
+    for(Str custom:{L"火力パーティ2",L"火力パーティ"}){
+        Rect r=united(power,name);
+        Str prefix=custom.ends_with(L"2")?L"10,186 ":L"10,186 | ";
+        Blocks rows{base.back(),{BlockKind::Ui,r,prefix+custom,{},{r}}};
+        arrangeUi(f,v,rows);
+        auto it=std::ranges::find(rows,custom,&Block::ja);
+        check(it!=rows.end() && it->ko.empty() && it->clipped && it->box.x>1420 &&
+              it->box.right()==r.right() && it->lines==std::vector{it->box},
+              "measured divider protects power even without the party label");
+        OwnedFrame blank(f.w,f.h);
+        rows={base.back(),{BlockKind::Ui,r,L"10,186 "+custom,{},{r}}};
+        arrangeUi(blank,v,rows);
+        check(std::ranges::count(rows,L"10,186 "+custom,&Block::ja)==1,
+              "estimated divider alone cannot justify splitting a custom name");
+    }
+    for(int width:{2400,2560}){
+        OwnedFrame wide(width,1080);
+        const int origin=(width-1920)/2,rule=origin+1363;
+        for(int y=450;y<490;++y)wide.data[size_t(y)*width+rule-1]=0xff777777;
+        Rect r{origin+1235,554,276,46},edit{origin+1748,554,72,46};
+        for(Str merged:{L"10,186 パーティ2",L"10,186 Party2"}){
+            Blocks rows{{BlockKind::Ui,r,merged,{},{r}},{BlockKind::Ui,edit,L"編成",{},{edit}}};
+            arrangeUi(wide,wide.rect(),rows);
+            auto it=std::ranges::find(rows,L"パーティ2",&Block::ja);
+            check(it!=rows.end() && it->ko==L"파티 2" && it->box.x>rule && it->box.x<=rule+12 &&
+                  it->box.right()==r.right() && it->lines==std::vector{it->box},
+                  "ultrawide party clipping uses the centered quest coordinates");
+            OwnedFrame layer(width,1080);
+            CaptionInk ink;
+            check(eraseBlock(layer,wide,*it,rows,{},makeEraseEnv(wide,wide.rect()),ink),
+                  "ultrawide party name erasure succeeds");
+            check(layer.data[size_t(r.y+r.h/2)*width+rule+30]!=0,"ultrawide mask covers the party name");
+            for(int y=r.y;y<r.bottom();++y)for(int x=r.x;x<=rule;++x)
+                require(!layer.data[size_t(y)*width+x],"ultrawide power and divider stay visible");
+        }
+    }
+    for(Str text:{L"火力パーティ2",L"10,186 火力パーティ2",L"1 パーティ2"}){
+        Blocks other{{BlockKind::Ui,united(power,name),text,{}}};
+        arrangeUi(f,v,other);
+        check(other.size()==1 && other.front().ja==text && other.front().ko.empty(),
+              "unanchored fallback requires valid power and an exact default name");
+    }
+    Blocks outside{{BlockKind::Ui,{400,684,286,48},L"10,186 パーティ2",{}}};
+    arrangeUi(f,v,outside);
+    check(outside.size()==1 && outside.front().ja==L"10,186 パーティ2","no default fallback outside power columns");
+    verify(separate,L"炎の魔法少女",true);
+    verify(separate,L"火力パーティ2",true);
+    for(Str value:{L"10,186|",L"10,186 |",L"１０，１８６｜",L"10186",L"5,605"}){
+        auto rows=separate;
+        rows.back().ja=value;
+        rows.back().box.w=116;
+        verify(rows,L"炎の魔法少女",true,1415);
+    }
+    auto noRead=[](const Frame&,Rect){check(false,"unverified power row cannot trigger recovery");return Blocks{};};
+    noEdit.push_back({BlockKind::Ui,power,L"10,186",{},{power}});
+    recoverUiRegions(f,v,noEdit,noRead);
+    for(Str value:{L"1",L"1,86",L"10,1862",L"1,2,345"}){
+        auto rows=separate;
+        rows.back().ja=value;
+        recoverUiRegions(f,v,rows,noRead);
+    }
+    auto misplaced=separate;
+    misplaced.back().box={1210,682,100,47};
+    recoverUiRegions(f,v,misplaced,noRead);
+    auto digitName=separate;
+    digitName.push_back({BlockKind::Ui,{1419,687,156,35},L"2軍育成",{}});
+    verify(digitName,L"2軍育成",false);
+    Blocks challenge{{BlockKind::Ui,{1701,1038,94,46},L"挑戦",{}},
+                     {BlockKind::Ui,united(power,name),L"3回クリア",{}}};
+    arrangeUi(f,v,challenge);
+    check(challenge.size()==2 && challenge.front().ja==L"3回クリア" &&
+          challenge.front().box==united(power,name),"challenge alone cannot establish a party power column");
+    challenge.front().ja=L"10,186 炎の魔法少女";
+    arrangeUi(f,v,challenge);
+    check(challenge.front().ja==L"10,186 炎の魔法少女","whitespace alone does not establish a party row");
+    auto ambiguous=base;
+    ambiguous.push_back({BlockKind::Ui,united(power,name),L"10,1862軍育成",{}});
+    verify(ambiguous,L"10,1862軍育成",false);
+    ambiguous.back().ja=L"56052軍育成";
+    verify(ambiguous,L"56052軍育成",false);
+    auto defaultSuffix=ambiguous;
+    defaultSuffix.back().ja=L"56052パーティ2";
+    verify(defaultSuffix,L"56052パーティ2",false);
+    auto wider=ambiguous;
+    wider.back().box={1268,682,name.right()-1268,47};
+    verify(wider,L"軍育成",false);
+    ambiguous.back().ja=L"5605|2軍育成";
+    verify(ambiguous,L"2軍育成",false);
+    auto explicitName=base;
+    explicitName.push_back({BlockKind::Ui,united(power,name),L"10,186｜2軍育成",{}});
+    verify(explicitName,L"2軍育成",false);
+    for(Str prefix:{L"10,186 ",L"10186",L"5,605 | "}){
+        for(Str text:{L"パーティ2",L"炎の魔法少女"}){
+            auto rows=base;
+            Rect merged=united(power,name);
+            rows.push_back({BlockKind::Ui,merged,prefix+text,{},{merged}});
+            verify(rows,text,false);
+        }
+    }
+    separate[2].ja=L"現在のパーティ";
+    recoverUiRegions(f,v,separate,noRead);
+    Str condition=L"条件čパーティ9,620";
+    repairLabel(condition);
+    check(condition==L"条件パーティ9,620","condition sword is not part of the party label");
+    // A centered quest can merge the power with an English default name.
+    Blocks centered{{BlockKind::Ui,{818,571,222,51},L"1,461 Party1",{}}};
+    auto blurred=centered;
+    arrangeUi(f,v,blurred);
+    check(blurred.size()==1 && blurred.front().ja==L"パーティ1" && blurred.front().ko==L"파티 1" &&
+          blurred.front().box.x>927,"centered quest retains a default name without a visible divider");
+    for(int y=560;y<630;++y)f.data[size_t(y)*f.w+927]=0xff777777;
+    // A vertical stroke behind a quantity is not a quest divider. Check
+    // the row again with a real quest divider on a different baseline.
+    for(int y=680;y<730;++y)f.data[size_t(y)*f.w+927]=0xff777777;
+    for(Str text:{L"3,000個★5提供割合",L"3,000 個★5提供割合",L"100回クリア",L"100　回クリア",
+                  L"100％の水属性ダメージ",L"100%の水属性ダメージ",L"100 %の水属性ダメージ",
+                  L"100 ％の水属性ダメージ",L"100回パーティ編成",L"100 回パーティ編成",L"100　回パーティ編成",
+                  L"100 %のパーティ全体ダメージ",L"100時間限定",L"100魔法少女",L"1,461　炎の魔法少女"}){
+        const Rect r{818,571,290,51};
+        for(bool otherRow:{false,true}){
+            Blocks rows{{BlockKind::Ui,r,text,{},{r}}};
+            if(otherRow){
+                rows.push_back({BlockKind::Ui,{618,682,122,47},L"パーティ",{}});
+                rows.push_back({BlockKind::Ui,{818,682,222,47},L"1,461 Party1",{}});
+                rows.push_back({BlockKind::Ui,{1320,682,80,47},L"編成",{}});
+            }
+            arrangeUi(f,v,rows);
+            auto it=std::ranges::find(rows,text,&Block::ja);
+            check(it!=rows.end() && it->box==r && it->lines==std::vector{r} && it->ko.empty() &&
+                  !it->clipped && !it->singleLine && !it->inkHeight,"quantity keeps its number and original mask");
+            if(otherRow)check(std::ranges::count(rows,L"パーティ1",&Block::ja)==1,
+                              "only the actual party row splits");
+        }
+    }
+    const Rect mergedCenter{818,571,290,51};
+    for(bool otherRow:{false,true}){
+        Blocks context;
+        if(otherRow)context.push_back({BlockKind::Ui,{818,682,222,47},L"1,461 Party1",{}});
+        auto centeredMask=[&](Str text,Str expected,Str ko=L""){
+            auto rows=context;
+            rows.push_back({BlockKind::Ui,mergedCenter,text,{},{mergedCenter}});
+            verifyPartyMask(rows,mergedCenter,expected,927,8,ko);
+        };
+        centeredMask(L"1,461 Party1",L"パーティ1",L"파티 1");
+        for(Str custom:{L"火力パーティ2",L"回復パーティ2",L"火力パーティ"})
+            for(Str prefix:{L"1,461 ",L"1,461",L"1,461 | "})centeredMask(prefix+custom,custom);
+        for(Str custom:{L"月光",L"体力",L"連携",L"炎の魔法少女"}){
+            centeredMask(L"1,461 | "+custom,custom);
+            centeredMask(L"1,461｜"+custom,custom);
+            for(Block anchor:{Block{BlockKind::Ui,{618,571,122,47},L"パーティ",{}},
+                              Block{BlockKind::Ui,{1320,571,80,47},L"編成",{}}}){
+                context.push_back(anchor);
+                centeredMask(L"1,461　"+custom,custom);
+                centeredMask(L"1,461"+custom,custom);
+                context.pop_back();
+            }
+        }
+    }
+    arrangeUi(f,v,centered);
+    check(centered.size()==1 && centered.front().ja==L"パーティ1" && centered.front().ko==L"파티 1" &&
+          centered.front().box.x>927,"centered quest splits a verified power column before default name matching");
+}
+
 void towerIsolation(){
     BattleFrame modal(1920);
     auto& f=modal.f;
@@ -3894,7 +4168,7 @@ int main(int argc,char** argv){
             mobileParkedSibling(read);
         mobileParkedRows();mobileParkedOcrRace();mobilePopupLifecycle();mobileStoryBaselines();mobileStaging();
         homeBeforeNavigation();homePanelPublication();battleProviderDelay();retryAndReplacement();snapshotObstacles();ocrVariants();touchRoster();mobileHomeSequence();resultGeometry();battleTargetAndLimits();
-        battleTransactions();battleScheduling();battleViewports();movingEnemy();towerIsolation();
+        battleTransactions();battleScheduling();battleViewports();movingEnemy();towerIsolation();questPartyNames();
         battleHudSnapshots();frameOwnership();copyParity();eraseParity();projectionParity();motionParity();hashParity();
         translationProtocol();unicode();glossaryBoundaries();images();routing();endpoints();shortHiraganaRuby();atejiRuby();story();cinemaDialogue();cancellation();overlay();autoRoute();
         layoutProfiles();soloSkip();gameplay(nullptr);titleLogo();movieRegressions();touchDialogue();resultFade();platformParity();vacancyGrowth();

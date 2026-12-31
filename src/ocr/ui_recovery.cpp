@@ -1,7 +1,10 @@
 #include "ui_ocr.h"
 #include "scene_router.h"
+#include "ui_text_detail.h"
 
 namespace md {
+Rect missingQuestPartyName(const Frame&,Rect,const Blocks&);
+std::wstring_view defaultPartyNumber(std::wstring_view);
 namespace {
 bool has(const Blocks& rows,std::wstring_view word){
     return std::ranges::any_of(rows,[&](const Block& b){return b.ja.contains(word);});
@@ -36,6 +39,24 @@ void recoverBook(const Frame& f,Rect v,Blocks& rows,const ReadRegion& read){
         row.clipped=true;
         *hit=std::move(row);
         return;
+    }
+}
+
+// A textured map under the translucent quest panel can hide the name in
+// the downscaled pass. Retry only the empty cell between power and Edit.
+void recoverPartyName(const Frame& f,Rect v,Blocks& rows,const ReadRegion& read){
+    const auto crop=missingQuestPartyName(f,v,rows);
+    if(!crop.w)return;
+    for(auto& hit:read(f,crop)){
+        if(!inside(hit.box,crop) || hit.box.h<crop.h/3)continue;
+        if(!uiLabel(hit.ja) && defaultPartyNumber(hit.ja).empty())continue;
+        ui_detail::inset(hit,crop.x);
+        hit.lines={hit.box};
+        hit.ruby.clear();
+        hit.kind=BlockKind::Ui;
+        hit.singleLine=hit.clipped=true;
+        rows.push_back(std::move(hit));
+        break;
     }
 }
 
@@ -357,6 +378,7 @@ void recoverUiRegions(const Frame& f,Rect v,Blocks& rows,const ReadRegion& read,
             break;
         }
     }
+    recoverPartyName(f,centeredView(v),rows,read);
     recoverFormation(f,v,rows,read);
     recoverBattle(f,v,rows,read);
 }
