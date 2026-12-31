@@ -46,6 +46,7 @@ Blocks readNarration(const Frame&,Rect,const ReadRegion&);
 Blocks storyGuides(const Frame&, Rect, Cache* = nullptr,const TranslationKeys& keys={});
 bool remainingCount(std::wstring_view);
 std::vector<Rect> barrierSlots(const Frame&,Rect);
+void recoverTower(const Frame&,Rect,Blocks&,const ReadRegion&);
 void recoverUiRegions(const Frame&,Rect,Blocks&,const ReadRegion&,bool hasConfidence=true);
 bool rankHeading(const Block&,Rect);
 bool rankDescription(const Block&,Rect);

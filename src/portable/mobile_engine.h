@@ -1,6 +1,6 @@
 #pragma once
 #include "portable/translation_protocol.h"
-#include "block.h"
+#include "battle_hud.h"
 #include "scene_router.h"
 
 namespace md {
@@ -41,6 +41,11 @@ struct FrameDecision {
     Rect firstLine{},secondLine{}; // Paired ink only. Keep full-frame OCR for the speaker and narration.
     Rect dialogue{}; // Exact selection bounds for the optional second-line retry.
     int64_t nextDueMs=-1; // Relative, rounded up. -1 means no pending UI pass.
+    // C++ HUD snapshots are independent of OCR and of the v2 JNI wire.
+    bool hudChanged=false;
+    Blocks hudBlocks{};
+    std::optional<BattleHud::Crop> battleCrop{};
+    uint64_t cancelledTicket{}; // Retire a single job independently of the HUD.
     bool needsOcr()const{return ticket!=0;}
 };
 using MobileRequest=TranslationTask;

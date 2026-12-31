@@ -6,6 +6,13 @@ import kotlin.math.roundToInt
 
 private const val OPACITY = 79
 internal const val OVERLAY_ALPHA = OPACITY / 100f
+internal const val TICKER_COLOR = 0xe8101220.toInt()
+internal fun Box.tickerRadius() = minOf(w, h) * .45f
+internal fun Box.tickerText(): Box {
+    val dx = minOf(w / 6, h / 3)
+    val dy = h / 10
+    return Box(x + dx, y + dy, w - 2 * dx, h - 2 * dy)
+}
 private const val SOURCE = 100 - OPACITY
 private const val MIN_CHANNEL = (SOURCE * 255 + 99) / 100
 
@@ -23,9 +30,13 @@ internal fun Box.expand(dx: Int, dy: Int, width: Int, height: Int): Box {
     return Box(l, t, (right + dx).coerceIn(l, width) - l, (bottom + dy).coerceIn(t, height) - t)
 }
 
-internal data class ScanLabel(val text: String, val placement: Box, val erase: Box, val lines: List<Box>) {
+internal data class ScanLabel(val text: String, val placement: Box, val erase: Box, val lines: List<Box>,
+                              val battleHud: Boolean = false) {
     // An empty native erase rectangle explicitly protects a label.
     val source = if (erase.w > 0 && erase.h > 0) lines.fold(erase, Box::union) else null
+    // Effect tags have their own placement and no source ink. Protected UI
+    // labels and dialogue also omit erase, but are never HUD snapshots.
+    val ticker = battleHud && source == null && lines.isEmpty()
     // Native erase padding can overlap adjacent glyphs. Only unpadded
     // lines own space between labels. Protected labels reserve their placement.
     val glyphs = if (source == null) listOf(placement) else lines.ifEmpty { listOf(erase) }
@@ -51,12 +62,20 @@ internal fun ScanLabel.leftColumn(all: List<ScanLabel>, plate: Box): Box? {
 
 private fun Box.overlaps(r: Box) = x < r.right && right > r.x && y < r.bottom && bottom > r.y
 
-// Keep full-height left/right strips for text and the remaining corners for
-// erase only. Every piece is disjoint, so no pixel gets compensated twice.
+// Preserve the full text width when adjacent OCR baselines barely overlap.
+// Every piece is disjoint, so no pixel gets compensated twice.
 private fun Box.without(r: Box): List<Box> {
     if (!overlaps(r)) return listOf(this)
     val l = maxOf(x, r.x)
     val end = minOf(right, r.right)
+    val t = maxOf(y, r.y)
+    val b = minOf(bottom, r.bottom)
+    if ((b - t) * 4 <= h && (end - l) * 4 >= w) return buildList {
+        if (y < t) add(Box(x, y, w, t - y))
+        if (bottom > b) add(Box(x, b, w, bottom - b))
+        if (x < l) add(Box(x, t, l - x, b - t))
+        if (end < right) add(Box(end, t, right - end, b - t))
+    }
     return buildList {
         if (x < l) add(Box(x, y, l - x, h))
         if (end < right) add(Box(end, y, right - end, h))

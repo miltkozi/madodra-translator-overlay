@@ -543,6 +543,42 @@ class TranslatorTest {
         }
     }
 
+    @Test fun retiringOneBattleTicketInterruptsHttpAndReleasesTheOnlySlotWithoutClearingHud() {
+        val id = CaptureGeneration()
+        id.selectHud(2, true)
+        val slot = java.util.concurrent.Semaphore(1)
+        val pool = Executors.newSingleThreadExecutor()
+        val c = client(Provider.OPENAI)
+        server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE))
+        val released = java.util.concurrent.CountDownLatch(1)
+        try {
+            assertTrue(slot.handoffTicket(id, 7, { Unit }, {}) {
+                pool.execute {
+                    try {
+                        val request = task.put("index", 0).put("dialogue", false)
+                        c.translateUi(JSONArray().put(request), listOf(request.getString("input")), id, 7) { _, _ ->
+                            fail("A retired battle job cannot publish")
+                        }
+                    } catch (_: CancellationException) { released.countDown() }
+                    finally { slot.release() }
+                }
+            })
+            assertNotNull(server.takeRequest(3, TimeUnit.SECONDS))
+            assertEquals(0, slot.availablePermits())
+            id.retire(7)
+            assertTrue(released.await(3, TimeUnit.SECONDS))
+            assertTrue(slot.tryAcquire(3, TimeUnit.SECONDS))
+            assertTrue(id.currentHud(2, true))
+            assertTrue(id.select(8))
+            id.retire(7)
+            assertTrue(id.valid(8))
+        } finally {
+            id.invalidate()
+            pool.shutdownNow()
+            c.close()
+        }
+    }
+
     @Test fun oldTicketCannotStartCallOnSameGeneration() {
         val generation = CaptureGeneration()
         generation.select(5)

@@ -39,6 +39,7 @@ class UiSnapshot {
     Rect panel{};
     Frame::Hash writingInk{};
     Foreground front{};
+    std::optional<Frame::Hash> skillInk;
     MapHud map{};
     GuideLayout strip=GuideLayout::None;
     BattleSurface surface=BattleSurface::None;

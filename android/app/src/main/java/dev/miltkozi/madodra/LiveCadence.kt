@@ -46,6 +46,10 @@ internal class LiveCadence(private val mode: Mode, private val advance: (Long) -
     private var settling = false
     private var quietSince = -1L
     private var dark = false
+    private var battle = false
+    private var readingCancelled = false
+    private var battleStartedAt = -1L
+    private var lastThermal = 0
 
     private var remaining = 0
     private var reading = 0L
@@ -55,20 +59,33 @@ internal class LiveCadence(private val mode: Mode, private val advance: (Long) -
     private var nextRead = 0L
     private var sameEmpty: Boolean? = null
 
-    // Only failed jobs need a local cooldown. Continue feeding changes into
-    // native observation while dispatch is disabled.
+    // Keep observing frames during the failure cooldown.
     fun deferOcr(now: Long) {
         retryAt = now + 1000
         advance(retryAt)
     }
 
     fun retryDue(now: Long) = retryAt >= 0 && now >= retryAt
-    fun allowOcr(now: Long) = now >= retryAt
+
+    // Verification can retire a ticket well before the next thermal poll.
+    // Dispatch is decided before we know the next frame's scene. A modal
+    // over the battle must not erase the previous start's thermal deadline.
+    private fun battleDue(thermal: Int) =
+        if (battleStartedAt >= 0) battleStartedAt + pollingMs(thermal) else 0L
+
+    fun allowOcr(now: Long, thermal: Int = lastThermal): Boolean {
+        lastThermal = thermal
+        return now >= maxOf(retryAt, battleDue(thermal))
+    }
 
     // A poll advanced by result() may already have run with a busy slot.
     // Recheck the latest deadline on the projection queue after release.
-    fun slotReleased() {
-        if (nativeDueAt >= 0) advance(maxOf(nativeDueAt, retryAt))
+    fun slotReleased(thermal: Int = lastThermal) {
+        lastThermal = thermal
+        if (battle && readingCancelled) {
+            readingCancelled = false
+            advance(maxOf(battleDue(thermal), retryAt))
+        } else if (nativeDueAt >= 0) advance(maxOf(nativeDueAt, retryAt, battleDue(thermal)))
     }
 
     // After one empty verification the core waits for a clear. A transient
@@ -84,7 +101,8 @@ internal class LiveCadence(private val mode: Mode, private val advance: (Long) -
     }
 
     fun started(decision: Decision, frame: Plane, now: Long) {
-        if (!ui || !decision.ui || decision.crop != null) return
+        if (battle && decision.ticket != 0L) battleStartedAt = now
+        if (!ui || battle || !decision.ui || decision.crop != null) return
         val key = fingerprint(frame)
         if (key != lastFingerprint || now - startedAt > 3000) resetEmpty()
         lastFingerprint = key
@@ -126,6 +144,8 @@ internal class LiveCadence(private val mode: Mode, private val advance: (Long) -
             quietSince = -1L
             resetEmpty()
         }
+        // A retained battle frame can still expire effects or confirm a banner.
+        if (battle) return true
         if (fresh && ui) {
             // An animated producer can submit the exact same menu repeatedly.
             // Changed frames always reach the native popup detector and arm
@@ -157,7 +177,10 @@ internal class LiveCadence(private val mode: Mode, private val advance: (Long) -
     fun observe(decision: Decision, now: Long, darkFrame: Boolean = false) {
         val wasUi = ui
         ui = mode == Mode.AUTO && decision.ui
-        if (!ui || decision.crop != null) resetEmpty()
+        battle = mode == Mode.AUTO && decision.battle
+        if (!battle || decision.ticket != 0L) readingCancelled = false
+        if (decision.cancelledTicket != 0L) readingCancelled = true
+        if (battle || !ui || decision.crop != null) resetEmpty()
         else if (decision.clear) {
             reading = 0
             sameEmpty = null
@@ -176,12 +199,17 @@ internal class LiveCadence(private val mode: Mode, private val advance: (Long) -
     }
 
     fun delay(thermal: Int, now: Long): Long {
+        lastThermal = thermal
         val minimum = pollingMs(thermal)
+        if (battle && !dark) {
+            val remainingMs = maxOf(retryAt, battleDue(thermal)) - now
+            return if (remainingMs > 0) minOf(minimum, remainingMs) else minimum
+        }
         val steps = if (quietSince < 0) 0L else ((now - quietSince) / 1000L).coerceIn(0L, 2L)
         val base = if (ui) maxOf(minimum, if (thermal == 1) 325L else 300L) else minimum
         val normal = if (settling && now < nativeDueAt && !(dark && steps > 0)) maxOf(minimum, 200L)
             else minOf(1000L, base + steps * if (ui) 50L else 40L)
-        val due = maxOf(nativeDueAt, retryAt)
+        val due = maxOf(nativeDueAt, retryAt, battleDue(thermal))
         return if (due > now) minOf(normal, due - now) else normal
     }
 }

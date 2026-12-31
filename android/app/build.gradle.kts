@@ -56,12 +56,16 @@ val generateJniSchema by tasks.registering {
     doLast {
         val field = Regex("""FIELD\((\w+), (\d+)\)""")
         val target = schemaDir.get().file("JniSchema.kt").asFile
+        val fields = schema.readLines().filter { it.startsWith("FIELD") }.associate { line ->
+            val (name, value) = requireNotNull(field.matchEntire(line)).destructured
+            name to value.toInt()
+        }
+        check(fields.getValue("VERSION") == 4 && fields.getValue("LENGTH") == fields.getValue("CANCELLED_TICKET") + 1)
         target.parentFile.mkdirs()
         target.printWriter().use { out ->
             out.println("package dev.miltkozi.madodra")
             out.println("internal object JniSchema {")
-            schema.readLines().filter { it.startsWith("FIELD") }.forEach { line ->
-                val (name, value) = requireNotNull(field.matchEntire(line)).destructured
+            fields.forEach { (name, value) ->
                 out.println("    const val $name = $value")
             }
             out.println("}")

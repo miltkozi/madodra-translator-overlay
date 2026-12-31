@@ -309,16 +309,18 @@ class OcrLifecycleTest {
         }
     }
 
-    @Test fun cpuOnlyPassesThroughNonfiniteScoresAndPropagatesInferenceErrors() {
+    @Test fun cpuRejectsNonfiniteScoresAndPropagatesInferenceErrors() {
         val cpu = detectorPair()
         DetectorSessions(cpu, OcrAccelerator.CPU, { error("unexpected CPU replacement") },
             { fail("unexpected notification") }, { fail("unexpected fallback") }).use { sessions ->
             for (invalid in nonfiniteScores) {
                 val scores = floatArrayOf(invalid)
-                assertSame(scores, sessions.detect(QNN_WIDTH, QNN_HEIGHT) { detector, _, _ ->
-                    assertSame(cpu.detector, detector)
-                    scores
-                })
+                assertEquals("nonfinite_output", assertThrows(IllegalStateException::class.java) {
+                    sessions.detect(QNN_WIDTH, QNN_HEIGHT) { detector, _, _ ->
+                        assertSame(cpu.detector, detector)
+                        scores
+                    }
+                }.message)
                 val failure = OrtException("CPU inference")
                 assertSame(failure, assertThrows(OrtException::class.java) {
                     sessions.detect(QNN_WIDTH, QNN_HEIGHT) { _, _, _ -> throw failure }
@@ -337,10 +339,12 @@ class OcrLifecycleTest {
                 { fail("unexpected notification") }, { fail("unexpected fallback") }).use { sessions ->
                 for (invalid in nonfiniteScores) {
                     val scores = floatArrayOf(invalid)
-                    assertSame(scores, sessions.detect(QNN_HEIGHT, QNN_WIDTH) { detector, _, _ ->
-                        assertSame(pair.dynamicDetector, detector)
-                        scores
-                    })
+                    assertEquals("nonfinite_output", assertThrows(IllegalStateException::class.java) {
+                        sessions.detect(QNN_HEIGHT, QNN_WIDTH) { detector, _, _ ->
+                            assertSame(pair.dynamicDetector, detector)
+                            scores
+                        }
+                    }.message)
                     assertEquals(requested, sessions.resolved)
                     sessions.detect(QNN_WIDTH, QNN_HEIGHT) { detector, _, _ ->
                         assertSame(pair.detector, detector)
@@ -362,17 +366,16 @@ class OcrLifecycleTest {
                 { events += "notify" }, { events += it.message.orEmpty() }).use { sessions ->
                 val scores = floatArrayOf(invalid)
                 repeat(2) {
-                    val result = sessions.detect(QNN_WIDTH, QNN_HEIGHT) { detector, _, _ ->
-                        if (detector === qnn.detector) {
-                            events += "qnn"
-                            floatArrayOf(invalid)
-                        } else {
-                            assertSame(cpu.detector, detector)
-                            events += "cpu"
+                    assertEquals("nonfinite_output", assertThrows(IllegalStateException::class.java) {
+                        sessions.detect(QNN_WIDTH, QNN_HEIGHT) { detector, _, _ ->
+                            if (detector === qnn.detector) events += "qnn"
+                            else {
+                                assertSame(cpu.detector, detector)
+                                events += "cpu"
+                            }
                             scores
                         }
-                    }
-                    assertSame(scores, result)
+                    }.message)
                     assertEquals(OcrAccelerator.CPU, sessions.resolved)
                 }
                 val failure = OrtException("later CPU frame")

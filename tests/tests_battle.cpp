@@ -6,6 +6,25 @@
 #include "ui_ocr.h"
 
 namespace md {
+namespace {
+// Same 2x2 footprint as Java2D bilinear scaling, including the 1:1 endpoint.
+OwnedFrame bilinearBattle(const OwnedFrame& source,int width){
+    if(width==source.w)return source.clone();
+    OwnedFrame reduced(width,width*9/16);
+    for(int y=0;y<reduced.h;++y)for(int x=0;x<width;++x){
+        const double sx=(x+.5)*source.w/width-.5,sy=(y+.5)*source.h/reduced.h-.5;
+        auto src=source.data.data()+size_t(sy)*source.w+int(sx);
+        uint32_t rgb=0xff000000u;
+        for(int shift:{0,8,16}){
+            auto channel=[&](int offset){return double((src[offset]>>shift)&255);};
+            auto line=[&](int j){return std::lerp(channel(j),channel(j+1),sx-int(sx));};
+            rgb|=uint32_t(std::lerp(line(0),line(source.w),sy-int(sy))+.5)<<shift;
+        }
+        reduced.data[size_t(y)*width+x]=rgb;
+    }
+    return reduced;
+}
+}
 void TestSuite::windowsReplay(){
     auto& engine=preparedOcr(replayGpu(),L"v6m");
     test(engine.accelerated() && engine.tier==L"v6M",L"Windows gameplay GPU "+engine.adapter);
@@ -169,7 +188,7 @@ void TestSuite::windowsReplay(){
                 rows=live.observe(f,f.view(),t,read,glossaryLabel);
                 t+=167ms;
             }
-            test(has(rows,L"被ダメージUP") && has(rows,L"スピードUP") && std::ranges::count_if(rows,&Block::noErase)==2,
+            test(has(rows,L"被ダメージUP") && has(rows,L"スピードUP") && std::ranges::count_if(rows,&Block::noErase)>=2,
                  prefix+L"Persistent ticker gives both colors a read F9160-9170");
         }
         for(int n:{3788,8600,8940,9170,5980}){
@@ -184,7 +203,7 @@ void TestSuite::windowsReplay(){
             };
             bool visible=n==5980?tag(L"ブレイクゲージ削減量UP"):n==8600?tag(L"聖夜の輝き"):
                 n==8940?tag(L"スピードUP") && has(rows,L"追撃"):tag(L"被ダメージUP") && tag(L"スピードUP");
-            test(visible && has(rows,L"通常攻撃") && has(rows,L"戦闘スキル") && hud.ticker.size()<=2,
+            test(visible && has(rows,L"通常攻撃") && has(rows,L"戦闘スキル") && hud.ticker.size()<=8,
                  prefix+L"Immediate ally commands and non-erasing ticker F"+std::to_wstring(n));
         }
         test(ocr.accelerated(),prefix+L"Remained on GPU");
@@ -367,8 +386,87 @@ void TestSuite::windowsReplay(){
     };
     auto buttons=[&](const Blocks& b){return has(b,L"通常攻撃") && has(b,L"戦闘スキル");};
     auto tags=replay(shot(L"battle_buff_float"));
-    test(buttons(tags) && has(tags,L"単体攻撃") && has(tags,L"弱点属性ダメージUP") && has(tags,L"与ダメージUP") &&
-         std::ranges::count_if(tags,&Block::noErase)==2,L"Two distinct non-erasing effects over moving portraits");
+    bool allSlots=true;
+    for(int i=0;i<5;++i)allSlots&=std::ranges::any_of(combat.ticker,[&](const auto& effect){
+        return effect.side==BattleHud::Side::Ally && effect.targetId==i &&
+               effect.ja==(i==2?L"与ダメージUP":L"弱点属性ダメージUP");
+    });
+    test(buttons(tags) && has(tags,L"単体攻撃") && allSlots &&
+         std::ranges::count_if(tags,&Block::noErase)>=5,L"Five non-erasing effects over moving portraits");
+    {
+        auto popup=OwnedFrame::load(dir/L"battle_skill_longpress_2026-12-31.jpg");
+        auto v=popup.view();
+        for(int width:{320,480}){
+            // Antialiased bilinear downsampling of the actual press-and-hold card.
+            OwnedFrame reduced(width,width*9/16);
+            const double scale=double(popup.w)/width;
+            for(int y=0;y<reduced.h;++y)for(int x=0;x<width;++x){
+                const double cx=(x+.5)*scale-.5,cy=(y+.5)*scale-.5;
+                double sum=0,weight=0;
+                for(int j=std::max(0,int(cy-scale)+1);j<popup.h && j<cy+scale;++j)
+                    for(int i=std::max(0,int(cx-scale)+1);i<popup.w && i<cx+scale;++i){
+                        double k=(scale-std::abs(i-cx))*(scale-std::abs(j-cy));
+                        weight+=k;
+                        sum+=k*luminance(popup.data[size_t(j)*popup.w+i]);
+                    }
+                reduced.data[size_t(y)*width+x]=0xff000000u|uint32_t(sum/weight+.5)*0x10101u;
+            }
+            auto bounds=reduced.rect();
+            test(foreground(reduced,bounds).bounds==hud::skillCard.pixels(bounds) &&
+                 SceneRouter::anchors(reduced,bounds)==SceneKind::MenuPopup,
+                 L"Bilinear long-press card at "+std::to_wstring(width));
+        }
+        for(int width=320;width<=2000;width+=16){
+            auto reduced=bilinearBattle(popup,width);
+            auto bounds=reduced.rect();
+            test(foreground(reduced,bounds).bounds==hud::skillCard.pixels(bounds) &&
+                 SceneRouter::anchors(reduced,bounds)==SceneKind::MenuPopup,
+                 L"2x2 bilinear long-press card at "+std::to_wstring(width));
+            Blocks captions;
+            finishUi(reduced,bounds,captions,false);
+            test(captions.size()==1 && captions[0].ja==L"閉じる" && captions[0].ko==L"닫기" &&
+                 captions[0].box==hudBox(bounds,3640,2055,3798,2138),
+                 L"Long-press close caption at "+std::to_wstring(width));
+            if(width==496 || width==848){
+                // A bright BS/Esc key without caption ink must stay native.
+                auto bareKey=reduced.clone();
+                auto key=hudBox(bounds,3540,2050,3630,2130);
+                auto label=hudBox(bounds,3630,2050,3800,2130);
+                for(int y=key.y;y<key.bottom();++y){
+                    auto row=bareKey.data.data()+size_t(y)*width;
+                    std::fill_n(row+key.x,key.w,0xffffffffu);
+                    std::fill_n(row+label.x,label.w,0xff181818u);
+                }
+                captions.clear();
+                finishUi(bareKey,bounds,captions,false);
+                test(foreground(bareKey,bounds).bounds==hud::skillCard.pixels(bounds) && captions.empty(),
+                     L"Long-press bare close key at "+std::to_wstring(width));
+            }
+            if(width==848){
+                for(int y=65;y<280;++y)std::fill_n(reduced.data.data()+size_t(y)*width+420,22,0xff202020u);
+                test(foreground(reduced,bounds).bounds!=hud::skillCard.pixels(bounds),
+                     L"A weak guide without the vertical rail cannot create a card");
+            }
+        }
+        auto rows=readUi(popup);
+        auto card=std::make_unique<UiObserver>();
+        card->begin(popup,popup.hash(v,false),rows);
+        auto scrolled=popup.clone();
+        auto body=hud::skillBody.pixels(v);
+        for(int y=body.y;y<body.bottom()-body.h/6;++y)
+            std::copy_n(popup.data.data()+size_t(y+body.h/6)*popup.w+body.x,body.w,
+                        scrolled.data.data()+size_t(y)*popup.w+body.x);
+        test(!card->snapshot().changedHud(popup) && card->snapshot().changedHud(scrolled) &&
+             card->snapshot().changedHud(shot(L"battle_buff_float")),
+             L"Long-press scroll and close invalidate the card before publication");
+        test(SceneRouter::anchors(popup,v)==SceneKind::MenuPopup &&
+             foreground(popup,v).bounds==hud::skillCard.pixels(v) && rows.size()>=3 &&
+             std::ranges::all_of(rows,[&](auto& b){
+                 return inside(b.box,hud::skillCard.pixels(v)) || (b.ja==L"閉じる" && guideRow(b.box,v));
+             }) &&
+             replay(popup).empty() && buttons(replay(shot(L"battle_buff_float"))),
+             L"Long-press card owns OCR and releases commands immediately");
+    }
     auto banner=replay(shot(L"battle_skill_banner"));
     test(buttons(banner) && has(banner,L"隣接攻撃") && !has(banner,L"単体攻撃") &&
          has(banner,L"ペネトランスサジッタ"),L"Expanded ring recovers full skill and replaces descriptor");
@@ -389,15 +487,8 @@ void TestSuite::windowsReplay(){
             if(n==23224 || n==24072)ok&=has(rows,L"必殺技") && has(rows,L"キャンセル");
             if(n==24110)ok&=has(rows,L"ソウル・サルベーション");
             if(n==24222){
-                // During the impact the rings are gone. Isolate the same
-                // live badges with a restored pair to verify both crops.
-                ok&=std::ranges::none_of(rows,&Block::noErase);
-                auto restored=f,buttonsFrame=movieFrame(23207);
-                for(int y=1450;y<2010;++y)
-                    std::copy_n(buttonsFrame.data.data()+size_t(y)*v.w+2880,960,restored.data.data()+size_t(y)*v.w+2880);
-                auto effects=replay(restored);
-                test(buttons(effects) && has(effects,L"攻撃力UP") && has(effects,L"被ダメージUP"),
-                     L"Impact badges F24222 require restored command rings for the ticker");
+                ok&=has(rows,L"攻撃力UP") && has(rows,L"被ダメージUP");
+                test(ok,L"Impact badges F24222 survive without command rings");
             }
             if(n==23208 || n==24073 || n==24222 || n==24234){
                 OwnedFrame layer(f.w,f.h);
@@ -490,16 +581,14 @@ void TestSuite::windowsReplay(){
         test(has(known,L"隣接無ダメージ[中]・行動順ダウン[少]") && combat.title.confirmed,
              L"Cached banner wins over wider unknown candidate");
         auto tagsAt=[&](int offset,const Str& text){
-            Block tag{BlockKind::Ui,{},text,text,{},true,false,true};
-            tag.noErase=true;
-            combat.ticker.push_back({tag,time+offset*1ms});
+            combat.ticker.push_back({BattleHud::Side::Ally,0,{},text,text,time+offset*1ms,time});
         };
         tagsAt(100,L"攻撃力UP");tagsAt(360,L"被ダメージUP");
         auto later=combat.observe(base,v,time+150ms,{},lookup);
         test(!has(later,L"攻撃力UP") && has(later,L"被ダメージUP") && combat.ticker.size()==1,
              L"Older ticker expires independently");
         auto removed=combat.observe(altered,v,time+175ms,{},lookup);
-        test(combat.ticker.empty() && !has(removed,L"被ダメージUP"),L"Ring loss immediately retires ticker");
+        test(!buttons(removed) && has(removed,L"被ダメージUP"),L"Ring loss only retires commands");
         combat.active=true;
         combat.shown=later;
         tagsAt(440,L"攻撃力UP");
@@ -512,8 +601,8 @@ void TestSuite::windowsReplay(){
          L"Tab animation admits a measured second ring at the overshoot radius");
     auto buff=shot(L"battle_buff_float");
     replay(buff);
-    auto expired=combat.observe(buff,buff.view(),time+1s,{},lookup);
-    test(std::ranges::none_of(expired,&Block::noErase),L"Ticker expires without another OCR pass");
+    auto expired=combat.observe(attack,attack.view(),time+1s,{},lookup);
+    test(std::ranges::none_of(expired,&Block::noErase),L"Ticker expires after the effect disappears");
     test(engine.accelerated(),L"Gameplay replay completed without GPU fallback");
 }
 namespace {
@@ -563,6 +652,65 @@ void TestSuite::battleRefresh() {
             test(matches, Str(keyboard ? L"Keyboard (both enemy counts) " : L"Controller (no keycaps) ") +
                               (selection == Attack ? L"attack" : selection == Skill ? L"skill" : L"action"));
         }
+    }
+    {
+        auto grid=battleHud(false,false,None);
+        auto cross=grid;
+        for(int dx:{-21,3})for(int dy:{-21,3})for(int j=0;j<18;++j)
+            std::fill_n(grid.data.data()+size_t(51+dy+j)*grid.w+1835+dx,18,0xffffffffu);
+        for(int d=-21;d<=21;++d)for(int sign:{-1,1})
+            std::fill_n(cross.data.data()+size_t(51+d)*cross.w+1835+d*sign-1,3,0xffffffffu);
+        test(SceneRouter::anchors(grid,grid.rect())==BattleAction && !foreground(grid,grid.rect()).close &&
+             SceneRouter::anchors(cross,cross.rect())==MenuPopup && foreground(cross,cross.rect()).close,
+             L"16:9 four-square menu is distinct from a diagonal close button");
+        for(int gap:{5,6,7,8,9}){
+            auto tiles=battleHud(false,false,None);
+            for(int dx:{-18-gap,gap})for(int dy:{-18-gap,gap})for(int j=0;j<18;++j)
+                std::fill_n(tiles.data.data()+size_t(51+dy+j)*tiles.w+1835+dx,18,0xffffffffu);
+            test(!foreground(tiles,tiles.rect()).close && SceneRouter::anchors(tiles,tiles.rect())==BattleAction,
+                 L"18px menu tiles with inner offset "+std::to_wstring(gap));
+            if(gap==9){
+                auto button=battleHud(false,false,None);
+                // Center the synthetic formation bars on y=965. At 320..368
+                // that sample maps back to y=962.x after bilinear scaling.
+                for(auto frame:{&tiles,&button})for(int x=195;x<1080;x+=216)for(int y=960;y<963;++y)
+                    std::fill_n(frame->data.data()+size_t(y)*frame->w+x,82,0xff8dda51u);
+                for(int d=-21;d<=21;++d)for(int sign:{-1,1})
+                    std::fill_n(button.data.data()+size_t(51+d)*button.w+1835+d*sign-4,9,0xffffefccu);
+                for(int width=320;width<=1920;width+=16){
+                    auto reduced=bilinearBattle(tiles,width);
+                    auto closeButton=bilinearBattle(button,width);
+                    auto bounds=reduced.rect();
+                    test(!foreground(reduced,bounds).close && SceneRouter::anchors(reduced,bounds)==BattleAction,
+                         L"2x2 bilinear grid at "+std::to_wstring(width));
+                    test(foreground(closeButton,bounds).close && SceneRouter::anchors(closeButton,bounds)==MenuPopup,
+                         L"2x2 bilinear X at "+std::to_wstring(width));
+                }
+            }
+        }
+        for(int radius:{2,3,4,5}){
+            auto xButton=battleHud(false,false,None);
+            for(int d=-21;d<=21;++d)for(int sign:{-1,1})
+                std::fill_n(xButton.data.data()+size_t(51+d)*xButton.w+1835+d*sign-radius,2*radius+1,0xffffefccu);
+            test(foreground(xButton,xButton.rect()).close && SceneRouter::anchors(xButton,xButton.rect())==MenuPopup,
+                 L"Preserve X with diagonal radius "+std::to_wstring(radius));
+        }
+
+        BattleHud top;
+        top.observeFrame(grid,grid.rect(),now);
+        for(int i=0;i<8;++i)top.ticker.push_back({BattleHud::Side::Enemy,0,{700,180,120,36},
+            std::to_wstring(i),L"공격력 증가",now+500ms,now+i*1ms});
+        auto rows=top.buildBlocks();
+        bool fit=rows.size()==8;
+        for(auto& row:rows){
+            auto r=row.box;
+            fit&=r.y>=0 && r.bottom()<=grid.h && r.x>=0 && r.right()<=grid.w;
+            for(auto& other:rows)if(&row!=&other){
+                auto q=other.box;
+                fit&=q.right()<=r.x || r.right()<=q.x || q.bottom()<=r.y || r.bottom()<=q.y;
+            }
+        }
+        test(fit,L"Eight top-edge enemy tags wrap below the badge without collisions");
     }
     auto a = battleHud(true, true, Attack);
     auto b = battleHud(true, true, Skill);

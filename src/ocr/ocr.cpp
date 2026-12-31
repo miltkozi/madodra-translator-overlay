@@ -389,7 +389,7 @@ Result<Blocks> Ocr::scanRaw(const Frame& f,Rect view,const RecognitionConfig& cf
     auto panel=f.speechPanel(view);
     if(ui){
         auto modal=foreground(f,view);
-        if(skills || modal.toast){
+        if(skills || modal.toast || modal.bounds==hud::skillCard.pixels(view)){
             Blocks cropped;
             auto crop=[&](Rect r){
                 for(auto& b:read(f,r,false,false)){repair(b.ja,true);cropped.push_back(std::move(b));}
@@ -413,6 +413,7 @@ Result<Blocks> Ocr::scanRaw(const Frame& f,Rect view,const RecognitionConfig& cf
             return rows;
         }
         auto uiBlocks=read(f,f.rect(),true,false);
+        recoverTower(f,view,uiBlocks,[&](const Frame& frame,Rect r){return read(frame,r,false,false);});
         if(panel.w){
             auto rows=masked(panel,false,155,view.w>=3000?1.:1.5,false,true);
             Block speech{BlockKind::Ui,{},L"",L""};

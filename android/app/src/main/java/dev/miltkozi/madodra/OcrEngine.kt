@@ -243,6 +243,24 @@ internal class OcrCompletion(private val timeoutMs: Long = 8000) {
     }
 }
 
+// ML Kit requires both dimensions >= 32, including after an ONNX fallback.
+// Padding leaves stroke widths and the source pixel grid unchanged.
+internal class MlKitInput(private val w: Int, private val h: Int) {
+    val width = maxOf(32, w)
+    val height = maxOf(32, h)
+    val left = (width - w) / 2
+    val top = (height - h) / 2
+
+    fun restore(line: Line): Line? {
+        val x = (line.x - left).coerceIn(0, w)
+        val y = (line.y - top).coerceIn(0, h)
+        val right = (line.x + line.width - left).coerceIn(0, w)
+        val bottom = (line.y + line.height - top).coerceIn(0, h)
+        if (right <= x || bottom <= y) return null
+        return line.copy(x = x, y = y, width = right - x, height = bottom - y)
+    }
+}
+
 class MlKitJapaneseOcrEngine : OcrEngine {
     internal var stats: OcrStats? = null
     private val completion = OcrCompletion()
@@ -250,13 +268,25 @@ class MlKitJapaneseOcrEngine : OcrEngine {
     private val client = TextRecognition.getClient(JapaneseTextRecognizerOptions.Builder().build())
     override fun recognize(bitmap: Bitmap): List<Line> {
         val start = System.nanoTime()
-        val result = completion.await(client.process(InputImage.fromBitmap(bitmap, 0)))
+        val size = MlKitInput(bitmap.width, bitmap.height)
+        val input = if (size.width == bitmap.width && size.height == bitmap.height) bitmap
+            else createBitmap(size.width, size.height)
+        val result = try {
+            if (input !== bitmap) {
+                input.eraseColor(Color.BLACK)
+                val dest = Rect(size.left, size.top, size.left + bitmap.width, size.top + bitmap.height)
+                Canvas(input).drawBitmap(bitmap, null, dest, null)
+            }
+            completion.await(client.process(InputImage.fromBitmap(input, 0)))
+        } finally {
+            if (input !== bitmap) whenIdle { input.recycle() }
+        }
         stats?.let { it.recNs += System.nanoTime() - start }
         return result.textBlocks.flatMap { block ->
             block.lines.mapNotNull { line ->
                 val r = Rect(line.boundingBox ?: return@mapNotNull null)
-                if (!r.intersect(0, 0, bitmap.width, bitmap.height) || line.text.isBlank()) return@mapNotNull null
-                Line(line.text, r.left, r.top, r.width(), r.height(), line.confidence)
+                if (!r.intersect(0, 0, size.width, size.height) || line.text.isBlank()) return@mapNotNull null
+                size.restore(Line(line.text, r.left, r.top, r.width(), r.height(), line.confidence))
             }
         }
     }

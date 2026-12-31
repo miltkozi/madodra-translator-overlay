@@ -9,6 +9,27 @@ bool tail(const Str& a,const Str& b){
     if(scalarCount(a)<2 || b.empty() || !kana(b.front()) || a.ends_with(L"。"))return false;
     return scalarCount(b)==1 || (scalarCount(b)<=4 && b.ends_with(L"。") && (scalarCount(a)>=6 || a.ends_with(textRules::softTail)));
 }
+// The small ょ just before a line break can be outside the detector's
+// last box. Confirm one detached glyph before extending that line's mask.
+void recoverTowerKana(const Frame& f,Rect panel,Block& paragraph){
+    auto& line=paragraph.lines.back();
+    if(!paragraph.ja.ends_with(L"まし") || !inside(line,panel) ||
+       line.w<panel.w/2 || line.h<10 || line.h>panel.h/10)return;
+    const int left=line.right(),right=std::min(panel.right(),left+line.h);
+    if(right<=left || line.y<panel.y || line.bottom()>panel.bottom())return;
+    int first=right,last=left,count=0;
+    for(int y=line.y+line.h/6;y<line.bottom()-line.h/8;++y){
+        auto row=f.pixels().data()+size_t(y)*f.w;
+        for(int x=left;x<right;++x)if(luminance(row[x])>=180){
+            first=std::min(first,x);last=std::max(last,x);++count;
+        }
+    }
+    if(count<line.h*line.h/50 || first-left>line.h/3 ||
+       last-first<line.h/6 || last-first>line.h*2/3 || last>=right-1)return;
+    line.w=std::min(right,last+1+std::max(2,line.h/12))-line.x;
+    paragraph.box=united(paragraph.box,line);
+    paragraph.ja+=L'ょ';
+}
 // CTC sometimes drops the entire last line of a wrapped word. Only restore a
 // known completion when the first cell below it contains an isolated glyph.
 void recoverTail(const Frame& f,Rect view,Block& b){
@@ -232,6 +253,11 @@ static int questDivider(const Frame& f,Rect v,const Blocks& rows){
         int rule=questStatRule(f,v,b.box);
         if(rule && b.box.right()>rule)return rule;
     }
+    for(auto& b:rows)if(b.ja.ends_with(textRules::attribute) && b.ja.find_first_of(L"？?")!=Str::npos &&
+                         inside(b.box,hud::questLabels.pixels(v))){
+        auto rule=verticalRule(f,hudBox(v,2670,1170,2790,1260),16,180,10);
+        if(rule)return rule;
+    }
     bool anchored=false;
     int power=0,party=0,condition=0;
     for(const auto& b:rows){
@@ -409,7 +435,9 @@ static bool standaloneRow(const Block& b){
     const auto& s=b.ja;
     // Result headers also have to reject a following row when they are
     // already in the group list. OCR padding can mask the font-size change.
-    return b.singleLine || textRules::standalone(s);
+    return b.singleLine || textRules::standalone(s) || s==L"スキルレベル" ||
+        s==L"戦闘スキル" || s==L"アビリティ" || s.starts_with(L"ガチャを引く") ||
+        (s.starts_with(L"残り") && s.ends_with(L"無料")) || s.starts_with(L"交換期間");
 }
 // Some detectors return the sign and digits as a separate box. Require
 // two close Japanese neighbours on the same baseline, not a table value.
@@ -506,10 +534,90 @@ static void batchSkipCaptions(const Frame& f,Rect v,Blocks& rows){
         else if(inside(b.box,hudBox(v,1100,460,1720,1780)))b.clipped=true;
     }
 }
+// The disabled layer card is visible underneath the tower drawer. A
+// detector can span its heading and the first-reward label in one box.
+void recoverTower(const Frame& f,Rect v,Blocks& rows,const ReadRegion& read){
+    if(foreground(f,v).bounds.w)return;
+    const auto inactive=hudBox(v,505,295,1950,820);
+    const auto area=hudBox(v,1970,256,3780,1800);
+    const auto seam=hudBox(v,1500,280,2310,1130);
+    auto floor=[&](const Block& b){return inside(b.box,inactive) && b.ja.contains(L"鏡層");};
+    auto merged=[&](const Block& b){
+        return inside(b.box,seam) && b.box.x<area.x && b.box.right()>area.x &&
+               (b.ja.contains(L"鏡層") || b.ja.contains(L"初回報酬"));
+    };
+    bool tower=false,details=false,reward=false;
+    for(const auto& b:rows){
+        tower|=floor(b) || (b.ja==L"タワー" && inside(b.box,hudBox(v,0,0,1600,260)));
+        if(!inside(b.box,area))continue;
+        details|=b.ja.starts_with(L"推奨") || b.ja.starts_with(L"パーティ") || b.ja==L"編成";
+        reward|=b.ja==L"初回報酬";
+    }
+    if(!tower || !details)return;
+    if(read && std::ranges::any_of(rows,merged)){
+        for(auto& row:read(f,area))if(inside(row.box,area) && row.ja.contains(L"初回報酬")){
+            std::erase_if(rows,[&](auto& b){return merged(b) && abs(b.box.y-row.box.y)<v.h/16;});
+            if(!reward)rows.push_back(std::move(row));
+            reward=true;
+            break;
+        }
+    }
+    if(reward)std::erase_if(rows,[&](const Block& b){return floor(b) && b.box.right()<=area.x;});
+}
+
+static void skillCardRows(Rect v,Blocks& rows){
+    auto header=hudBox(v,1980,350,3750,638);
+    auto body=hud::skillBody.pixels(v);
+    Blocks result;
+    Block paragraph{BlockKind::Ui,{},{},{}};
+    std::ranges::sort(rows,{},[](auto& b){return b.box.y;});
+    for(auto& row:rows){
+        if(inside(row.box,header)){
+            if(!japanese(row.ja))continue; // Keep separate native Lv and SP numbers.
+            row.clipped=row.singleLine=true;
+            result.push_back(std::move(row));
+        }else if(inside(row.box,body) && row.box.bottom()<=body.bottom()+v.h/180 && row.box.h>=v.h/54){
+            if(row.ja.contains(L"ブレイク") && row.ja.contains(L"削減")){
+                row.singleLine=row.clipped=true;
+                result.push_back(std::move(row));
+                continue;
+            }
+            if(!japanese(row.ja))continue;
+            if(!paragraph.ja.empty())paragraph.ja+=L'\n';
+            paragraph.ja+=row.ja;
+            paragraph.lines.push_back(row.box);
+            paragraph.box=paragraph.box.w?united(paragraph.box,row.box):row.box;
+            paragraph.ruby.append_range(row.ruby);
+        }
+    }
+    if(paragraph.box.w){paragraph.clipped=true;result.push_back(std::move(paragraph));}
+    rows=std::move(result);
+}
+
 void arrangeUi(const Frame& f,Rect view,Blocks& lines){
+    auto modal=foreground(f,view);
+    if(modal.bounds==hud::skillCard.pixels(view)){skillCardRows(view,lines);return;}
+    const auto storyView=centeredView(view);
+    const bool wide=BattleViews(view).wide;
     const bool unions=std::ranges::find(lines,textRules::unionSearch,&Block::ja)!=lines.end();
     const bool raid=std::ranges::find(lines,textRules::raid,&Block::ja)!=lines.end();
     filterForeground(f,view,lines);
+    const auto towerHeading=hudBox(view,1400,1190,2440,1380);
+    const bool towerHelp=modal.bounds.w && std::ranges::any_of(lines,[&](const Block& b){
+        return inside(b.box,modal.bounds) && inside(b.box,towerHeading) && b.ja.ends_with(L"タワー");
+    });
+    if(towerHelp){
+        const auto picture=hudBox(view,880,310,2990,1200);
+        const auto body=hudBox(view,660,1380,3180,1810);
+        bool caption=false,diagram=false;
+        for(const auto& b:lines)if(inside(b.box,modal.bounds)){
+            caption|=inside(b.box,body) && b.box.w>modal.bounds.w/3;
+            diagram|=inside(b.box,picture) && b.ja.contains(L"鏡層");
+        }
+        if(caption && diagram)std::erase_if(lines,[&](const Block& b){
+            return inside(b.box,picture) && (b.ja.contains(L"鏡層") || b.ja==L"初回報酬" || b.ja==L"挑戦");
+        });
+    }
     batchSkipCaptions(f,view,lines);
     // Only the inventory ornament is a false digit. Quantities elsewhere are real.
     const bool inventory=std::ranges::find(lines,textRules::acquired,&Block::ja)!=lines.end();
@@ -517,7 +625,7 @@ void arrangeUi(const Frame& f,Rect view,Blocks& lines){
     const bool mission=std::ranges::any_of(lines,[&](const Block& b){
         return b.box.y<view.y+view.h*9/100 && b.box.x<view.x+view.w/4 && b.ja.ends_with(textRules::mission);
     });
-    const int divider=questDivider(f,view,lines);
+    const int divider=questDivider(f,storyView,lines);
     auto tab=hud::missionTab.pixels(view);
     auto chapter=hud::chapter.pixels(view);
     for(auto& b:lines){
@@ -531,9 +639,9 @@ void arrangeUi(const Frame& f,Rect view,Blocks& lines){
         }
         headerArrowCaption(f,b,view);
         cardCaptions(b,view,unions,raid);
-        statCaption(b,view);
-        questRowCaption(f,b,view,divider,carousel);
-        if(mission && hud::missionSidebar(b.box,view)){
+        if(!wide)statCaption(b,view);
+        questRowCaption(f,b,storyView,divider,carousel);
+        if(!wide && mission && hud::missionSidebar(b.box,view)){
             // Selected left-sidebar tab includes the glowing diamond star (x=1.8..4.8%).
             inset(b,view.x+scaledInt(hud::arrowEnd,view.w,3840));
             b.clipped=true;
@@ -563,7 +671,8 @@ void arrangeUi(const Frame& f,Rect view,Blocks& lines){
     std::ranges::sort(lines,{},[](auto& b){return std::pair{b.box.y+b.box.h/2,b.box.x};});
     // The translucent banner can fuse adjacent detection rows. Lay out the
     // whole description together while retaining its per-line erasure masks.
-    if(gachaMenu(f,view)){
+    const bool touchGacha=wide && std::ranges::any_of(lines,[](auto& b){return b.ja.contains(L"ガチャを引く");});
+    if(gachaMenu(f,view) || touchGacha){
         auto heading=bannerHeading.pixels(view);
         for(auto& first:lines){
             if(!inside(first.box,heading) || !(first.ja.ends_with(textRules::featureHead) || first.ja.ends_with(textRules::shortFeatureHead)))continue;
@@ -580,7 +689,7 @@ void arrangeUi(const Frame& f,Rect view,Blocks& lines){
                 break;
             }
         }
-        auto band=bannerBody.pixels(view);
+        auto band=touchGacha?Roi{.55,.26,.38,.20}.pixels(view):bannerBody.pixels(view);
         Block description{BlockKind::Ui,{},L"",L""};
         for(auto& row:lines){
             // A lone kanji in the PU badge fails the ordinary UI-language
@@ -650,6 +759,11 @@ void arrangeUi(const Frame& f,Rect view,Blocks& lines){
             int dx=abs(r.x-p.x),center=abs(2*(r.x-p.x)+r.w-p.w)/2;
             // A name below a Kioku title can include the outline of its
             // plate. Accept that extra height only for a tightly aligned pair.
+            if(wide && modal.bounds.w && line.ja==L"できます。" && center<h && gap>=-h/3 && gap<=h &&
+               inside(p,modal.bounds) && inside(r,modal.bounds)){
+                match=&g;
+                break;
+            }
             bool card=g.ja.ends_with(textRules::memorySuffix) && gap<=0 && center<=h/4 && std::min(p.h,r.h)*5>=h*3;
             if(gap< -h/3 || gap>h/2 || (!card && std::min(p.h,r.h)*3<h*2) || g.lines.size()>=6 ||
                 line.ja.starts_with(textRules::level) || guideRow(p,view))continue;
@@ -661,9 +775,10 @@ void arrangeUi(const Frame& f,Rect view,Blocks& lines){
             int score=offset+abs(gap);
             if(score<best){best=score;match=&g;}
         }
-        bool wrap=match && tail(match->ja,line.ja);
+        bool wrap=match && (tail(match->ja,line.ja) || line.ja==L"できます。");
         if(!wrap && (!uiLabel(line.ja) || r.h>r.w*2))continue;
         if(!match){groups.push_back(std::move(line));continue;}
+        if(towerHelp && wrap && line.ja==L"う。")recoverTowerKana(f,modal.bounds,*match);
         match->box=united(match->box,r);
         if(!wrap)match->ja+=L'\n';
         match->ja+=line.ja;match->lines.push_back(r);

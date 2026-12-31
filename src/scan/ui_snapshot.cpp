@@ -144,6 +144,7 @@ void UiObserver::begin(const Frame& f, const Frame::Hash& hash, const Blocks& fo
     auto view = f.view();
     next.sourceView=view;
     next.front = foreground(f, view);
+    if(next.front.bounds==hud::skillCard.pixels(view))next.skillInk=f.hash(hud::skillBody.pixels(view),true);
     next.panel = next.front.close || gachaMenu(f,view) ? Rect{} : f.speechPanel(view);
     next.enemyPanel=next.front.close && std::ranges::find(found,textRules::enemyInfo,&Block::ja)!=found.end();
     std::optional<MapHud> scratch;
@@ -371,6 +372,8 @@ bool UiSnapshot::newModal(const Frame& f) const {
 bool UiSnapshot::changedHud(const Frame& f,UiPhase phase) const {
     auto view=f.view();
     std::optional<MapHud> scratch;
+    if(skillInk)return foreground(f,view).bounds!=front.bounds ||
+        Frame::changed(*skillInk,f.hash(hud::skillBody.pixels(view),true),true);
     auto current=guideLayout(f,view);
     if(current==GuideLayout::Corridor || strip==GuideLayout::Corridor || map.active())
         return current!=strip || map.changed(FrameAnalysis::mapFor(f,view,scratch));

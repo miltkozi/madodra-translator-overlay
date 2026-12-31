@@ -1,7 +1,9 @@
 package dev.miltkozi.madodra
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.widget.Toast
+import org.json.JSONArray
 
 /** Publishes only current tickets on main. A frozen scan gets a dismissal-only reader. */
 internal class FramePublisher(
@@ -21,8 +23,32 @@ internal class FramePublisher(
 
     fun cleared() { scanOnScreen = false }
 
-    fun clear(id: CaptureGeneration, w: Int, h: Int) {
-        main.post { if (id.active) overlay?.show(emptyList(), w, h) }
+    fun clear(id: CaptureGeneration, w: Int, h: Int, revision: Long = 0) {
+        if (!id.selectHud(revision, false)) return
+        main.post { if (id.currentHud(revision, false)) overlay?.show(emptyList(), w, h) }
+    }
+
+    private val hudPixels = PixelScratch()
+
+    // Read only the dirty rectangles while the projection queue owns this plane.
+    // Never retain capture bytes or bind HUD lifetime to the current OCR ticket.
+    fun publishBattle(id: CaptureGeneration, revision: Long, snapshot: JSONArray, frame: Plane) {
+        if (!id.selectHud(revision, true)) return
+        val w = frame.w
+        val h = frame.h
+        val pixels = ScanPixels(frame.bytes, frame.row, frame.pixel)
+        fun argb(x: Int, y: Int) = (pixels.pixel(x, y) ushr 8) or 0xff000000.toInt()
+        val captions = readCaptions(snapshot, w, h, true, false, null, ::argb,
+            scratch = hudPixels, battleHud = true) { r, background ->
+            val colors = hudPixels.get(r.w * r.h)
+            var index = 0
+            for (y in r.y until r.bottom) for (x in r.x until r.right)
+                colors[index++] = compensatedColor(background, argb(x, y))
+            Bitmap.createBitmap(colors, r.w, r.h, Bitmap.Config.ARGB_8888)
+        }
+        main.post {
+            if (id.currentHud(revision, true)) overlay?.show(captions, w, h, inPlace = true)
+        }
     }
 
     fun diagnostic(id: CaptureGeneration, summary: String) {

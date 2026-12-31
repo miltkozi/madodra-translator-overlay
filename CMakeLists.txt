@@ -37,6 +37,7 @@ add_library(MadodraPortableCore STATIC
     src/ocr/ui_ocr.cpp
     src/ocr/ui_recovery.cpp
     src/scan/popup_evidence.cpp
+    src/scan/battle_hud.cpp
     src/scan/scan_guards.cpp
     src/scan/scan_state.cpp
     src/scan/skill_banner.cpp

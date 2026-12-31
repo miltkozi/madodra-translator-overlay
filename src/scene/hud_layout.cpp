@@ -7,20 +7,29 @@ namespace md {
 using hud_detail::Hud;
 // The thin rule follows the selected action before its ring finishes resizing.
 CommandSelection underlinedCommand(const Frame& f,Rect v){
-    Hud h{f,v};
+    Hud h{f,BattleViews(v,f.w).right};
     if(h.underline(hud::attackRule.x,hud::attackRule.y))return CommandSelection::Attack;
     if(h.underline(hud::skillRule.x,hud::skillRule.y))return CommandSelection::Skill;
     return CommandSelection::None;
 }
+bool battlePresence(const Frame& f,Rect v){
+    BattleViews views(v,f.w);
+    Hud left{f,views.left};
+    if(!views.wide)return left.queue() && left.formation();
+    Hud right{f,{views.right.x,v.y,views.right.w,v.h}};
+    int bars=left.formationCount(1001);
+    return (bars>=3 && left.queue()) || (bars>=2 && right.touchControls() && left.queueCount()>=2);
+}
 BattleSurface battleSurface(const Frame& f,Rect v){
     using enum GuideLayout;
     auto strip=guideLayout(f,v);
-    if(!battleStrip(strip))return BattleSurface::None;
+    BattleViews views(v,f.w);
+    if(!battleStrip(strip) && !battlePresence(f,v))return BattleSurface::None;
     if(strip==Cinema || strip==PauseOnly)return BattleSurface::Cinema;
-    Hud h{f,v};
+    Hud h{f,views.right};
     // During ultimate selection the cancel key and underline can arrive
     // on different frames. Either must veto both ordinary button slots.
-    if(strip==Target || strip==SingleTarget || h.bright(1780,860,90,34)>26 || h.underline(1622,730))
+    if(strip==Target || strip==SingleTarget || (!views.wide && h.bright(1780,860,90,34)>26) || h.underline(1622,730))
         return BattleSurface::Target;
     auto ring=[&](Point p){
         // On entry the selected button crosses radius 92 before settling.
@@ -51,14 +60,14 @@ BattleSurface battleSurface(const Frame& f,Rect v){
     return arrow(2) || arrow(3)?BattleSurface::Ordinary:BattleSurface::Inactive;
 }
 bool compactCommands(const Frame& f,Rect v){
-    Hud h{f,v};
+    Hud h{f,BattleViews(v,f.w).right};
     return h.ring(hud::attackRing.x,hud::attackRing.y,true) && h.ring(hud::skillRing.x,hud::skillRing.y,true);
 }
 CommandSelection commandSelection(const Frame& f,Rect v,bool keyboard){
     return FrameAnalysis::get(f,v,keyboard?&FrameAnalysis::command:&FrameAnalysis::commandNoKeys,[&]() -> CommandSelection {
-        Hud h{f,v};
+        Hud h{f,BattleViews(v,f.w).right};
         auto strip=keyboard?guideLayout(f,v):GuideLayout::None;
-        if(strip==GuideLayout::Tab || strip==GuideLayout::SingleTab){
+        if(BattleViews(v,f.w).wide || strip==GuideLayout::Tab || strip==GuideLayout::SingleTab){
             if(auto command=underlinedCommand(f,v);command!=CommandSelection::None)return command;
         }
         if(h.ring(hud::attackRing.x,hud::attackRing.y))return CommandSelection::Attack;

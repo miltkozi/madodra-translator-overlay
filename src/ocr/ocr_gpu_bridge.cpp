@@ -682,6 +682,12 @@ Blocks Ocr::scanGpu(const Frame& f,Rect view,const RecognitionConfig& cfg,bool u
             }
         }else{
             auto modal=foreground(f,view);
+            if(modal.bounds==hud::skillCard.pixels(view)){
+                lines=gpu->read(f,modal.bounds,true,*this,true);
+                for(auto& b:lines)normalizeLabel(b,view);
+                arrangeUi(f,view,lines);
+                return lines;
+            }
             if(!modal.toast && guideLayout(f,view)==GuideLayout::Corridor && !f.speechPanel(view).w){
                 std::optional<MapHud> scratch;
                 const auto& hud=FrameAnalysis::mapFor(f,view,scratch);
@@ -729,6 +735,7 @@ Blocks Ocr::scanGpu(const Frame& f,Rect view,const RecognitionConfig& cfg,bool u
                     return b.box.y<view.y+view.h*9/100 && b.box.x<view.x+view.w/4 && b.ja.ends_with(suffix);
                 });
             };
+            recoverTower(f,view,lines,[&](const Frame& frame,Rect r){return gpu->read(frame,r,false,*this,true);});
             if(header(L"メインクエスト")){
                 // Keep Latin text for identification only. The carousel filter
                 // removes the probe rows before any translation is requested.

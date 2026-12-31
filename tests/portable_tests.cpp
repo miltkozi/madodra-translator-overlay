@@ -722,6 +722,387 @@ void layoutProfiles(){
               router.combine(Unknown,story)==Story && !router.provisional(),"profile preserves two .80 predictions");
     }
 }
+struct BattleFrame {
+    OwnedFrame f;
+    static constexpr uint32_t dark=0xff181818;
+    explicit BattleFrame(int width=2316):f(width,1080){paint(f.rect(),dark);}
+    void paint(Rect r,uint32_t color=0xffffffff){
+        for(int y=r.y;y<r.bottom();++y)std::fill_n(f.data.data()+size_t(y)*f.w+r.x,r.w,color);
+    }
+    void anchors(Rect v){
+        auto left=BattleViews(v,f.w).left;
+        int baseline=BattleViews(v,f.w).wide?1001:965;
+        for(int y=150;y<720;y+=72)paint(hudBox(left,72,2*y-46,228,2*y+46));
+        for(int i=0;i<5;++i){
+            int x=195+i*216;
+            paint(hudBox(left,2*x,2*baseline-10,2*x+160,2*baseline+10),0xff88ed55);
+        }
+    }
+    void slots(int n){
+        for(int i=0;i<n;++i)for(int x=294;x<470;x+=8)paint({x+216*i,784,4,23});
+    }
+    void title(Rect v){
+        for(int x=592;x<1326;x+=8)paint(hudBox(v,x*2,348,x*2+8,424));
+    }
+    FrameView input()const{
+        return {{reinterpret_cast<const uint8_t*>(f.data.data()),f.data.size()*4},
+            f.w,f.h,size_t(f.w)*4,4,PixelFormat::PBGRA8888};
+    }
+};
+
+void battleTransactions(){
+    const auto t=Clock::time_point{}+10s;
+    BattleFrame scene;
+    auto v=scene.f.rect();
+    scene.anchors(v);
+    scene.slots(1);
+    MobileEngine engine({DisplayMode::AutoRoute,{},16./9,4,{},true});
+    auto step=[&](auto delta,bool available=true){return engine.ingestFrame(scene.input(),t+delta,available);};
+    auto pending=step(0ms);
+    MobileBox up{"攻撃力UP",{304,784,150,23}};
+    check(pending.battleCrop && engine.ingestOcr(pending.ticket,std::span(&up,1),t).requests.empty(),
+          "stage fixed effect");
+    check(!step(5ms,false).hudChanged,"no speculative effect in pending snapshot");
+    scene.paint({294,784,176,23},BattleFrame::dark);
+    auto lost=step(10ms,false);
+    check(!lost.clear && !lost.hudChanged && lost.cancelledTicket==pending.ticket,"cancel effect independently");
+    rejectsStale([&]{engine.commit(pending.ticket);},"disappeared effect cannot commit");
+    check(!step(20ms).hudChanged,"no stale ticker after rejected commit");
+
+    scene.title(centeredView(v));
+    MobileBox label{"未知の魔法",{1050,174,216,38}};
+    auto request=[&](auto delta,size_t count){
+        auto d=step(delta);
+        check(d.battleCrop && d.battleCrop->band==BattleHud::Band::Title,"pending title retry");
+        auto batch=engine.ingestOcr(d.ticket,std::span(&label,1),t+delta);
+        check(batch.requests.size()==count,"confirmed title remains translatable");
+        return d.ticket;
+    };
+    engine.commit(request(100ms,0));
+    auto partial=request(260ms,1);
+    engine.completeUi(partial,{},UiStatus::Partial,t+260ms);
+    engine.commit(partial);
+    check(!step(300ms).ticket,"untranslated title respects retry cooldown");
+    auto failed=request(740ms,1);
+    engine.cancel(failed);
+    auto moved=request(1220ms,1);
+    scene.paint({810,145,36,22}); // only the crop background changes
+    auto cancelled=step(1380ms,false);
+    check(cancelled.cancelledTicket==moved && !cancelled.clear && !cancelled.hudChanged,
+          "changed background retires translation without clearing stable HUD");
+    rejectsStale([&]{engine.completeUi(moved,{},UiStatus::Partial,t+1380ms);},"late partial rejected");
+    auto retry=request(1860ms,1);
+    IndexedReply answer{0,"미지의 마법"};
+    engine.completeUi(retry,std::span(&answer,1),UiStatus::Complete,t+1860ms);
+    check(!step(1900ms,false).hudChanged,"translated plate is staged");
+    engine.commit(retry);
+    auto hit=step(2020ms);
+    check(hit.hudChanged && hit.hudBlocks.size()==1 && hit.hudBlocks[0].ko==L"미지의 마법" &&
+          !step(4260ms).ticket,"only translated plate can settle");
+}
+
+void battleScheduling(){
+    const auto t=Clock::time_point{}+10s;
+    BattleFrame scene;
+    auto& f=scene.f;
+    auto v=f.rect();
+    scene.anchors(v);
+    scene.slots(3);
+    BattleHud hud;
+    std::array<int,3> seen{};
+    for(int i=0;i<10;++i){
+        hud.observeFrame(f,v,t+i*160ms);
+        for(auto crop:hud.planCrops(1)){
+            check(crop.region.x==257+216*crop.targetId && crop.targetId>=0 && crop.targetId<3,
+                  "stable three-slot geometry");
+            ++seen[size_t(crop.targetId)];
+            hud.acceptOcr(f,crop,{},{});
+        }
+    }
+    check(std::ranges::min(seen)>=2,"160ms empty retries cannot starve middle slot");
+    scene.slots(5);
+    hud={};
+    int count=0;
+    auto empty=[&](const Frame&,Rect){++count;return Blocks{};};
+    hud.observe(f,v,t,empty,{});
+    check(count==int(BattleHud::frameBudget),"per-frame crop budget");
+    hud.observe(f,v,t+10ms,empty,{});
+    check(count==5,"budget defers the fifth candidate");
+    hud.observe(f,v,t+200ms,empty,{});
+    hud.observe(f,v,t+210ms,empty,{});
+    check(count==10,"first miss cooldown expires");
+    hud.observe(f,v,t+400ms,empty,{});
+    check(count==10,"second miss doubles cooldown");
+    scene.paint({294,784,24,23},BattleFrame::dark);
+    hud.observe(f,v,t+410ms,empty,{});
+    check(count==11,"new signature bypasses backoff");
+
+    scene.title(centeredView(v));
+    for(int x=1350;x<1750;x+=8)scene.paint({x+198,905,4,46});
+    constexpr int cinema[]{1300,1540,1600,1745};
+    addKeycaps(f,cinema);
+    hud.observeFrame(f,v,t+600ms);
+    auto crops=hud.planCrops();
+    check(battleSurface(f,v)==BattleSurface::Cinema && crops.size()==1 &&
+          crops.front().band==BattleHud::Band::Ultimate && hud.ticker.empty(),"wide cinema owns only ultimate");
+}
+
+void battleViewports(){
+    const auto t=Clock::time_point{}+10s;
+    for(int width:{1440,1350})for(bool full:{false,true}){
+        BattleFrame scene(width);
+        auto v=full?scene.f.rect():viewport(width,1080);
+        scene.anchors(v);
+        scene.title(v);
+        MobileEngine engine({DisplayMode::AutoRoute,{},16./9});
+        auto d=engine.ingestFrame(scene.input(),t);
+        check(d.scene==SceneKind::BattleAction && d.viewport==v && d.battleCrop &&
+              d.battleCrop->band==BattleHud::Band::Title && d.battleCrop->region==skillAreas[0].pixels(centeredView(v)),
+              "tablet HUD uses detected letterbox or full-height viewport");
+        BattleHud hud;
+        hud.observeFrame(scene.f,v,t);
+        hud.ticker.push_back({BattleHud::Side::Ally,3,{},L"攻撃力UP",L"공격력 증가",t+520ms,t});
+        auto tag=hud.buildBlocks().back().box;
+        check(abs(tag.x+tag.w/2-(v.x+scaledInt(265+3*216,v.w,1920)))<=1,"tablet tag follows horizontal portrait scale");
+        if(!full){
+            auto r=hudBox(v,1704,348,2136,424);
+            MobileBox box{"攻撃力UP",{double(r.x),double(r.y),double(r.w),double(r.h)}};
+            engine.ingestOcr(d.ticket,std::span(&box,1),t);
+            auto shown=engine.ingestFrame(scene.input(),t+160ms,false);
+            check(shown.hudChanged && shown.hudBlocks.size()==1,"tablet letterbox banner published");
+            for(int i=-21;i<=21;++i)for(int sign:{-1,1})
+                scene.paint({(1835+sign*i)*width/1920-1,51+i,3,1});
+            auto modal=engine.ingestFrame(scene.input(),t+320ms,false);
+            check(modal.scene==SceneKind::MenuPopup && modal.viewport==scene.f.rect() &&
+                  modal.clear && modal.hudBlocks.empty() && !modal.battleCrop,
+                  "full UI close button clears letterboxed tablet battle");
+        }
+    }
+    for(Insets safe:{Insets{94,0,0,0},Insets{0,0,94,0}}){
+        BattleFrame scene;
+        MobileEngine engine({DisplayMode::AutoRoute,safe,16./9});
+        scene.paint(scene.f.rect(),0xff000000);
+        auto fade=engine.ingestFrame(scene.input(),t);
+        check(fade.viewport==Rect{198,0,1920,1080},"asymmetric cutout preserves story center");
+        auto ui=viewport(2316,1080,safe,0);
+        auto views=BattleViews(ui,2316);
+        check(views.left.x==96 && views.right.right()==2220 && views.center.x==198,
+              "cutout consumed only on its own side");
+        scene.paint(scene.f.rect(),BattleFrame::dark);
+        scene.anchors(ui);
+        scene.title(views.center);
+        scene.slots(1);
+        auto d=engine.ingestFrame(scene.input(),t+160ms);
+        check(d.viewport==ui && d.battleCrop && d.battleCrop->region==skillAreas[0].pixels(views.center),
+              "asymmetric full UI keeps centered banner");
+        engine.ingestOcr(d.ticket,{},t+160ms);
+        auto next=engine.ingestFrame(scene.input(),t+320ms);
+        check(next.battleCrop && next.battleCrop->region.x==257,"physical left portrait anchor");
+    }
+    for(int inset:{196,198})for(bool left:{true,false}){
+        BattleFrame scene;
+        Insets safe{left?inset:0,0,left?0:inset,0};
+        auto ui=viewport(2316,1080,safe,0);
+        scene.anchors(ui);
+        scene.title({198,0,1920,1080});
+        MobileEngine engine({DisplayMode::AutoRoute,safe,16./9});
+        auto ticket=engine.ingestFrame(scene.input(),t);
+        check(ticket.battleCrop && ticket.battleCrop->band==BattleHud::Band::Title,"deep cutout title crop");
+        MobileBox label{"攻撃力UP",{1050,174,216,38}};
+        engine.ingestOcr(ticket.ticket,std::span(&label,1),t);
+        auto hit=engine.ingestFrame(scene.input(),t+160ms,false);
+        check(hit.hudChanged && hit.hudBlocks.size()==1 && hit.hudBlocks[0].box==Rect{1050,174,216,38},
+              "physical title center accepted at 196/198px cutout");
+    }
+}
+
+void movingEnemy(){
+    BattleFrame scene;
+    auto& f=scene.f;
+    auto v=f.rect();
+    scene.anchors(v);
+    BattleHud hud;
+    auto t=Clock::time_point{}+10s;
+    auto badge=[&](int x,int y=410){
+        scene.paint({x-10,y-10,21,21},0xff4189ce);
+        scene.paint({x-2,y-10,5,21});
+        for(int dx=25;dx<206;dx+=8)scene.paint({x+dx,y-12,4,24});
+    };
+    auto clearBadges=[&]{scene.paint({670,300,1300,180},BattleFrame::dark);};
+    for(bool vertical:{false,true}){
+        MobileEngine engine({DisplayMode::AutoRoute,{},16./9,4,{},true});
+        int target=-1;
+        for(int i=0;i<5;++i){
+            auto start=t+i*160ms;
+            int x=706+(vertical?0:12*i),y=440-(vertical?12*i:0);
+            int dx=vertical?0:6,dy=vertical?-6:0;
+            clearBadges();
+            badge(x,y);
+            auto d=engine.ingestFrame(scene.input(),start);
+            check(d.ticket && d.battleCrop && d.battleCrop->side==BattleHud::Side::Enemy,
+                  "moving enemy starts delayed OCR");
+            if(!i)target=d.battleCrop->targetId;
+            check(d.battleCrop->targetId==target,"moving enemy keeps target across grid boundaries");
+            auto r=d.battleCrop->region;
+            MobileBox label{"攻撃力UP",{double(r.x+8+i),double(r.y+14),130,25}};
+            auto stage=[&]{engine.ingestOcr(d.ticket,std::span(&label,1),start+135ms);};
+            if(i%2==0)stage();
+            clearBadges();
+            badge(x+dx,y+dy);
+            auto verify=engine.ingestFrame(scene.input(),start+135ms,false);
+            check(!verify.cancelledTicket && !verify.clear && (i || !verify.hudChanged),
+                  "unique translated crop survives 135ms verification");
+            if(i%2)stage();
+            engine.commit(d.ticket);
+            auto hit=engine.ingestFrame(scene.input(),start+136ms,false);
+            check(hit.hudChanged && hit.hudBlocks.size()==1 && hit.hudBlocks[0].ja==L"攻撃力UP",
+                  "five consecutive delayed commits publish one moving tag");
+            auto tag=hit.hudBlocks[0].box;
+            check(tag.x+tag.w/2==r.x+8+i+65+dx && tag.y==r.y+14-44+dy,
+                  "OCR coordinates move exactly once at commit");
+        }
+    }
+    for(int mismatch=0;mismatch<5;++mismatch){
+        MobileEngine engine({DisplayMode::AutoRoute,{},16./9,4,{},true});
+        int x=mismatch==4?1684:706;
+        clearBadges();
+        badge(x);
+        auto d=engine.ingestFrame(scene.input(),t);
+        check(d.ticket && d.battleCrop,"negative control starts an enemy crop");
+        auto r=d.battleCrop->region;
+        MobileBox label{"攻撃力UP",{double(r.x+8),double(r.y+14),130,25}};
+        engine.ingestOcr(d.ticket,std::span(&label,1),t+135ms);
+        clearBadges();
+        if(mismatch==0)badge(x+90); // disjoint target
+        if(mismatch==1){badge(x+6);scene.paint({x+45,399,36,20});} // different ink
+        if(mismatch==2){badge(x,392);badge(x,428);} // ambiguous pair
+        if(mismatch==3){
+            badge(x+6);
+            scene.paint({x-4,400,21,21},0xffce5353);
+            scene.paint({x+4,400,5,21});
+        }
+        if(mismatch==4)badge(x+6); // narrower crop near the edge
+        auto lost=engine.ingestFrame(scene.input(),t+135ms,false);
+        check(lost.cancelledTicket==d.ticket && !lost.hudChanged,"uncertain moving crop is retired");
+        rejectsStale([&]{engine.commit(d.ticket);},"uncertain enemy must never commit");
+    }
+    clearBadges();
+    auto read=[](const Frame&,Rect r){
+        return Blocks{{BlockKind::Ui,{r.x+8,r.y+14,130,25},L"攻撃力UP",{}}};
+    };
+    badge(706);
+    hud.observe(f,v,t,read,{});
+    check(hud.ticker.size()==1,"enemy badge detected");
+    auto original=hud.ticker.front();
+    scene.paint({670,380,300,80},BattleFrame::dark);
+    badge(712);
+    hud.observe(f,v,t+160ms,read,{});
+    check(hud.ticker.size()==1 && hud.ticker.front().targetId==original.targetId &&
+          original.source.x==723 && hud.ticker.front().source.x==729,"moving enemy crosses grid with one tag");
+    badge(1120);
+    hud.observe(f,v,t+320ms,read,{});
+    check(hud.ticker.size()==2,"separate enemies can share an effect");
+    for(int step:{24,6}){
+        hud={};
+        const int frames=step==24?2:6;
+        const auto interval=step==24?160ms:70ms;
+        int id=-1;
+        for(int i=0;i<=frames;++i){
+            scene.paint({670,360,750,120},BattleFrame::dark);
+            int y=440-step*i;
+            badge(706,y);
+            hud.observeFrame(f,v,t+i*interval);
+            auto crops=hud.planCrops(1);
+            check(crops.size()==1 && crops.front().side==BattleHud::Side::Enemy,"rising enemy candidate");
+            const auto& crop=crops.front();
+            if(!i)id=crop.targetId;
+            else check(crop.targetId==id && hud.ticker.size()==1 && hud.ticker.front().source==crop.region &&
+                       hud.ticker.front().anchorBox.y==crop.region.y+14,"enemy anchor moves before OCR");
+            if(step==24 || !i || i==frames)hud.acceptOcr(f,crop,read(f,crop.region),{});
+            else if(i==3)hud.acceptOcr(f,crop,{},{});
+            check(hud.ticker.size()==1 && hud.buildBlocks().size()==1,"rising effect never duplicates");
+        }
+    }
+}
+
+void towerIsolation(){
+    BattleFrame modal(1920);
+    auto& f=modal.f;
+    auto v=f.rect();
+    modal.paint(v,0xff282828);
+    modal.paint({800,560,310,120});
+    Blocks rows{{BlockKind::Ui,{30,30,120,32},L"タワー",{}},
+                {BlockKind::Ui,{850,350,220,40},L"報酬一覧",{}}};
+    check(foreground(f,v).bounds.w>0,"ordinary reward modal detected");
+    arrangeUi(f,v,rows);
+    check(std::ranges::find(rows,L"報酬一覧",&Block::ja)!=rows.end(),"outside tower heading cannot erase rewards");
+    modal.paint(v,BattleFrame::dark);
+    rows={{BlockKind::Ui,{30,30,120,32},L"タワー",{}},
+          {BlockKind::Ui,{400,200,180,36},L"報酬一覧",{}},
+          {BlockKind::Ui,{580,290,150,36},L"第七鏡層",{}}};
+    recoverTower(f,v,rows,{});
+    check(rows.size()==3,"no drawer means no tower deletion");
+    rows.push_back({BlockKind::Ui,{1100,260,180,36},L"初回報酬",{}});
+    rows.push_back({BlockKind::Ui,{1100,460,180,36},L"推奨属性",{}});
+    recoverTower(f,v,rows,{});
+    check(rows.size()==4 && rows[1].ja==L"報酬一覧" && rows[2].ja==L"初回報酬",
+          "only inactive layer removed behind actual tower drawer");
+}
+
+void battleHudSnapshots(){
+    OwnedFrame frame(2316,1080);
+    auto paint=[&](Rect r,uint32_t color){
+        for(int y=r.y;y<r.bottom();++y)
+            std::fill_n(frame.data.data()+size_t(y)*frame.w+r.x,r.w,color);
+    };
+    paint(frame.rect(),0xff222222u);
+    for(int y=150;y<720;y+=72)paint({135,y-20,70,48},0xffdddddd);
+    for(int i=0;i<5;++i){
+        paint({291+i*216,998,80,8},0xff88ed55);
+        for(int x=294;x<470;x+=8)paint({x+i*216,784,4,23},0xffffffff);
+    }
+    FrameView input{{reinterpret_cast<const uint8_t*>(frame.data.data()),frame.data.size()*4},
+        frame.w,frame.h,size_t(frame.w)*4,4,PixelFormat::PBGRA8888};
+    MobileEngine engine({DisplayMode::AutoRoute,{},16./9});
+    const auto t=Clock::now();
+    bool seen[5]{};
+    for(int i=0;i<5;++i){
+        auto d=engine.ingestFrame(input,t+i*20ms);
+        check(d.ui && d.scene==SceneKind::BattleAction && d.ticket && d.battleCrop &&
+              d.battleCrop->side==BattleHud::Side::Ally && d.viewport==frame.rect(),"wide enemy turn crop");
+        int target=d.battleCrop->targetId;
+        check(target>=0 && target<5 && !seen[target],"unread slots progress independently");
+        seen[target]=true;
+        auto r=d.battleCrop->region;
+        MobileBox box{"与ダメージ UP",{double(r.x+8),double(r.y+3),double(r.w-16),double(r.h-6)}};
+        auto batch=engine.ingestOcr(d.ticket,std::span(&box,1),t+i*20ms);
+        check(batch.requests.empty(),"fixed effect uses no translation job");
+    }
+    auto hit=engine.ingestFrame(input,t+100ms);
+    check(hit.hudChanged && !hit.ticket && hit.hudBlocks.size()==5,"zero OCR five-way snapshot");
+    for(auto& block:hit.hudBlocks){
+        check(block.noErase && block.lines.empty() && block.ja==L"与ダメージUP" &&
+              block.ko==L"주는 피해 증가","effect ownership and no erase");
+        for(auto& other:hit.hudBlocks)if(&block!=&other){
+            auto a=block.box,b=other.box;
+            check(a.right()<=b.x || b.right()<=a.x || a.bottom()<=b.y || b.bottom()<=a.y,"ticker collision");
+        }
+    }
+    auto steady=engine.ingestFrame(input,t+140ms);
+    check(!steady.ticket && !steady.hudChanged,"unchanged HUD is idle");
+    paint({294,784,24,23},0xff222222);
+    auto changed=engine.ingestFrame(input,t+240ms);
+    check(changed.ticket && changed.battleCrop && changed.battleCrop->targetId==0,"changed slot only");
+    paint(frame.rect(),0xff222222);
+    auto cut=engine.ingestFrame(input,t+250ms,false);
+    check(cut.clear && cut.hudBlocks.empty(),"cut-in retires effects while busy");
+    rejectsStale([&]{engine.ingestOcr(changed.ticket,{});},"obsolete battle OCR ignored");
+    auto menu=engine.ingestFrame(input,t+700ms);
+    check(menu.ui && menu.viewport==frame.rect() && menu.ticket,"full-width UI viewport");
+    paint({0,0,180,1080},0xfffafafa);
+    auto side=engine.ingestFrame(input,t+730ms);
+    check(side.clear && !side.ticket,"side-only changes invalidate UI");
+}
 void autoRoute(){
     Capture story,menu;
     auto paint=[](Capture& f,Rect r,uint8_t level){
@@ -1712,6 +2093,40 @@ void splitRuby(){
     check(rows.size()==2 && rows[0].ruby==std::vector{first,more} && rows[1].ruby==std::vector{second},
           "roster readings follow the nearest baseline without loss or duplication");
 }
+void towerHelpTail(){
+    for(int width:{1280,1920,3840}){
+        OwnedFrame frame(width,width*9/16);
+        auto v=frame.rect();
+        std::ranges::fill(frame.data,0xff282828u);
+        auto paint=[&](Rect r){
+            for(int y=r.y;y<r.bottom();++y)std::fill_n(frame.data.data()+size_t(y)*width+r.x,r.w,0xffffffffu);
+        };
+        // A modal with a wrapped まし / う。 and one small missed glyph.
+        paint(hudBox(v,1600,1120,2220,1360));
+        auto line=hudBox(v,715,1560,3001,1653);
+        auto tail=hudBox(v,724,1676,844,1770);
+        auto glyph=hudBox(v,3015,1595,3047,1635);
+        auto group=[&](const Str& title){
+            Blocks rows{{BlockKind::Ui,hudBox(v,1658,1225,2174,1324),title,{}},
+                        {BlockKind::Ui,line,L"キオクを育成して挑みまし",{}},
+                        {BlockKind::Ui,tail,L"う。",{}}};
+            arrangeUi(frame,v,rows);
+            check(rows.size()==2 && rows.back().lines.size()==2,"tower help paragraph structure");
+            return rows.back();
+        };
+        check(group(L"魔法少女タワー").box.right()==line.right(),"no tower extension over empty background");
+        paint(glyph);
+        check(group(L"通常ヘルプ").box.right()==line.right(),"other help panels keep their masks");
+        auto b=group(L"魔法少女タワー");
+        check(b.ja.ends_with(L"ましょう。") && b.lines.front().right()>=glyph.right() &&
+              b.box.right()==b.lines.front().right() && b.lines.back()==tail,"tower final kana and line mask recovered");
+        OwnedFrame layer(v.w,v.h);
+        CaptionInk ink;
+        check(eraseBlock(layer,frame,b,{b},{},makeEraseEnv(frame,v),ink),"tower erase succeeds");
+        for(int y=glyph.y;y<glyph.bottom();++y)for(int x=glyph.x;x<glyph.right();++x)
+            require((layer.data[size_t(y)*width+x]>>24)>200,"tower glyph must be fully covered");
+    }
+}
 void bannerParagraph(){
     OwnedFrame frame(1920,1080);
     std::ranges::fill(frame.data,0xff404040u);
@@ -2335,7 +2750,8 @@ int main(int argc,char** argv){
                                 "--opening 540.rgba 720.rgba | --play2 540.rgba 720.rgba]\n");
             return 2;
         }
-        frameOwnership();copyParity();eraseParity();projectionParity();motionParity();hashParity();
+        battleTransactions();battleScheduling();battleViewports();movingEnemy();towerIsolation();
+        battleHudSnapshots();frameOwnership();copyParity();eraseParity();projectionParity();motionParity();hashParity();
         translationProtocol();unicode();glossaryBoundaries();images();routing();endpoints();atejiRuby();story();cinemaDialogue();cancellation();overlay();autoRoute();
         layoutProfiles();gameplay(nullptr);titleLogo();movieRegressions();touchDialogue();resultFade();platformParity();vacancyGrowth();
         if(argc==2)gameplay(argv[1]);
@@ -2348,7 +2764,7 @@ int main(int argc,char** argv){
             opening(540,argv[2]);opening(720,argv[3]);
         }
         shortDialogue();scalarRules();budgets();mobileDeadlines();stagedMobile();smallLabelChanges();centeredRace();resizeHistory();uiGeometry();
-        lowerAfterNarration();insetProbes();splitRuby();bannerParagraph();
+        lowerAfterNarration();insetProbes();splitRuby();bannerParagraph();towerHelpTail();
         std::printf("madodra_portable_tests (wchar_t=%zu): %d passed, 0 failed, 0 skipped\n",sizeof(wchar_t),passed);
         return 0;
     }catch(const std::exception& e){

@@ -88,6 +88,18 @@ class ScanLayoutTest {
         }
     }
 
+    @Test fun shallowOverlapOnMagicReleaseKeepsTheFullStatRow() {
+        fun label(r: Box) = ScanLabel("능력치", r, r, listOf(r))
+        val above = label(Box(169, 358, 104, 39))
+        val stat = label(Box(170, 393, 189, 33))
+        val bounds = scanBounds(stat, listOf(above, stat), 1544, 720)
+        assertTrue(bounds.text.x <= stat.ink.x && bounds.text.right >= stat.ink.right)
+        assertEquals(above.ink.bottom, bounds.text.y)
+        assertTrue(bounds.extensions.none {
+            it.x < above.ink.right && it.right > above.ink.x && it.y < above.ink.bottom && it.bottom > above.ink.y
+        })
+    }
+
     @Test fun multilineCornerClipsOnlyActualNeighborGlyphs() {
         val upper = Box(613, 539, 310, 24)
         val lower = Box(613, 592, 238, 24)

@@ -5,7 +5,7 @@
 #include "frame_observations.h"
 #include "scan_state.h"
 #include "refresh_layer.h"
-#include "ui_ocr.h"
+#include "battle_hud.h"
 
 namespace md {
 void commitStoryWrites(Cache&,const PendingWrites&,const Blocks&,const TranslationKeys&);
@@ -36,36 +36,8 @@ bool renderValidatedUi(Current current,Render render){
     return current().has_value();
 }
 
-// One observer survives switches between the command and action routes.
-// Only the desktop worker reads these crops. The normal scan remains
-// available for manual full-screen requests.
-struct BattleHud {
-    struct Plate {
-        Rect region{};
-        Block label{BlockKind::Ui,{},{},{}};
-        Frame::Hash ink{};
-        bool confirmed=false;
-        Clock::time_point next{};
-    };
-    Plate title,action,follow,ultimate;
-    struct Effect {Block tag;Clock::time_point expires;};
-    std::vector<Effect> ticker;
-    Blocks shown;
-    Clock::time_point nextEffect{};
-    bool active=false,ordinary=false;
-    std::array<size_t,2> effectCursor{};
-    size_t nextColor=0;
-    CommandSelection expanded=CommandSelection::None;
-    using Lookup=std::function<Str(const Str&)>;
-    Blocks observe(const Frame&,Rect,Clock::time_point,const ReadRegion&,const Lookup&);
+struct DesktopBattleHud : BattleHud {
     std::optional<Str> beginBatch(Server&,Clock::time_point)const;
-    bool different(const Blocks&)const;
-    template<class Clear> bool validateScene(SceneKind scene,Clear clear){
-        if(scene==SceneKind::BattleAction || scene==SceneKind::BattleCommand)return true;
-        clear();
-        *this={};
-        return false;
-    }
 };
 
 // Only the worker thread owns these resources. Its lifetime is nested in
@@ -84,7 +56,7 @@ struct AppController::ScanServices {
     State task;
     Config& cfgNow = task.config;
     ScanState s;
-    BattleHud combat;
+    DesktopBattleHud combat;
     bool commitBattle(BattleHud::Plate&,const Block&,const PendingWrites&,const std::function<bool()>& validate);
     bool commitUi(const PendingWrites&,const std::function<bool()>& validate);
     bool commitStory(const PendingWrites&,const Blocks&,const TranslationKeys&,History&&);

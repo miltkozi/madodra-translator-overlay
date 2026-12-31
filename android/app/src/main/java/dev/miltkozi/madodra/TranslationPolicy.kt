@@ -11,6 +11,20 @@ internal class CaptureGeneration {
         private set
     @Volatile var current = 0L
         private set
+    // Projection queue writes, main reads. Clears retire all revisions up
+    // to the last observed one, even when a draw is already queued.
+    private var hudRevision = 0L
+    private var hudVisible = false
+
+    @Synchronized fun selectHud(revision: Long, visible: Boolean): Boolean {
+        if (!active || revision < hudRevision || (visible && revision == hudRevision)) return false
+        hudRevision = revision
+        hudVisible = visible
+        return true
+    }
+
+    @Synchronized fun currentHud(revision: Long, visible: Boolean) =
+        active && hudRevision == revision && hudVisible == visible
 
     fun valid(ticket: Long) = active && current == ticket
 
@@ -28,6 +42,10 @@ internal class CaptureGeneration {
             publish()
             true
         }
+    }
+
+    @Synchronized fun retire(ticket: Long) {
+        if (ticket != 0L && current == ticket) select(0)
     }
 
     @Synchronized fun select(ticket: Long): Boolean {

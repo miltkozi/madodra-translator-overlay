@@ -184,6 +184,8 @@ struct WorkerTestAccess {
         PendingWrites staged;
         auto result=translateUi(rows,worker.cache,[](const Str&,const Cancel&){return Str(L"별빛");},
                                 []{return false;},{},1,true,{},{&worker.translations,{}},&staged);
+        suite.test(plate.needsTranslation() && !worker.commitBattle(plate,source,{},[]{return true;}) &&
+                   plate.needsTranslation(),L"An empty battle reply keeps the confirmed plate eligible");
         bool sampled=false;
         auto vanished=worker.commitBattle(plate,rows.front(),staged,[&]{
             sampled=true;
@@ -205,7 +207,7 @@ struct WorkerTestAccess {
                    L"Generation change during battle observation cannot commit the reply");
         worker.seen=app.generation;
         suite.test(worker.commitBattle(plate,rows.front(),staged,[]{return true;}) &&
-                   plate.label.ko==L"별빛" && worker.cache.get(L"ui|星の光")==L"별빛",
+                   !plate.needsTranslation() && plate.label.ko==L"별빛" && worker.cache.get(L"ui|星の光")==L"별빛",
                    L"Verified battle reply updates the plate and cache together");
     }
 
@@ -569,7 +571,7 @@ void TestSuite::workerRegressions() {
         config.externalEndpoint=L"http://127.0.0.1:18083";
         auto time=now;
         Server server(config,[&]{return time;});
-        BattleHud hud;
+        DesktopBattleHud hud;
         hud.title.confirmed=hud.action.confirmed=true;
         hud.title.label.ja=L"攻撃";
         hud.action.label.ja=L"防御";

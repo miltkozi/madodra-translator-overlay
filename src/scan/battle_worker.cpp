@@ -1,7 +1,7 @@
 #include "worker.h"
 
 namespace md {
-std::optional<Str> BattleHud::beginBatch(Server& server,Clock::time_point time)const{
+std::optional<Str> DesktopBattleHud::beginBatch(Server& server,Clock::time_point time)const{
     const auto failure=server.failure();
     if(!server.isConfiguredReady() || (failure.blocked(time) && !failure.waitingForInput()))return {};
     // Per-plate cooldowns and translated labels must not change the batch.
@@ -18,7 +18,7 @@ bool AppController::BattlePipeline::observeFrame(const Frame& frame){
         scan.combat={};
         scan.clear();
     }
-    if(scan.isAutoUi() && scan.isBattle() && !scan.task.skipUi && (scan.combat.active || battleStrip(guideLayout(frame,scan.frameContext.view)))){
+    if(scan.isAutoUi() && scan.isBattle() && !scan.task.skipUi && (scan.combat.active || battlePresence(frame,scan.frameContext.view) || battleStrip(guideLayout(frame,scan.frameContext.view)))){
         if(!scan.combat.active){
             scan.clear();
             scan.combat.active=true;
@@ -56,19 +56,17 @@ void AppController::BattlePipeline::process(const Frame& frame){
     // Remove occluded buttons before starting even a cropped inference.
     // Reacquire after OCR: the capture DIB is borrowed until the next grab.
     auto sample=[&](const Frame& source,Clock::time_point time){
-        present(source,scan.combat.observe(source,scan.frameContext.view,time,{},lookup));
-        bool scanned=false;
-        auto read=[&](const Frame& src,Rect r){
-            scanned=true;
-            return scan.engine.battleCrop(src,r);
-        };
-        auto rows=scan.combat.observe(source,scan.frameContext.view,time,read,lookup);
+        auto& hud=scan.combat;
+        hud.observeFrame(source,scan.frameContext.view,time);
+        present(source,hud.buildBlocks());
+        auto crops=hud.planCrops(BattleHud::frameBudget);
+        if(crops.empty())return !scan.stop();
+        for(auto& crop:crops){
+            if(scan.stop())return false;
+            hud.acceptOcr(source,crop,scan.engine.battleCrop(source,crop.region),lookup);
+        }
         if(!scan.engine.notice.empty())scan.app.reportOcr(scan.engine,scan.seen);
         if(scan.stop())return false;
-        if(!scanned){
-            present(source,std::move(rows));
-            return true;
-        }
         auto fresh=scan.analysis.capture(scan.region);
         if(!fresh)return false;
         auto next=SceneRouter::anchors(*fresh,scan.frameContext.view);
@@ -80,7 +78,7 @@ void AppController::BattlePipeline::process(const Frame& frame){
     // Confirm uncached text twice. While a provider works, keep servicing
     // the other independent bands on the worker's normal capture clock.
     for(auto plate:{&scan.combat.title,&scan.combat.ultimate,&scan.combat.action}){
-        if(!plate->confirmed || !plate->label.ko.empty() || plate->label.ja.empty() ||
+        if(!plate->needsTranslation() ||
            Clock::now()<plate->next)continue;
         Blocks request{plate->label};
         auto batch=scan.combat.beginBatch(scan.server,Clock::now());

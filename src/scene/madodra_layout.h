@@ -99,7 +99,7 @@ inline constexpr Roi recommendedPower=box(1880,850,3550,1000);
 inline constexpr Roi partyLabel=box(1880,1050,3550,1210);
 inline constexpr Roi questCondition=box(1800,1660,3840,1790);
 inline constexpr Roi questDivider=box(2700,903,3280,978);
-inline constexpr Roi questLabels=box(1880,850,3550,1210);
+inline constexpr Roi questLabels=box(1880,850,3550,1280);
 inline constexpr Roi chapter=box(160,1040,740,1260);
 inline constexpr Roi chapterTop=box(248,1070,581,1138);
 inline constexpr Roi chapterBottom=box(248,1166,581,1234);
@@ -244,6 +244,9 @@ inline constexpr int corridor[]{842,1116,1358,speed,pause};
 inline constexpr int commands[]{details,enemy,battle,speed};
 inline constexpr int quest[]{100,160,403,700,875,910,1183,1730}, path[]{403,700,1183,1730};
 }
+inline constexpr Roi skillCard=box(1920,228,3816,1318);
+inline constexpr Roi skillBody=box(1990,646,3738,1256);
+inline constexpr int touchMargin=96, touchDrop=30, portraitPitch=216;
 inline constexpr Point attackRing{1582,886}, skillRing{1778,798};
 inline constexpr Point attackRule{1582,762}, skillRule{1777,675};
 

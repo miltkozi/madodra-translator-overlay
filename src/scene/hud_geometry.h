@@ -31,6 +31,27 @@ inline Rect bubbleGuide(Rect v) {
     return {v.x + v.w / 2, top, v.w - v.w / 2, v.bottom() - top};
 }
 
+inline Rect centeredView(Rect v){
+    int w=std::min(v.w,scaledInt(1920,v.h,1080));
+    return {v.x+(v.w-w)/2,v.y,w,v.h};
+}
+// The playfield extends sideways. Menus, portraits and commands keep their
+// height scale, with the outer controls inset from each safe edge.
+struct BattleViews {
+    Rect left,center,right;
+    bool wide;
+    explicit BattleViews(Rect v,int frameWidth=0):left(centeredView(v)),center(left),right(left),wide(v.w-center.w>v.h/32){
+        if(!wide)return;
+        if(!frameWidth)frameWidth=v.right()+v.x;
+        // The cutout consumes only its own side's touch margin.
+        center.x=std::clamp((frameWidth-center.w)/2,v.x,v.right()-center.w);
+        const int margin=scaledInt(hud::touchMargin,v.h,1080);
+        left.x=std::clamp(margin,v.x,center.x);
+        right.x=std::clamp(frameWidth-margin-right.w,center.x,v.right()-right.w);
+        right.y+=scaledInt(hud::touchDrop,v.h,1080);
+    }
+};
+
 // Native coordinates for the keyboard HUD scale independently of the OCR model.
 inline Rect hudBox(Rect view,int x,int y,int right,int bottom) {
     return Roi{x/3840.,y/2160.,(right-x)/3840.,(bottom-y)/2160.}.pixels(view);

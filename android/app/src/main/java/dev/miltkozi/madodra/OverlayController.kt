@@ -37,7 +37,8 @@ fun overlayParams(w: Int, h: Int, touchable: Boolean) = LayoutParams(
 
 internal data class ErasePatch(val placement: Box, val bitmap: Bitmap?)
 internal data class Caption(val text: String, val placement: Box, val background: Int, val patch: Bitmap?,
-                            val extensions: List<ErasePatch> = emptyList(), val leftColumn: Box? = null)
+                            val extensions: List<ErasePatch> = emptyList(), val leftColumn: Box? = null,
+                            val ticker: Boolean = false)
 
 private fun JSONArray.box() = Box(getInt(0), getInt(1), getInt(2), getInt(3))
 
@@ -60,7 +61,7 @@ internal fun readCaptions(data: JSONArray, bitmap: Bitmap, inPlace: Boolean, sto
 
 internal fun readCaptions(data: JSONArray, width: Int, height: Int, inPlace: Boolean, story: Boolean,
                           crop: Box?, pixel: (Int, Int) -> Int, subtitlePill: Boolean = false,
-                          scratch: PixelScratch = PixelScratch(),
+                          scratch: PixelScratch = PixelScratch(), battleHud: Boolean = false,
                           patchFor: (Box, Int) -> Bitmap?): List<Caption> {
     val labels = data.mapObjects { item ->
         val lines = listOf("lines", "ruby").flatMap { field ->
@@ -72,11 +73,12 @@ internal fun readCaptions(data: JSONArray, width: Int, height: Int, inPlace: Boo
         val original = if (story && inPlace) lines.reduceOrNull(Box::union) else null
         if (story && inPlace && original == null) return@mapObjects null
         ScanLabel(item.getJSONObject("text").getString("target"), original ?: item.getJSONArray("placement").box(),
-            original ?: item.getJSONArray("erase").box(), lines)
+            original ?: item.getJSONArray("erase").box(), lines, battleHud && !story)
     }.filterNotNull()
     var budget = width * height
     // A partial UI batch keeps untranslated rows in labels for scanBounds.
     return labels.filter { it.text.isNotEmpty() }.map { label ->
+        if (label.ticker) return@map Caption(label.text, label.placement, TICKER_COLOR, null, ticker = true)
         if (subtitlePill && inPlace && story && crop != null) {
             // Cover even punctuation missed by OCR. At 79% window alpha
             // the minimum reproducible gray over a white stroke is 54.
@@ -209,14 +211,18 @@ internal class CaptionView(context: Context) : View(context) {
             } else if (background != Color.BLACK) plate(map(p), background, 0f)
         }
         for (c in captions) {
-            if (!inPlace) plate(map(c.placement), 0xff181629.toInt(), 6f)
+            if (c.ticker) {
+                val r = map(c.placement)
+                plate(r, c.background, r.tickerRadius())
+            } else if (!inPlace) plate(map(c.placement), 0xff181629.toInt(), 6f)
             else {
                 erase(c.placement, c.patch, c.background)
                 for (extra in c.extensions) erase(extra.placement, extra.bitmap, c.background)
             }
         }
         for (c in captions) {
-            write(map(c.leftColumn ?: c.placement), c.text, Color.luminance(c.background) < .43f,
+            val r = map(c.leftColumn ?: c.placement)
+            write(if (c.ticker) r.tickerText() else r, c.text, c.ticker || Color.luminance(c.background) < .43f,
                 context.dp(22).toFloat(), left = c.leftColumn != null)
         }
     }

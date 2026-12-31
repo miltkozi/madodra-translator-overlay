@@ -25,7 +25,18 @@ constexpr int sceneId(SceneKind scene) {
     }
     throw ProtocolError{};
 }
-constexpr void packDecision(std::span<jlong> fields, const FrameDecision& d, jint mode) {
+constexpr int bandId(BattleHud::Band band) {
+    using enum BattleHud::Band;
+    switch (band) {
+        case Title: return wire::BAND_TITLE;
+        case Follow: return wire::BAND_FOLLOW;
+        case Ultimate: return wire::BAND_ULTIMATE;
+        case Action: return wire::BAND_ACTION;
+        case Effect: return wire::BAND_EFFECT;
+    }
+    throw ProtocolError{};
+}
+constexpr void packDecision(std::span<jlong> fields, const FrameDecision& d, jint mode, jlong revision) {
     if (fields.size() != wire::LENGTH || fields[wire::HEADER] != wire::VERSION) throw ProtocolError{};
     auto box = [&](size_t offset, Rect r) {
         fields[offset + wire::X] = r.x;
@@ -37,7 +48,7 @@ constexpr void packDecision(std::span<jlong> fields, const FrameDecision& d, jin
     fields[wire::CLEAR] = d.clear;
     box(wire::VIEWPORT, d.viewport);
     fields[wire::UI] = d.ui;
-    box(wire::CROP, d.ocrRegion);
+    box(wire::CROP, d.battleCrop ? d.battleCrop->region : d.ocrRegion);
     fields[wire::PILL] = d.subtitlePill;
     box(wire::SECOND_LINE, d.secondLine);
     box(wire::FIRST_LINE, d.firstLine);
@@ -45,18 +56,26 @@ constexpr void packDecision(std::span<jlong> fields, const FrameDecision& d, jin
     fields[wire::SCENE] = sceneId(d.scene);
     fields[wire::NEXT_DUE_MS] = d.nextDueMs;
     fields[wire::MODE] = mode;
+    fields[wire::CROP_KIND] = d.battleCrop ? wire::CROP_BATTLE : d.ocrRegion.w ? wire::CROP_SUBTITLE : wire::CROP_NONE;
+    fields[wire::BATTLE_BAND_ID] = d.battleCrop ? bandId(d.battleCrop->band) : wire::BAND_NONE;
+    // Each issued crop owns a unique monotonic ticket. Its visual signature stays native.
+    fields[wire::BATTLE_BAND_REVISION] = d.battleCrop ? jlong(d.ticket) : 0;
+    fields[wire::HUD_CHANGED] = d.hudChanged;
+    fields[wire::HUD_REVISION] = revision;
+    fields[wire::CANCELLED_TICKET] = jlong(d.cancelledTicket);
 }
 
-// Same independent v2 golden vector as MobileContractTest. Exercise all box
+// Same independent v4 golden vector as MobileContractTest. Exercise all box
 // offsets and the full ticket width on each target ABI during compilation.
 static_assert([] {
     constexpr jlong ticket = (1LL << 48) + 7;
     FrameDecision d{ticket, {3,4,500,600}, SceneKind::MenuPopup, true, true, {8,9,10,11},
                     true, {17,18,19,20}, {13,14,15,16}, {21,22,23,24}, 875};
     std::array<jlong, wire::LENGTH> fields{wire::VERSION};
-    packDecision(fields, d, wire::MODE_AUTO);
-    return fields == std::array<jlong, 28>{2, ticket, 1, 3, 4, 500, 600, 1, 8, 9, 10, 11, 1,
-        13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 5, 875, 2};
+    d.cancelledTicket = ticket - 1;
+    packDecision(fields, d, wire::MODE_AUTO, ticket + 1);
+    return fields == std::array<jlong, 34>{4, ticket, 1, 3, 4, 500, 600, 1, 8, 9, 10, 11, 1,
+        13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 5, 875, 2, 1, 0, 0, 0, ticket + 1, ticket - 1};
 }());
 
 DisplayMode displayMode(jint id) {
@@ -71,6 +90,21 @@ struct Session {
     MobileEngine engine{MobileOptions{.deferCommit=true}};
     jint mode=wire::MODE_STORY;
     std::string glossary;
+    jlong hudRevision{};
+    std::string hudSnapshot;
+
+    void updateHud(const FrameDecision& d) {
+        if (d.clear) hudSnapshot.clear();
+        if (!d.hudChanged) return;
+        MobileBatch hud{};
+        hud.replace = true;
+        for (const auto& row : d.hudBlocks) {
+            hud.captions.push_back({row.kind, {strToUtf8(row.ja), strToUtf8(row.ko)},
+                row.box, row.noErase ? Rect{} : row.box, row.lines, row.ruby});
+        }
+        hudSnapshot = hud.json();
+        ++hudRevision;
+    }
 };
 Session& session(jlong handle) {
     require(handle != 0, "Closed");
@@ -247,7 +281,7 @@ int selfTest(const std::string& glossary) {
 
 #define NATIVE(type, name) extern "C" JNIEXPORT type JNICALL Java_dev_miltkozi_madodra_MobileCore_##name
 
-NATIVE(jlong, nativeCreateV2)(JNIEnv* env, jobject, jint version, jint count) {
+NATIVE(jlong, nativeCreateV4)(JNIEnv* env, jobject, jint version, jint count) {
     return boundary<jlong>(env, [&] {
         if (version != wire::VERSION || count != wire::LENGTH) throw ProtocolError{};
         return reinterpret_cast<jlong>(std::make_unique<Session>().release());
@@ -261,6 +295,7 @@ NATIVE(void, nativeLoadGlossary)(JNIEnv* env, jobject, jlong h, jbyteArray data)
         auto& s = session(h);
         auto text = bytes(env, data, MobileLimits::glossary);
         s.engine.loadGlossary(text);
+        s.hudSnapshot.clear();
         s.glossary = std::move(text);
         return 0;
     });
@@ -272,10 +307,11 @@ NATIVE(void, nativeSetViewport)(JNIEnv* env, jobject, jlong h, jint mode,
         auto& s = session(h);
         s.engine.configure({displayMode(mode), {l, t, r, b}, aspect, 4, {maskX, maskY, maskW, maskH}, true});
         s.mode = mode;
+        s.hudSnapshot.clear();
         return 0;
     });
 }
-NATIVE(void, nativeIngestFrameRgbaV2)(JNIEnv* env, jobject, jlong h, jobject buffer, jint w, jint height,
+NATIVE(void, nativeIngestFrameRgbaV4)(JNIEnv* env, jobject, jlong h, jobject buffer, jint w, jint height,
                                      jint stride, jint pixel, jboolean ocrAvailable, jlongArray result) {
     boundary(env, [&] {
         if (length(env, result) != wire::LENGTH) throw ProtocolError{};
@@ -290,12 +326,21 @@ NATIVE(void, nativeIngestFrameRgbaV2)(JNIEnv* env, jobject, jlong h, jobject buf
         check(env);
         require(ptr && size > 0, "Direct buffer required");
         // FrameView::copy checks row padding and the final accessible byte before reading.
-        auto d = session(h).engine.ingestFrame({{ptr, size_t(size)}, w, height, size_t(stride), size_t(pixel)},
+        auto& s = session(h);
+        auto d = s.engine.ingestFrame({{ptr, size_t(size)}, w, height, size_t(stride), size_t(pixel)},
                                                Clock::now(), ocrAvailable == JNI_TRUE);
-        packDecision(fields, d, session(h).mode);
+        s.updateHud(d);
+        packDecision(fields, d, s.mode, s.hudRevision);
         env->SetLongArrayRegion(result, 0, wire::LENGTH, fields.data());
         check(env);
         return 0;
+    });
+}
+NATIVE(jbyteArray, nativeReadBattleSnapshot)(JNIEnv* env, jobject, jlong h, jlong expected) {
+    return boundary<jbyteArray>(env, [&] {
+        const auto& s = session(h);
+        if (s.hudSnapshot.empty() || s.hudRevision != expected) throw StaleCapture("Stale HUD");
+        return encode(env, s.hudSnapshot);
     });
 }
 NATIVE(jbyteArray, nativeSubmitOcr)(JNIEnv* env, jobject, jlong h, jlong ticket,
@@ -343,7 +388,12 @@ NATIVE(void, nativeCommit)(JNIEnv* env, jobject, jlong h, jlong id) {
     boundary(env, [&] { session(h).engine.commit(id); return 0; });
 }
 NATIVE(void, nativeResetCapture)(JNIEnv* env, jobject, jlong h) {
-    boundary(env, [&] { session(h).engine.resetCapture(); return 0; });
+    boundary(env, [&] {
+        auto& s = session(h);
+        s.engine.resetCapture();
+        s.hudSnapshot.clear();
+        return 0;
+    });
 }
 NATIVE(jbyteArray, nativeValidateEndpoint)(JNIEnv* env, jobject, jbyteArray key, jbyteArray url, jbyteArray region) {
     return boundary<jbyteArray>(env, [&] {
@@ -356,7 +406,10 @@ NATIVE(jbyteArray, nativeValidateEndpoint)(JNIEnv* env, jobject, jbyteArray key,
 NATIVE(void, nativeReset)(JNIEnv* env, jobject, jlong h, jlong id) {
     boundary(env, [&] {
         if (id) session(h).engine.cancel(id);
-        else session(h).engine.resetHistory();
+        else {
+            session(h).engine.resetHistory();
+            session(h).hudSnapshot.clear();
+        }
         return 0;
     });
 }
@@ -364,6 +417,7 @@ NATIVE(void, nativeClearCache)(JNIEnv* env, jobject, jlong h) {
     boundary(env, [&] {
         auto& s = session(h);
         s.engine.loadGlossary(s.glossary);
+        s.hudSnapshot.clear();
         return 0;
     });
 }

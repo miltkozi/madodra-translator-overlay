@@ -211,7 +211,7 @@ class OnnxMobileOcrTest {
         val assets = File("src/main/assets")
         val labels = assets.resolve(choice.asset("dict.txt")).readLines()
         assertEquals(12937, labels.size)
-        return MobilePaddleOcr(labels, requested, notifyFallback = notify) { file ->
+        return MobilePaddleOcr(labels, requested, notifyFallback = notify, choice = choice) { file ->
             assets.resolve(choice.asset(file)).inputStream().channel.use { it.map(FileChannel.MapMode.READ_ONLY, 0, it.size()) }
         }
     }
@@ -228,6 +228,23 @@ class OnnxMobileOcrTest {
                     assertTrue(model.recognize(IntArray(w * h), w, h).isEmpty())
             }
             assertEquals(1, notifications)
+        }
+    }
+
+    @Test fun hybridAvoidsXnnpackOnlyForCpuAndDynamicDetectors() {
+        for (qnn in listOf(false, true)) {
+            val attempts = mutableListOf<Pair<String, OcrTier>>()
+            var tier = OcrTier.CPU_BASIC
+            OcrSessions({ AutoCloseable {} }, { _, t -> tier = t }, cpuTiers = OcrTier.cpu(true),
+                choice = OcrChoice.ONNX_HYBRID_5S, detectorTiers = if (qnn) OcrTier.accelerated else null
+            ) { file, _ ->
+                attempts += file to tier
+                if (tier == OcrTier.CPU_ALL) throw ai.onnxruntime.OrtException("retry")
+                AutoCloseable {}
+            }.use { if (qnn) it.dynamicDetector }
+            val cpu = listOf("det.onnx" to OcrTier.CPU_ALL, "det.onnx" to OcrTier.CPU_BASIC)
+            val rec = "rec.onnx" to OcrTier.XNNPACK_ALL
+            assertEquals(if (qnn) listOf("det.onnx" to OcrTier.QNN_ALL, rec) + cpu else cpu + rec, attempts)
         }
     }
 

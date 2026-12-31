@@ -222,6 +222,99 @@ class EmptyCadenceTest {
         }
     }
 
+    @Test fun battleBypassesEmptyMenusWhileRespectingThermalsAndErrorCooldown() {
+        read(1, 0)
+        read(2, 1000)
+        assertFalse(poll(2000))
+        for (battle in listOf(ui.copy(scene = CoreScene.BATTLE_ACTION), ui.copy(scene = CoreScene.BATTLE_COMMAND),
+            ui.copy(hudChanged = true), ui.copy(cropKind = CropKind.BATTLE))) {
+            cadence.observe(battle, 2000)
+            repeat(5) { assertTrue(poll(2001, current = 7)) }
+            assertEquals(listOf(160L, 250L, 400L, 1000L), (0..3).map { cadence.delay(it, 6000) })
+        }
+        cadence.deferOcr(6000)
+        assertFalse(cadence.allowOcr(6500))
+        assertTrue(poll(6500))
+        cadence.observe(ui.copy(clear = true), 7000)
+        assertEquals(300L, cadence.delay(0, 7000))
+    }
+
+    @Test fun cancelledBattleJobsCannotBypassThermalPollingAt135msIntervals() {
+        val battle = ui.copy(scene = CoreScene.BATTLE_ACTION)
+        for (thermal in 0..3) {
+            val period = listOf(160L, 250L, 400L, 1000L)[thermal]
+            var now = 0L
+            val queued = mutableMapOf<Runnable, Long>()
+            val polls = PendingPoll({ task, delay -> assertNull(queued.put(task, now + delay)) },
+                { task -> assertNotNull(queued.remove(task)) })
+            val live = LiveCadence(Mode.AUTO) { polls.advance(now, it) }
+            val starts = mutableListOf<Long>()
+            for (slot in 1L..5L) {
+                now = (slot - 1) * 135
+                assertTrue(live.shouldIngest(true, 0, false, frame, now))
+                if (!live.allowOcr(now, thermal)) continue
+                starts.add(now)
+                val job = battle.copy(ticket = slot, cropKind = CropKind.BATTLE)
+                live.observe(job, now)
+                live.started(job, frame, now)
+                polls.schedule(now, live.delay(thermal, now)) {}
+                now += 135
+                live.observe(battle.copy(cancelledTicket = slot), now)
+                live.slotReleased()
+                assertEquals(starts.last() + period, queued.values.single())
+                assertFalse(live.allowOcr(starts.last() + period - 1))
+                assertTrue(live.allowOcr(starts.last() + period))
+            }
+            assertTrue(starts.zipWithNext().all { (a, b) -> b - a >= period })
+            if (thermal == 3) assertEquals(listOf(0L), starts)
+        }
+    }
+
+    @Test fun modalDuringBattleVerificationPreservesThermalDeadlineAcrossRoutes() {
+        val wake = mutableListOf<Long>()
+        val live = LiveCadence(Mode.AUTO) { wake.add(it) }
+        val battle = ui.copy(scene = CoreScene.BATTLE_ACTION)
+        val modal = ui.copy(scene = CoreScene.MENU_POPUP, clear = true, nextDueMs = 400)
+        val starts = mutableListOf<Long>()
+        for (now in listOf(10000L, 10535L, 11070L)) {
+            if (live.allowOcr(now, 3)) {
+                val job = battle.copy(ticket = now, cropKind = CropKind.BATTLE)
+                live.observe(job, now)
+                live.started(job, frame, now)
+                starts.add(now)
+                live.observe(modal, now + 135)
+                live.slotReleased(3)
+                assertTrue(live.shouldIngest(true, 0, false, frame, now + 535))
+            } else {
+                live.observe(battle, now)
+                assertEquals(465L, live.delay(3, now))
+                assertFalse(live.allowOcr(10999, 3))
+                assertTrue(live.allowOcr(11000, 3))
+            }
+        }
+        assertEquals(listOf(10000L, 11070L), starts)
+        assertEquals(listOf(11000L, 12070L), wake)
+    }
+
+    @Test fun battleReleaseRechecksCurrentThermalAndFailureCooldown() {
+        val wake = mutableListOf<Long>()
+        val live = LiveCadence(Mode.AUTO) { wake.add(it) }
+        val battle = ui.copy(scene = CoreScene.BATTLE_COMMAND)
+        val job = battle.copy(ticket = 8, cropKind = CropKind.BATTLE)
+        live.observe(job, 100)
+        live.started(job, frame, 100)
+        assertEquals(160L, live.delay(0, 100))
+        live.observe(battle.copy(cancelledTicket = 8), 235)
+        live.slotReleased(3)
+        live.slotReleased(3)
+        assertEquals(listOf(1100L), wake)
+        assertFalse(live.allowOcr(260))
+        assertEquals(840L, live.delay(3, 260))
+        live.deferOcr(300)
+        assertFalse(live.allowOcr(1100, 3))
+        assertTrue(live.allowOcr(1300, 3))
+    }
+
     @Test fun manualAndStoryModesNeverBackOffOcr() {
         for (mode in listOf(Mode.SCAN_PENDING, Mode.STORY)) {
             val other = LiveCadence(mode)

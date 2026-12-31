@@ -42,6 +42,10 @@ namespace {
 namespace key=hud::key;
 SceneKind combatAnchor(const Hud& h,const LayoutProfile& profile){
     using enum SceneKind;
+    if(profile.touch && BattleViews(h.v,h.f.w).wide){
+        if(!battlePresence(h.f,h.v))return Unknown;
+        return battleSurface(h.f,h.v)==BattleSurface::Ordinary?BattleCommand:BattleAction;
+    }
     bool battleKeys=profile.keyboard && h.key(key::battle) && h.key(key::pause);
     // Tab moves when Q/E disappears. Space and I stay during targeting.
     bool controls=profile.keyboard && h.key(key::details) && h.key(key::enemy) &&

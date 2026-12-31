@@ -45,9 +45,8 @@ internal class FramePipeline(
         // uses the immersive display, so hidden bars must not shift dialogue detection.
         val shown = metrics.windowInsets.getInsets(android.view.WindowInsets.Type.systemBars() or
             android.view.WindowInsets.Type.displayCutout())
-        val story = SafeArea(shown.left, shown.top, shown.right, shown.bottom)
-            .scale(sw, sh, w, h).storyInsets(w, h)
-        val geometry = FrameGeometry(w, h, sw, sh, safe, story)
+        val visible = SafeArea(shown.left, shown.top, shown.right, shown.bottom).scale(sw, sh, w, h)
+        val geometry = FrameGeometry(w, h, sw, sh, safe, visible)
         reader.reset(id, active)
 
         fun attach(hybridMask: Box?) {
@@ -103,6 +102,7 @@ internal class CaptureTrace(private val log: (String) -> Unit) {
 
     fun observe(d: Decision, now: Long) {
         val mode = when {
+            d.battle && d.ui -> "battle"
             d.ui -> "ui"
             d.crop != null -> "cinema"
             else -> "story"

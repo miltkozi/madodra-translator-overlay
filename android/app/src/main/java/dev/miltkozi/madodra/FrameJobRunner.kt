@@ -12,6 +12,8 @@ import java.util.concurrent.Semaphore
 
 internal const val NATIVE_FAILURE = "네이티브 모듈 오류 · 앱을 다시 설치하거나 재시작하세요"
 
+internal fun List<Line>.restoreBattle(crop: Box) = map { it.copy(x = it.x + crop.x, y = it.y + crop.y) }
+
 internal inline fun <T> nativeInference(action: () -> T): T = try {
     action()
 } catch (failure: LinkageError) {
@@ -68,9 +70,11 @@ internal class FrameJobRunner(
 
     // Keep the bitmap slot until validation finishes. The projection looper
     // stays alive through drain, and never waits for the OCR worker.
-    private fun commit(id: CaptureGeneration, ticket: Long, verify: () -> Boolean) {
+    private fun commit(stream: FrameStream, ticket: Long, battle: Boolean, verify: () -> Boolean) {
         val task = FutureTask {
-            id.commit(ticket, verify) { core.commit(ticket) }
+            val accepted = stream.id.commit(ticket, verify) { core.commit(ticket) }
+            if (accepted && battle) stream.refreshBattle()
+            accepted
         }
         if (!frames.post(task)) throw StaleTicket("Projection stopped")
         val accepted = try { task.get() } catch (e: ExecutionException) { throw e.cause ?: e }
@@ -87,7 +91,8 @@ internal class FrameJobRunner(
             val crop = decision.crop
             val engine = requireNotNull(ocr)
             ocrStats.beginTicket()
-            val subtitle = crop?.let {
+            val battle = decision.cropKind == CropKind.BATTLE
+            val subtitle = crop?.takeIf { decision.cropKind == CropKind.SUBTITLE }?.let {
                 val (x, y, width, height) = decision.viewport
                 nativeInference {
                     engine.recognizeSubtitle(bitmap, it, Box(x, y, width, height), decision.subtitlePill,
@@ -95,7 +100,9 @@ internal class FrameJobRunner(
                 }
             }
             val lines = subtitle?.lines ?: nativeInference {
-                recoverSecondLine(engine.recognize(bitmap) { id.valid(ticket) }, decision) { ink ->
+                val recognized = engine.recognize(bitmap) { id.valid(ticket) }
+                if (battle) recognized.restoreBattle(requireNotNull(crop))
+                else recoverSecondLine(recognized, decision) { ink ->
                     if (id.valid(ticket)) engine.readStoryLine(bitmap, ink, scaled) else emptyList()
                 }
             }
@@ -109,10 +116,12 @@ internal class FrameJobRunner(
             var partial: TranslationError? = null
             var dueAt = -1L
             fun accept() {
-                if (!batch.getBoolean("replace")) return
+                // Battle batches stage a single band and never replace the whole layer.
+                if (!battle && !batch.getBoolean("replace")) return
+                if (!id.valid(ticket)) throw StaleTicket("Ticket retired")
                 val delay = batch.getLong("nextDueMs")
                 dueAt = if (delay < 0) -1 else batchAt + delay
-                commit(id, ticket) { stream.verify(lines) }
+                commit(stream, ticket, battle) { stream.verify(lines) }
             }
             val requests = batch.getJSONArray("requests")
             trace.result(ticket, lines.size, requests.length(), SystemClock.elapsedRealtime(),
@@ -121,8 +130,10 @@ internal class FrameJobRunner(
                 requests.length() == 0 -> accept()
                 decision.ui -> {
                     val identity = batch.getJSONArray("identity")
+                    val sources = if (battle) requests.mapObjects { it.getString("input") }
+                        else List(identity.length()) { identity.getString(it) }
                     partial = requireNotNull(translator).translateUi(requests,
-                        List(identity.length()) { identity.getString(it) }, id, ticket) { answers, status ->
+                        sources, id, ticket) { answers, status ->
                         batchAt = SystemClock.elapsedRealtime()
                         batch = id.withTicket(ticket) { core.completeUi(ticket, answers, status) }
                         accept()
@@ -133,7 +144,9 @@ internal class FrameJobRunner(
                     accept()
                 }
             }
-            if (batch.getBoolean("replace") || scan) {
+            if (battle) {
+                if (partial != null) publisher.failed(id, ticket, false, partial)
+            } else if (batch.getBoolean("replace") || scan) {
                 val captions = readCaptions(batch.getJSONArray("captions"), bitmap, inPlace, !decision.ui,
                     crop, w, h, decision.subtitlePill, patchPixels)
                 if (decision.ui && !scan) stream.published(ticket, captions.size, dueAt)
@@ -152,6 +165,8 @@ internal class FrameJobRunner(
             }
             if (!id.valid(ticket)) return
             runCatching { id.withTicket(ticket) { core.reset(ticket) } }
+            // A band can disappear while other HUD elements remain valid.
+            if (e is StaleTicket && decision.cropKind == CropKind.BATTLE) return
             val error = e as? TranslationError
             // Limit local OCR rechecks. FailureGate independently controls network eligibility.
             stream.failed(ticket)

@@ -3,6 +3,8 @@
 
 namespace md {
 namespace hud_detail {
+enum class SkillGuide { Missing, Faint, Clear };
+
 // Sample in a 1920x1080 coordinate system inside the client viewport.
 struct Hud {
     const Frame& f;Rect v;
@@ -18,6 +20,13 @@ struct Hud {
         for(int j=0;j<6;++j)for(int i=0;i<10;++i)
             hits+=lum(x+(2*i+1)*w/20,y+(2*j+1)*h/12)>threshold;
         return hits;
+    }
+    // The close guide can lose bright samples when the capture is scaled.
+    // Faint evidence is usable only on an independently verified skill card.
+    SkillGuide skillCloseGuide()const{
+        const int hits=bright(1770,1025,100,40,v.h<=432?140:198);
+        if(hits>=12)return SkillGuide::Clear;
+        return hits>=8?SkillGuide::Faint:SkillGuide::Missing;
     }
     int keyLight(int x,int threshold=185)const{
         return bright(x,hud::key::top,hud::key::width,hud::key::height,threshold);
@@ -137,6 +146,24 @@ struct Hud {
         }
         return false;
     }
+    // At small scales several nominal offsets alias the same pixel. Count
+    // each physical pixel once in the interior of each possible menu tile.
+    bool filledTiles()const{
+        int filled=0;
+        for(int dx:{-26,10})for(int dy:{-26,10}){
+            int left=v.x+scaledInt(1835+dx,v.w,1920);
+            int right=v.x+scaledInt(1835+dx+16,v.w,1920);
+            int top=v.y+scaledInt(51+dy,v.h,1080);
+            int bottom=v.y+scaledInt(51+dy+16,v.h,1080);
+            int brightPixels=0;
+            for(int y=top;y<bottom;++y){
+                auto row=pixels.data()+size_t(y)*f.w;
+                for(int x=left;x<right;++x)brightPixels+=luminance(row[x])>160;
+            }
+            filled+=brightPixels*3>=2*(right-left)*(bottom-top);
+        }
+        return filled>=3;
+    }
     bool close()const{
         // Both gold diagonals must be visible against a dim local background.
         for(int d:{-1,1}){
@@ -148,7 +175,12 @@ struct Hud {
             }
             if(hits<7)return false;
         }
-        return true;
+        // Four filled menu tiles also cover the diagonal samples. A real X
+        // leaves gaps on both sides of the vertical axis between its arms.
+        int open=0;
+        for(int dy:{-18,-12,12,18})for(int dx:{-6,6})
+            open+=lum(1835+dx,51+dy)<145;
+        return open>=6 && !filledTiles();
     }
     // At small scales several samples of each diagonal land on one pixel.
     // Only for ambiguous panel crops, check all four arms independently
@@ -165,25 +197,39 @@ struct Hud {
             }
             if(hits<2)return false;
         }
-        return true;
+        return !filledTiles();
     }
-    bool formation()const{
+    int formationCount(int y=965)const{
         int bars=0;
         for(int x=195;x<1080;x+=216){
             int green=0;
             for(int i=0;i<80;i+=6){
-                auto p=at(x+i,965);
+                auto p=at(x+i,y);
                 int g=p>>8&255;
                 green+=g>145 && g>int(p&255)+40 && g>int(p>>16&255);
             }
             bars+=green>=4;
         }
-        return bars>=3;
+        return bars;
     }
-    bool queue()const{
+    bool formation()const{return formationCount()>=3;}
+    int queueCount()const{
         int rows=0;
         for(int y=150;y<720;y+=72)rows+=bright(36,y-24,78,52,150)>=6;
-        return rows>=3;
+        return rows;
+    }
+    bool queue()const{return queueCount()>=3;}
+    bool touchControls()const{
+        // Separate strokes on AUTO, speed and pause. Disabled controls
+        // remain dark but their outlines still contrast with the disc.
+        int controls=0;
+        for(int x:{1598,1718,1838}){
+            int edges=0;
+            for(int j=60;j<=85;j+=2)for(int i=x-22;i<=x+22;i+=2)
+                edges+=abs(lum(i,j)-lum(i+5,j))>28;
+            controls+=edges>=15;
+        }
+        return controls>=2;
     }
     bool rule(int y,int contrast,int minimum=21)const{
         int hits=0;

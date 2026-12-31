@@ -23,7 +23,7 @@ internal enum class FrameRead {
 }
 
 internal data class FrameGeometry(
-    val w: Int, val h: Int, val sw: Int, val sh: Int, val safe: SafeArea, val story: SafeArea
+    val w: Int, val h: Int, val sw: Int, val sh: Int, val safe: SafeArea, val visible: SafeArea
 )
 
 // One stream per attachment. Worker feedback always targets its original
@@ -34,6 +34,7 @@ internal interface FrameStream {
     val inPlace: Boolean
     fun started(decision: Decision, frame: Plane, now: Long)
     fun verify(lines: List<Line>): Boolean
+    fun refreshBattle()
     fun published(ticket: Long, count: Int, dueAt: Long)
     fun failed(ticket: Long)
     fun slotReleased()
@@ -73,11 +74,14 @@ internal class FrameReader(
         frames.postDelayed({
             if (!id.active) return@postDelayed
             try {
-                val (w, h, sw, sh, safe, story) = geometry
+                val (w, h, sw, sh, safe, visible) = geometry
                 when {
                     active == Mode.SCAN_PENDING -> core.configure(CoreMode.UI, safe)
-                    active == Mode.AUTO -> core.configure(CoreMode.AUTO, story, aspect = 16.0 / 9.0)
-                    else -> core.configure(CoreMode.STORY, story, aspect = 16.0 / 9.0, hybridMask = hybridMask)
+                    // Native AUTO centers the story independently. Preserve both
+                    // physical edges for UI and battle controls.
+                    active == Mode.AUTO -> core.configure(CoreMode.AUTO, visible, aspect = 16.0 / 9.0)
+                    else -> core.configure(CoreMode.STORY, visible.storyInsets(w, h),
+                        aspect = 16.0 / 9.0, hybridMask = hybridMask)
                 }
                 session.attach(w, h)
                 Stream(id, active, hybridMask, sw, sh, inPlace, proofEpoch).poll()
@@ -152,17 +156,37 @@ internal class FrameReader(
             // Only this frame queue acquires the slot. The worker can only
             // release it, so a free slot stays free through handoff.
             val decision = core.ingest(frame.bytes, frame.w, frame.h, frame.row, frame.pixel,
-                ocrAvailable = runner.available && cadence.allowOcr(sampledAt))
+                ocrAvailable = runner.available && cadence.allowOcr(sampledAt, thermalStatus()))
             val now = SystemClock.elapsedRealtime()
             cadence.observe(decision, now, decision.ticket == 0L && decision.crop == null && frame.isDark())
             trace.observe(decision, now)
-            if (decision.clear) clear(frame)
-            return decision.ticket != 0L && runner.submit(this, decision, frame, now)
+            updateLayer(decision, frame)
+            // Snapshot rendering may have taken time since the native decision.
+            return decision.ticket != 0L && runner.submit(this, decision, frame, SystemClock.elapsedRealtime())
         }
 
-        private fun clear(frame: Plane) {
-            id.select(0)
-            if (!scan) publisher.clear(id, frame.w, frame.h)
+        private fun updateLayer(decision: Decision, frame: Plane) {
+            id.retire(decision.cancelledTicket)
+            if (decision.clear) {
+                id.select(0)
+                if (!scan && !decision.hudChanged) publisher.clear(id, frame.w, frame.h, decision.hudRevision)
+            }
+            if (decision.hudChanged && id.active) {
+                val snapshot = core.readBattleSnapshot(decision.hudRevision)
+                publisher.publishBattle(id, decision.hudRevision, snapshot, frame)
+            }
+        }
+
+        // Both validation and post-commit observation can consume a HUD change.
+        private fun observeOnly(frame: Plane): Decision {
+            val check = core.ingest(frame.bytes, frame.w, frame.h, frame.row, frame.pixel, false)
+            cadence.observe(check, SystemClock.elapsedRealtime())
+            updateLayer(check, frame)
+            return check
+        }
+
+        override fun refreshBattle() {
+            if (id.active) session.plane?.let(::observeOnly)
         }
 
         override fun started(decision: Decision, frame: Plane, now: Long) = cadence.started(decision, frame, now)
@@ -185,11 +209,7 @@ internal class FrameReader(
             }
             val updated = readFrame()
             return updated.verifyLatest(session.plane != null) {
-                val latest = requireNotNull(session.plane)
-                val check = core.ingest(latest.bytes, latest.w, latest.h, latest.row, latest.pixel, false)
-                cadence.observe(check, SystemClock.elapsedRealtime())
-                if (check.clear) clear(latest)
-                !check.clear
+                !observeOnly(requireNotNull(session.plane)).clear
             }
         }
 
@@ -208,7 +228,7 @@ internal class FrameReader(
         }
 
         override fun slotReleased() {
-            if (!scan) frames.post { if (id.active) cadence.slotReleased() }
+            if (!scan) frames.post { if (id.active) cadence.slotReleased(thermalStatus()) }
         }
     }
 }

@@ -160,9 +160,12 @@ struct MobileEngine::State {
     StoryTracker tracker;
     AutoScan automatic;
     Frame::Hash screen{};
+    std::array<Frame::Hash,2> sideInk{};
     std::unique_ptr<UiObserver> displayed;
     bool pendingClear=false;
-    Rect area{},image{};
+    Rect area{},image{},storyView{},uiView{};
+    BattleHud combat;
+    Rect combatView{};
     bool initialized=false;
     SceneKind scene=SceneKind::Unknown;
     RoutePolicy routing;
@@ -179,6 +182,9 @@ struct MobileEngine::State {
         NarrationScan pass=NarrationScan::Skip;
         bool ui=false,centered=false,awaitingReply=false;
         Blocks rows;
+        std::optional<BattleHud::Crop> battleCrop;
+        Rect originalCrop{}; // Worker reports coordinates in the submitted capture.
+        std::optional<BattleHud::Plate> stagedPlate;
         std::unique_ptr<UiObserver> candidate;
         StoryPlan story;
         PendingWrites writes;
@@ -194,6 +200,7 @@ struct MobileEngine::State {
         job.reset();
         displayed.reset();
         tracker={};
+        combat={};
         automatic.reset();
     }
     void resetCapture(RoutePolicy nextRoute={}){
@@ -221,9 +228,41 @@ struct MobileEngine::State {
         if(!deadline)return -1;
         return std::max<int64_t>(0,std::chrono::ceil<std::chrono::milliseconds>(*deadline-now).count());
     }
+    Str battleLabel(const Str& ja){
+        auto ko=cache.get(TranslationKeys{}.ui+ja);
+        return ko.empty()?glossaryLabel(ja):ko;
+    }
+    void cancelBattle(){
+        combat.retry(*job->battleCrop);
+        job.reset();
+    }
     void commit(Job& j){
         require(j.staged,"Unprepared mobile commit");
-        if(j.ui)displayed=std::move(j.candidate);
+        if(j.battleCrop){
+            auto& crop=*j.battleCrop;
+            if(!combat.valid(crop))throw StaleCapture("Stale battle crop");
+            if(j.stagedPlate){
+                auto& p=*j.stagedPlate;
+                if(!j.rows.empty())p.label.ko=j.rows.front().ko;
+                const bool retry=p.needsTranslation() && !p.misses;
+                combat.commitPlate(crop,std::move(p));
+                if(retry)combat.retry(crop);
+            }else{
+                GlossaryScope scope(glossary);
+                // Tracking can run before or after stageOcr. Apply the net
+                // displacement once, only after the last frame was validated.
+                auto moveBox=[&](Rect& r){
+                    r.x+=crop.region.x-j.originalCrop.x;
+                    r.y+=crop.region.y-j.originalCrop.y;
+                };
+                for(auto& row:j.rows){
+                    moveBox(row.box);
+                    for(auto& line:row.lines)moveBox(line);
+                    for(auto& ruby:row.ruby)moveBox(ruby);
+                }
+                combat.acceptOcr(jobFrame,crop,std::move(j.rows),[&](const Str& ja){return battleLabel(ja);});
+            }
+        }else if(j.ui)displayed=std::move(j.candidate);
         else{
             tracker.display.publish(j.rows,j.layout.subtitles,jobFrame.cinema(area),j.captured);
             history=std::move(j.nextHistory);
@@ -267,6 +306,14 @@ struct MobileEngine::State {
             j.story.commit(j.rows,cache,&j.writes);
         }
         MobileBatch out{j.id,{},{},true};
+        if(j.battleCrop){
+            // A battle completion updates only the band it owns. The next
+            // observation publishes the full, revalidated HUD atomically.
+            out.replace=false;
+            j.staged=true;
+            if(!options.deferCommit)commit(j);
+            return out;
+        }
         const auto env=makeEraseEnv(jobFrame,area);
         for(auto& row:j.rows){
             if(row.ko.empty() && !partial)continue; // Untranslated rows still block erase padding.
@@ -342,7 +389,15 @@ FrameDecision MobileEngine::ingestFrame(FrameView source,Clock::time_point now,b
     auto& s=*state;
     std::lock_guard lock(s.mutex);
     validateSize(source.width,source.height);
-    auto v=viewport(source.width,source.height,s.options.insets,s.options.aspect);
+    const auto uiView=viewport(source.width,source.height,s.options.insets,0);
+    const bool automatic=s.options.mode==DisplayMode::AutoRoute;
+    auto storyView=viewport(source.width,source.height,s.options.insets,s.options.aspect);
+    if(automatic && s.options.aspect>0){
+        // Center physically whenever the full story image fits both safe edges.
+        const int x=(source.width-storyView.w)/2;
+        if(x>=uiView.x && x+storyView.w<=uiView.right())storyView.x=x;
+    }
+    auto v=storyView;
     require(supportedView(v.w,v.h),"Game viewport below 320x180");
     const auto mask=s.options.hybridSubtitleMask;
     require(mask.x<=source.width-mask.w && mask.y<=source.height-mask.h,"Hybrid mask outside capture");
@@ -352,14 +407,34 @@ FrameDecision MobileEngine::ingestFrame(FrameView source,Clock::time_point now,b
     pixels.content=v;
     pixels.hybridSubtitleMask=mask;
     auto frame=s.analysis.borrow(pixels);
-    if(s.area!=v || s.image!=frame.rect()){
+    if(s.storyView!=storyView || s.uiView!=uiView || s.image!=frame.rect()){
         s.resetCapture();
-        s.area=v;
+        s.storyView=storyView;s.uiView=uiView;
         s.image=frame.rect();
     }
+    Rect battleView=storyView;
     auto detected=s.router.classify(frame,v);
-    const bool automatic=s.options.mode==DisplayMode::AutoRoute;
-    const bool provisional=s.router.provisional();
+    bool provisional=s.router.provisional();
+    if(automatic && uiView!=v){
+        // Full-screen controls can cover a letterboxed battle. Check the
+        // outer UI before accepting combat anchors from either viewport.
+        auto front=foreground(frame,uiView,false);
+        if(front.bounds.w || front.close){
+            detected=SceneKind::MenuPopup;provisional=false;
+        }else if(BattleViews(uiView,frame.w).wide && battlePresence(frame,uiView)){
+            battleView=uiView;
+            detected=battleSurface(frame,uiView)==BattleSurface::Ordinary?
+                SceneKind::BattleCommand:SceneKind::BattleAction;
+            provisional=false;
+        }else if(uiView.h>storyView.h && detected!=SceneKind::BattleCommand && detected!=SceneKind::BattleAction){
+            auto full=SceneRouter::anchors(frame,uiView);
+            if(full==SceneKind::BattleCommand || full==SceneKind::BattleAction){
+                detected=full;
+                provisional=false;
+                battleView=uiView;
+            }
+        }
+    }
     const bool activeDialogue=s.job && !s.job->ui;
     const auto route=s.routing.select(detected,provisional,s.options.mode==DisplayMode::InPlace,
                                       routeFor(s.scene),s.tracker.display,&frame,now,activeDialogue);
@@ -374,6 +449,9 @@ FrameDecision MobileEngine::ingestFrame(FrameView source,Clock::time_point now,b
     else if(route==ScanRoute::Dialogue)detected=SceneKind::Story;
     const bool ui=s.options.mode==DisplayMode::InPlace ||
                   (automatic && route!=ScanRoute::Dialogue && route!=ScanRoute::Pause);
+    const bool battle=automatic && (route==ScanRoute::Commands || route==ScanRoute::Skills);
+    if(ui)v=battle?battleView:uiView;
+    frame.content=pixels.content=s.area=v;
     FrameDecision decision{0,v,detected,false,ui};
     if(detected==SceneKind::Transition || (!ui && !storyAllowed(detected))){
         s.resetCapture();
@@ -383,11 +461,40 @@ FrameDecision MobileEngine::ingestFrame(FrameView source,Clock::time_point now,b
     decision.clear=std::exchange(s.pendingClear,false);
     const bool force=!s.initialized || s.scene!=detected;
     const bool wasDialogue=routeFor(s.scene)==ScanRoute::Dialogue;
-    if(automatic && s.initialized && wasDialogue!=(route==ScanRoute::Dialogue)){
+    if(automatic && s.initialized && (wasDialogue!=(route==ScanRoute::Dialogue) || s.combat.active!=battle ||
+       (battle && s.combatView!=v))){
+        decision.clear=true;
         s.leaveRoute();
     }
     s.initialized=true;
     s.scene=detected;
+    if(battle){
+        auto& hud=s.combat;
+        s.combatView=v;
+        hud.active=true;
+        hud.observeFrame(frame,v,now);
+        if(s.job && !hud.followCrop(*s.job->battleCrop)){
+            decision.cancelledTicket=s.job->id;
+            s.cancelBattle();
+        }
+        auto rows=hud.buildBlocks();
+        decision.hudChanged=hud.different(rows);
+        if(decision.hudChanged){
+            hud.shown=rows;
+            decision.hudBlocks=std::move(rows);
+        }
+        if(!ocrAvailable || s.job)return decision;
+        auto crops=hud.planCrops(1,true);
+        if(crops.empty())return decision;
+        auto& job=*(s.job=std::make_unique<State::Job>());
+        job.ui=true;
+        job.captured=now;
+        decision.ticket=job.id=++s.sequence;
+        decision.battleCrop=job.battleCrop=crops.front();
+        job.originalCrop=crops.front().region;
+        std::swap(s.jobFrame,pixels);
+        return decision;
+    }
     ScanPolicy layout;
     NarrationScan pass=NarrationScan::Skip;
     if(ui){
@@ -397,7 +504,23 @@ FrameDecision MobileEngine::ingestFrame(FrameView source,Clock::time_point now,b
         // Once submitted, revalidate the candidate until commit accepts it.
         auto* uiObserver=s.job && s.job->candidate?s.job->candidate.get():s.displayed.get();
         const UiMotion movement{s.screen,hash};
-        if(force || movement.interior() || movement.moved(automatic && !uiObserver) ||
+        bool sideChange=false;
+        if(uiView.w>storyView.w){
+            for(int i=0;i<2;++i){
+                const int margin=i?uiView.right()-storyView.right():storyView.x-uiView.x;
+                if(margin<=0)continue;
+                auto side=frame.hash({i?v.right()-margin:v.x,v.y,margin,v.h},false);
+                // Darkening a whole margin can leave the top and bottom
+                // bands below the ordinary motion contrast threshold.
+                auto blank=[](const Frame::Hash& samples){
+                    return std::ranges::count_if(samples,[](uint8_t l){return l>12;})<24;
+                };
+                sideChange|=Frame::changed(s.sideInk[i],side,false) || Frame::interiorChanged(s.sideInk[i],side) ||
+                            blank(side)!=blank(s.sideInk[i]);
+                if(force || sideChange)s.sideInk[i]=side;
+            }
+        }
+        if(force || sideChange || movement.interior() || movement.moved(automatic && !uiObserver) ||
            (uiObserver && uiObserver->observe(frame,hash,phase,false,now).stale)){
             s.invalidateUi(hash,now);
             decision.clear=true;
@@ -459,6 +582,34 @@ MobileBatch MobileEngine::ingestOcr(uint64_t ticket,std::span<const MobileBox> b
     GlossaryScope scope(s.glossary);
     auto& j=s.pending(ticket);
     require(!j.awaitingReply,"OCR already submitted");
+    if(j.battleCrop){
+        const auto& crop=*j.battleCrop;
+        require(boxes.size()<=4096,"Excessive battle detections");
+        size_t remaining=MobileLimits::ocrBatch;
+        Blocks hits;
+        for(auto& box:boxes){
+            consumeBytes(box.text.size(),MobileLimits::ocrBox,remaining);
+            auto r=boxPixels(box,s.image);
+            if(box.confidence<.52f || !inside(r,j.originalCrop))continue;
+            auto ja=trim(utf8ToStr(box.text));
+            repair(ja,true);
+            hits.push_back({BlockKind::Ui,r,std::move(ja),{},{r}});
+        }
+        MobileBatch batch{ticket,{},{},false};
+        if(s.combat.plate(crop.band)){
+            j.stagedPlate=s.combat.readPlate(s.jobFrame,crop,std::move(hits),
+                [&](const Str& ja){return s.battleLabel(ja);});
+        }else j.rows=std::move(hits);
+        if(j.stagedPlate && j.stagedPlate->needsTranslation() && !j.stagedPlate->misses){
+            j.rows={j.stagedPlate->label};
+            Blocks visible;
+            j.labels=planLabels(j.rows,s.cache,{},visible);
+            for(auto& task:j.labels)batch.requests.push_back(s.request(task.text,false));
+        }
+        j.awaitingReply=true;
+        if(batch.requests.empty())return s.publish({},UiStatus::Complete,now);
+        return batch;
+    }
     j.rows=postprocess(s.jobFrame,j.layout,s.scene,j.ui,j.pass,j.ink,boxes);
     MobileBatch out{ticket,{},{},false};
     if(j.ui){
@@ -523,7 +674,7 @@ void MobileEngine::commit(uint64_t ticket){
 }
 void MobileEngine::cancel(uint64_t ticket){
     std::lock_guard lock(state->mutex);
-    state->pending(ticket);
+    if(state->pending(ticket).battleCrop){state->cancelBattle();return;}
     state->resetCapture();
 }
 Endpoint MobileEngine::validateEndpoint(TranslateProvider provider,std::string_view url,std::string_view region){

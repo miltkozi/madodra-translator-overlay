@@ -77,7 +77,7 @@ internal class OnnxMobileOcrEngine(
     private val pixels = PixelScratch()
     private val model = run {
         val labels = assets.open(choice.asset("dict.txt")).bufferedReader().use { it.readLines() }
-        MobilePaddleOcr(labels, accelerator, stats, notifyFallback, context.applicationContext) { file ->
+        MobilePaddleOcr(labels, accelerator, stats, notifyFallback, context.applicationContext, choice) { file ->
             assets.openFd(choice.asset(file)).use { fd ->
                 fd.createInputStream().use { stream ->
                     stream.channel.map(FileChannel.MapMode.READ_ONLY, fd.startOffset, fd.length)
@@ -120,20 +120,23 @@ internal enum class OcrTier(val optimized: Boolean, val xnnpack: Boolean = false
 internal class OcrSessions<O : AutoCloseable, S : AutoCloseable>(
     private val options: () -> O,
     private val configure: (O, OcrTier) -> Unit,
-    private val cpuTiers: List<OcrTier> = listOf(OcrTier.CPU_BASIC),
-    detectorTiers: List<OcrTier> = cpuTiers,
+    cpuTiers: List<OcrTier> = listOf(OcrTier.CPU_BASIC),
+    choice: OcrChoice = OcrChoice.ONNX_V6_SMALL,
+    detectorTiers: List<OcrTier>? = null,
     private val onFailure: (String, OcrTier, Throwable) -> Unit = { _, _, _ -> },
     private val open: (String, O) -> S
 ) : Closeable {
     private val owned = ArrayDeque<AutoCloseable>()
     val detector: S
     val recognizer: S
-    // Portrait and cropped reads use their original aspect and resolution.
-    val dynamicDetector by lazy(LazyThreadSafetyMode.NONE) { create("det.onnx", cpuTiers) }
+    // The 5s detector can return an empty/nonfinite map on XNNPACK. This
+    // also applies to crops and CPU fallback after a successful QNN warmup.
+    private val cpuDetector = if (choice == OcrChoice.ONNX_HYBRID_5S) OcrTier.cpu(false) else cpuTiers
+    val dynamicDetector by lazy(LazyThreadSafetyMode.NONE) { create("det.onnx", cpuDetector) }
 
     init {
         try {
-            detector = create("det.onnx", detectorTiers)
+            detector = create("det.onnx", detectorTiers ?: cpuDetector)
             recognizer = create("rec.onnx", cpuTiers)
         } catch (failure: Throwable) {
             close()
@@ -265,8 +268,8 @@ internal fun <T : Closeable> validatedSessions(
 
 // The detector and recognizer reuse a grow-only scores array. Only this
 // detector map's prefix belongs to the current inference.
-private fun FloatArray.checkQnnOutput() {
-    for (i in 0 until minOf(size, QNN_WIDTH * QNN_HEIGHT)) {
+private fun FloatArray.checkDetectorOutput(width: Int, height: Int) {
+    for (i in 0 until minOf(size, width * height)) {
         check(this[i].isFinite()) { "nonfinite_output" }
     }
 }
@@ -299,18 +302,23 @@ internal class DetectorSessions<O : AutoCloseable, S : AutoCloseable>(
     fun detect(width: Int, height: Int, run: (S, Int, Int) -> FloatArray): FloatArray {
         terminal?.let { throw it }
         val dynamic = active != OcrAccelerator.CPU && (width != QNN_WIDTH || height != QNN_HEIGHT)
-        val cause = try {
-            val output = run(if (dynamic) pair.dynamicDetector else pair.detector, width, height)
-            if (!dynamic && active != OcrAccelerator.CPU) output.checkQnnOutput()
-            return output
+        val output = try {
+            run(if (dynamic) pair.dynamicDetector else pair.detector, width, height).also {
+                if (!dynamic && active != OcrAccelerator.CPU) it.checkDetectorOutput(width, height)
+            }
         } catch (failure: LinkageError) {
             if (active == OcrAccelerator.CPU) stop(failure)
-            failure
+            return retryCpu(failure, width, height, run)
         } catch (failure: Exception) {
             if (active == OcrAccelerator.CPU) throw failure
-            failure
+            return retryCpu(failure, width, height, run)
         }
+        // Reject a bad CPU frame without retiring a healthy fixed QNN session.
+        if (dynamic || active == OcrAccelerator.CPU) output.checkDetectorOutput(width, height)
+        return output
+    }
 
+    private fun retryCpu(cause: Throwable, width: Int, height: Int, run: (S, Int, Int) -> FloatArray): FloatArray {
         pair.close()
         active = OcrAccelerator.CPU
         try {
@@ -320,13 +328,15 @@ internal class DetectorSessions<O : AutoCloseable, S : AutoCloseable>(
         } catch (failure: Exception) {
             stop(failure)
         }
-        return try {
+        val retry = try {
             run(pair.detector, width, height)
         } catch (failure: LinkageError) {
             stop(failure)
         } catch (failure: Exception) {
             stop(failure)
         }
+        retry.checkDetectorOutput(width, height)
+        return retry
     }
 
     override fun close() = pair.close()
@@ -346,7 +356,8 @@ internal fun configureCpuThreads(options: OrtSession.SessionOptions, xnnpack: Bo
 internal class MobilePaddleOcr(
     labels: List<String>, requested: OcrAccelerator = OcrAccelerator.CPU,
     private val stats: OcrStats = OcrStats(), notifyFallback: () -> Unit = {},
-    private val context: Context? = null, private val map: (String) -> ByteBuffer
+    private val context: Context? = null, private val choice: OcrChoice = OcrChoice.ONNX_V6_SMALL,
+    private val map: (String) -> ByteBuffer
 ) : Closeable {
     private val env = OrtEnvironment.getEnvironment()
     private val input = OcrInput()
@@ -372,7 +383,7 @@ internal class MobilePaddleOcr(
                     warmup = { pair ->
                         stage = "warmup"
                         val dummy = FloatArray(3 * QNN_WIDTH * QNN_HEIGHT)
-                        detect(pair.detector, QNN_WIDTH, QNN_HEIGHT, dummy).checkQnnOutput()
+                        detect(pair.detector, QNN_WIDTH, QNN_HEIGHT, dummy).checkDetectorOutput(QNN_WIDTH, QNN_HEIGHT)
                         stage = "endProfiling"
                         val reported = pair.detector.endProfiling()
                         stage = "profile"
@@ -405,7 +416,7 @@ internal class MobilePaddleOcr(
             } else options.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.BASIC_OPT)
             if (tier.qnn) requireNotNull(qnn).configure(options)
             if (tier.xnnpack) options.addXnnpack(mapOf("intra_op_num_threads" to threads.toString()))
-        }, cpuTiers = cpu, detectorTiers = if (qnn == null) cpu else OcrTier.accelerated,
+        }, cpuTiers = cpu, choice = choice, detectorTiers = if (qnn == null) null else OcrTier.accelerated,
             onFailure = { stage, tier, failure ->
                 failedStage(stage)
                 if (context != null) Log.d("MadodraCapture",

@@ -1,4 +1,5 @@
 #include "scene_router.h"
+#include "hud_sampler.h"
 #include "ui_text_detail.h"
 #include "madodra_text_rules.h"
 
@@ -148,11 +149,11 @@ void homeCaptions(const Frame& f,Blocks& rows,Rect v){
             b.clipped=true;
         }
         if(b.ja==L"限定キオクピックアッ")b.ja+=L'プ';
-        if(b.ja.starts_with(L"3章スタ") && inside(b.box,hud::chapterPromo.pixels(v))){
+        if(b.ja.starts_with(L"3章スタ") && inside(b.box,hud::chapterPromo.pixels(centeredView(v)))){
             b.ja=L"3章スタート";
             // OCR can stop at タ on the translucent chapter link.
-            if(inside(b.box,hud::chapterLink.pixels(v))){
-                auto link=hud::chapterLinkText.pixels(v);
+            if(inside(b.box,hud::chapterLink.pixels(centeredView(v)))){
+                auto link=hud::chapterLinkText.pixels(centeredView(v));
                 b.box=united(b.box,link);
                 b.box.w=link.right()-b.box.x;
                 b.lines={b.box};
@@ -279,6 +280,16 @@ void finishUi(const Frame& f,Rect v,Blocks& rows,bool skills){
     auto layout=guideLayout(f,v);
     if(!skills){
         auto front=foreground(f,v);
+        if(front.bounds==hud::skillCard.pixels(v)){
+            // The actual OCR stays inside the card. Restore only the
+            // verified fixed close guide, keeping BS/Esc untouched.
+            hud_detail::Hud h{f,v};
+            if(h.skillCloseGuide()!=hud_detail::SkillGuide::Missing && h.bright(1822,1030,77,30,155)>2){
+                auto r=hudBox(v,3640,2055,3798,2138);
+                rows.push_back({BlockKind::Ui,r,L"閉じる",L"닫기",{r},true,false,true});
+            }
+            return;
+        }
         auto navBand=hud::navigation.pixels(v);
         int navHits=0;
         bool shopEvidence=false;

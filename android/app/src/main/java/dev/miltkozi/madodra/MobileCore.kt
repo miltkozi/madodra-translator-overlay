@@ -1,6 +1,7 @@
 package dev.miltkozi.madodra
 
 import android.content.Context
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.Closeable
 import java.nio.ByteBuffer
@@ -23,10 +24,19 @@ enum class CoreScene(val id: Int) {
     MAP_EXPLORE(JniSchema.MAP_EXPLORE), MENU_POPUP(JniSchema.MENU_POPUP), TRANSITION(JniSchema.TRANSITION),
     UNKNOWN(JniSchema.UNKNOWN)
 }
+enum class CropKind(val id: Int) {
+    NONE(JniSchema.CROP_NONE), SUBTITLE(JniSchema.CROP_SUBTITLE), BATTLE(JniSchema.CROP_BATTLE)
+}
 data class Decision(val ticket: Long, val clear: Boolean, val viewport: List<Int>, val ui: Boolean,
                     val crop: Box? = null, val subtitlePill: Boolean = false, val secondLine: Box? = null,
                     val firstLine: Box? = null, val dialogue: Box? = null, val scene: CoreScene = CoreScene.UNKNOWN,
-                    val nextDueMs: Long = -1)
+                    val nextDueMs: Long = -1,
+                    val cropKind: CropKind = if (crop == null) CropKind.NONE else CropKind.SUBTITLE,
+                    val battleBandId: Int = 0, val battleBandRevision: Long = 0,
+                    val hudChanged: Boolean = false, val hudRevision: Long = 0, val cancelledTicket: Long = 0) {
+    val battle get() = scene == CoreScene.BATTLE_COMMAND || scene == CoreScene.BATTLE_ACTION ||
+        cropKind == CropKind.BATTLE || hudChanged
+}
 
 internal fun decodeDecision(d: LongArray, mode: CoreMode): Decision = with(JniSchema) {
     fun expect(ok: Boolean) { if (!ok) throw CoreProtocolError("Invalid frame schema") }
@@ -43,8 +53,23 @@ internal fun decodeDecision(d: LongArray, mode: CoreMode): Decision = with(JniSc
         return r
     }
     val view = box(VIEWPORT) ?: throw CoreProtocolError("Missing viewport")
+    val crop = box(CROP)
+    val kind = CropKind.entries.firstOrNull { it.id.toLong() == d[CROP_KIND] }
+        ?: throw CoreProtocolError("Unknown crop")
+    expect((crop == null) == (kind == CropKind.NONE))
+    val band = coord(BATTLE_BAND_ID)
+    val retired = d[CANCELLED_TICKET]
+    expect(retired >= 0 && (retired == 0L || mode == CoreMode.AUTO && (d[TICKET] == 0L || retired < d[TICKET])))
+    val changed = flag(HUD_CHANGED)
+    expect(d[HUD_REVISION] >= 0 && (!changed || (mode == CoreMode.AUTO && flag(UI) && d[HUD_REVISION] > 0)))
+    if (kind == CropKind.BATTLE) {
+        expect(mode == CoreMode.AUTO && flag(UI) && !flag(PILL) && band in BAND_TITLE..BAND_EFFECT &&
+            d[TICKET] > 0 && d[BATTLE_BAND_REVISION] == d[TICKET] &&
+            (scene == CoreScene.BATTLE_COMMAND || scene == CoreScene.BATTLE_ACTION))
+    } else expect(band == BAND_NONE && d[BATTLE_BAND_REVISION] == 0L)
     Decision(d[TICKET], flag(CLEAR), listOf(view.x, view.y, view.w, view.h), flag(UI),
-        box(CROP), flag(PILL), box(SECOND_LINE), box(FIRST_LINE), box(DIALOGUE), scene, d[NEXT_DUE_MS])
+        crop, flag(PILL), box(SECOND_LINE), box(FIRST_LINE), box(DIALOGUE), scene, d[NEXT_DUE_MS],
+        kind, band, d[BATTLE_BAND_REVISION], changed, d[HUD_REVISION], retired)
 }
 
 internal fun decodeEndpoint(provider: Provider, data: ByteArray): Endpoint {
@@ -99,7 +124,8 @@ class MobileCore : Closeable {
 
     private val fields = LongArray(JniSchema.LENGTH).apply { this[JniSchema.HEADER] = JniSchema.VERSION.toLong() }
     private var mode = CoreMode.STORY
-    private var handle = nativeCreateV2(JniSchema.VERSION, JniSchema.LENGTH)
+    private var handle = nativeCreateV4(JniSchema.VERSION, JniSchema.LENGTH)
+    private var battleTicket = 0L
     private fun open() = handle.also { check(it != 0L) }
 
     @Synchronized override fun close() {
@@ -120,14 +146,19 @@ class MobileCore : Closeable {
         // JNI reads the direct buffer's address and capacity. The retained plane
         // already spans the entire buffer, including on repeated debounce polls.
         val input = if (buffer.remaining() == buffer.capacity()) buffer else buffer.slice()
-        nativeIngestFrameRgbaV2(open(), input, w, h, rowStride, pixelStride, ocrAvailable, fields)
-        return decodeDecision(fields, mode)
+        nativeIngestFrameRgbaV4(open(), input, w, h, rowStride, pixelStride, ocrAvailable, fields)
+        return decodeDecision(fields, mode).also {
+            if (it.clear || it.ticket != 0L || it.cancelledTicket == battleTicket) battleTicket = it.battleBandRevision
+        }
     }
+
+    @Synchronized fun readBattleSnapshot(expectedRevision: Long): JSONArray =
+        JSONObject(nativeReadBattleSnapshot(open(), expectedRevision).strictText()).getJSONArray("captions")
 
     // Standalone callers own a synchronous capture. The pipeline explicitly stages
     // both cached OCR hits and HTTP replies until the projection queue validates them.
     @Synchronized fun submit(id: Long, lines: List<Line>) = stageOcr(id, lines).also {
-        if (it.getBoolean("replace")) commit(id)
+        if (it.getBoolean("replace") || (battleTicket == id && it.getJSONArray("requests").length() == 0)) commit(id)
     }
 
     @Synchronized internal fun stageOcr(id: Long, lines: List<Line>): JSONObject {
@@ -174,12 +205,13 @@ class MobileCore : Closeable {
         return nativeSelfTest(data)
     }
 
-    private external fun nativeCreateV2(version: Int, count: Int): Long
+    private external fun nativeCreateV4(version: Int, count: Int): Long
     private external fun nativeDestroy(h: Long)
     private external fun nativeLoadGlossary(h: Long, data: ByteArray)
     private external fun nativeSetViewport(h: Long, mode: Int, l: Int, t: Int, r: Int, b: Int, aspect: Double,
                                            maskX: Int, maskY: Int, maskW: Int, maskH: Int)
-    private external fun nativeIngestFrameRgbaV2(h: Long, plane: ByteBuffer, w: Int, height: Int, row: Int,
+    private external fun nativeReadBattleSnapshot(h: Long, expectedRevision: Long): ByteArray
+    private external fun nativeIngestFrameRgbaV4(h: Long, plane: ByteBuffer, w: Int, height: Int, row: Int,
                                               pixel: Int, ocrAvailable: Boolean, fields: LongArray)
     private external fun nativeSubmitOcr(h: Long, id: Long, labels: Array<ByteArray>, bounds: FloatArray): ByteArray
     private external fun nativeSubmitTranslations(h: Long, id: Long, answers: Array<ByteArray>): ByteArray
