@@ -564,8 +564,16 @@ void TestSuite::requests() {
         Blocks speakerOnly = {{BlockKind::Speaker, {}, L"milt", {}}};
         PendingWrites writes;
         History temp;
-        auto okStage = translate(speakerOnly, server, c, temp, 4, [] { return false; }, &writes);
-        test(okStage && writes.size() == 1 && writes[0].second == L"milt" && c.get(L"ui|milt").empty(),
+        Config remoteConfig;
+        remoteConfig.provider=TranslateProvider::RemotePlamo;
+        remoteConfig.externalEndpoint=L"http://127.0.0.1:18083";
+        Server remote(remoteConfig);
+        bool translated=true;
+        auto okStage=translate(speakerOnly,remote,c,temp,4,[]{return false;},&writes,{},4,&translated);
+        test(okStage && !translated,L"Passthrough-only story cannot supersede a failed remote poll");
+        const auto remoteKey=remote.cacheKeys().ui+L"milt";
+        test(okStage && writes.size()==1 && remoteKey!=L"ui|milt" && writes[0].first==remoteKey &&
+             writes[0].second==L"milt" && c.get(remoteKey).empty() && c.get(L"ui|milt").empty(),
              L"Stale story drops staged cache writes");
     }
     for (int i = 0; i < 6; ++i) {

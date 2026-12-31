@@ -62,8 +62,7 @@ void OverlayWindow::create(HINSTANCE instance, HWND parent) {
 void OverlayWindow::show(Rect r, const Frame& f, unsigned generation, const Damage& damage) {
     present(window, r, f, generation, damage);
     ShowWindow(window, SW_SHOWNOACTIVATE);
-    if (editing) obs.clear();
-    else obs.publish(f, damage);
+    if(editing && onClear)onClear();
 }
 
 void OverlayWindow::begin(const Config& cfg, Rect r) {
@@ -86,7 +85,7 @@ void OverlayWindow::commit(Config& cfg) {
 }
 
 void OverlayWindow::hide() {
-    obs.clear();
+    if(onClear)onClear();
     invalidatePresentation();
     editing = false;
     selected = -1;

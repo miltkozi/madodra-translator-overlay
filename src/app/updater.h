@@ -19,6 +19,28 @@ UpdateInfo parseReleaseJson(const JsonObject&);
 Str parseSha256Sums(std::wstring_view text,std::wstring_view filename);
 UpdateInfo checkForUpdate(Cancel stop);
 namespace update {
+// Keep the command gate closed through the final receipt, including reentrant
+// messages during startup. A failed handoff never enables mutations.
+class Approval {
+    bool waiting=false;
+public:
+    void begin(){waiting=true;}
+    bool pending()const{return waiting;}
+    template<class Command> void dispatch(Command run)const{
+        if(!waiting)run();
+    }
+    template<class Handshake> void complete(Handshake confirm){
+        confirm();
+        waiting=false;
+    }
+};
+inline constexpr const wchar_t* ocrAssets[]{
+    L"ocr_gpu/onnxruntime_providers_shared.dll",L"ocr_gpu/scene_cls.onnx",L"ocr_gpu/scene_labels.txt",
+    L"ocr_gpu/models/det.onnx",L"ocr_gpu/models/rec.onnx",L"ocr_gpu/models/dict.txt",
+    L"ocr_gpu/models_5s/det.onnx",L"ocr_gpu/models_5s/rec.onnx",L"ocr_gpu/models_5s/dict.txt",
+    L"ocr_gpu/models_v6_small/det.onnx",L"ocr_gpu/models_v6_small/rec.onnx",L"ocr_gpu/models_v6_small/dict.txt",
+    L"ocr_gpu/models_v6_medium/det.onnx",L"ocr_gpu/models_v6_medium/rec.onnx",L"ocr_gpu/models_v6_medium/dict.txt"
+};
 using Receive=std::function<void(HINTERNET,const setup::AsyncRead&)>;
 Str receiveResponse(HINTERNET,const Cancel&,bool metadata,const Receive&,Clock::time_point deadline);
 void createStaging(const Path&,const std::function<void(const Path&)>& writeMarker={});

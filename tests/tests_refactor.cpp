@@ -637,6 +637,24 @@ bool homeRetryBlank(bool lowContrast,HomeCase scenario=HomeCase::RetryBlank){
 }
 
 void TestSuite::refactor(){
+    {
+        OwnedFrame src(1920,1080);
+        std::ranges::fill(src.data,0xff181818u);
+        Rect gem{8,126,72,48};
+        Blocks rows{{BlockKind::Ui,gem,L"石",L"돌",{gem}}};
+        RefreshLayer layer;
+        Config options;
+        options.bgRefresh=1;
+        bool prepared=drawCached(layer,src,rows,options);
+        // A newly visible stone reward reserves the first 4.3% of the screen,
+        // leaving the original glyph box empty after safeCaption clips it.
+        for(int y=135;y<168;++y)std::fill_n(src.data.begin()+y*src.w+120,50,0xffeeeeeeu);
+        src.data[88*src.w+210]=src.data[207*src.w+210]=0xffffffffu;
+        auto env=makeEraseEnv(src,src.rect());
+        test(prepared && env.reward && !env.caption(src,rows[0],gem).w &&
+             !refreshBackground(layer,src,layer.refreshedAt()+1s) && !layer.ready() && !layer.snapshot(),
+             L"Failed erasure invalidates the entire partially repainted layer");
+    }
     test(invalidOcrSources(),L"WinRT rejects invalid crop, scale and truncated source before rendering");
     for(double scale:{.5,1.,1.5,2.})for(bool contrast:{false,true})
         test(exactOcrPlane(scale,contrast),std::format(L"WinRT scalar, padded, direct and copied BGRA scale {} contrast {}",scale,contrast));

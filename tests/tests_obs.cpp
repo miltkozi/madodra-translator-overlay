@@ -312,6 +312,11 @@ void TestSuite::obs(){
         }
         test(ok && ms(start)<1000,L"OBS clear wakes every waiting client");
     }
+    bridge.publishSnapshot(frame.clone());
+    auto resumed=get(port,"/frame?after="+revision(empty));
+    test(resumed.contains("X-Box-X: 31\r\n") && resumed.contains("X-Box-Y: 7\r\n") &&
+         decode(resumed).data==std::vector<uint32_t>{0xff553311},L"OBS activation restores last DIB with original stride");
+    empty=resumed;
     frame.data.back()=0;
     bridge.publish(frame,{});
     auto blank=get(port,"/frame?after="+revision(empty));

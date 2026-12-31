@@ -47,6 +47,7 @@ Result<Blocks> TimedOcr::scan(const Frame& frame,Rect view,const Config& config,
     return result;
 }
 void TestSuite::storyShort(){
+    if(!replayInputs({dir/L"vid_story6",dir/L"story_shaa_raw_2026-12-30.jpg"}))return;
     {
         auto f=OwnedFrame::load(dir/L"story_shaa_raw_2026-12-30.jpg");
         const auto v=f.view();

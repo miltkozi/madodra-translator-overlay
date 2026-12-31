@@ -14,8 +14,8 @@ void TranslationGate::failed(const TranslationFailure& error,Clock::time_point n
             // Allow one delayed retry. Repeated malformed completions for the
             // same text should not keep incurring charges on a static screen.
             // A health probe has no input batch and must always retry on a timer.
-            if(error.kind==FailureKind::Input ||
-               (!batch.empty() && state.kind==FailureKind::Protocol && batch==failedBatch))
+            if(!batch.empty() && (error.kind==FailureKind::Input ||
+               (state.kind==FailureKind::Protocol && batch==failedBatch)))
                 next.retryAt=Clock::time_point::max();
             failedBatch=batch;
             failedItem=item;

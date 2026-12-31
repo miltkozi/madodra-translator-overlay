@@ -172,7 +172,7 @@ void AppController::UiPipeline::process(const Frame& frame) {
     bool validated=false;
     auto result = translateUi(
         *found, scan.cache,
-        [&](const Str& src, const Cancel& cancel) { return scan.server.translate(src, {}, cancel, true,batch); }, stopped,
+        [&](const Str& src, const Cancel& cancel) { return scan.translateLabel(src,cancel,batch); }, stopped,
         [&](const Blocks& readyBoxes) {
             // Each progress callback includes all successful rows so far.
             // A previous progressive paint cannot validate a later reply.
@@ -197,7 +197,7 @@ void AppController::UiPipeline::process(const Frame& frame) {
             else scan.refreshLayer.clear();
             attemptUi.commit(scan.s,*found,readyBoxes,scan.frameContext.view,scan.frameContext.now);
         },
-        scan.cfgNow.serverSlots, scan.s.anchors.showingUi,scan.server.cacheKeys(),{&scan.translations,observe},&staged);
+        scan.cfgNow.serverSlots, scan.s.anchors.showingUi,scan.server.cacheKeys(),{&scan.translations,observe,scan.cfgNow.provider==TranslateProvider::Local},&staged);
     if (scan.stop() || scan.s.flash.paused) return;
     if(stale || !scan.commitUi(staged,[&]{return validated || current().has_value();}))
         return retryUi(interrupted,ticket);

@@ -489,6 +489,7 @@ bool sameModel(const Path& file,const Asset& asset,const std::atomic_bool& stop,
 void publishRuntime(const Path& from,const Path& to,SetupBackend backend,
                     const std::atomic_bool& cancel,const SetupCallback& notify){
     checkCancel(cancel);
+    RuntimeLease lease;
     bool vulkan=backend==SetupBackend::LlamaCppVulkan;
     require(vulkan?hasCompleteVulkanRuntime(from):hasCompleteCuda13Runtime(from),
             "런타임 파일이 누락되었거나 손상되었습니다.");

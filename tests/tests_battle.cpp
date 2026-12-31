@@ -26,6 +26,7 @@ OwnedFrame bilinearBattle(const OwnedFrame& source,int width){
 }
 }
 void TestSuite::windowsReplay(){
+    if(!replayInputs({dir/L"vid_204116",dir/L"vid_021037",dir/L"v5-replay"}))return;
     auto& engine=preparedOcr(replayGpu(),L"v6m");
     test(engine.accelerated() && engine.tier==L"v6M",L"Windows gameplay GPU "+engine.adapter);
     auto movieFrame=[&](int n){return OwnedFrame::load(dir/L"vid_204116"/(std::to_wstring(n)+L".png"));};
@@ -603,6 +604,21 @@ void TestSuite::windowsReplay(){
     replay(buff);
     auto expired=combat.observe(attack,attack.view(),time+1s,{},lookup);
     test(std::ranges::none_of(expired,&Block::noErase),L"Ticker expires after the effect disappears");
+    {
+        OwnedFrame blank(32,32);
+        {
+            ocr_detail::CancelScope stop([]{return true;});
+            test(!attempt([&]{return engine.battleCrop(blank,blank.rect());}) &&
+                 engine.retryAt()==Clock::time_point{},L"Cancelled battle OCR never penalizes the GPU");
+        }
+        auto empty=attempt([&]{return engine.battleCrop(blank,{0,0,4,4});});
+        auto error=attempt([&]{return engine.battleCrop(blank,{-1,0,16,16});});
+        auto retry=engine.retryAt();
+        auto waiting=attempt([&]{return engine.battleCrop(blank,{0,0,4,4});});
+        test(empty && empty->empty() && !error && !waiting && retry!=Clock::time_point{} &&
+             engine.retryAt()==retry,L"Battle OCR distinguishes empty, rejected and cooling crops");
+        engine.resetState();
+    }
     test(engine.accelerated(),L"Gameplay replay completed without GPU fallback");
 }
 namespace {
@@ -814,74 +830,91 @@ void TestSuite::battleRefresh() {
              L"All failed replacement requests signal clear and retry without committing candidate");
     }
 
-    // The 60 fps qa/battle and qa/clips fixtures were intentionally deleted before v8.1.0.
-    // No 60 fps backup exists. The baseline is two skips here and one in tests_clips.cpp.
-    // Do not reconstruct from 30 fps AV1 archives. Their 33.3 ms cadence shifts command dismissal in 3/742 samples.
-    const auto frames = dir / L"battle";
-    auto real = [&](int id) { return OwnedFrame::load(frames / L"real" / (std::to_wstring(id) + L".jpg")); };
-    if (hasFixture(frames / L"real/22093.jpg")) {
-        auto left = real(22085), right = real(22093);
-        if (left.w == 3840 && left.h == 2160 && right.rect() == left.rect()) {
-            test(tab(left, right) && tab(right, left), L"4K video 2208.5 to 2209.3 / single target Tab and reverse");
-            for (auto id : {21950, 21965, 21990, 22020, 22030, 22085, 22093, 22095}) {
-                auto f = real(id);
-                auto expected = id == 21990 || id == 22030 || id == 22095 ? BattleAction : BattleCommand;
-                bool ok = SceneRouter::anchors(f, f.rect()) == expected;
-                if (f.w == 3840 && f.h == 2160 && (id == 21950 || id == 21965 || id == 22085 || id == 22093)) {
-                    std::fill(f.data.begin() + 2030 * f.w, f.data.end(), 0xff202020);
-                    ok &= SceneRouter::anchors(f, f.rect()) == BattleCommand;
-                }
-                test(ok, L"Video 2 4K battle HUD / " + std::to_wstring(id));
-            }
+    if(!replayInputs({dir/L"v5-replay",dir/L"vid_204116",root/L"refs/video"}))return;
+    {
+        auto attack=OwnedFrame::load(dir/L"v5-replay/c03_008.png");
+        auto skill=OwnedFrame::load(dir/L"v5-replay/c03_020.png");
+        require(attack.w==3840 && attack.h==2160 && skill.rect()==attack.rect(),"Expected 4K Tab pair");
+        for(bool masked:{false,true}){
+            if(masked)for(auto* frame:{&attack,&skill})
+                std::fill(frame->data.begin()+2030*frame->w,frame->data.end(),0xff202020u);
+            test(SceneRouter::anchors(attack,attack.rect())==BattleCommand && commandSelection(attack,attack.rect())==Attack &&
+                 SceneRouter::anchors(skill,skill.rect())==BattleCommand && commandSelection(skill,skill.rect())==Skill &&
+                 tab(attack,skill) && tab(skill,attack),masked?L"4K Tab and reverse with lower strip hidden":L"4K Tab and reverse");
         }
     }
-    // Optional 100 ms replay samples and reference captures. Record raw
-    // anchor decisions separately from the model so the HUD can be audited.
-    if (hasFixture(frames / L"10660.jpg") && hasFixture(frames / L"22095.jpg")) {
-        Str report;
-        auto inspect = [&](const Path& path,const Frame& f) {
-            auto v = viewport(f.w, f.h);
-            auto hud = SceneRouter::anchors(f, v);
-            report += path.stem().wstring() + L"," + std::to_wstring(int(hud)) + L"," +
-                      std::to_wstring(int(commandSelection(f, v))) + L"\n";
-            return hud;
-        };
-        // Independently annotated command intervals, in tenths of a second.
-        constexpr std::pair<int,int> commands[] = {
-            {10679,10707}, {10723,10740}, {10771,10786}, {10801,10814}, {10914,10932},
-            {10965,10990}, {11025,11026}, {11056,11063}, {11095,11110}, {11149,11154},
-            {11204,11206}, {11229,11231}, {11246,11250}, {21945,21978}, {22015,22023}, {22077,22094}};
-        constexpr std::pair<int,int> actionStrip[] = {
-            {10660,10678}, {10708,10722}, {10741,10770}, {10787,10800}, {10815,10911},
-            {10933,10964}, {10991,11024}, {11027,11055}, {11064,11094}, {11155,11201},
-            {11207,11228}, {11232,11245}, {21979,22009}, {22062,22076}, {22095,22095}};
-        bool timeline = true;
-        int actions = 0;
-        auto sample = [&](int i){return frames / (std::to_wstring(i) + L".jpg");};
-        for (auto [first, last] : {std::pair{10660,11250}, std::pair{21945,22095}}) {
-            ReplayFrames sequence(first,last+1,sample);
-            for (int i = first; i <= last; ++i) {
-                bool command = std::ranges::any_of(commands, [i](auto t) { return i>=t.first && i<=t.second; });
-                auto hud = inspect(sample(i),*sequence.next());
-                timeline &= (hud == BattleCommand) == command;
-                if (hud == BattleAction && std::ranges::any_of(actionStrip,[i](auto t){return i>=t.first && i<=t.second;}))
-                    ++actions;
+    // Independently observed V5 key strips. Endpoints below are exclusive,
+    // counted from each new seek at 30 Hz. No legacy 60 Hz labels are reused.
+    int commands=0,actions=0,transitions=0;
+    auto timeline=[&](const Str& clip,int start,int count,int first,
+                      std::initializer_list<std::pair<int,SceneKind>> segments){
+        auto paths=waveFrames(clip,start,count);
+        ReplayFrames sequence(first,count,[&](int i){return paths.at(i);});
+        int index=first;
+        for(auto [end,expected]:segments){
+            require(end>index && end<=count,"Invalid HUD interval");
+            for(;index<end;++index){
+                auto frame=sequence.next();
+                auto kind=SceneRouter::anchors(*frame,frame->rect());
+                test(frame->w==960 && frame->h==540 && kind==expected,
+                     std::format(L"30 Hz {} F{} HUD {}",clip,index,int(expected)));
+                commands+=kind==BattleCommand;
+                actions+=kind==BattleAction;
+                transitions+=kind==Unknown;
             }
         }
-        test(timeline, L"Video 2 command timeline / 742 samples at 100 ms");
-        test(actions == 431, L"R/T/M-only battle actions / " + std::to_wstring(actions));
-        bool correct = true;
-        std::vector<Path> refs;
-        for (auto& file : fs::directory_iterator(root / L"refs/jp"))
-            if (file.path().extension() == L".png" || file.path().extension() == L".jpg") refs.push_back(file.path());
-        ReplayFrames shots(refs);
-        for (const auto& file : refs) {
-            auto name = file.stem().wstring();
-            bool command = name.ends_with(L"221050") || name.ends_with(L"221636");
-            correct &= (inspect(file,*shots.next()) == BattleCommand) == command;
-        }
-        saveFile(frames / L"anchors.csv", report);
-        test(correct, L"Battle command exclusivity across Japanese screenshots");
+    };
+    timeline(L"tab",6495,180,0,{{131,BattleCommand},{174,BattleAction}});
+    timeline(L"action",7343,332,34,{{80,BattleCommand},{332,BattleAction}});
+    timeline(L"battle",6877,700,0,{{43,BattleCommand},{169,BattleAction},{185,Unknown},
+        {225,BattleCommand},{476,BattleAction},{559,BattleCommand},{576,BattleAction}});
+    timeline(L"battle",6877,700,620,{{671,BattleCommand},{700,BattleAction}});
+    test(commands==394 && actions==718 && transitions==16,
+         std::format(L"Native 30 Hz timeline / {} Commands, {} Actions, {} interstitial",commands,actions,transitions));
+    // The retired 60 Hz timeline cannot be inferred from a 30 Hz archive.
+    // Use native gameplay frames with known command, targeting and movie HUDs.
+    for(auto [id,expected]:{std::pair{24298,BattleCommand},{23224,BattleCommand},{24110,BattleAction}}){
+        auto frame=OwnedFrame::load(dir/L"vid_204116"/(std::to_wstring(id)+L".png"));
+        test(frame.w==3840 && frame.h==2160 && SceneRouter::anchors(frame,frame.rect())==expected,
+             L"Native 4K gameplay HUD / "+std::to_wstring(id));
     }
+}
+
+void TestSuite::battleReferenceExclusivity(){
+    const auto folder=root/L"refs/jp";
+    if(!replayInputs({folder}))return;
+    std::vector<Path> expected,actual;
+    for(auto stamp:{
+        L"215926",L"215948",L"220021",L"220024",L"220029",L"220048",L"220100",L"220208",L"220225",
+        L"220315",L"220326",L"220329",L"220336",L"220357",L"220426",L"220439",L"220450",L"220454",
+        L"220500",L"220812",L"220823",L"220831",L"220908",L"220923",L"220931",L"220934",L"220942",
+        L"221045",L"221050",L"221052",L"221056",L"221101",L"221120",L"221123",L"221146",L"221149",
+        L"221233",L"221316",L"221345",L"221348",L"221410",L"221630",L"221636",L"221639",L"221749"
+    })expected.push_back(folder/(Str(L"스크린샷 2026-12-26 ")+stamp+L".png"));
+    for(auto name:{L"live-bubble-aq",L"live-cutscene-aq",L"live-cutscene-aq2",L"live-cutscene-wakatta",
+                   L"live-pictura-rankup",L"live-result-katakana"})
+        expected.push_back(folder/(Str(name)+L".jpg"));
+    if(fs::is_directory(folder))for(const auto& file:fs::directory_iterator(folder))
+        if(file.is_regular_file() && (file.path().extension()==L".png" || file.path().extension()==L".jpg"))
+            actual.push_back(file.path());
+    std::ranges::sort(actual);
+    std::ranges::sort(expected);
+    if(actual.size()!=51 || actual!=expected){
+        test(false,L"refs/jp requires exactly the reviewed 45 PNG and 6 JPG captures");
+        return;
+    }
+    ReplayFrames shots(actual);
+    int positives=0,negatives=0;
+    for(const auto& path:actual){
+        auto name=path.stem().wstring();
+        bool command=name.ends_with(L"221050") || name.ends_with(L"221636");
+        auto shot=shots.next();
+        bool detected=SceneRouter::anchors(*shot,shot->view())==SceneKind::BattleCommand;
+        if(command && detected)++positives;
+        if(!command && !detected)++negatives;
+        test(detected==command,L"Command exclusivity / "+name);
+    }
+    test(positives==2 && negatives==49,std::format(L"refs/jp {}/51 · positive {}/2 · negative {}/49",
+                                                  positives+negatives,positives,negatives));
 }
 }

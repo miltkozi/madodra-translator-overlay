@@ -8,6 +8,7 @@
 
 namespace md {
 class GlossaryMatcher;
+namespace setup {class RuntimeLease;}
 namespace protocol {struct Request;}
 JsonObject payload(const Str&,const History&,bool ui=false,const GlossaryMatcher* terms=nullptr);
 bool managedEndpoint(const Config&);
@@ -101,21 +102,29 @@ protected:
     bool healthy(Cancel);
 };
 
+enum class JobState { stopped, running, unknown };
 class ManagedServerProcess {
 protected:
     ManagedServerProcess()=default;
     ManagedServerProcess(const ManagedServerProcess&)=delete;
-    ~ManagedServerProcess(){shutdown();}
+    ~ManagedServerProcess()noexcept;
+    std::shared_ptr<setup::RuntimeLease> runtimeLease;
+    static JobState queryJob(HANDLE group,HANDLE child)noexcept;
+    bool leaseRequired()const noexcept{return job && queryJob(job.get(),launcher.get())!=JobState::stopped;}
+    void stopManaged(std::chrono::milliseconds timeout);
     winrt::handle job,launcher;
     std::optional<SetupBackend> launched;
     std::optional<TranslationKeys> launchedKeys;
-    std::function<bool()> childActive;
-    void recordLaunch(const Config&,std::function<bool()>);
+    std::function<JobState()> childState;
+    void recordLaunch(const Config&,std::function<JobState()>);
     Path launchedGlossary;
     void launch(const Config&,const Cancel&);
     std::optional<SetupBackend> refreshManagedChild();
     void shutdown();
-    bool ownsJob()const{return childActive && childActive();}
+    bool confirmedAlive()const{return childState && childState()==JobState::running;}
+    void requireLiveLaunch()const{
+        require(!launched || confirmedAlive(),"관리 서버 실행을 확인할 수 없어 번역을 취소했습니다.");
+    }
 };
 }
 
@@ -128,7 +137,13 @@ public:
     void configure(const Config&);
     void retryInitialization(){ProviderConnection::retryInitialization();}
     bool isConfiguredReady()const{return ProviderConnection::isConfiguredReady();}
-    const TranslationKeys& cacheKeys()const{return launchedKeys && ownsJob()?*launchedKeys:keys;}
+    const TranslationKeys& cacheKeys()const{
+        // Only refreshManagedChild/shutdown may retire a managed namespace.
+        // A failed query between serviceServer and planning must reject the
+        // batch, never switch it to the independent server's keys.
+        requireLiveLaunch();
+        return launchedKeys?*launchedKeys:keys;
+    }
     FailureState failure()const{return gate.snapshot();}
     void reportFailure(const TranslationFailure& error){gate.failed(error);}
     Str testConnection(Cancel stop=[]{return false;},Clock::time_point limit=Clock::time_point::max()){return ProviderConnection::testConnection(std::move(stop),limit);}
@@ -139,7 +154,8 @@ public:
     void launchAfterFailedProbe(const Config&,Cancel);
     std::optional<SetupBackend> refreshManagedChild(){return ManagedServerProcess::refreshManagedChild();}
     void shutdown(){ManagedServerProcess::shutdown();}
-    bool ownsJob()const{return ManagedServerProcess::ownsJob();}
+    bool ownsJob()const{return confirmedAlive();}
+    bool managedLaunchRecorded()const{return launched.has_value();}
     std::optional<SetupBackend> activeBackend()const{return ownsJob()?launched:std::nullopt;}
     const Path& activeGlossary()const{return launchedGlossary;}
     Str beginBatch(const Blocks&);
@@ -179,5 +195,5 @@ Result<void> translateStory(Blocks&,const StoryRequest&,Cache&,History&,int,Canc
                             const TranslationKeys& keys={},const ValidationCallback& onValidated={},
                             TranslationCoordinator coordinator={},unsigned slots=4);
 Result<void> translate(Blocks&,Server&,Cache&,History&,int,Cancel,PendingWrites* staged=nullptr,
-                       TranslationCoordinator coordinator={},unsigned slots=4);
+                       TranslationCoordinator coordinator={},unsigned slots=4,bool* translated=nullptr);
 }

@@ -49,12 +49,18 @@ Result<void> translateStory(Blocks& blocks,const StoryRequest& ask,Cache& cache,
 }
 
 Result<void> translate(Blocks& blocks,Server& server,Cache& cache,History& history,int turns,Cancel stop,
-                       PendingWrites* staged,TranslationCoordinator coordinator,unsigned slots){
+                       PendingWrites* staged,TranslationCoordinator coordinator,unsigned slots,bool* translated){
+    if(translated)*translated=false;
     const auto batch=server.beginBatch(blocks);
     return translateStory(blocks,[&](const Str& input,const History& context,const Cancel& cancel,bool ui){
         return server.translate(input,context,cancel,ui,batch,true);
     },cache,history,turns,std::move(stop),staged,server.cacheKeys(),[&](bool ok,std::wstring_view item){
-        if(ok)server.acknowledge(item);
+        if(ok){
+            // Validated on the coordinator, once per actual request. Cache
+            // hits and non-Japanese passthroughs never enter the pending list.
+            server.acknowledge(item);
+            if(translated)*translated=true;
+        }
         else server.reportProtocolFailure(batch,item);
     },std::move(coordinator),slots);
 }

@@ -41,6 +41,19 @@ void installSetup(const Path&,const SetupRequest&,const std::atomic_bool&,const 
 void applySetup(const Path& base,Config&,const InstalledServer&,const Path& legacy=runtime);
 
 namespace setup {
+// A lease spans the complete publish/rollback or managed child lifetime.
+// Fail fast in either direction, including during a pending server launch.
+class RuntimeLease {
+    inline static std::atomic_flag busy{};
+    bool quarantined=false;
+public:
+    RuntimeLease(){require(!busy.test_and_set(),"서버를 중지하고 런타임 설치가 끝난 뒤 다시 시도하세요.");}
+    RuntimeLease(const RuntimeLease&)=delete;
+    // Last resort when the owner itself is destroyed without proof of exit.
+    // No other launch or installation in this process may reuse those DLLs.
+    void quarantine()noexcept{quarantined=true;}
+    ~RuntimeLease(){if(!quarantined)busy.clear();}
+};
 struct Asset {
     Str url,sha256;
     uint64_t size;

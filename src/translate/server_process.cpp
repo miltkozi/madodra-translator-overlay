@@ -107,36 +107,62 @@ static Str cudaEnvironment(const Path& cuda){
     if(!added)add(L"CUDA_PATH="+cuda.wstring());
     block.push_back(0);return block;
 }
+translation_detail::JobState translation_detail::ManagedServerProcess::queryJob(HANDLE group,HANDLE child)noexcept{
+    JOBOBJECT_BASIC_ACCOUNTING_INFORMATION info{};
+    if(!QueryInformationJobObject(group,JobObjectBasicAccountingInformation,&info,sizeof(info),nullptr))
+        return JobState::unknown;
+    if(info.ActiveProcesses)return JobState::running;
+    // A lingering launcher can still hold runtime files. It cannot attest
+    // to the identity of a translation service on the configured port.
+    if(child && WaitForSingleObject(child,0)!=WAIT_OBJECT_0)return JobState::unknown;
+    return JobState::stopped;
+}
+translation_detail::ManagedServerProcess::~ManagedServerProcess()noexcept{
+    try{shutdown();}
+    catch(...){
+        if(runtimeLease)runtimeLease->quarantine();
+        diag::exception(L"server",L"Unconfirmed job exit; runtime remains locked");
+    }
+}
 std::optional<SetupBackend> translation_detail::ManagedServerProcess::refreshManagedChild(){
-    if(!launched || ownsJob())return launched;
-    childActive={};
-    launchedKeys.reset();
-    launched.reset();
-    if(!launcher)return std::nullopt;
-    DWORD code{};
-    if(GetExitCodeProcess(launcher.get(),&code))
-        diag::error(L"server",L"Premature exit code={} (0x{:08X})",code,code);
-    launcher.close();
+    if(!launched)return {};
+    auto state=childState();
+    if(state==JobState::running)return launched;
+    if(state==JobState::unknown)return {}; // retain the lease and the next liveness check
+    if(launcher){
+        DWORD code{};
+        if(GetExitCodeProcess(launcher.get(),&code))
+            diag::error(L"server",L"Premature exit code={} (0x{:08X})",code,code);
+    }
+    shutdown();
     return std::nullopt;
 }
-void translation_detail::ManagedServerProcess::shutdown(){
-    if(job){
-        refreshManagedChild();
-        job.close();
-        if(launcher){
-            // The job kills the whole group. Allow file handles to drain before a restart.
-            if(WaitForSingleObject(launcher.get(),1000)==WAIT_OBJECT_0)diag::info(L"server",L"Managed server stopped");
-            else diag::warn(L"server",L"Shutdown not confirmed within 1s");
-            launcher.close();
+void translation_detail::ManagedServerProcess::stopManaged(std::chrono::milliseconds timeout){
+    if(leaseRequired()){
+        // Closing a kill-on-close job alone loses the handle needed to prove
+        // the tree is empty. Retain both handles and the lease on failure.
+        if(!TerminateJobObject(job.get(),1) && leaseRequired())
+            throw std::runtime_error("관리 서버 중지 실패 · 런타임 잠금을 유지합니다.");
+        auto deadline=Clock::now()+timeout;
+        while(leaseRequired()){
+            require(Clock::now()<deadline,"관리 서버 종료 확인 실패 · 런타임 잠금을 유지합니다.");
+            Sleep(20);
         }
+        diag::info(L"server",L"Managed job and launcher stopped");
     }
+    launcher.close();
+    job.close();
     launched.reset();
     launchedKeys.reset();
-    childActive={};
+    childState={};
+    runtimeLease.reset();
+}
+void translation_detail::ManagedServerProcess::shutdown(){
+    stopManaged(5s);
 }
 
 PROCESS_INFORMATION spawnServer(const Path& exe,Str& command,const Path& directory,
-                                wchar_t* environment,std::wstring_view summary){
+                                wchar_t* environment,std::wstring_view summary,const Cancel& stop){
     // Keep all inherited handles and the attribute list local to CreateProcess.
     auto log=diag::serverOutput(summary);
     winrt::handle input;
@@ -174,6 +200,7 @@ PROCESS_INFORMATION spawnServer(const Path& exe,Str& command,const Path& directo
     PROCESS_INFORMATION pi{};
     DWORD flags=CREATE_SUSPENDED|CREATE_NO_WINDOW|CREATE_UNICODE_ENVIRONMENT;
     if(redirect)flags|=EXTENDED_STARTUPINFO_PRESENT;
+    require(!stop || !stop(),"Server launch cancelled");
     if(!CreateProcessW(exe.c_str(),command.data(),nullptr,nullptr,redirect,flags,
                        environment,directory.c_str(),&startup,&pi)){
         auto code=GetLastError();
@@ -183,8 +210,8 @@ PROCESS_INFORMATION spawnServer(const Path& exe,Str& command,const Path& directo
     return pi;
 }
 
-void translation_detail::ManagedServerProcess::recordLaunch(const Config& cfg,std::function<bool()> running){
-    childActive=std::move(running);
+void translation_detail::ManagedServerProcess::recordLaunch(const Config& cfg,std::function<JobState()> state){
+    childState=std::move(state);
     launched=cfg.configuredBackend();
     launchedKeys.reset();
     // The original launcher may choose its own model. Only namespace an
@@ -197,8 +224,14 @@ void translation_detail::ManagedServerProcess::recordLaunch(const Config& cfg,st
                          (fast && installed.draft?L"|draft-0.8b":L"")+L"|v1|");
 }
 void translation_detail::ManagedServerProcess::launch(const Config& cfg,const Cancel& stop){
-    if(ownsJob() || stop())return;
+    if(stop())return;
+    if(launched){
+        auto state=childState();
+        if(state==JobState::running)return;
+        require(state==JobState::stopped,"관리 서버 상태를 확인할 수 없습니다.");
+    }
     shutdown();
+    auto lease=std::make_shared<setup::RuntimeLease>();
     Path exe;
     Str line,env;
     if(cfg.installed){
@@ -229,19 +262,28 @@ void translation_detail::ManagedServerProcess::launch(const Config& cfg,const Ca
         L"Launch plamo3-fast cmd.exe / plamo3_server.py port=18082":
         L"Launch Vulkan llama-server.exe port=18082";
     diag::info(L"server",L"{}",summary);
-    auto pi=spawnServer(exe,line,root,env.empty()?nullptr:env.data(),summary);
+    auto pi=spawnServer(exe,line,root,env.empty()?nullptr:env.data(),summary,stop);
     winrt::handle child(pi.hProcess),thread(pi.hThread);
     if(!AssignProcessToJobObject(group.get(),child.get())){
-        TerminateProcess(child.get(),1);throw std::runtime_error("Cannot own server job");
+        // The launcher is still suspended and was never part of the job.
+        // TerminateProcess is asynchronous even on this early error path.
+        TerminateProcess(child.get(),1);
+        if(WaitForSingleObject(child.get(),5000)!=WAIT_OBJECT_0){
+            lease->quarantine();
+            throw std::runtime_error("Cannot confirm suspended launcher exit; runtime locked");
+        }
+        throw std::runtime_error("Cannot own server job");
     }
-    require(ResumeThread(thread.get())!=DWORD(-1),"Server start failed");
     launcher=std::move(child);
     job=std::move(group);
-    // cmd.exe may exit before its server. Track the entire owned job.
-    recordLaunch(cfg,[this]{
-        JOBOBJECT_BASIC_ACCOUNTING_INFORMATION info{};
-        return job && QueryInformationJobObject(job.get(),JobObjectBasicAccountingInformation,&info,sizeof(info),nullptr)
-                   && info.ActiveProcesses;
-    });
+    runtimeLease=std::move(lease);
+    try{
+        recordLaunch(cfg,[this]{return queryJob(job.get(),launcher.get());});
+        require(!stop(),"Server launch cancelled");
+        require(ResumeThread(thread.get())!=DWORD(-1),"Server start failed");
+    }catch(...){
+        shutdown();
+        throw;
+    }
 }
 }

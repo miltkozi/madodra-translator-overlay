@@ -50,6 +50,25 @@ Result<void> translateUi(Blocks& blocks,Cache& cache,LabelRequest ask,Cancel sto
         if(!pool.run(tasks.size(),slots,TranslationExecutor::Policy::Labels,request,stop,
                      coordinator.observe,consume,progress))return;
         if((replacing || pending) && !visible.empty() && render && !stop())render(visible);
+        // Retry one partial local batch while its full observer still exists.
+        // The first paint remains visible, and successful slots never re-enter
+        // the queue. Revalidate during backoff just as during a slow request.
+        if(coordinator.retryPartialLocal && failed && !failure && !visible.empty() && !stop()){
+            std::vector<size_t> missing;
+            for(size_t i=0;i<tasks.size();++i)
+                if(blocks[tasks[i].destinations.front()].ko.empty())missing.push_back(i);
+            auto deadline=Clock::now()+350ms;
+            while(Clock::now()<deadline && !stop()){
+                std::this_thread::sleep_for(15ms);
+                if(coordinator.observe)coordinator.observe();
+            }
+            failed=0;
+            pending=false;
+            if(!pool.run(missing.size(),slots,TranslationExecutor::Policy::Labels,
+                [&](size_t i,const Cancel& cancel){return request(missing[i],cancel);},stop,coordinator.observe,
+                [&](size_t i,TranslationExecutor::Reply& reply){consume(missing[i],reply);},{}))return;
+            if(pending && render && !stop())render(visible);
+        }
         // Rendering may be withheld for an incomplete popup. The desktop
         // caller revalidates any such staged writes before committing them.
         if(stop())return;

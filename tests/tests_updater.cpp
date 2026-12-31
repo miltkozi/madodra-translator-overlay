@@ -145,11 +145,11 @@ void processTests(TestSuite& suite,const Path& work,const Path& payload){
     // Its hidden desktop avoids hotkeys, external requests and the user's mutex.
     wchar_t module[32768]{};
     winrt::check_bool(GetModuleFileNameW(nullptr,module,DWORD(std::size(module))));
-    enum class Scenario { badConfig,lateCommit,success,unknownProvider,invalidRegion };
-    for(auto scenario:{Scenario::badConfig,Scenario::lateCommit,Scenario::success,
+    enum class Scenario { badConfig,badOcr,lateCommit,success,unknownProvider,invalidRegion };
+    for(auto scenario:{Scenario::badConfig,Scenario::badOcr,Scenario::lateCommit,Scenario::success,
                        Scenario::unknownProvider,Scenario::invalidRegion}){
         const bool delayed=scenario==Scenario::lateCommit;
-        auto base=work/(delayed?L"late commit":scenario==Scenario::success?L"ack success":
+        auto base=work/(scenario==Scenario::badOcr?L"bad OCR":delayed?L"late commit":scenario==Scenario::success?L"ack success":
             scenario==Scenario::unknownProvider?L"unknown provider":scenario==Scenario::invalidRegion?L"invalid region":L"ack failure");
         auto stage=base/L"update_staging",backup=base/L"update_backup",next=stage/L"payload";
         fs::create_directory(base);
@@ -163,14 +163,25 @@ void processTests(TestSuite& suite,const Path& work,const Path& payload){
         Str config=scenario==Scenario::badConfig?L"{":
             scenario==Scenario::unknownProvider?LR"({"translation_provider":"future","future_data":[1,2]})":
             scenario==Scenario::invalidRegion?LR"({"translation_provider":"azure_translator","azure_region":"bad region"})":L"{}";
+        if(scenario!=Scenario::badConfig){
+            auto settings=JsonObject::Parse(config);
+            put(settings,L"ocr_backend",replayGpu());
+            put(settings,L"ocr_model",L"v5");
+            config=Str(settings.Stringify());
+            for(auto name:{L"onnxruntime.dll",L"onnxruntime_providers_shared.dll",L"DirectML.dll",
+                           L"models/det.onnx",L"models/rec.onnx",L"models/dict.txt"}){
+                if(scenario==Scenario::badOcr && std::wstring_view(name)==L"models/rec.onnx")continue;
+                fs::copy_file(root/L"ocr_gpu"/name,next/L"ocr_gpu"/name,fs::copy_options::overwrite_existing);
+            }
+        }
         saveFile(base/L"config.json",config);
         if(delayed)saveFile(base/L"delay-commit",L"");
         auto child=launchUpdater(base);
-        require(WaitForSingleObject(child.get(),35000)==WAIT_OBJECT_0,"staged updater timeout");
+        require(WaitForSingleObject(child.get(),85000)==WAIT_OBJECT_0,"staged updater timeout");
         DWORD code{};
         winrt::check_bool(GetExitCodeProcess(child.get(),&code));
         auto until=Clock::now()+6s;
-        if(!delayed && scenario!=Scenario::badConfig){
+        if(!delayed && scenario!=Scenario::badConfig && scenario!=Scenario::badOcr){
             // Cleanup runs in the replacement after commit, possibly after updater exit.
             while(Clock::now()<until){
                 auto file=CreateFileW((base/executable).c_str(),GENERIC_WRITE,0,nullptr,OPEN_EXISTING,0,nullptr);
@@ -195,6 +206,7 @@ void processTests(TestSuite& suite,const Path& work,const Path& payload){
                        !fs::exists(base/L"glossaries/madoka_exedra.conflicts.txt") && fs::exists(backup/executable) &&
                        fs::exists(stage/L"update-error.txt"),delayed?
                        L"Two-process handoff / late commit without receipt rolls back every change":
+                       scenario==Scenario::badOcr?L"Two-process handoff / OCR initialization failure rolls back":
                        L"Two-process handoff / failed config load restores every change");
         }
     }
@@ -222,12 +234,14 @@ void archiveTests(TestSuite& suite,const Path& work,const Path& exe){
         stored("runtime/plamo3-fast/plamo3_engine.dll",binary(root/L"ocr_gpu/madodra_ocr_gpu.dll")),
         stored(utf(glossaryRelative),"A => new\nB => b"),stored(utf(fastTerms),"A => new\nB => b")
     };
+    for(auto asset:update::ocrAssets)files.push_back({utf(asset)});
     auto install=work/L"install",stage=install/L"update_staging",payload=stage/L"payload";
     fs::create_directories(stage);saveFile(stage/L".madodra-update",L"");
     zipFile(archive,files);stageUpdateArchive(archive,payload,stop);
     suite.test(fs::is_regular_file(payload/executable),L"Root ZIP / valid x64 PE and required files");
     processTests(suite,work,payload);
-    for(auto name:{"runtime/plamo3-fast/plamo3-madoka.cmd","runtime/plamo3-fast/plamo3_engine.dll",
+    for(auto name:{"ocr_gpu/models/dict.txt","ocr_gpu/models_v6_medium/rec.onnx","ocr_gpu/models_5s/det.onnx",
+                   "ocr_gpu/scene_cls.onnx","runtime/plamo3-fast/plamo3-madoka.cmd","runtime/plamo3-fast/plamo3_engine.dll",
                    "runtime/plamo3-fast/portable_cuda.py","runtime/plamo3-fast/plamo3_engine_py.py",
                    "runtime/plamo3-fast/plamo3_tokenizer.py","runtime/plamo3-fast/plamo3_server.py",
                    "runtime/plamo3-fast/python/python312._pth"}){
@@ -235,7 +249,7 @@ void archiveTests(TestSuite& suite,const Path& work,const Path& exe){
         require(std::erase_if(missing,[&](const ZipEntry& item){return item.name==name;})==1,"Missing file fixture mismatch");
         zipFile(archive,missing);
         suite.test(!attempt([&]{stageUpdateArchive(archive,work/std::to_wstring(++index),stop);}),
-                   L"Reject missing Fast runtime file "+wide(name));
+                   L"Reject missing required file "+wide(name));
     }
     auto invalid=files;
     for(auto& item:invalid)if(item.name.ends_with("plamo3_engine.dll"))item=stored(item.name,"not a PE");
@@ -248,10 +262,11 @@ void archiveTests(TestSuite& suite,const Path& work,const Path& exe){
     suite.test(!attempt([&]{stageUpdateArchive(archive,work/L"bad-image",stop);}),L"Reject invalid executable");
     files.erase(files.begin());zipFile(archive,files);
     suite.test(!attempt([&]{stageUpdateArchive(archive,work/L"missing",stop);}),L"Reject missing executable");
-    auto real=root/L"dist/MadodraOverlay-v8-win64.zip";
-    if(fs::is_regular_file(real)){
+    auto real=root/L"dist"/(L"MadodraOverlay-v"+Str(appVersion)+L"-win64.zip");
+    if(fs::is_directory(real.parent_path())){
+        require(fs::is_regular_file(real),"Current appVersion release ZIP missing");
         stageUpdateArchive(real,work/L"packaged",stop);
-        suite.test(fs::is_regular_file(work/L"packaged"/fastTerms),L"Packager compatibility / local release ZIP");
+        suite.test(fs::is_regular_file(work/L"packaged"/fastTerms),L"Packager compatibility / "+real.filename().wstring());
         fs::remove_all(work/L"packaged");
     }
     for(auto name:{glossaryRelative,fastTerms}){
@@ -413,6 +428,18 @@ void audit(TestSuite& suite,const Path& exe){
 }
 }
 void TestSuite::updater(){
+    {
+        update::Approval approval;
+        approval.begin();
+        int dispatched=0;
+        auto command=[&]{approval.dispatch([&]{++dispatched;});};
+        command();
+        auto failed=attempt([&]{approval.complete([&]{command();require(!approval.pending(),"rollback");});});
+        test(!failed && approval.pending() && !dispatched,L"Pending and failed handoffs block writes and modal commands");
+        approval.complete(command);
+        command();
+        test(!approval.pending() && dispatched==1,L"Only commands after the commit receipt can run");
+    }
     auto work=scratch/L"updater";
     fs::create_directories(work);
     wchar_t module[32768]{};

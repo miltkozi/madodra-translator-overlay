@@ -279,7 +279,7 @@ bool drawCached(RefreshLayer& cache,const Frame& src,const Blocks& blocks,const 
 }
 
 bool refreshBackground(RefreshLayer& cache,const Frame& src,Clock::time_point now,Clock::time_point deadline,
-                       PaintAdmission admission){
+                       PaintAdmission admission)try{
     if(!cache.writable() || cache.cfg.bgRefresh<=0 || cache.blocks.empty())return false;
     auto& dst=cache.composite->pixels;
     if(dst.w!=src.w || dst.h!=src.h)return false;
@@ -393,7 +393,10 @@ bool refreshBackground(RefreshLayer& cache,const Frame& src,Clock::time_point no
         for(size_t i=0;i<n;++i)if(included[i]){
             auto& patch=cache.patches[i];
             CaptionInk ignored;
-            eraseBlock(dst,src,cache.blocks[i],cache.blocks,cache.cfg,env,ignored,&patch.ink,false);
+            if(!eraseBlock(dst,src,cache.blocks[i],cache.blocks,cache.cfg,env,ignored,&patch.ink,false)){
+                cache.clear();
+                return false;
+            }
             if(refitted)measureLines(patch,cache.text(),env.dirtyBounds(src,cache.blocks[i],cache.cfg),cache.blocks[i].eraseBottom);
             else patch.bounds=current[i];
             rememberSamples(src,cache.blocks[i],env,patch);
@@ -408,5 +411,9 @@ bool refreshBackground(RefreshLayer& cache,const Frame& src,Clock::time_point no
     // An expensive component must not delay unrelated footer patches.
     if(painted)cache.lastRefresh=now;
     return painted;
+}catch(...){
+    // Refitting may have changed both the text raster and composite.
+    cache.clear();
+    throw;
 }
 }

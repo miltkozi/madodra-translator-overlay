@@ -1,4 +1,4 @@
-#include "ocr.h"
+#include "worker.h"
 #include "frame_observations.h"
 #include "config.h"
 #include "core/log.h"
@@ -235,8 +235,10 @@ private:
         auto pixels=reinterpret_cast<const uint8_t*>(frame.pixels().data()+size_t(roi.y)*frame.w+roi.x);
         char error[1024]{};int count;
         for(;;){
+            ocr_detail::checkpoint();
             count=api.detect_and_rec(context,pixels,roi.w,roi.h,frame.w*4,wideInput?1:0,boxes.data(),int(boxes.size()),
                 text.data(),text.size(),error,sizeof(error));
+            ocr_detail::checkpoint();
             if(count!=-2 || boxes.size()>=4096)break;
             boxes.resize(boxes.size()*2);text.resize(text.size()*2);
         }
@@ -462,14 +464,16 @@ Rect cinematicBand(const Frame& f,Rect view,Rect band){
 Blocks Ocr::battleCrop(const Frame& f,Rect r){
     lastUi=true;
     auto& failure=failures[1];
-    if(gpu && Clock::now()<failure.retry)return {};
+    require(!gpu || Clock::now()>=failure.retry,"Battle OCR waiting for retry");
     Blocks rows;
     if(gpu){
         auto result=attempt([&]{return gpu->read(f,r,false,*this,true);});
         if(!result){
             auto& error=result.error().message;
+            ocr_detail::checkpoint();
+            diag::warn(L"ocr",L"Battle crop failed: {}",diag::detail(error));
             if(failure.failed(Clock::now(),gpuDeviceLost(error)))fallback();
-            return {};
+            throw std::runtime_error(utf(error));
         }
         failure={};
         rows=std::move(*result);

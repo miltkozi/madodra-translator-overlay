@@ -1,6 +1,13 @@
 #include "worker.h"
 
 namespace md {
+bool adoptVerifiedStory(Blocks& proposed,Blocks&& verified){
+    if(StoryDisplay::identity(verified)!=StoryDisplay::identity(proposed))return false;
+    for(size_t i=0;i<verified.size();++i)verified[i].ko=std::move(proposed[i].ko);
+    proposed=std::move(verified);
+    return true;
+}
+
 void commitStoryWrites(Cache& cache,const PendingWrites& staged,const Blocks& visible,const TranslationKeys& keys){
     // Validation may retire a title or outlive the managed process. Keep the
     // batch namespace fixed and commit only rows belonging to this batch.
@@ -101,7 +108,7 @@ std::optional<BorrowedFrame> AppController::StoryPipeline::storyCurrent(const Pe
         if (fresh->speechPanel(scan.frameContext.view) != scan.frameContext.panel || different(scan.s.dialogue.signature(), sig, true, centered)) {
             auto mode=centered ? NarrationScan::Confirmed : NarrationScan::Skip;
             auto verified=scan.recognize(*fresh,live,false,mode);
-            if (StoryDisplay::identity(*verified) != StoryDisplay::identity(proposed)) return {};
+            if(!adoptVerifiedStory(proposed,std::move(*verified)))return {};
             scan.s.dialogue.acceptVerified(sig,mode);
         }
     }
@@ -165,8 +172,10 @@ void AppController::StoryPipeline::process(const Frame& frame) {
                 }else scan.refreshVisible(nullptr,Clock::now());
             };
             const auto keys=scan.server.cacheKeys();
+            bool translated=false;
             auto result = translate(*found, scan.server, scan.cache, proposed, scan.cfgNow.turns, stopped, &staged,
-                                    {&scan.translations,observe},scan.cfgNow.serverSlots);
+                                    {&scan.translations,observe},scan.cfgNow.serverSlots,&translated);
+            if(result && translated && scan.cfgNow.provider==TranslateProvider::RemotePlamo)++scan.remoteSuccess;
             if(stopped())return;
             if(!result){
                 auto failure=scan.server.failure();

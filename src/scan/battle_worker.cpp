@@ -59,11 +59,22 @@ void AppController::BattlePipeline::process(const Frame& frame){
         auto& hud=scan.combat;
         hud.observeFrame(source,scan.frameContext.view,time);
         present(source,hud.buildBlocks());
+        if(scan.engine.retryAt()>Clock::now())return !scan.stop();
         auto crops=hud.planCrops(BattleHud::frameBudget);
         if(crops.empty())return !scan.stop();
+        ocr_detail::CancelScope cancellation([&]{return scan.stop();});
         for(auto& crop:crops){
             if(scan.stop())return false;
-            hud.acceptOcr(source,crop,scan.engine.battleCrop(source,crop.region),lookup);
+            // Only a completed read is evidence, including a genuine empty
+            // crop. Leave all remaining bands untouched during GPU backoff.
+            bool gpu=scan.engine.accelerated();
+            auto rows=attempt([&]{return scan.engine.battleCrop(source,crop.region);});
+            if(scan.stop())return false;
+            if(!rows){
+                if(!gpu)throw std::runtime_error(utf(rows.error().message));
+                break;
+            }
+            hud.acceptOcr(source,crop,std::move(*rows),lookup);
         }
         if(!scan.engine.notice.empty())scan.app.reportOcr(scan.engine,scan.seen);
         if(scan.stop())return false;
@@ -96,12 +107,11 @@ void AppController::BattlePipeline::process(const Frame& frame){
         auto observe=[&]{if(ms(last)>=scan.pollMs())invalid=!validate();};
         PendingWrites staged;
         auto result=translateUi(request,scan.cache,[&](const Str& text,const Cancel& cancel){
-            return scan.server.translate(text,{},cancel,true,*batch);
+            return scan.translateLabel(text,cancel,*batch);
         },stopped,{},1,true,scan.server.cacheKeys(),{&scan.translations,observe},&staged);
-        if(!stopped()){
-            if(result)scan.commitBattle(*plate,request.front(),staged,validate);
-            else plate->next=Clock::now()+1s;
-        }
+        bool committed=!stopped() && result && scan.commitBattle(*plate,request.front(),staged,validate);
+        if(!committed && !scan.stop() && plate->confirmed && plate->label.ja==request.front().ja)
+            plate->next=Clock::now()+1s;
         return;
     }
 }

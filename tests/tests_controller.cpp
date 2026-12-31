@@ -8,6 +8,7 @@
 #include "ui_ocr.h"
 #include "test_frames.h"
 #include "worker.h"
+#include "setup_downloader.h"
 #include "window_painter.h"
 
 namespace md {
@@ -102,6 +103,33 @@ static_assert(!std::is_copy_assignable_v<ui::Paint> && !std::is_copy_assignable_
               !std::is_copy_assignable_v<ui::Selection> && !std::is_copy_assignable_v<ui::GdiObject> &&
               !std::is_copy_assignable_v<ui::SavedDC>);
 struct WorkerTestAccess {
+    using JobState=translation_detail::JobState;
+    static void managedExit(TestSuite& suite){
+        Server server(Config{});
+        server.job.attach(CreateJobObjectW(nullptr,nullptr));
+        // The unsignalled handle models an outstanding launcher even when
+        // the job query already reports zero children.
+        server.launcher.attach(CreateEventW(nullptr,TRUE,FALSE,nullptr));
+        require(server.job && server.launcher,"Job test fixture");
+        server.runtimeLease=std::make_shared<setup::RuntimeLease>();
+        Config installed;
+        installed.installed=InstalledServer{SetupBackend::Plamo3Fast,SetupModel::Two};
+        server.recordLaunch(installed,[&]{return server.queryJob(server.launcher.get(),nullptr);});
+        suite.test(!server.ownsJob() && !server.activeBackend() && !server.refreshManagedChild() &&
+                   server.managedLaunchRecorded() && !attempt([&]{return server.cacheKeys();}) &&
+                   !attempt([]{setup::RuntimeLease conflict;}),
+                   L"Failed job query retains the runtime lease without lending the managed identity");
+        server.recordLaunch(installed,[&]{return server.queryJob(server.job.get(),server.launcher.get());});
+        suite.test(!server.refreshManagedChild() && !server.ownsJob() && server.leaseRequired(),
+                   L"An unsignalled launcher alone cannot confirm a managed service");
+        auto stopped=attempt([&]{server.stopManaged(0ms);});
+        suite.test(!stopped && server.job && server.launcher && !server.ownsJob() && server.leaseRequired() &&
+                   !attempt([]{setup::RuntimeLease conflict;}),L"Stop timeout retains job handles and runtime lease");
+        winrt::check_bool(SetEvent(server.launcher.get()));
+        suite.test(!server.refreshManagedChild() && !server.job && !server.launcher &&
+                   attempt([]{setup::RuntimeLease available;}),L"Only verified job and launcher exit releases the lease");
+    }
+
     static void partialPopupCommit(TestSuite& suite,bool vanished){
         AppController app;
         app.cfg.cache=(suite.scratch/(vanished?L"vanished-tooltip.json":L"live-tooltip.json")).wstring();
@@ -248,7 +276,7 @@ struct WorkerTestAccess {
         suite.test(server.cacheKeys().ui==L"ui|" && server.cacheKeys().story==L"story|",
                    L"An installed model alone cannot identify an independent local server");
         bool running=true;
-        auto launch=[&]{server.recordLaunch(config,[&]{return running;});};
+        auto launch=[&]{server.recordLaunch(config,[&]{return running?JobState::running:JobState::stopped;});};
         launch();
         auto eight=server.cacheKeys();
         cache.set(eight.ui+L"注文",L"주문");
@@ -276,7 +304,8 @@ struct WorkerTestAccess {
         PendingWrites staged={{managed.ui+L"序章",L"서장"},{managed.story+L"始まり",L"시작"}};
         running=false;
         commitStoryWrites(cache,staged,{{BlockKind::Dialogue,{},L"始まり",L"시작"}},managed);
-        suite.test(server.cacheKeys().ui==L"ui|" && cache.get(managed.ui+L"序章").empty() &&
+        suite.test(!attempt([&]{return server.cacheKeys();}) && !server.refreshManagedChild() &&
+                   server.cacheKeys().ui==L"ui|" && cache.get(managed.ui+L"序章").empty() &&
                    cache.get(managed.story+L"始まり")==L"시작",
                    L"Child exit during validation drops the expired managed title and keeps its verified body");
         cache.set(server.cacheKeys().ui+L"交代",L"독립");
@@ -304,7 +333,63 @@ struct WorkerTestAccess {
                    L"Speed survives focus changes and rejects late readings from the previous provider");
     }
 
+    static void healthState(TestSuite& suite,TranslateProvider provider){
+        AppController app;
+        app.cfg.provider=provider;
+        app.cfg.externalEndpoint=L"http://127.0.0.1:18083";
+        app.cfg.cache=(suite.scratch/L"health-worker.json").wstring();
+        app.state.config=app.cfg;
+        AppController::Worker worker(app,app.cfg,true);
+        worker.probe=false;
+        worker.task=app.state;
+        worker.task.manual=true;
+        worker.seen=app.generation;
+        worker.s.initialized=worker.s.anchors.showingUi=true;
+        app.online=true;
+        auto fail=[&]{
+            worker.connectionProbe.dispatch(provider,1,0,{},Clock::time_point::max(),[](Cancel,Clock::time_point){
+                throw TranslationFailure(FailureKind::Input,"health");
+            });
+            auto deadline=Clock::now()+2s;
+            while(!worker.connectionProbe.ready() && Clock::now()<deadline)Sleep(1);
+            require(worker.connectionProbe.ready(),"Worker probe timed out");
+        };
+        fail();
+        worker.serviceServer();
+        suite.test(!app.online && !app.reply && worker.s.initialized && worker.s.anchors.showingUi &&
+                   worker.nextHealth>Clock::now() && !worker.server.failure().blocked(Clock::now()),
+                   L"Probe loss preserves manual display and schedules an independent retry");
+        if(provider==TranslateProvider::RemotePlamo){
+            fail();
+            ++worker.remoteSuccess;
+            worker.serviceServer();
+            suite.test(app.online && worker.remoteOnline && !worker.connectionProbe.running() &&
+                       !worker.server.failure().blocked(Clock::now()),L"Successful translation supersedes older failed poll");
+        }
+    }
     static void probes(TestSuite& suite){
+        {
+            AppController app;
+            app.cfg.cache=(suite.scratch/L"job-recheck.json").wstring();
+            app.cfg.ocrBackend=L"winrt";
+            app.cfg.installed=InstalledServer{SetupBackend::Plamo3Fast,SetupModel::Two};
+            app.state.config=app.cfg;
+            AppController::Worker worker(app,app.cfg,true);
+            worker.probe=false;
+            auto state=JobState::unknown;
+            worker.server.recordLaunch(app.cfg,[&]{return state;});
+            CaptureCadence cadence;
+            worker.iteration(cadence);
+            bool deferred=worker.jobUnconfirmed && worker.engine.requested.empty() &&
+                          !attempt([&]{return worker.server.cacheKeys();});
+            state=JobState::running;
+            worker.nextHealth=Clock::now()+5s;
+            worker.serviceServer();
+            suite.test(deferred && !worker.jobUnconfirmed && worker.server.cacheKeys().ui.starts_with(L"local|plamo3|"),
+                       L"Unknown job defers scan before OCR and resumes with managed keys only");
+        }
+        healthState(suite,TranslateProvider::Local);
+        healthState(suite,TranslateProvider::RemotePlamo);
         using enum LocalStartup::Step;
         const auto start=Clock::now();
         LocalStartup startup;
@@ -411,7 +496,7 @@ struct WorkerTestAccess {
             require(!cancelled(),"Unexpected cancellation");
             if(++launches==1)throw std::runtime_error("simulated launch failure");
             running=true;
-            worker.server.recordLaunch(config,[&]{return running;});
+            worker.server.recordLaunch(config,[&]{return running?JobState::running:JobState::stopped;});
         };
         probe.connect=[&](const Config&,Cancel,Clock::time_point){
             int check=++checks;
@@ -467,7 +552,7 @@ struct WorkerTestAccess {
         worker.history.emplace_back(L"文脈",L"맥락");
         worker.s.initialized=true;
         int samples=0;
-        worker.server.childActive=[&]{return ++samples==1;};
+        worker.server.childState=[&]{return ++samples==1?JobState::running:JobState::stopped;};
         worker.serviceServer();
         bool consistent=samples==1 && app.activeServer.load() && !worker.history.empty() && worker.s.initialized;
         worker.serviceServer();
@@ -563,6 +648,36 @@ struct WorkerTestAccess {
 };
 
 void TestSuite::workerRegressions() {
+    {
+        Blocks proposed{{BlockKind::Dialogue,{0,0,8,8},L"台詞",L"대사"}};
+        Rect box{31,52,91,32},ruby{32,40,12,9};
+        Blocks verified{{BlockKind::Dialogue,box,L"台詞",L"",{box}}};
+        verified.front().ruby={ruby};
+        auto other=verified;
+        other.front().ja=L"変更";
+        test(!adoptVerifiedStory(proposed,std::move(other)) && adoptVerifiedStory(proposed,std::move(verified)) &&
+             proposed.front().ko==L"대사" && proposed.front().box==box && proposed.front().lines==std::vector{box} &&
+             proposed.front().ruby==std::vector{ruby},L"Story revalidation keeps translation with latest ink and ruby");
+    }
+    {
+        setup::RuntimeLease publishing;
+        test(!attempt([]{setup::RuntimeLease starting;}),L"Runtime publication excludes a concurrent launch");
+    }
+    for(bool recover:{false,true}){
+        Cache cache;
+        Blocks rows{{BlockKind::Ui,{},L"成功",{}},{BlockKind::Ui,{},L"失敗",{}},{BlockKind::Ui,{},L"失敗",{}}};
+        int ok=0,failed=0;
+        std::vector<size_t> paints;
+        auto result=translateUi(rows,cache,[&](const Str& text,const Cancel&){
+            if(text==L"成功"){++ok;return Str(L"성공");}
+            if(++failed==1 || !recover)throw std::runtime_error("offline");
+            return Str(L"복구");
+        },[]{return false;},[&](const Blocks& readyRows){paints.push_back(readyRows.size());},
+        1,true,{},{nullptr,{},true});
+        test(bool(result)==recover && ok==1 && failed==2 && !paints.empty() && paints.front()==1 &&
+             paints.back()==(recover?3u:1u) && cache.get(L"ui|成功")==L"성공" && rows[1].ko==rows[2].ko,
+             L"Local partial retry deduplicates only missing labels and preserves successful paint");
+    }
     using enum SceneKind;
     const auto now = Clock::time_point{} + 10s;
     {
@@ -978,6 +1093,7 @@ void TestSuite::controller() {
     WorkerTestAccess::battleCommit(*this);
     WorkerTestAccess::apartmentRetry(*this);
     WorkerTestAccess::modelKeys(*this);
+    WorkerTestAccess::managedExit(*this);
     WorkerTestAccess::speedGeneration(*this);
     WorkerTestAccess::probes(*this);
     WorkerTestAccess::stalePublication(*this,TranslateProvider::Local);

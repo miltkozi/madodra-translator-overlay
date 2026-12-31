@@ -60,7 +60,7 @@ class AppController{
     std::jthread thread;
     enum class Startup { pending,ready,failed };
     std::atomic<Startup> startup=Startup::pending;
-    void loop(Config,bool);
+    void loop(Config,bool,bool verifyOcr);
     void warn(Str,unsigned id=0);
     void reportOcr(Ocr&,unsigned);
     void setSpeed(unsigned translationGeneration,int tokensPerSecond);
@@ -81,7 +81,8 @@ public:
     std::atomic_size_t count=0;
     std::atomic_int speed=0;
     ~AppController();
-    void startThread(HWND,bool,bool restoreManaged=false);
+    void startThread(HWND,bool,bool restoreManaged=false,bool verifyOcr=false);
+    bool starting()const{return startup==Startup::pending;}
     void waitForStartup();
     void update(Target,bool active,bool manual,bool skipUi=false);
     void toggleServer();

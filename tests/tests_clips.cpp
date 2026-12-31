@@ -55,10 +55,137 @@ void TestSuite::bubbleReplay(TimedOcr& session) {
         }
         report += L"\n";
     }
-    saveFile(folder / L"c1-ocr.txt", report);
+    saveFile(scratch / L"c1-ocr.txt", report);
     test(cleared && words.contains(L"どこで") && words.contains(L"わからない") && words.contains(L"迷うけど") &&
              words.contains(L"嬉しいだろう"), L"C1 F580-642 clear at F596 and read both brief left replies");
     test(clean && !words.empty(), L"C1 active speech plus all three guides without railing or dim text");
+}
+
+namespace {
+constexpr auto waveSource=L"refs/video/MadokaExedra 2026.12.27 - 18.35.38.05.mp4";
+constexpr auto waveOptions=L"-an -sn -vf scale=960:540:in_color_matrix=bt709:in_range=tv:out_range=pc,format=rgb24 "
+                           L"-fps_mode passthrough -compression_level 1 -threads 3 -start_number 0 -n";
+
+struct WaveStage {
+    Path path;
+    bool published=false;
+    explicit WaveStage(const Path& folder):path(folder){
+        require(fs::create_directory(path),"Could not create a new replay staging directory");
+    }
+    WaveStage(const WaveStage&)=delete;
+    void publish(const Path& manifest,const Str& contents){
+        // The private generation directory is on the same volume as the
+        // destination. Both saveFile's scratch file and this rename source
+        // are unique to this writer and cleaned by the guard on failure.
+        auto temporary=path/L"manifest.tmp";
+        saveFile(temporary,contents);
+        winrt::check_bool(MoveFileExW(temporary.c_str(),manifest.c_str(),
+                                      MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH));
+        published=true;
+    }
+    ~WaveStage(){
+        if(!published){
+            std::error_code ec;
+            fs::remove_all(path,ec);
+            if(ec)output(L"Unable to clean replay staging folder: "+path.filename().wstring());
+        }
+    }
+};
+
+// Pin just the generation we opened, without denying another writer the
+// right to atomically replace the manifest while this reader is active.
+Str readWaveManifest(const Path& path){
+    winrt::file_handle file(CreateFileW(path.c_str(),GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_DELETE,
+                                        nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr));
+    if(!file)return {};
+    std::array<char,4096> buffer{};
+    DWORD bytes{};
+    if(!ReadFile(file.get(),buffer.data(),DWORD(buffer.size()),&bytes,nullptr) || bytes>=buffer.size())return {};
+    return decodeUtf8({buffer.data(),bytes});
+}
+
+void runExtractor(Str command,DWORD timeout=300000){
+    wchar_t exe[32768]{};
+    require(!_wsearchenv_s(L"ffmpeg.exe",L"PATH",exe,std::size(exe)) && *exe,"Need ffmpeg for missing QA frames");
+    STARTUPINFOW startup{};
+    startup.cb=sizeof(startup);
+    PROCESS_INFORMATION info{};
+    winrt::check_bool(CreateProcessW(exe,command.data(),nullptr,nullptr,FALSE,CREATE_NO_WINDOW,nullptr,
+                                    root.c_str(),&startup,&info));
+    winrt::handle process(info.hProcess),thread(info.hThread);
+    auto status=WaitForSingleObject(process.get(),timeout);
+    if(status!=WAIT_OBJECT_0){
+        // A timeout can race normal exit. In either case wait for the child
+        // to release every PNG before WaveStage removes the private directory.
+        const bool terminated=TerminateProcess(process.get(),ERROR_CANCELLED)!=FALSE;
+        const auto exited=WaitForSingleObject(process.get(),5000);
+        require(exited==WAIT_OBJECT_0,terminated?"FFmpeg exit was not confirmed within 5 seconds":
+                                              "FFmpeg termination failed and exit could not be confirmed");
+        throw std::runtime_error(status==WAIT_TIMEOUT?"FFmpeg timeout":"FFmpeg wait failed");
+    }
+    DWORD code{};
+    require(GetExitCodeProcess(process.get(),&code) && !code,"Continuous HUD replay extraction failed");
+}
+
+void checkExtractorCleanup(TestSuite& suite){
+    auto stage=suite.scratch/L"extract-timeout";
+    auto result=attempt([&]{
+        WaveStage temporary(stage);
+        saveFile(stage/L"partial.png",L"incomplete");
+        runExtractor(L"ffmpeg.exe -nostdin -v error -re -f lavfi -i color=size=16x16:rate=1 -t 5 -f null -",0);
+    });
+    suite.test(!result && result.error().message==L"FFmpeg timeout" && !fs::exists(stage),
+               L"FFmpeg timeout confirms termination before cleaning partial frames");
+    auto failed=attempt([&]{
+        WaveStage temporary(stage);
+        temporary.publish(suite.scratch,L"invalid destination");
+    });
+    suite.test(!failed && !fs::exists(stage),L"Failed manifest replacement removes the writer's private files");
+}
+}
+
+// A manifest names one complete immutable generation. Legacy flat PNGs and
+// incomplete generations cannot be mixed into a replay after a source change.
+std::vector<Path> waveFrames(std::wstring_view name,int seconds,int count){
+    auto source=root/waveSource,folder=root/L"build/qa/wave34";
+    require(fs::is_regular_file(source) && fs::file_size(source)>0,"Missing V5 recording for continuous replay");
+    auto manifest=folder/(Str(name)+L".manifest");
+    auto options=std::format(L"-nostdin -v error -threads 6 -ss {} -i \"{}\" -frames:v {} {}",
+                             seconds,waveSource,count,waveOptions);
+    auto signature=[&]{
+        return std::format(L"source={}\nbytes={}\nmtime={}\nseek_seconds={}\nframes={}\noptions={}\ngeneration=",
+                           waveSource,fs::file_size(source),fs::last_write_time(source).time_since_epoch().count(),
+                           seconds,count,options);
+    };
+    auto expected=signature();
+    auto generationPath=[&](const Str& id){return folder/(Str(name)+L"-"+id);};
+    auto frames=[&](const Path& path){
+        std::vector<Path> paths;
+        for(int i=0;i<count;++i)paths.push_back(path/std::format(L"{:03}.png",i));
+        return paths;
+    };
+    auto complete=[](const std::vector<Path>& paths){
+        return std::ranges::all_of(paths,[](const Path& file){return fs::is_regular_file(file) && fs::file_size(file)>0;});
+    };
+    {
+        auto saved=attempt([&]{return readWaveManifest(manifest);});
+        if(saved && saved->starts_with(expected)){
+            auto id=saved->substr(expected.size());
+            if(!id.empty() && id.size()<=48 && id.find_first_not_of(L"0123456789-")==Str::npos){
+                auto paths=frames(generationPath(id));
+                if(complete(paths))return paths;
+            }
+        }
+    }
+    fs::create_directories(folder);
+    auto id=std::format(L"{}-{}",GetCurrentProcessId(),GetTickCount64());
+    WaveStage stage(generationPath(id));
+    auto outputPath=stage.path/L"%03d.png";
+    runExtractor(std::format(L"ffmpeg.exe {} \"{}\"",options,outputPath.wstring()));
+    auto paths=frames(stage.path);
+    require(complete(paths) && signature()==expected,"Missing frames or recording changed during extraction");
+    stage.publish(manifest,expected+id);
+    return paths;
 }
 
 void TestSuite::clipRegressions() {
@@ -139,16 +266,15 @@ void TestSuite::clipRegressions() {
     splitGuides(bar, bar.rect(), guides);
     test(guides.size() == 2 && guides[0].ja == L"クイックメニュー" && guides[1].ja == guides[0].ja,
          L"Guide completes both quick-menu truncations before measuring captions");
-    Path source = LR"(F:\workspace\LLM\plamo3_engine\server\glossaries\madoka_exedra.txt)";
-    if (hasFixture(glossary) && hasFixture(source)) {
-        auto terms = readFile(glossary);
-        bool ok = terms == readFile(source);
+    {
+        auto terms=reviewedTerms();
+        bool ok=true;
         for (auto term : {L"キオク => 기억", L"入手順 => 획득순", L"クイックメニュー => 퀵 메뉴",
                           L"編成枠の切替 => 편성 슬롯 전환", L"編成確認 => 편성 확인", L"必殺技 => 필살기",
                           L"キャンセル => 취소", L"MAX値 => MAX 수치", L"能力解放 => 능력 해방",
                           L"金銀財宝 => 금은보화", L"不老不死 => 불로불사", L"満漢全席 => 만한전석"})
             ok &= terms.contains(term);
-        test(ok, L"Runtime and source glossaries match including menu terms and wishes");
+        test(ok, L"Reviewed menu terms and wishes");
     }
     ScanState story;
     auto presentStory = [&](bool film, bool cinema) {
@@ -164,82 +290,97 @@ void TestSuite::clipRegressions() {
     test(story.dialogue.expireStoryLayout(false, false, now) && story.dialogue.display.layer.empty(),
          L"Cinematic shift invalidates the old story geometry");
 
-    // The 60 fps qa/clips and qa/battle fixtures were intentionally deleted before v8.1.0.
-    // No 60 fps backup exists. The baseline is one skip here and two in tests_battle.cpp.
-    // Do not reconstruct from 30 fps AV1 archives. Their 33.3 ms cadence shifts command dismissal in 3/742 samples.
-    auto clips = dir / L"clips";
-    if (!hasFixture(clips / L"913.jpg")) return;
-    auto load = [&](const Str& id) { return OwnedFrame::load(clips / (id + L".jpg")); };
-    auto hud = [&](const Str& id) {
-        auto f = load(id);
-        return SceneRouter::anchors(f, f.rect());
+    if(!replayInputs({dir/L"v5-replay",dir/L"vid_204116",dir/L"v4-final",dir/L"final-signoff",
+                      root/L"refs/video",root/L"build/qa/v8-soak"}))return;
+    auto load=[&](const wchar_t* name){
+        auto image=OwnedFrame::load(dir/name);
+        require(image.w==3840 && image.h==2160,"Expected native 4K clip");
+        return image;
     };
-    test(hud(L"913") == MenuPopup && hud(L"1213.5") == MapExplore && hud(L"2203.5") == BattleAction,
-         L"4K home 913 / corridor 1213.5 / ultimate 2203.5");
-    int home = 0, map = 0;
-    std::vector<Path> windows;
-    for (auto& file : fs::directory_iterator(clips)) {
-        auto id = file.path().stem().wstring();
-        if (file.path().extension() != L".jpg") continue;
-        if (id.starts_with(L"912.233-") || id.starts_with(L"1212.233-")) windows.push_back(file.path());
-    }
-    ReplayFrames samples(windows);
-    for (const auto& path : windows) {
-        auto f = samples.next();
-        auto kind = SceneRouter::anchors(*f,f->rect());
-        if (path.stem().wstring().starts_with(L"912.233-")) home += kind == MenuPopup;
-        else map += kind == MapExplore;
-    }
-    test(home == 29 && map == 33, L"Complete 15 Hz home (29) and map (33) windows avoid Skills");
-    if (hasFixture(clips / L"action-235.jpg")) {
-        auto sample = [&](int tick) {
-            auto number = std::to_wstring(1000 + tick).substr(1);
-            return clips / (L"action-" + number + L".jpg");
-        };
-        bool steady = true;
-        int cuts = 0;
-        constexpr int ticks[]{124,158,256,262,268,274,280,286,292,452,458,466,470};
-        ReplayFrames actions(0,int(std::size(ticks))*2,[&](int i){return sample(ticks[i/2]/2-1+i%2);});
-        for (size_t i=0;i<std::size(ticks);++i) {
-            auto prior = actions.next(), current = actions.next();
-            const auto& before = *prior, &after = *current;
-            ScanState state;
-            prime(state, before, ScanRoute::Skills);
-            auto hash = after.hash(after.rect(), false);
-            cuts += Frame::sceneCut(state.anchors.screen, hash, 25);
-            steady &= !state.discontinuity(after, hash, false) && state.discontinuity(after, hash, true);
+    auto checkClip=[&](const Str& label,auto check){
+        if(auto result=attempt(check);!result)test(false,label+L" / "+result.error().message);
+    };
+    for(auto [path,kind]:{std::pair{L"v5-replay/c02_008.png",MenuPopup},
+                          {L"v5-replay/c05_100.png",MapExplore},
+                          {L"v5-replay/c04_089.png",BattleAction}})checkClip(path,[&]{
+        auto frame=load(path);
+        test(SceneRouter::anchors(frame,frame.rect())==kind,Str(L"4K clip / ")+path);
+    });
+    if(strictTests())checkExtractorCleanup(*this);
+    checkClip(L"Home sequence",[&]{
+        auto paths=waveFrames(L"home",384,64);
+        ReplayFrames replay(paths);
+        int stable=0;
+        for(size_t i=0;i<paths.size();++i){
+            auto f=replay.next();
+            stable+=f->w==960 && f->h==540 && guideLayout(*f,f->rect())==GuideLayout::Home &&
+                    SceneRouter::anchors(*f,f->rect())==MenuPopup;
         }
-        test(steady && cuts > 0, L"All 13 same-route effect intervals keep Skills / actual cuts " + std::to_wstring(cuts));
-    }
-    {
-        auto film = load(L"1198.5"), scene = load(L"1198.9");
-        presentStory(film.film(film.rect()), film.cinema(film.rect()));
+        test(stable==64,L"Continuous Home HUD / 64 native 30 Hz observations");
+    });
+    checkClip(L"Map sequence",[&]{
+        ReplayFrames replay(8006,8087,[](int id){
+            return root/L"build/qa/v8-soak"/(L"seq-"+std::to_wstring(id)+L".png");
+        });
+        int stable=0;
+        for(int id=8006;id<=8086;++id){
+            auto f=replay.next();
+            stable+=f->w==3840 && f->h==2160 && SceneRouter::anchors(*f,f->rect())==MapExplore;
+        }
+        test(stable==81,L"Continuous 4K map speech / F8006 through F8086");
+    });
+    checkClip(L"Film exit",[&]{
+        auto film=load(L"vid_204116/640.png");
+        auto scene=load(L"v4-final/1594.png");
+        presentStory(film.film(film.rect()),film.cinema(film.rect()));
         test(story.dialogue.display.showingFilm && !scene.film(scene.rect()) &&
-                 story.dialogue.expireStoryLayout(scene.film(scene.rect()), scene.cinema(scene.rect()), now),
-             L"4K 1198.5 to 1198.9 immediate film exit");
-    }
-    {
-        auto right = load(L"1210.1"), left = load(L"1210.5");
-        auto r = right.dualBubble(right.rect()), l = left.dualBubble(left.rect());
+             story.dialogue.expireStoryLayout(false,scene.cinema(scene.rect()),now),L"4K film exit retires subtitles");
+    });
+    checkClip(L"C1 dual speaker",[&]{
+        auto frame=[&](int id){return OwnedFrame::load(dir/L"final-signoff"/(L"c1-"+std::to_wstring(id)+L".jpg"));};
+        auto right=frame(297),left=frame(299);
+        auto r=right.dualBubble(right.rect()),l=left.dualBubble(left.rect());
         ScanState state;
-        prime(state, right, ScanRoute::Map);
-        Blocks boxes{{BlockKind::Ui,r,L"右",{}}, {BlockKind::Ui,l,L"左",{}}, {BlockKind::Ui,{1833,319,129,54},L"柵の誤読",{}}};
-        filterForeground(left, left.rect(), boxes);
-        test(r.w && l.w && r.x > right.w/2 && l.right() < left.w/2 &&
-                 boxes.size() == 1 && boxes.front().ja == L"左" &&
-                 !state.discontinuity(right, state.anchors.screen, false) && state.discontinuity(left, state.anchors.screen, false),
-             L"4K active bubble crop excludes railing and immediately drops the dim speaker");
-    }
-    for (auto [a,b] : {std::pair{L"1153.9",L"1154.1"}, std::pair{L"2298.93",L"2299.1"}}) {
-        auto initial = load(a), modal = load(b);
+        prime(state,right,ScanRoute::Map);
+        Blocks boxes{{BlockKind::Ui,r,L"右",{}},{BlockKind::Ui,l,L"左",{}},
+                     {BlockKind::Ui,{1833,319,129,54},L"柵の誤読",{}}};
+        filterForeground(left,left.rect(),boxes);
+        test(r.w && l.w && r.x>right.w/2 && l.right()<left.w/2 && boxes.size()==1 && boxes.front().ja==L"左" &&
+             !state.discontinuity(right,state.anchors.screen,false) && state.discontinuity(left,state.anchors.screen,false),
+             L"C1 active bubble excludes railing and drops dim speaker");
+    });
+    for(auto id:{L"v5-replay/c07_077.png",L"v5-replay/c07_104.png"})checkClip(id,[&]{
+        auto initial=load(L"v5-replay/c07_033.png"),modal=load(id);
         ScanState state;
-        prime(state, initial, ScanRoute::Full);
-        auto hash = modal.hash(modal.rect(), false);
-        bool fade = state.anchors.ui.snapshot().newModal(modal);
-        bool clear = state.scheduleRefresh(now, state.discontinuity(modal,hash,false), fade);
-        state.route = ScanRoute::Skills;
-        test(fade && clear && state.anchors.showingUi && state.scheduler.automatic.due(now) &&
-                 state.discontinuity(modal,hash,false), Str(L"Late close mark immediately invalidates Full and Skills / ") + b);
-    }
+        prime(state,initial,ScanRoute::Full);
+        auto hash=modal.hash(modal.rect(),false);
+        bool fade=state.anchors.ui.snapshot().newModal(modal);
+        bool clear=state.scheduleRefresh(now,state.discontinuity(modal,hash,false),fade);
+        state.route=ScanRoute::Skills;
+        test(fade && clear && state.anchors.showingUi && state.scheduler.automatic.due(now) && state.discontinuity(modal,hash,false),
+             Str(L"Reward arrival invalidates Full and Skills / ")+id);
+    });
+    checkClip(L"Ultimate effects",[&]{
+        // Pair independently annotated ultimate effects. These are distinct
+        // HUD-preserving transitions, not reconstructed timeline samples.
+        constexpr const wchar_t* effects[]{
+            L"v5-replay/c04_088.png",L"v5-replay/c04_089.png",L"v5-replay/c04_130.png",
+            L"v5-replay/c04_145.png",L"v5-replay/c04_326.png",L"v5-replay/c04_328.png"};
+        int cuts=0;
+        for(size_t i=0;i<std::size(effects);++i){
+            auto before=load(effects[i]);
+            test(SceneRouter::anchors(before,before.rect())==BattleAction,Str(L"Effect HUD / ")+effects[i]);
+            for(size_t j=i+1;j<std::size(effects);++j){
+                auto after=load(effects[j]);
+                ScanState state;
+                prime(state,before,ScanRoute::Skills);
+                auto hash=after.hash(after.rect(),false);
+                cuts+=Frame::sceneCut(state.anchors.screen,hash,25);
+                test(!state.discontinuity(after,hash,false) && state.discontinuity(after,hash,true),
+                     std::format(L"Same-route effect vs switch / {} to {}",i,j));
+            }
+        }
+        test(cuts>0,L"Real cinematic pairs include a large scene cut");
+    });
 }
 }

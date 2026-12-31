@@ -155,7 +155,6 @@ Reply parse(TranslateProvider provider,std::string_view data)try{
 
 ProbeResult parseProbe(TranslateProvider provider,const md::Endpoint& ep,const Str& model,
                        std::string_view data,bool fallback)try{
-    if(provider==Local)return {};
     if(provider==AzureTranslator || provider==PfnPlamo){
         auto reply=parse(provider,data);
         require(std::ranges::any_of(reply.text,[](wchar_t c){return c>=L'가' && c<=L'힣';}),"Expected Korean");
@@ -174,7 +173,7 @@ ProbeResult parseProbe(TranslateProvider provider,const md::Endpoint& ep,const S
         require((label.type==Json::String && !trim(label.value).empty()) || info[L"usage"].number()>=0,"Key metadata");
         return {};
     }
-    if(provider==RemotePlamo && !fallback){
+    if(provider==Local || (provider==RemotePlamo && !fallback)){
         bool status=json.has(L"status"),ok=json.has(L"ok");
         require(!json.has(L"data") && (status || ok) && (!status || json[L"status"].string()==L"ok") &&
             (!ok || (json[L"ok"].type==Json::Boolean && json[L"ok"].value==L"true")),"Health");

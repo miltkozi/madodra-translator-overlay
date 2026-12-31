@@ -61,6 +61,7 @@ bool AppController::Worker::classifyFrame(const Frame& frame) {
 }
 
 Result<Blocks> AppController::ScanServices::recognize(const Frame& source, const RecognitionConfig& config, bool ui, NarrationScan mode) {
+    ocr_detail::CancelScope cancellation([this]{return stop();});
     auto result = engine.scan(source, frameContext.view, config, ui, ui && isSkills(), mode);
     if (!engine.notice.empty()) app.reportOcr(engine, seen);
     if (!result) throw std::runtime_error(utf(result.error().message));
@@ -163,11 +164,13 @@ void AppController::Worker::iteration(CaptureCadence& cadence){
     serviceServer();
     // A pending intent interrupts OCR, but it is not itself a reason to
     // wake repeatedly while waiting for the startup probe.
-    if(local.active()){
+    // An indeterminate job still owns its model namespace. Do not start
+    // even a cache-only scan before the next ownership sample.
+    if(local.active() || jobUnconfirmed){
         std::unique_lock guard(app.lock);
         auto deadline=connectionProbe.running()?local.deadline:std::min(nextHealth,local.deadline);
         app.wake.wait_until(guard,deadline,[&]{
-            return app.closing || app.generation!=seen || app.clearRequested || !app.busy() || connectionProbe.ready();
+            return app.closing || app.generation!=seen || app.clearRequested || app.busy()!=local.active() || connectionProbe.ready();
         });
         return;
     }
@@ -245,14 +248,29 @@ void AppController::Worker::finishServices(){
     // Fence clearCache() first so every accepted request precedes this drain.
     {std::lock_guard guard(app.lock);app.acceptingClears=false;}
     connectionProbe.cancel();
-    server.shutdown();
+    try{server.shutdown();}
+    catch(...){diag::exception(L"server",L"Worker shutdown could not confirm managed exit");}
     setActiveGlossary(std::nullopt);
     drainClear();
     auto saved=attempt([&]{cache.shutdown();});
-    if(!saved && cache.takeFailureWarning())app.warn(saved.error().message);
+    if(!saved){
+        diag::error(L"cache",L"Final cache write failed: {}",diag::detail(saved.error().message));
+        if(cache.takeFailureWarning())app.warn(saved.error().message);
+    }
 }
-void AppController::loop(Config initial, bool probe) {
-    Worker worker(*this, initial, probe);
+void AppController::loop(Config initial,bool probe,bool verifyOcr) {
+    Worker worker(*this,initial,probe);
+    if(verifyOcr){
+        auto& engine=worker.engine;
+        engine.prepare(initial.ocrBackend,root/L"ocr_gpu",initial.ocrModel,[this]{return closing.load();});
+        require(!closing && !engine.requested.empty(),"OCR initialization cancelled");
+        if(initial.ocrBackend==L"winrt"){
+            auto native=winrt::Windows::Media::Ocr::OcrEngine::TryCreateFromLanguage(
+                winrt::Windows::Globalization::Language(L"ja"));
+            require(bool(native),"Windows Japanese OCR (ja) is unavailable");
+        }else require(engine.accelerated(),"Updated OCR runtime could not initialize");
+        reportOcr(engine,generation);
+    }
     startup=Startup::ready;startup.notify_all();
     worker.runLoop();
 }

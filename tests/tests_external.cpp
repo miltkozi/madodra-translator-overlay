@@ -13,6 +13,11 @@ namespace md {
 // Only the test binary can substitute a loopback socket. Routes, key binding,
 // headers, WinHTTP, response parsing and the retry gate use production code.
 struct ServerTestAccess {
+    static void managed(Server& client,std::function<translation_detail::JobState()> query){
+        Config cfg;
+        cfg.installed=InstalledServer{SetupBackend::Plamo3Fast,SetupModel::Two};
+        client.recordLaunch(cfg,std::move(query));
+    }
     static void loopback(Server& client,const Str& url){
         auto mock=parseEndpoint(TranslateProvider::RemotePlamo,url);
         require(client.isConfiguredReady() && mock.host==L"127.0.0.1","Expected configured loopback mock");
@@ -537,6 +542,40 @@ void partialAndProtocol(TestSuite& suite){
 void checkResponses(TestSuite& suite){
     const Reply health{200,R"({"status":"ok"})",{}};
     const Reply fallback{404,"",{}};
+    Mock local({health,{200,"",{}},{204,"",{}},{200,"<html>login</html>",{}},
+                {200,R"({"status":"loading"})",{}},{200,R"({"ok":true})",{}}});
+    Server localServer(Config{});
+    ServerTestAccess::loopback(localServer,local.url);
+    suite.test(localServer.healthy(),L"Local status ok is ready");
+    for(int i=0;i<4;++i)suite.test(!localServer.healthy(),L"Local non-ready 2xx rejected / "+std::to_wstring(i));
+    suite.test(localServer.healthy() && local.count==6,L"Local probe recovers on explicit ok");
+    const Reply valid{200,R"({"choices":[{"finish_reason":"stop","message":{"content":"비밀 마법"}}]})",{}};
+    Mock replaced({valid,valid});
+    ServerTestAccess::loopback(localServer,replaced.url);
+    using translation_detail::JobState;
+    int samples=0;
+    ServerTestAccess::managed(localServer,[&]{return ++samples==1?JobState::running:JobState::unknown;});
+    auto rejected=attempt([&]{return localServer.translate(source,{},running);});
+    suite.test(!rejected && rejected.error().message.contains(L"관리 서버") && replaced.count==1,
+               L"Valid loopback response cannot confirm an unknown managed job");
+    {
+        Cache cache;
+        auto state=JobState::unknown;
+        ServerTestAccess::managed(localServer,[&]{return state;});
+        auto batch=[&]{
+            const auto keys=localServer.cacheKeys();
+            Blocks rows{{BlockKind::Ui,{},source,{}}};
+            return translateUi(rows,cache,[&](const Str& text,const Cancel& cancel){
+                return localServer.translate(text,{},cancel,true);
+            },running,{},1,false,keys);
+        };
+        auto blocked=attempt(batch);
+        bool deferred=!blocked && replaced.count==1 && cache.size()==0;
+        state=JobState::running;
+        suite.test(deferred && batch() && replaced.count==2 && cache.get(Str(L"ui|")+source).empty() &&
+                   cache.get(localServer.cacheKeys().ui+source)==translated,
+                   L"Unknown to running retries only in the managed cache namespace");
+    }
     Mock remote({health,{200,R"({"ok":true})",{}},{200,"{}",{}},{200,R"({"status":"loading model"})",{}},
                  {200,R"({"status":"error"})",{}},{200,R"({"error":"offline","ok":true})",{}},
                  {200,R"({"status":"ok","ok":false})",{}},{200,R"({"data":[{"id":"m"}]})",{}}});
@@ -554,6 +593,17 @@ void checkResponses(TestSuite& suite){
     }
 }
 void healthRecovery(TestSuite& suite){
+    for(int code:{400,413,422}){
+        Mock invalid({{code,"",{}},{200,R"({"ok":true})",{}}});
+        Server client(invalid.config(RemotePlamo));
+        bool transient=false;
+        try{client.testConnection();}catch(const TranslationFailure& error){transient=error.kind==FailureKind::Transient;}
+        TranslationGate gate;
+        auto time=Clock::now();
+        gate.failed(TranslationFailure(FailureKind::Input,"health"),time);
+        suite.test(transient && gate.snapshot().retryAt==time+2s && client.healthy(),
+                   L"Remote health has no input to suspend / HTTP "+std::to_wstring(code));
+    }
     Mock mock({{200,"malformed",{}},{200,"{}",{}},{200,R"({"status":"ok"})",{}}});
     auto config=mock.config(RemotePlamo);
     auto now=Clock::now();

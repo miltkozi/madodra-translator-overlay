@@ -8,7 +8,23 @@
 #include "battle_hud.h"
 
 namespace md {
+bool adoptVerifiedStory(Blocks& proposed,Blocks&& verified);
 void commitStoryWrites(Cache&,const PendingWrites&,const Blocks&,const TranslationKeys&);
+
+// OCR and its nested recrops are synchronous on one worker. Standalone
+// tools and replay tests have no generation to cancel.
+namespace ocr_detail {
+inline thread_local const Cancel* currentCancel=nullptr;
+struct CancelScope {
+    Cancel callback;
+    const Cancel* previous;
+    explicit CancelScope(Cancel stop):callback(std::move(stop)),previous(std::exchange(currentCancel,&callback)){}
+    CancelScope(const CancelScope&)=delete;
+    ~CancelScope(){currentCancel=previous;}
+};
+inline bool cancelled(){return currentCancel && (*currentCancel)();}
+inline void checkpoint(){require(!cancelled(),"OCR cancelled");}
+}
 
 struct LocalStartup {
     enum class Phase { idle,preflight,starting,stopping };
@@ -47,6 +63,13 @@ struct AppController::ScanServices {
     Server server;
     TranslationExecutor translations;
     unsigned translationGeneration=1;
+    // A successful real request supersedes an earlier background health poll.
+    std::atomic_uint remoteSuccess=0;
+    Str translateLabel(const Str& text,const Cancel& cancel,const Str& batch){
+        auto result=server.translate(text,{},cancel,true,batch);
+        if(cfgNow.provider==TranslateProvider::RemotePlamo)++remoteSuccess;
+        return result;
+    }
     Cache cache;
     Ocr engine;
     History history;
@@ -148,7 +171,9 @@ struct AppController::Worker : ScanServices {
     ConnectionProbe connectionProbe;
     LocalStartup local;
     unsigned launchGeneration=0;
+    unsigned observedSuccess=0;
     bool remoteOnline=false;
+    bool jobUnconfirmed=false;
     Str reportedFailure;
     Clock::time_point nextHealth = Clock::now();
     IdleRelease idle;

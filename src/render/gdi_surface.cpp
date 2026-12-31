@@ -1,5 +1,5 @@
 #include "render.h"
-#include "presentation.h"
+#include "overlay_window.h"
 #include "frame_observations.h"
 #include "core/log.h"
 
@@ -51,6 +51,13 @@ class Surface {
         if(screen)ReleaseDC(nullptr,screen);
     }
 public:
+    OwnedFrame snapshot()const{
+        OwnedFrame frame;
+        frame.w=width;
+        frame.h=height;
+        frame.data.assign_range(pixels());
+        return frame;
+    }
     bool fits(int w,int h)const{return width==w && height==h;}
     std::span<uint32_t> pixels()const{return {static_cast<uint32_t*>(bits),size_t(width)*height};}
     bool capture(Rect r)const{return BitBlt(dc,0,0,r.w,r.h,screen,r.x,r.y,SRCCOPY)!=0;}
@@ -72,11 +79,16 @@ public:
 
 thread_local std::unique_ptr<Surface> captureDib,displayDib;
 thread_local PresentationHistory history;
+thread_local HWND presentedWindow{};
 thread_local uint64_t dibEpoch{};
 }
-void invalidatePresentation() noexcept {history.invalidate();}
+std::optional<OwnedFrame> OverlayWindow::snapshot()const{
+    if(!displayDib || presentedWindow!=window || editing || !IsWindowVisible(window))return {};
+    return displayDib->snapshot();
+}
+void invalidatePresentation() noexcept {presentedWindow=nullptr;history.invalidate();}
 void releaseCaptureSurface() noexcept {++dibEpoch;captureDib.reset();}
-void releaseDisplaySurface() noexcept {history.invalidate();displayDib.reset();}
+void releaseDisplaySurface() noexcept {invalidatePresentation();displayDib.reset();}
 
 Result<BorrowedFrame> FrameAnalysis::capture(Rect r){
     invalidate();
@@ -97,6 +109,7 @@ Result<BorrowedFrame> FrameAnalysis::capture(Rect r){
     }
 }
 void present(HWND wnd,Rect r,const Frame& f,unsigned generation,const Damage& change){
+    presentedWindow=nullptr;
     if(!displayDib || !displayDib->fits(f.w,f.h)){
         history.invalidate();
         displayDib=std::make_unique<Surface>(f.w,f.h);
@@ -104,6 +117,7 @@ void present(HWND wnd,Rect r,const Frame& f,unsigned generation,const Damage& ch
     history.stage(displayDib->pixels(),f,wnd,r,generation,change);
     require(retryPresent([&]{return displayDib->show(wnd,r);}),"Overlay update failed");
     history.accepted(wnd,r,generation,change.revision);
+    presentedWindow=wnd;
 }
 bool compositeDisplayOver(OwnedFrame& bg) noexcept {
     if(!displayDib || !displayDib->fits(bg.w,bg.h) || bg.data.size()!=size_t(bg.w)*bg.h){

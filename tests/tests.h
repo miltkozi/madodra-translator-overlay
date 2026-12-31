@@ -8,6 +8,12 @@
 
 namespace md {
 class ReplayFrames;
+inline bool strictTests(){
+    // The required buffer length includes the terminator. Any nonempty
+    // value, including "0", enables strict mode (docs/development.md).
+    return GetEnvironmentVariableW(L"MADODRA_STRICT_TESTS",nullptr,0)>1;
+}
+std::vector<Path> waveFrames(std::wstring_view name,int seconds,int count);
 struct Sweeps8;
 // Test-only instrumentation. Every call still goes directly to the real
 // engine, including repeated scans that exercise its reuse counters.
@@ -51,6 +57,8 @@ public:
         recordSkip(L"Missing fixture / "+path.wstring());
         return false;
     }
+    bool replayInputs(std::initializer_list<Path> required);
+    Str reviewedTerms();
     bool failed(bool strict)const{return fail || (strict && skipped);}
     Path dir = root / L"qa", scratch = dir / std::to_wstring(GetCurrentProcessId());
     Config cfg, copy;
@@ -71,6 +79,7 @@ public:
     void routing();
     void workerRegressions();
     void battleRefresh();
+    void battleReferenceExclusivity();
     void storyShort();
     void windowsReplay();
     void clipRegressions();

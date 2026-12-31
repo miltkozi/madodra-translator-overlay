@@ -108,7 +108,10 @@ std::string HttpTransport::send(const TranslationGate& gate,const protocol::Requ
                 try{if(!readBounded(protocol::errorLimit))data.clear();}
                 catch(const winrt::hresult_error&){data.clear();}
             }
-            throw httpError(provider,int(code),endpoint.openRouter,data);
+            auto error=httpError(provider,int(code),endpoint.openRouter,data);
+            if(provider==TranslateProvider::RemotePlamo && body.empty() && error.kind==FailureKind::Input)
+                throw TranslationFailure(FailureKind::Transient,"서버 상태 확인 실패");
+            throw error;
         }
         if(!readBounded(protocol::successLimit)){
             constexpr auto oversized="서버 응답 크기 제한 초과";

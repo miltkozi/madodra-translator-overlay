@@ -3,10 +3,12 @@
 
 namespace md {
 void AppController::Worker::serviceServer() {
+    jobUnconfirmed=false;
     if(probe || app.generation!=seen)return;
     if(task.translationGeneration!=translationGeneration){
         connectionProbe.cancel();
         local={};
+        observedSuccess=remoteSuccess.load();
         remoteOnline=false;
         reportedFailure.clear();
         history.clear();
@@ -30,11 +32,24 @@ void AppController::Worker::serviceServer() {
         // failed transport initialization can reopen on a backoff deadline.
         if(!server.isConfiguredReady())server.retryInitialization();
         const bool remote=cfgNow.provider==TranslateProvider::RemotePlamo;
+        if(remote && observedSuccess!=remoteSuccess.load()){
+            observedSuccess=remoteSuccess.load();
+            ++launchGeneration;
+            remoteOnline=true;
+            nextHealth=Clock::now()+5s;
+        }
         if(auto outcome=connectionProbe.take(translationGeneration,launchGeneration)){
             std::lock_guard guard(app.lock);
             if(!currentLocked())return;
             remoteOnline=outcome->online;
-            if(outcome->failure)server.reportFailure(*outcome->failure);
+            // Health has no translation input. Keep transport/protocol retries
+            // on nextHealth, preserving any per-input block on the server.
+            if(outcome->failure){
+                auto kind=outcome->failure->kind;
+                if(kind==FailureKind::Auth || kind==FailureKind::Quota ||
+                   kind==FailureKind::Endpoint || kind==FailureKind::RateLimit)
+                    server.reportFailure(*outcome->failure);
+            }
             nextHealth=Clock::now()+(remoteOnline?5s:2s);
         }
         const auto failure=server.failure();
@@ -50,9 +65,9 @@ void AppController::Worker::serviceServer() {
             if(failure.suspended())connectionProbe.cancel();
         }else{
             reportedFailure.clear();
-            if(remote && server.isConfiguredReady() && !connectionProbe.running() && Clock::now()>=nextHealth)
-                startProbe();
         }
+        if(remote && (!blocked || failure.waitingForInput()) && server.isConfiguredReady() &&
+           !connectionProbe.running() && Clock::now()>=nextHealth)startProbe();
         const bool available=!blocked && server.isConfiguredReady() && (!remote || remoteOnline);
         std::lock_guard guard(app.lock);
         if(currentLocked() && app.online.exchange(available)!=available)PostMessageW(app.receiver,ready,0,0);
@@ -67,7 +82,7 @@ void AppController::Worker::serviceServer() {
     auto reportServer=[&](std::optional<SetupBackend> backend,bool alive,bool finish,Str notice={}){
         const bool retired=app.activeServer.load() && !backend;
         if(retired)history.clear();
-        if(retired || (finish && (local.active() || alive!=app.online))){
+        if(retired || (finish && local.active())){
             resetScan();
             app.publish({seen,{}, {},task.manual});
         }
@@ -105,6 +120,19 @@ void AppController::Worker::serviceServer() {
     // Sample ownership once after joining. The same snapshot decides whether
     // to retire the old context, accept the health result and publish a backend.
     auto backend=server.refreshManagedChild();
+    if(!backend && server.managedLaunchRecorded()){
+        jobUnconfirmed=true;
+        // An HTTP reply cannot establish process ownership. Discard it while
+        // the job is indeterminate, without terminating or replacing the job.
+        connectionProbe.cancel();
+        nextHealth=Clock::now()+500ms;
+        if(app.online || app.activeServer.load() || local.active()){
+            const bool finish=local.active() && (local.phase!=LocalStartup::Phase::starting ||
+                                                  Clock::now()>=local.deadline);
+            reportServer({},false,finish,finish?L"관리 서버 실행을 확인할 수 없습니다.":Str{});
+        }
+        return;
+    }
     if(!local.active() && app.activeServer.load() && !backend){
         connectionProbe.cancel();
         outcome.reset();

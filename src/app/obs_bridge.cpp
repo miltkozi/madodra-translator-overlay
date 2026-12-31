@@ -118,6 +118,7 @@ Rect visibleBox(std::span<const uint32_t> pixels,int stride,Rect area){
 struct Snapshot {
     Bounds bounds;
     std::vector<uint32_t> pixels;
+    bool fullSurface=false;
 #ifdef MADODRA_TEST_BUILD
     std::shared_ptr<ObsEncoderProbe> probe=std::exchange(ObsEncoderProbe::next,{});
 #endif
@@ -237,7 +238,8 @@ public:
         append(3,3); // final, fixed Huffman
         for(int y=0;y<box.h;++y){
             if(interrupted())return {};
-            row(std::span(shot.pixels).subspan(size_t(y)*box.w,box.w));
+            auto offset=shot.fullSurface?size_t(box.y+y)*shot.bounds.width+box.x:size_t(y)*box.w;
+            row(std::span(shot.pixels).subspan(offset,box.w));
 #ifdef MADODRA_TEST_BUILD
             if(!y && shot.probe)shot.probe->pause(stop);
 #endif
@@ -636,7 +638,11 @@ struct ObsBridge::Server {
             }
             Body png;
             try{
-                png=Png(stop,cancelled).encode(*shot);
+                if(shot->fullSurface){
+                    auto& bounds=shot->bounds;
+                    bounds.box=visibleBox(shot->pixels,bounds.width,bounds.box);
+                }
+                if(shot->bounds.box.w)png=Png(stop,cancelled).encode(*shot);
 #ifdef MADODRA_TEST_BUILD
                 if(shot->probe)shot->probe->aborted=!png && (stop.stop_requested() || cancelled.load());
 #endif
@@ -756,6 +762,23 @@ void ObsBridge::publish(const Frame& frame,const Damage& damage) noexcept {
         state->publish(frame,damage);
     }catch(...){
         diag::exception(L"obs",L"Stage frame");
+        state->stage({});
+    }
+}
+void ObsBridge::publishSnapshot(OwnedFrame&& frame) noexcept {
+    auto state=server.load();
+    if(!state)return;
+    try{
+        validateSize(frame.w,frame.h);
+        require(frame.data.size()==size_t(frame.w)*frame.h,"Invalid OBS snapshot");
+        // Transfer the DIB copy directly. The encoder finds its visible bounds.
+        Snapshot shot;
+        shot.bounds={frame.w,frame.h,frame.rect(),0};
+        shot.pixels=std::move(frame.data);
+        shot.fullSurface=true;
+        state->stage(std::move(shot));
+    }catch(...){
+        diag::exception(L"obs",L"Stage display snapshot");
         state->stage({});
     }
 }

@@ -40,5 +40,6 @@ private:
 struct TranslationCoordinator {
     TranslationExecutor* executor=nullptr;
     TranslationExecutor::Tick observe;
+    bool retryPartialLocal=false;
 };
 }

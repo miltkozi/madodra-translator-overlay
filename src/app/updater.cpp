@@ -331,6 +331,11 @@ std::vector<Path> payloadFiles(const Path& payload){
         require(std::ranges::find(files,relative)!=files.end() && fs::file_size(payload/relative),
                 "필수 업데이트 파일이 누락되었습니다.");
     }
+    for(auto file:update::ocrAssets){
+        auto relative=Path(file).make_preferred();
+        require(std::ranges::find(files,relative)!=files.end() && fs::file_size(payload/relative),
+                "필수 OCR 파일이 누락되었습니다.");
+    }
     require(setup::x64Image(payload/exeName) && setup::x64Image(payload/L"ocr_gpu/madodra_ocr_gpu.dll") &&
             setup::x64Image(payload/L"runtime/plamo3-fast/plamo3_engine.dll"),
             "올바른 Windows x64 배포판이 아닙니다.");
@@ -432,10 +437,10 @@ constexpr auto commitPrefix=L"Local\\MadodraOverlay.UpdateCommit.";
 constexpr auto confirmedPrefix=L"Local\\MadodraOverlay.UpdateCommitConfirmed.";
 constexpr auto cleanupPrefix=L"Local\\MadodraOverlay.UpdateCleanupReady.";
 constexpr DWORD handshakeTimeout=15000;
-void waitForChildSignal(HANDLE child,HANDLE signal,const char* error){
+void waitForChildSignal(HANDLE child,HANDLE signal,const char* error,DWORD timeout=handshakeTimeout){
     // Exit takes priority if both handles are signalled before the wait begins.
     HANDLE events[]{child,signal};
-    require(WaitForMultipleObjects(DWORD(std::size(events)),events,FALSE,handshakeTimeout)==WAIT_OBJECT_0+1,error);
+    require(WaitForMultipleObjects(DWORD(std::size(events)),events,FALSE,timeout)==WAIT_OBJECT_0+1,error);
 }
 Str eventToken(){
     std::array<UCHAR,16> bytes{};
@@ -600,7 +605,8 @@ int runUpdater(HINSTANCE instance,const Path& target,const Path& executable,cons
             owned=false;
             try{
                 child=launch(image,L"--post-update-cleanup "+token,target);
-                waitForChildSignal(child.get(),ack.get(),"새 앱이 시작되지 않아 이전 버전으로 복구합니다.");
+                // First-use DirectML graph compilation can exceed a commit handshake.
+                waitForChildSignal(child.get(),ack.get(),"새 앱이 시작되지 않아 이전 버전으로 복구합니다.",45000);
                 if(beforeCommit)beforeCommit(target,child.get());
                 winrt::check_bool(SetEvent(commit.get()));
                 waitForChildSignal(child.get(),confirmed.get(),"새 앱의 업데이트 완료 응답이 없어 이전 버전으로 복구합니다.");

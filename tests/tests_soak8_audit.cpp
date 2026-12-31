@@ -283,6 +283,11 @@ void repaint(TestSuite& suite){
     bool drawn=drawCached(layer,f,rows,cfg);
     auto t=layer.refreshedAt();
     auto noisy=f;
+    if(!drawn || layer.regions().empty() || layer.regions().front().lines.empty() ||
+       layer.regions().front().lines.front().glyphs.empty()){
+        suite.test(false,L"P2-6 expected a rendered glyph mask");
+        return;
+    }
     const auto& cores=layer.regions().front().lines.front().glyphs;
     noisy.data[cores.front()]+=3;
     noisy.data[cores.back()]+=3;
@@ -300,19 +305,26 @@ void repaint(TestSuite& suite){
     auto other=layer.snapshot();
     std::atomic_bool release=false;
     UINT32 observed=0;
+    bool completed=false;
     auto expected=storage->data[cores.front()];
-    std::jthread presenter([&release,&observed,offset=cores.front(),message=std::move(pending)]()mutable{
-        while(!release.load())std::this_thread::yield();
+    std::jthread presenter([&release,&observed,&completed,offset=cores.front(),message=std::move(pending)]()mutable{
+        auto deadline=Clock::now()+5s;
+        while(!release.load()){
+            if(Clock::now()>=deadline)return;
+            std::this_thread::yield();
+        }
         observed=message.layer->data[offset];
+        completed=true;
         message.layer.reset();
     });
     bool blocked=!layer.writable() && !refreshBackground(layer,f,t+19*66ms);
     other.reset();
     blocked&=!layer.writable();
     release=true;
-    while(!layer.writable())std::this_thread::yield();
+    auto deadline=Clock::now()+5s;
+    while(!layer.writable() && Clock::now()<deadline)std::this_thread::yield();
     // No join or separate completion fence before reading the result.
-    suite.test(blocked && observed==expected && refreshBackground(layer,f,t+20*66ms) && layer.image()==storage,
+    suite.test(blocked && layer.writable() && completed && observed==expected && refreshBackground(layer,f,t+20*66ms) && layer.image()==storage,
                L"P2-5 pending replacement and UI completion release the shared surface in order");
 }
 

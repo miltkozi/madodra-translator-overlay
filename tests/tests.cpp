@@ -2,6 +2,8 @@
 #include "test_frames.h"
 #include "text_raster.h"
 #include <iomanip>
+#include <bcrypt.h>
+#include "updater.h"
 
 namespace md {
 namespace {
@@ -17,6 +19,7 @@ constexpr SuiteEntry suites[]{
     {L"routing",&TestSuite::routing,true},
     {L"workerRegressions",&TestSuite::workerRegressions,true},
     {L"battleRefresh",&TestSuite::battleRefresh,true},
+    {L"battleReferenceExclusivity",&TestSuite::battleReferenceExclusivity,true},
     {L"storyShort",&TestSuite::storyShort},
     {L"windowsReplay",&TestSuite::windowsReplay},
     {L"clipRegressions",&TestSuite::clipRegressions,true},
@@ -49,6 +52,12 @@ bool addFilters(TestSuite& suite,std::wstring_view tokens){
         auto sep=tokens.find(L',');
         auto name=tokens.substr(0,sep);
         // Focused test groups implemented in tests_model.cpp.
+        if(name==L"battle"){
+            suite.filters.emplace_back(L"battleRefresh");
+            suite.filters.emplace_back(L"battleReferenceExclusivity");
+            name=L"windowsReplay";
+        }
+        if(name==L"clips")name=L"clipRegressions";
         if(name==L"model"){
             suite.filters.emplace_back(L"storage");
             name=L"requests";
@@ -71,18 +80,72 @@ bool TestSuite::requested(std::wstring_view name) const {
     });
 }
 
+// The tracked source and the reviewed release digest must agree even
+// when there is no local installation or packaged desktop glossary.
+static bool matchesTerms(const Path& file,const Str& terms,bool required){
+    if(!fs::exists(file))return !required;
+    return fs::is_regular_file(file) && readFile(file)==terms;
+}
+Str TestSuite::reviewedTerms(){
+    auto source=root/L"android/app/src/main/assets"/glossaryRelative;
+    std::ifstream input(source,std::ios::binary);
+    require(input.good(),"Missing tracked glossary");
+    std::string bytes{std::istreambuf_iterator<char>(input),std::istreambuf_iterator<char>()};
+    require(!bytes.empty() && bytes.size()<=MAXDWORD,"Invalid tracked glossary");
+    std::array<uint8_t,32> hash{};
+    check_hresult(BCryptHash(BCRYPT_SHA256_ALG_HANDLE,nullptr,0,reinterpret_cast<PUCHAR>(bytes.data()),
+                             DWORD(bytes.size()),hash.data(),DWORD(hash.size())));
+    Str hex;
+    for(auto byte:hash)hex+=std::format(L"{:02x}",byte);
+    auto expected=parseSha256Sums(readFile(root/L"scripts/release-inputs.sha256"),L"fast/glossaries/madoka_exedra.txt");
+    auto terms=decodeUtf8(bytes);
+    test(hex==expected && matchesTerms(root/glossaryRelative,terms,false),L"Tracked glossary matches release SHA-256 and packaged copy if present");
+    if(strictTests() || fs::exists(glossary))
+        test(matchesTerms(glossary,terms,true),L"Installed runtime glossary matches tracked source");
+    auto absent=scratch/L"absent-runtime"/glossaryRelative;
+    test(matchesTerms(absent,terms,false) && !matchesTerms(absent,terms,true),
+         L"Only non-strict runs permit an absent local runtime glossary");
+    return terms;
+}
+
+// An entirely fixture-free checkout can still run the synthetic tests.
+// A partial installation, including an empty directory, is a failed check.
+bool TestSuite::replayInputs(std::initializer_list<Path> required){
+    if(!strictTests() && std::ranges::none_of(
+        std::array{dir/L"vid_204116",dir/L"vid_021037",dir/L"vid_story6",dir/L"v5-replay",dir/L"v4-final",
+                   dir/L"final-signoff",root/L"refs/jp",root/L"refs/video",root/L"build/qa/v8-soak",root/L"build/qa/wave34"},
+        [](const Path& path){return fs::exists(path);})){
+        recordSkip(L"Replay fixtures not installed / "+required.begin()->filename().wstring());
+        return false;
+    }
+    bool available=true;
+    for(const auto& path:required)if(!fs::exists(path) || fs::is_empty(path)){
+        test(false,L"Missing or empty replay input / "+path.lexically_relative(root).wstring());
+        available=false;
+    }
+    return available;
+}
+
 int tests(std::span<const Str> args) {
     ScopedWicReadback readback(GetEnvironmentVariableW(L"MADODRA_TEST_WIC_READBACK",nullptr,0)>0);
     if(args.size()==1 && args.front()==L"--list"){
         for(auto& suite:suites)output(Str(suite.name));
         for(auto part:parts)output(Str(part));
         output(L"model (storage,requests)");
+        output(L"battle (battleRefresh,battleReferenceExclusivity,windowsReplay)");
+        output(L"clips (clipRegressions)");
         return 0;
     }
     // Use the checkout as the fixture root for a normal Ninja build.
     // A standalone executable in an isolated tree retains its own root.
     if(root.filename()==L"build" && fs::is_regular_file(root.parent_path()/L"tests/tests.cpp"))
         root=root.parent_path();
+    if(strictTests()){
+        wchar_t value[6]{};
+        auto length=GetEnvironmentVariableW(L"MADODRA_STRICT_TESTS",value,DWORD(std::size(value)));
+        std::wstring_view setting=length<std::size(value)?std::wstring_view(value):std::wstring_view{};
+        output(L"MADODRA_STRICT_TESTS="+Str(setting==L"1" || setting==L"true" || setting==L"0"?setting:L"enabled"));
+    }
     TestSuite suite;
     bool controls=args.size()==1 && args.front()==L"--coverage-control";
     if(!controls)for(size_t i=0;i<args.size();i+=2){
@@ -190,6 +253,6 @@ int tests(std::span<const Str> args) {
     output(timing.str());
     output(std::to_wstring(suite.pass)+L" passed, "+std::to_wstring(suite.fail)+L" failed, "+
            std::to_wstring(suite.skipped)+L" skipped");
-    return suite.failed(GetEnvironmentVariableW(L"MADODRA_STRICT_TESTS",nullptr,0)>0)?1:0;
+    return suite.failed(strictTests())?1:0;
 }
 }

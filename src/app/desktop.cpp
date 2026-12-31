@@ -3,6 +3,7 @@
 #include "translation.h"
 #include "app_controller.h"
 #include "overlay_window.h"
+#include "obs_bridge.h"
 #include "settings_window.h"
 #include "setup_window.h"
 #include "external_window.h"
@@ -56,12 +57,14 @@ struct Desktop {
     SetupWindow setupWindow;
     ExternalWindow externalWindow;
     UpdateWindow updateWindow;
+    ObsBridge obs;
     OverlayWindow overlay;
     IdleRelease hiddenDisplay, idleEditor;
     Target game;
     HWND pill{};
     bool active = false, manual = false, modal = false, probe = false, escapeArmed = false;
     bool uiVisible = false, deferredSettings = false;
+    update::Approval approval;
 
     bool focused() const { return !modal && ownsEscape(GetForegroundWindow(), game.window, pill, overlay.handle()); }
 
@@ -183,6 +186,7 @@ private:
     }
 
     void showSetup() {
+        if(app.busy() || app.activeServer.load()){notice(L"관리 서버를 중지한 후 설치하세요.");return;}
         if(updateWindow.handle()){notice(L"업데이트 창을 닫은 후 설치하세요.");return;}
         disarm();
         if (auto shown = attempt([&] {
@@ -275,13 +279,19 @@ private:
             notice(L"연결된 게임 창이 없습니다.");
             return;
         }
-        FrameAnalysis captureAnalysis;
-        auto captured = captureAnalysis.capture(game.client);
+        auto capture=[](Rect area){
+            struct Release {~Release(){releaseCaptureSurface();}} release;
+            FrameAnalysis analysis;
+            auto frame=analysis.capture(area);
+            require(bool(frame),"Capture failed");
+            return frame->clone();
+        };
+        auto captured=attempt([&]{return capture(game.client);});
         if (!captured) {
             notice(L"화면 캡처에 실패했습니다.");
             return;
         }
-        auto shot = captured->clone();
+        auto& shot=*captured;
         // The compositor also normalizes capture alpha if the overlay resized.
         if (!info.hidden && IsWindowVisible(overlay.handle())) compositeDisplayOver(shot);
         else for (auto& px : shot.data) px |= 0xff000000u;
@@ -305,6 +315,7 @@ private:
     }
 
     void toggleServer() {
+        if(setupWindow.handle() && !app.activeServer.load()){notice(L"설치 창을 닫은 후 서버를 시작하세요.");return;}
         if (app.busy()) return;
         if (!managedEndpoint(cfg) || (app.online && !app.activeServer.load()))
             notice(L"외부 서버에 연결 중입니다. 앱에서 중지하지 않습니다.");
@@ -389,8 +400,13 @@ private:
     }
 
     void setObsOutput(bool enabled) {
-        if (!enabled) overlay.obs.stop();
-        cfg.obsOverlay = enabled && overlay.obs.start(cfg.obsPort,cfg.managedPort);
+        if (!enabled) obs.stop();
+        cfg.obsOverlay = enabled && obs.start(cfg.obsPort,cfg.managedPort);
+        if(cfg.obsOverlay){
+            try{
+                if(auto shot=overlay.snapshot())obs.publishSnapshot(std::move(*shot));
+            }catch(...){diag::exception(L"obs",L"Copy visible overlay");}
+        }
         if (enabled && !cfg.obsOverlay)
             notice(L"OBS 출력을 시작할 수 없습니다. 포트 " + std::to_wstring(cfg.obsPort) + L" 사용 여부를 확인하세요.");
     }
@@ -497,6 +513,10 @@ private:
     }
 
     void command(int id) {
+        approval.dispatch([&]{dispatchCommand(id);});
+    }
+
+    void dispatchCommand(int id) {
         if (modal) {
             if (id == options) deferredSettings = true;
             return;
@@ -506,8 +526,7 @@ private:
         case obsOutput:
             setObsOutput(!cfg.obsOverlay);
             persist();
-            if (cfg.obsOverlay && !overlay.editing && IsWindowVisible(overlay.handle())) sync();
-            else refresh();
+            refresh();
             return;
         case openExternal: return showExternalSettings();
         case openSetup: return showSetup();
@@ -551,6 +570,7 @@ public:
             sync(true);
             return;
         }
+        obs.publish(*reply->layer,reply->damage);
         uiVisible = reply->ui;
         if (!reply->ui) disarm();
         refresh();
@@ -572,6 +592,7 @@ public:
             notice(L"영역을 표시하지 못해 조정을 취소했습니다.");
             return;
         }
+        if(approval.pending())return;
         if (probe && ms(boot) >= 3000) {
             PROCESS_MEMORY_COUNTERS_EX infoMem{};
             infoMem.cb = sizeof(infoMem);
@@ -590,7 +611,7 @@ public:
             return;
         }
         if (!probe) {
-            if (cfg.obsOverlay && !overlay.obs.active()) {
+            if (cfg.obsOverlay && !obs.active()) {
                 setObsOutput(false);
                 notice(L"OBS 출력 연결이 중단되었습니다. 녹화 출력을 다시 켜 주세요.");
             }
@@ -609,7 +630,15 @@ public:
         }
     }
 
+    void activateDesktop(bool afterUpdate=false){
+        if(cfg.autostart && managedEndpoint(cfg)){
+            if(afterUpdate)app.toggleServer();
+        }else winrt::check_bool(PostMessageW(pill,showSettingsMessage(),0,0));
+        track();
+    }
+
     int run(const Str& updateToken) {
+        if(!updateToken.empty())approval.begin();
         settings.onFocus = [this] { disarm(); };
         updateWindow.checked=[this](const UpdateInfo& result){
             info.updateAvailable=result.available;
@@ -630,21 +659,16 @@ public:
         logConfig();
         tray.create(instance, probe);
         pill = tray.handle();
+        overlay.onClear=[this]{obs.clear();};
         overlay.create(instance, pill);
         if (!probe && cfg.obsOverlay) setObsOutput(true);
         if(!updateToken.empty())settings.createHidden(instance);
-        app.startThread(pill, probe);
+        app.startThread(pill,probe,false,!updateToken.empty());
         winrt::check_bool(SetTimer(pill, 1, 100, nullptr)!=0);
-        if (!probe) {
-            const bool startInTray=cfg.autostart && managedEndpoint(cfg);
-            if(!startInTray)winrt::check_bool(PostMessageW(pill,showSettingsMessage(),0,0));
-            track();
+        if(!approval.pending() && !probe){
+            activateDesktop();
+            cleanupUpdate(root);
         }
-        if(!updateToken.empty()){
-            app.waitForStartup();
-            if(acknowledgeUpdate(updateToken))cleanupUpdate(root,true);
-            if(probe)DestroyWindow(pill);
-        }else if(!probe)cleanupUpdate(root);
         startup = ms(boot);
         MSG msg{};
         while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
@@ -662,6 +686,16 @@ public:
             }
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
+            // Keep dispatching while the worker opens its OCR session. Require
+            // a live desktop timer tick as well as successful initialization.
+            if(approval.pending() && msg.hwnd==pill && msg.message==WM_TIMER && IsWindow(pill) && !app.starting()){
+                approval.complete([&]{
+                    app.waitForStartup();
+                    if(acknowledgeUpdate(updateToken))cleanupUpdate(root,true);
+                });
+                if(probe)DestroyWindow(pill);
+                else activateDesktop(true);
+            }
         }
         return int(msg.wParam);
     }

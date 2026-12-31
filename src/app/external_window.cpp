@@ -236,7 +236,7 @@ Config ExternalWindow::collect(bool save){
         next.apiKeyOrigin.clear();
     }else if(!next.apiKeyDpapi.empty()){
         require(next.apiKeyOrigin==ep.origin && unprotectApiKey(next.apiKeyDpapi,next.provider,ep.origin).has_value(),
-                "저장된 키를 사용할 수 없습니다. 새 키를 입력하거나 삭제하세요.");
+                "저장된 키를 사용할 수 없습니다. 키를 다시 입력하거나 원래 Windows 계정에서 복구하세요.");
     }else if(requiresKey(next.provider,ep))
         require(save && deleted && matchesStoredKey() && ep.origin==saved.apiKeyOrigin,"API 키를 입력하세요.");
     return next;
@@ -318,8 +318,10 @@ void ExternalWindow::paint(HDC dc){
         draft.provider==PfnPlamo?L"모델 이름  ·  비우면 plamo-3.0-translate-trial":
         draft.provider==OpenAiCompat?L"모델 이름":L"모델 이름  ·  사용 안 함",14);
     Str keyLabel=!deleted && matchesStoredKey()?L"API 키 저장됨 (변경 시 새로 입력)":L"API 키  ·  미설정";
-    if(draft.provider==AzureTranslator)keyLabel+=L"  ·  Ocp-Apim-Subscription-Key";
-    if(draft.provider==GoogleTranslate)keyLabel+=L"  ·  X-Goog-Api-Key";
+    if(!deleted && !storedKeyValid && !saved.apiKeyDpapi.empty() && draft.provider==saved.provider)
+        keyLabel=L"저장된 키 사용 불가 · 다시 입력하거나 원래 Windows 계정에서 복구하세요.";
+    else if(draft.provider==AzureTranslator)keyLabel+=L"  ·  Ocp-Apim-Subscription-Key";
+    else if(draft.provider==GoogleTranslate)keyLabel+=L"  ·  X-Goog-Api-Key";
     p.text({24,273-shift,548,27},keyLabel,14);
     for(auto& c:controls)if(!c.label && shown(c.id,draft.provider))p.panel(position(c,draft.provider),sub,7);
     p.text({24,344-shift,548,24},draft.provider==Local?L"로컬 서버는 이 PC에서만 사용합니다.":
@@ -358,7 +360,7 @@ LRESULT CALLBACK ExternalWindow::proc(HWND h,UINT msg,WPARAM wp,LPARAM lp){
             return reinterpret_cast<LRESULT>(self->field);}
         case WM_ERASEBKGND:return 1;
         case WM_PAINT:{
-            PAINTSTRUCT ps{};auto dc=BeginPaint(h,&ps);self->paint(dc);EndPaint(h,&ps);return 0;}
+            ui::Paint paint(h);self->paint(paint.dc);return 0;}
         case WM_DRAWITEM:self->draw(*reinterpret_cast<DRAWITEMSTRUCT*>(lp));return TRUE;
         case WM_DPICHANGED:self->layout(HIWORD(wp),reinterpret_cast<RECT*>(lp));return 0;
         case WM_SETTINGCHANGE:case WM_DISPLAYCHANGE:case WM_EXITSIZEMOVE:case WM_SIZE:
@@ -370,7 +372,10 @@ LRESULT CALLBACK ExternalWindow::proc(HWND h,UINT msg,WPARAM wp,LPARAM lp){
             return 0;
         case WM_NCDESTROY:self->window=nullptr;SetWindowLongPtrW(h,GWLP_USERDATA,0);break;
         }
-    }catch(...){self->status=errorText();InvalidateRect(h,nullptr,FALSE);}
+    }catch(...){
+        if(ui::handlePaintFailure(h,msg))return msg==WM_DRAWITEM?TRUE:0;
+        self->status=errorText();InvalidateRect(h,nullptr,FALSE);
+    }
     return DefWindowProcW(h,msg,wp,lp);
 }
 }

@@ -38,7 +38,7 @@ Result<Target> discover(const Config& cfg,HWND previous){
 }
 
 
-void AppController::startThread(HWND handle,bool probe,bool restoreManaged){
+void AppController::startThread(HWND handle,bool probe,bool restoreManaged,bool verifyOcr){
     closing=false;
     startup=Startup::pending;
     {
@@ -47,13 +47,13 @@ void AppController::startThread(HWND handle,bool probe,bool restoreManaged){
         acceptingClears=!probe;
         activeServer=std::nullopt;online=false;
         pending.finish(generation);
-        if(!probe && (restoreManaged || cfg.autostart) && managedEndpoint(cfg))pending.queue(Intent::start,generation);
+        if(!probe && !verifyOcr && (restoreManaged || cfg.autostart) && managedEndpoint(cfg))pending.queue(Intent::start,generation);
     }
-    thread=std::jthread([this,initial=cfg,probe]{
+    thread=std::jthread([this,initial=cfg,probe,verifyOcr]{
         std::optional<Apartment> apartment;
         try{
             apartment.emplace();
-            loop(initial,probe);
+            loop(initial,probe,verifyOcr);
         }catch(...){
             {
                 std::lock_guard guard(lock);

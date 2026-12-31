@@ -1,4 +1,4 @@
-#include "ocr.h"
+#include "worker.h"
 #include "ocr_preprocess.h"
 #include <MemoryBuffer.h>
 #include "ui_ocr.h"
@@ -186,6 +186,7 @@ void Ocr::refineLabels(const Frame& f,Rect view,Blocks& lines){
     }
 }
 Blocks Ocr::read(const Frame& f,Rect region,bool full,bool contrast,double forcedScale,RubyMode mode){
+    ocr_detail::checkpoint();
     if(!engine){
         engine=OcrEngine::TryCreateFromLanguage(winrt::Windows::Globalization::Language(L"ja"));
         if(!engine){
@@ -200,7 +201,18 @@ Blocks Ocr::read(const Frame& f,Rect region,bool full,bool contrast,double force
     require(region.w*scale>=1 && region.h*scale>=1,"OCR region too small");
     auto bmp=ocr_detail::tryDirect(f,region,scale,contrast);
     if(!bmp)bmp=ocr_detail::copied(f,region,scale,contrast);
-    auto result=engine.RecognizeAsync(bmp).get();bmp.Close();
+    ocr_detail::checkpoint();
+    auto operation=engine.RecognizeAsync(bmp);
+    using winrt::Windows::Foundation::AsyncStatus;
+    while(operation.Status()==AsyncStatus::Started){
+        if(ocr_detail::cancelled()){
+            operation.Cancel();
+            throw std::runtime_error("OCR cancelled");
+        }
+        std::this_thread::sleep_for(5ms);
+    }
+    auto result=operation.GetResults();
+    bmp.Close();
     Blocks lines;
     for(auto line:result.Lines()){
         Rect bounds{};Str text;
@@ -333,6 +345,7 @@ Result<Blocks> Ocr::scanRaw(const Frame& f,Rect view,const RecognitionConfig& cf
     auto& failure=failures[ui];
     if(gpu && Clock::now()>=failure.retry){
         auto result=attempt([&]{return scanGpu(f,view,cfg,ui,skills,mode);});
+        if(ocr_detail::cancelled())return std::unexpected(Error{L"OCR cancelled"});
         if(result){failure={};return result;}
         auto& error=result.error().message;
         if(failure.failed(Clock::now(),gpuDeviceLost(error))){
@@ -653,7 +666,7 @@ Result<Blocks> Ocr::scanRaw(const Frame& f,Rect view,const RecognitionConfig& cf
     }
     return blocks;
     }catch(...){
-        diag::exception(L"ocr",L"WinRT recognition");
+        if(!ocr_detail::cancelled())diag::exception(L"ocr",L"WinRT recognition");
         return std::unexpected(Error{errorText()});
     }
 }

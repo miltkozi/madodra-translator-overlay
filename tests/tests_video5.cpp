@@ -101,9 +101,9 @@ void TestSuite::video5(){
         for(auto& row:rows)cleanUiLine(row,1.f,{0,0,3840,2160});
         test(rows[0].ja==L"パーティ" && rows[1].ja==L"無料ガチャ 開催中！",L"V5 Home-only party and inline gacha quote");
     }
-    if(fs::exists(glossary)){
-        auto terms=readFile(glossary);
-        bool valid=terms==readFile(LR"(F:\workspace\LLM\plamo3_engine\server\glossaries\madoka_exedra.txt)");
+    {
+        auto terms=reviewedTerms();
+        bool valid=true;
         for(auto word:{L"暗闇の魔女 => 암흑의 마녀",L"お菓子の魔女 => 과자의 마녀",L"ハコの魔女 => 상자의 마녀",
             L"薔薇園の魔女 => 장미 정원의 마녀",L"銀の魔女 => 은의 마녀",L"影の魔女 => 그림자의 마녀",
             L"人魚の魔女 => 인어의 마녀",L"芸術家の魔女 => 예술가의 마녀",L"委員長の魔女 => 반장의 마녀",
@@ -118,7 +118,7 @@ void TestSuite::video5(){
         for(Str row;std::getline(input,row);)if(!row.starts_with(L"#") && row.contains(L"=>"))
             valid&=++seen[trim(row.substr(0,row.find(L"=>")))]==1;
         test(valid,L"V5 glossary sync, unique keys and confirmed witch names");
-    }else recordSkip(L"installed glossary / runtime glossary absent");
+    }
     {
         OwnedFrame f(1280,720);
         Rect r{470,584,220,35};

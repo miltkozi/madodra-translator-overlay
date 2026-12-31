@@ -4,6 +4,7 @@
 
 namespace md {
 struct Frame;
+struct OwnedFrame;
 struct Damage;
 bool validObsPort(unsigned port,unsigned managedPort) noexcept;
 
@@ -19,6 +20,7 @@ public:
     unsigned port() const noexcept{return boundPort.load();}
     bool active() const noexcept{return port()!=0;}
     void publish(const Frame&,const Damage&) noexcept;
+    void publishSnapshot(OwnedFrame&&) noexcept;
     void clear() noexcept;
 };
 }

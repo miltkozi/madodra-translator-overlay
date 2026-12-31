@@ -71,7 +71,7 @@ void Server::launchAfterFailedProbe(const Config& cfg,Cancel stop){
 }
 
 Str Server::beginBatch(const Blocks& blocks){
-    if(provider==TranslateProvider::Local)return {};
+    if(provider==TranslateProvider::Local){requireLiveLaunch();return {};}
     // Give all parallel slots one identity. Ignore translations, geometry
     // and arrival order of replies when matching a later OCR pass.
     Str batch;
@@ -99,14 +99,15 @@ Str Server::translate(const Str& ja,const History& h,Cancel cancel,bool ui,std::
         if(batch.empty())gate.observe(ja);
         gate.check();
     }
-    // Managed Fast selects terms in the packaged server.
-    auto terms=editableChat(provider) || (provider==Local && activeBackend()==SetupBackend::LlamaCppVulkan)
+    // Use a single confirmed ownership sample to select the request terms.
+    requireLiveLaunch();
+    auto terms=editableChat(provider) || (provider==Local && launched==SetupBackend::LlamaCppVulkan)
         ?currentGlossary():nullptr;
     auto task=protocol::snapshot(ja,h,ui,terms.get());
     auto reply=request(protocol::translation(provider,endpoint,model,task),cancel);
     // A translation may span a child exit and a replacement on the same
     // port. Never return that response to a plan holding the managed keys.
-    require(!launchedKeys || ownsJob(),"관리 서버가 종료되어 번역을 취소했습니다.");
+    requireLiveLaunch();
     auto result=protocol::parse(provider,reply);
     if((provider==Local || provider==RemotePlamo) && result.speed)speed=*result.speed;
     if(provider!=Local && !deferAck)gate.succeeded(gate.current(),ja);
