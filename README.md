@@ -1,6 +1,19 @@
 # Madodra Translator Overlay
 
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Platform](https://img.shields.io/badge/Platform-Windows%20x64-0078D6.svg)](https://github.com/miltkozi/madodra-translator-overlay/releases/latest)
+[![Android](https://img.shields.io/badge/Android-12%2B%20Beta%20(Unstable)-f59e0b.svg)](https://github.com/miltkozi/madodra-translator-overlay/blob/main/android/README.md)
+[![Release](https://img.shields.io/badge/Release-v8.4.0-2ea44f.svg)](https://github.com/miltkozi/madodra-translator-overlay/releases/latest)
+[![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-Support-FFDD00?logo=buy-me-a-coffee&logoColor=black)](https://buymeacoffee.com/miltkozir)
+
 **마기아 엑세드라의 일본어 스토리·선택지·메뉴·전투를 한국어로 실시간 번역**해 게임 화면 위에 보여 주는 무료 비공식 팬 앱입니다. 화면만 캡처해 글자를 읽으며 게임 파일과 프로세스 메모리에 접근하지 않습니다.
+
+<a id="미리보기"></a>
+
+| 스토리 번역 | 전투 커맨드 |
+| --- | --- |
+| ![스토리 번역](docs/screenshots/01_story.jpg) | ![전투 커맨드](docs/screenshots/02_battle_command.jpg) |
+| ![전투 스킬](docs/screenshots/03_battle_skill.jpg) | ![파티 편성](docs/screenshots/04_party_formation.jpg) |
 
 > **AI에게 설치 맡기기** · Claude, Codex, Antigravity에 [저장소 주소](https://github.com/miltkozi/madodra-translator-overlay)를 보내고 “이거 내 PC에 설치해 줘” 또는 “내 안드로이드 폰에 설치해 줘”라고 요청하세요. [AI 에이전트 설치 지침](docs/agent-setup.md)
 
@@ -41,20 +54,16 @@ VRAM은 그래픽 카드 전용 메모리입니다. 번역 모델은 문장을 �
 | NVIDIA · VRAM 8 GB급 | PLaMo-3 2B | GPU · v6 Medium 또는 Hybrid 5S |
 | VRAM 4~6 GB, AMD·Intel·내장 GPU | Vulkan 지원 시 2B 또는 0.8B, 버거우면 PFN 공식 PLaMo API 등 | 자동 또는 Hybrid 5S |
 
-<a id="미리보기"></a>
-
 <details>
-<summary>번역 화면과 설정 예시 보기</summary>
+<summary>추가 화면 및 설정 예시 보기 (캐릭터 프로필 · 설정 · 설치 · 외부 API · 업데이트)</summary>
 
-| 스토리 | 전투 커맨드 |
+![캐릭터 프로필](docs/screenshots/05_character_profile.jpg)
+
+| 제어 및 설정 예시 (v8.1.0) | 로컬 원클릭 설치 |
 | --- | --- |
-| ![스토리 번역](docs/screenshots/01_story.jpg) | ![전투 커맨드](docs/screenshots/02_battle_command.jpg) |
-| ![전투 스킬](docs/screenshots/03_battle_skill.jpg) | ![파티 편성](docs/screenshots/04_party_formation.jpg) |
 | ![제어 및 설정 예시(v8.1.0)](docs/screenshots/06_settings.png) | ![로컬 원클릭 설치](docs/screenshots/07_setup.png) |
 
 위 설정 화면은 v8.1.0 예시라 자동 UI 스캔이 꺼져 있습니다. 최신 버전에서는 **스토리 자동 번역**, **좌상단 에피소드 제목 포함**, **자동 UI 스캔**이 기본으로 모두 켜져 있습니다.
-
-![캐릭터 프로필](docs/screenshots/05_character_profile.jpg)
 
 | 외부 API 설정 | 업데이트 |
 | --- | --- |
