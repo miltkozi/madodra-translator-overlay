@@ -67,19 +67,22 @@ Write-Output "SHA-256 OK  $name"
 
 ## Windows 설치
 
-### 1. 기존 설치와 GPU 확인
+### 1. 기존 설치와 PC 환경 확인
 
 Windows 10 버전 2004 이상 또는 Windows 11 x64인지 확인합니다. 기존 설치 여부는 사용자가 알려 준 앱 위치와 실행 상태로 확인하고 디스크 전체를 검색하지 마세요. 이미 설치됐다면 새 폴더 설치를 건너뛰세요. 업데이트를 원하면 서버 중지 가능 여부를 확인한 뒤 기존 앱의 **업데이트 확인 → 지금 업데이트**를 사용합니다. 앱도 공식 ZIP의 SHA-256을 검증합니다.
 
 ```powershell
 Get-Process -Name MadodraOverlay -ErrorAction SilentlyContinue | Select-Object Id, ProcessName
 Get-CimInstance -ClassName Win32_VideoController | Select-Object Name, AdapterRAM, DriverVersion
+Get-NetConnectionProfile | Select-Object NetworkCategory, IPv4Connectivity, IPv6Connectivity
 if (Get-Command nvidia-smi -ErrorAction SilentlyContinue) {
-    nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv
+    nvidia-smi --query-gpu=name,memory.total,memory.free,driver_version --format=csv
 }
 ```
 
 `AdapterRAM`은 큰 VRAM을 정확히 나타내지 못할 수 있습니다. NVIDIA는 `nvidia-smi`의 GPU별 용량과 앱의 감지 결과를 우선합니다. 여러 GPU의 메모리를 합산하지 마세요.
+
+현재 PC의 GPU, 남은 VRAM, 인터넷과 사설망 연결 상태를 직접 확인하세요. **가장 적합한 조합 하나를 이유와 함께 추천하고 사용자 확인을 받은 뒤 진행하세요.** GPU와 VRAM에 여유가 있으면 인터넷 왕복 지연과 번역료가 없는 로컬 서버를 우선 추천합니다. 사설망 연결을 허용한 별도 PC 서버는 같은 Wi-Fi의 Android 폰과도 연동할 수 있습니다. 여유가 적으면 Vulkan 소형 모델을, 로컬 실행이 버겁고 인터넷이 안정적이면 외부 API를 권하세요.
 
 | GPU와 VRAM | 로컬 원클릭 설치 추천 | 외관과 동작 → OCR 모델 |
 | --- | --- | --- |
@@ -172,7 +175,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Check app launch on the phone' }
 **문자 인식 엔진과 검출 가속**은 아래 순서로 권합니다.
 
 1. **Qualcomm Snapdragon** — 파인튜닝 ONNX **v6 Small** 또는 **Hybrid 5S** + **NPU (Qualcomm QNN)**. 게임 GPU를 OCR 검출에 쓰지 않습니다. **기기 진단 및 연결 테스트 → OCR 속도 검사 · 일본어 예문**으로 실제 동작을 한 번 확인하세요.
-2. **비퀄컴(Exynos·MediaTek 등), SoC 불명 또는 NPU 미지원** — 같은 파인튜닝 ONNX + **CPU**. 앱에서 최대 4스레드를 자동 사용합니다. 가속 실패 시에도 CPU로 전환됩니다.
+2. **비퀄컴(Exynos·MediaTek 등), SoC 불명 또는 NPU 미지원** — 파인튜닝 ONNX **Hybrid 5S + CPU(최대 4스레드)**를 우선 추천합니다. NPU 없이도 초기화와 글자 검출이 빠릅니다. 가속 실패 시에도 CPU로 전환됩니다.
 3. **최후 수단** — 두 ONNX 모델을 실행하기 어려운 극저사양 기기나 초기화 실패 시에만 **ML Kit 일본어 OCR**을 권합니다. 게임 화면에서 정확도와 속도가 모두 떨어질 수 있습니다. ONNX 초기화 실패 시 현재 공유에 한해 자동으로 전환됩니다.
 
 ### 4. 권한과 모드 확인
