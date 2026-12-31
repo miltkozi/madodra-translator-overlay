@@ -472,10 +472,45 @@ static void cardCaptions(Block& b,Rect v,bool unions,bool raid){
     }else if(b.ja==textRules::raidEvent)fit(82);
     else if(b.ja.starts_with(textRules::remaining))fit(48);
 }
+// The Batch Skip list scrolls vertically. Keep each detected baseline, but
+// confine the columns to the space between the rules and element badges.
+static void batchSkipCaptions(const Frame& f,Rect v,Blocks& rows){
+    if(!supportedView(v.w,v.h))return;
+    auto hasLabel=[&](Rect area){
+        return std::ranges::any_of(rows,[&](const Block& b){
+            return b.ja==L"まとめてスキップ" && inside(b.box,area);
+        });
+    };
+    // The X can disappear at small scales. The matching title and action
+    // button still identify the menu independently of the list contents.
+    if(!hasLabel(hudBox(v,1980,1790,2800,2000)))return;
+    if(!foreground(f,v).close && !hasLabel(hudBox(v,0,0,1000,180)))return;
+    auto list=hudBox(v,820,460,3000,1780);
+    for(auto& b:rows){
+        if(b.ja.starts_with(L"※対象コンテンツ"))b.clipped=b.singleLine=true;
+        if(!inside(b.box,list))continue;
+        auto fit=[&](int left,int right,int height){
+            auto cell=hudBox(v,left,0,right,height);
+            if(!inside(b.box,{cell.x,v.y,cell.w,v.h}))return;
+            auto& r=b.box;
+            int h=std::min(r.h,cell.h);
+            int x=std::max(r.x,cell.x);
+            r={x,r.y+(r.h-h)/2,std::min(r.right(),cell.right())-x,h};
+            b.lines={r};
+            b.ruby.clear(); // The dotted separator can be detected as a reading.
+            b.clipped=b.singleLine=true;
+        };
+        if(b.ja==L"実行回数" || b.ja==L"消費")fit(2090,2340,70);
+        else if(b.ja.starts_with(L"バトル"))fit(1768,2050,80);
+        else if(b.ja==L"魔力解放強化")fit(1070,1482,80);
+        else if(inside(b.box,hudBox(v,1100,460,1720,1780)))b.clipped=true;
+    }
+}
 void arrangeUi(const Frame& f,Rect view,Blocks& lines){
     const bool unions=std::ranges::find(lines,textRules::unionSearch,&Block::ja)!=lines.end();
     const bool raid=std::ranges::find(lines,textRules::raid,&Block::ja)!=lines.end();
     filterForeground(f,view,lines);
+    batchSkipCaptions(f,view,lines);
     // Only the inventory ornament is a false digit. Quantities elsewhere are real.
     const bool inventory=std::ranges::find(lines,textRules::acquired,&Block::ja)!=lines.end();
     const bool carousel=carouselLayout(lines,view);

@@ -8,9 +8,13 @@ Foreground foreground(const Frame& f,Rect v,bool keyboard){
         if(v.w<320 || v.h<180)return {};
         bool stone=rewardToast(f,v);
         Hud h{f,v};
-        // Unlock notices have a pair of long, fine rules across the dim mask.
-        if(!stone && h.notice())
-            return {hud::notice.pixels(v),true,false};
+        bool close=h.close();
+        // A closable menu can share the rules of an unlock notice. When
+        // the X is visible, require both edges of a dark mask over the menu.
+        if(!stone && h.notice()){
+            close=close || h.smallClose();
+            if(!close || h.noticeEdges())return {hud::notice.pixels(v),true,false};
+        }
         // No close button on these rewards. The title rail and the lower rail
         // remain at distinct heights even over a blurred, still-visible Result.
         auto layout=keyboard?guideLayout(f,v):GuideLayout::None;
@@ -24,7 +28,6 @@ Foreground foreground(const Frame& f,Rect v,bool keyboard){
         int captionHits=h.bright(1844,1030,60,30,115+scale*3/40);
         bool advanceKey=capHits>=std::clamp(scale/14,18,30);
         bool next=advanceKey && captionHits>3;
-        const bool close=h.close();
         if(!close && h.rule(177,27) && h.rule(868,27))
             return {hud::limitPanel.pixels(v),stone,false,RewardPanel::Limit,0,next};
         int contrast=std::max(8,scale/30);
@@ -65,11 +68,14 @@ Foreground foreground(const Frame& f,Rect v,bool keyboard){
         }
         if(rails>=22 && (close || h.bright(415,120,1070,780,90)>1))
             return {hud::modalPanel.pixels(v),false,close};
-        // Translucent results panel, with a luminous title and quiet outer gutters.
+        // Closable full-screen menus can also have quiet gutters and
+        // bright text above and below the list, outside a Result panel.
         int gutters=0;
         for(int y=200;y<875;y+=24)for(int x:{120,1790})gutters+=abs(h.lum(x,y)-64)<22;
-        if(gutters>=52 && h.bright(824,82,270,94)>4 && h.bright(810,941,300,78)>0)
-            return {hud::translucentResult.pixels(v),false,close};
+        if(!close && gutters>=52 && h.bright(824,82,270,94)>4 && h.bright(810,941,300,78)>0){
+            close=h.smallClose();
+            if(!close)return {hud::translucentResult.pixels(v),false,false};
+        }
         // The defeat dialog uses a large red FAILED heading on black.
         int red=0;
         for(int y=123;y<226;y+=5)for(int x=712;x<1208;x+=8){

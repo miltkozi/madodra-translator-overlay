@@ -689,6 +689,16 @@ void TestSuite::workerRegressions() {
              L"In-flight modal clears immediately and rejects both cancellation errors and late subtitles");
         state.route = ScanRoute::Dialogue;
         test(!attempt([&] { return state.acceptStory(result); }), L"Ordinary story errors still surface");
+        test(foreground(modal,modal.rect()).toast,L"Text between the two rules identifies an unlock notice");
+        for(int i=-24;i<=24;++i)for(int d:{-1,1})
+            std::fill_n(modal.data.begin()+(51+i)*modal.w+1835+i*d-2,5,0xfff2e0a8);
+        auto front=foreground(modal,modal.rect());
+        test(front.close && !front.toast && !front.bounds.w,
+             L"Active close button keeps a ruled menu out of the unlock notice crop");
+        for(int y:{370,640})
+            std::fill_n(modal.data.begin()+y*modal.w,45*modal.w,0xff565656);
+        test(foreground(modal,modal.rect()).toast,
+             L"A dark unlock mask can cover a menu whose close button is still visible");
     }
     {
         ScanState state;
@@ -886,6 +896,65 @@ void TestSuite::timing() {
 }
 
 void TestSuite::controller() {
+    if(auto path=dir/L"batch_skip_orig_2026-12-31.jpg";hasFixture(path)){
+        auto frame=OwnedFrame::load(path);
+        require(frame.w==2000 && frame.h==1125,"Expected the 2000x1125 Batch Skip fixture");
+        auto v=frame.view();
+        auto front=foreground(frame,v);
+        test(front.close && !front.toast && !front.bounds.w && front.reward==RewardPanel::None,
+             L"Batch Skip keeps the full menu visible");
+        AreaScaler scaler(frame);
+        for(int width:{400,432,448,464,480,544}){
+            auto scaled=scaler.scale(width);
+            auto view=scaled.rect();
+            auto menu=foreground(scaled,view);
+            test(!menu.toast && !menu.bounds.w && menu.reward==RewardPanel::None,
+                 L"Batch Skip retains the full scaled menu / "+std::to_wstring(width));
+            // Supply stable OCR detections so the test exercises grouping
+            // even when a small font falls below the recognizer's threshold.
+            Blocks captions{
+                {BlockKind::Ui,hudBox(view,80,44,706,146),L"まとめてスキップ",{}},
+                {BlockKind::Ui,hudBox(view,2080,1850,2700,1950),L"まとめてスキップ",{}},
+                {BlockKind::Ui,hudBox(view,2060,640,2310,724),L"実行回数",{}},
+                {BlockKind::Ui,hudBox(view,2060,760,2220,844),L"消費",{}}
+            };
+            arrangeUi(scaled,view,captions);
+            auto fitted=[&](const Str& label){
+                auto it=std::ranges::find(captions,label,&Block::ja);
+                return it!=captions.end() && it->clipped && it->singleLine;
+            };
+            test(fitted(L"実行回数") && fitted(L"消費"),
+                 L"Batch Skip clips each scaled caption to one line / "+std::to_wstring(width));
+        }
+        auto rows=preparedOcr(replayGpu()).scan(frame,v,cfg,true).value();
+        auto count=[&](const Str& name){return std::ranges::count(rows,name,&Block::ja);};
+        test(count(L"まとめてスキップ")==2 && count(L"キャンセル")==1 && count(L"ヘルプ")==1 && count(L"閉じる")==1 &&
+             count(L"各コンテンツのスキップや報酬受取をまとめて実行できます。")==1 &&
+             count(L"※対象コンテンツは、過去の実行記録を元に表示されます")==1,
+             L"Batch Skip recovers the title, instructions, buttons and key guides");
+        test(count(L"イベントクエスト")==1 && count(L"バトル13")==1 && count(L"魔力解放強化")==3 &&
+             count(L"実行回数")==4 && count(L"消費")==4 &&
+             std::ranges::any_of(rows,[](const Block& b){return b.ja.starts_with(L"強化クエスト");}),
+             L"Batch Skip retains independent count and cost captions on all four rows");
+        bool separate=true;
+        for(const auto& a:rows)for(const auto& b:rows){
+            if(&a==&b)continue;
+            if(a.box.x<b.box.right() && b.box.x<a.box.right() &&
+               a.box.y<b.box.bottom() && b.box.y<a.box.bottom())separate=false;
+        }
+        test(separate,L"Batch Skip caption boxes do not overlap");
+        for(auto& b:rows)if(b.ko.empty())b.ko=L"미리보기";
+        OwnedFrame layer(frame.w,frame.h);
+        auto alphaIs=[&](Rect area,uint32_t alpha){
+            for(int y=area.y;y<area.bottom();++y)for(int x=area.x;x<area.right();++x)
+                if((layer.data[size_t(y)*layer.w+x]>>24)!=alpha)return false;
+            return true;
+        };
+        test(draw(layer,frame,rows,cfg) && alphaIs({1077,335,6,580},0) && alphaIs({778,545,40,320},0) &&
+             alphaIs({1090,591,112,6},0) && coveredGlyphs(frame,layer,{47,32,300,41}) &&
+             alphaIs({596,185,808,31},255),
+             L"Batch Skip erases title and note while preserving rules and element icons");
+    }
     WorkerTestAccess::partialPopupCommit(*this,true);
     WorkerTestAccess::partialPopupCommit(*this,false);
     test(tooltipPublication(TooltipCase::Covered),L"Translated tooltip confirmed during publication needs no popup or manual suppression");

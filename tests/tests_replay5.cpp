@@ -134,6 +134,12 @@ void TestSuite::replay5(TimedOcr& engine){
                 test(foreground(scene,scene.rect()).toast && labelsFound.size()==2 &&
                      std::ranges::none_of(labelsFound,[](const Block& b){return b.ja.contains(L"あと");}),
                      L"R3 unlock excludes countdown on fade / "+id);
+                AreaScaler scaler(scene);
+                for(int width:{432,464,480}){
+                    auto scaled=scaler.scale(width);
+                    test(foreground(scaled,scaled.rect()).toast,
+                         L"Wrapped unlock survives scaling / "+id+L" / "+std::to_wstring(width));
+                }
             }
         }
         {

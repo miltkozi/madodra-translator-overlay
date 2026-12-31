@@ -244,11 +244,15 @@ static bool eraseLightInk(OwnedFrame& dst,const Frame& src,Rect b,uint32_t rgb,d
     }
     return true;
 }
-static void feather(OwnedFrame& dst,const Frame& src,Rect b,uint32_t rgb,bool dialogue,double opacity,bool guide,int limit,bool fast=false){
+static void feather(OwnedFrame& dst,const Frame& src,Rect b,uint32_t rgb,const Block& block,double opacity,bool guide,int limit,bool fast=false){
     if(b.w<=0 || b.h<=0)return;
+    const bool dialogue=block.kind==BlockKind::Dialogue;
     const int lumBg=luminance(rgb);
     const bool warmGold=lumBg>=120 && int(rgb>>16&255)>int(rgb&255)+55;
-    if(lumBg<145 && !warmGold && eraseLightInk(dst,src,b,rgb,opacity,guide,limit,dialogue && lumBg<55,fast))return;
+    // The grey Batch Skip note straddles the bright-ink threshold. Reconstruct the
+    // full line from its margins so isolated strokes cannot survive.
+    const bool footnote=block.kind==BlockKind::Ui && block.clipped && block.ja.starts_with(L"※対象コンテンツ");
+    if(lumBg<145 && !warmGold && !footnote && eraseLightInk(dst,src,b,rgb,opacity,guide,limit,dialogue && lumBg<55,fast))return;
     int fx=std::max(4,int(b.h*(dialogue?.95:.36))),fy=std::clamp(b.h/8,2,9);
     int left=std::max(0,b.x-fx-2),right=std::min(dst.w,b.right()+fx+2);
     if(guide){left=b.x;right=b.right();}
@@ -513,7 +517,7 @@ bool eraseBlock(OwnedFrame& dst,const Frame& src,const Block& b,const Blocks& al
     auto erase=[&](Rect r){
         r=env.caption(src,b,r);
         if(!r.w)return;
-        feather(dst,src,r,r==box?rgb:backdrop(src,r,darkGuide,cardStrip),b.kind==BlockKind::Dialogue,cfg.opacity,guide || b.kind==BlockKind::Speaker,limit,fast);
+        feather(dst,src,r,r==box?rgb:backdrop(src,r,darkGuide,cardStrip),b,cfg.opacity,guide || b.kind==BlockKind::Speaker,limit,fast);
     };
     if(b.lines.empty())erase(b.box);else for(auto r:b.lines)erase(r);
     if(b.kind==BlockKind::Dialogue || b.kind==BlockKind::Ui)for(auto ruby:b.ruby)erase(ruby);

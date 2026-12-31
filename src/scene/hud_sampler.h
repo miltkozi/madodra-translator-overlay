@@ -150,6 +150,23 @@ struct Hud {
         }
         return true;
     }
+    // At small scales several samples of each diagonal land on one pixel.
+    // Only for ambiguous panel crops, check all four arms independently
+    // within one physical pixel of the expected stroke.
+    bool smallClose()const{
+        if(v.h>=720)return false;
+        for(int dx:{-1,1})for(int dy:{-1,1}){
+            int hits=0;
+            for(int i=12;i<=24;i+=3){
+                int x=1835+i*dx,y=51+i*dy;
+                auto p=pixels.data()+size_t(v.y+y*v.h/1080)*f.w+v.x+x*v.w/1920;
+                int peak=std::max({luminance(p[-1]),luminance(p[0]),luminance(p[1])});
+                hits+=peak>=155 && peak-lum(1835,y)>=58;
+            }
+            if(hits<2)return false;
+        }
+        return true;
+    }
     bool formation()const{
         int bars=0;
         for(int x=195;x<1080;x+=216){
@@ -215,14 +232,19 @@ struct Hud {
     bool notice()const{
         // Downsampling blends the thin rules into the notice. Test the
         // two wider step edges and the local text contrast in that case.
-        if(v.h<720){
+        if(v.h<1080){
             int above=rowMean(397,200,1720),below=rowMean(653,200,1720);
             int top=rowMean(450,200,1720),bottom=rowMean(596,200,1720);
-            int baseline=(rowMean(481,630,1290)+rowMean(562,630,1290))/2;
-            int ink=0;
-            for(int y=512;y<=534;y+=3)ink=std::max(ink,rowMean(y,630,1290));
-            if(above-top>21 && below-bottom>16 && top<112 && bottom<112 && ink>baseline+14 &&
-               noticeEdges())return true;
+            if(above-top>21 && below-bottom>16 && top<112 && bottom<112){
+                int flanks=(rowMean(481,630,1290)+rowMean(562,630,1290))/2;
+                int center=0;
+                for(int y=512;y<=534;y+=3)center=std::max(center,rowMean(y,630,1290));
+                // A wrapped unlock puts the gap between lines at the center.
+                // Require contrast against the mask as well as that gap.
+                int mask=(top+bottom)/2;
+                bool wrapped=flanks>=center+5 && flanks>mask+20 && 10*flanks>=13*mask;
+                if(((v.h<720 && center>flanks+14) || wrapped) && noticeEdges())return true;
+            }
         }
         if(!rule(426,7,20) || !rule(623,7,20))return false;
         // Exclude menu rules without a dark translucent surface and dense
