@@ -53,6 +53,7 @@ class Cache{
     std::condition_variable changed;
     std::exception_ptr backgroundFailure;
     std::jthread writer;
+    void open(const std::filesystem::path&,bool readOnly);
     void recordFailure(Clock::time_point requested) noexcept;
     // Submission is synchronous. Report the exception immediately, once,
     // and leave the current generation dirty for the same retry as a disk error.
@@ -71,6 +72,12 @@ public:
 #ifdef _WIN32
     explicit Cache(std::filesystem::path,size_t=20000,bool readOnly=false);
     ~Cache(){stopWriter();}
+    // Worker-only transition before the first mutation or writer submission.
+    void activate(const std::filesystem::path& file){
+        if(writable || writer.joinable() || dirty)throw std::logic_error("Invalid cache activation");
+        discardRows();
+        open(file,false);
+    }
     void flushAsync(Clock::time_point now=Clock::now());
     void shutdown();
 #endif

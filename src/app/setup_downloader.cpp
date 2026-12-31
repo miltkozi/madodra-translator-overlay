@@ -1,3 +1,4 @@
+#include "ocr_digests.h"
 #include "setup_downloader.h"
 #include "core/log.h"
 #include "core/winhttp_util.h"
@@ -170,13 +171,13 @@ static void validateRuntime(const Path& base,const InstalledServer& selected,con
     require(hasCudaDependencies(base,fast),"CUDA 13 DLL이 없거나 손상되었습니다. 복구 설치를 선택하세요.");
 }
 void applySetup(const Path& base,Config& current,const InstalledServer& selected,const Path& legacy){
-    Config next=current;
-    next.installed=selected;
-    // The dialog's original probe may predate a multi-GB download. Validate
-    // again at the persistence boundary, including when reusing a runtime.
+    // Persistence is the last fallible commit operation. Restore the in-memory
+    // selection only if the atomic config save itself fails.
     validateRuntime(base,selected,legacy);
-    next.save(base/L"config.json");
-    current=std::move(next);
+    auto previous=current.installed;
+    current.installed=selected;
+    try{current.save(base/L"config.json");}
+    catch(...){current.installed=previous;throw;}
 }
 HardwareProbe probeHardware(const Path& base){
     HardwareProbe result;
@@ -461,6 +462,14 @@ void ensureDirectory(const Path& dir){
     require(attr!=INVALID_FILE_ATTRIBUTES && (attr&FILE_ATTRIBUTE_DIRECTORY) && !(attr&FILE_ATTRIBUTE_REPARSE_POINT),
             "설치 경로에 연결된 폴더를 사용할 수 없습니다.");
 }
+// Called inside the original catch block. Preserve nested rollback
+// diagnostics, including both backup paths if two restorations fail.
+[[noreturn]] void reportRestoreFailure(std::wstring_view component,const Path& backup,DWORD code){
+    auto cause=errorText();
+    auto reason=winrt::hresult_error(HRESULT_FROM_WIN32(code)).message();
+    throw std::runtime_error(utf(std::format(L"{}\r\n{} 복구 실패 (Win32 {}) · {}\r\n백업 위치 {}",
+        cause,component,code,Str(reason),backup.native())));
+}
 struct Staging {
     Path path;
     bool retain=false;
@@ -481,15 +490,45 @@ bool sameModel(const Path& file,const Asset& asset,const std::atomic_bool& stop,
         if(!in.gcount())return false;
         hash.update(data.data(),DWORD(in.gcount()));
         done+=in.gcount();
-        notify({L"기존 모델 SHA-256 검사",done,asset.size});
+        if(notify)notify({L"모델 SHA-256 검사",done,asset.size});
     }
     return hash.finish()==asset.sha256;
 }
 }
-void publishRuntime(const Path& from,const Path& to,SetupBackend backend,
-                    const std::atomic_bool& cancel,const SetupCallback& notify){
-    checkCancel(cancel);
+Str sha256(std::string_view data){
+    Sha256 hash;
+    hash.update(reinterpret_cast<uint8_t*>(const_cast<char*>(data.data())),DWORD(data.size()));
+    return hash.finish();
+}
+Str fileSha256(const Path& file){
+    std::ifstream in(file,std::ios::binary);
+    Sha256 hash;
+    std::vector<uint8_t> data(256*1024);
+    while(in.read(reinterpret_cast<char*>(data.data()),std::streamsize(data.size())) || in.gcount())
+        hash.update(data.data(),DWORD(in.gcount()));
+    require(in.eof() && !in.bad(),"SHA-256 파일을 읽지 못했습니다.");
+    return hash.finish();
+}
+void verifyOcrAssets(const Path& base,const std::atomic_bool& stop){
+    for(const auto& entry:ocrDigests){
+        auto file=base/entry.file;
+        require(regular(file) && sameModel(file,Asset{{},entry.hash,fs::file_size(file)},stop,[](const SetupProgress&){}),
+                "업데이트 OCR 파일이 손상되었습니다.");
+    }
+}
+class RuntimePublication {
     RuntimeLease lease;
+    std::optional<Staging> backup;
+    struct Change {Path source,target,previous;bool existed;winrt::handle incoming,original;};
+    std::vector<Change> entries;
+public:
+    RuntimePublication(const Path&,const Path&,SetupBackend,const std::atomic_bool&,const SetupCallback&);
+    void publish(const std::atomic_bool&,const SetupCallback&,const std::function<void()>&);
+};
+
+RuntimePublication::RuntimePublication(const Path& from,const Path& to,SetupBackend backend,
+                                       const std::atomic_bool& cancel,const SetupCallback& notify){
+    checkCancel(cancel);
     bool vulkan=backend==SetupBackend::LlamaCppVulkan;
     require(vulkan?hasCompleteVulkanRuntime(from):hasCompleteCuda13Runtime(from),
             "런타임 파일이 누락되었거나 손상되었습니다.");
@@ -499,55 +538,198 @@ void publishRuntime(const Path& from,const Path& to,SetupBackend backend,
     ensureDirectory(to);
     // Back up every previous file before touching any live path. A sharing
     // violation mid-install must not destroy a partially working installation.
-    Staging backup(to);
-    struct Change {Path source,target,previous;bool existed;};
-    std::vector<Change> entries;
+    backup.emplace(to);
     struct CopyContext {const std::atomic_bool& stop;} context{cancel};
     auto copying=[](LARGE_INTEGER,LARGE_INTEGER,LARGE_INTEGER,LARGE_INTEGER,DWORD,DWORD,HANDLE,HANDLE,void* state)->DWORD{
         return static_cast<const CopyContext*>(state)->stop.load()?PROGRESS_CANCEL:PROGRESS_CONTINUE;
     };
     for(auto name:manifest){
         checkCancel(cancel);
-        Path target=to/name,previous=backup.path/name;
+        Path target=to/name,previous=backup->path/name;
         bool existed=GetFileAttributesW(target.c_str())!=INVALID_FILE_ATTRIBUTES;
+        if(!existed && GetLastError()!=ERROR_FILE_NOT_FOUND)winrt::throw_last_error();
+        require(!existed || regular(target),"런타임 대상 경로 오류");
+        auto pin=[](const Path& file){
+            auto raw=CreateFileW(file.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,0,nullptr);
+            if(raw==INVALID_HANDLE_VALUE)winrt::throw_last_error();
+            return winrt::handle(raw);
+        };
+        auto original=existed?pin(target):winrt::handle{};
         if(existed){
-            require(regular(target),"런타임 대상 경로 오류");
             if(!CopyFileExW(target.c_str(),previous.c_str(),copying,&context,
                             nullptr,COPY_FILE_FAIL_IF_EXISTS)){
                 auto error=GetLastError();
                 checkCancel(cancel);
                 winrt::throw_hresult(HRESULT_FROM_WIN32(error));
             }
-        }else if(GetLastError()!=ERROR_FILE_NOT_FOUND)winrt::throw_last_error();
-        entries.push_back({from/name,target,previous,existed});
+        }
+        entries.push_back({from/name,target,previous,existed,pin(from/name),std::move(original)});
         if(notify)notify({std::format(L"런타임 백업 중 · {}/{}",entries.size(),manifest.size())});
     }
     checkCancel(cancel);
+}
+void RuntimePublication::publish(const std::atomic_bool& cancel,const SetupCallback& notify,
+                                 const std::function<void()>& commitModels){
     constexpr DWORD replace=MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH;
     size_t moved=0;
     try{
         for(auto& change:entries){
             checkCancel(cancel);
-            winrt::check_bool(MoveFileExW(change.source.c_str(),change.target.c_str(),replace));
+            change.incoming.close();
+            change.original.close();
+            winrt::check_bool(MoveFileExW(change.source.c_str(),change.target.c_str(),
+                                         change.existed?replace:MOVEFILE_WRITE_THROUGH));
             ++moved;
             if(notify)notify({std::format(L"런타임 적용 중 · {}/{}",moved,entries.size())});
         }
         checkCancel(cancel);
+        if(commitModels)commitModels();
     }catch(...){
         // Cancellation is a rollback trigger, never a reason to interrupt
         // recovery. Report any failed restoration ahead of the original error.
+        DWORD reason{};
         while(moved){
             auto& change=entries[--moved];
             if(!(change.existed?MoveFileExW(change.previous.c_str(),change.target.c_str(),replace):
-                              DeleteFileW(change.target.c_str())))backup.retain=true;
+                              DeleteFileW(change.target.c_str()))){
+                if(!reason)reason=GetLastError();
+                backup->retain=true;
+            }
         }
-        if(backup.retain)throw std::runtime_error("런타임 복구 실패 · 백업 위치 "+utf(backup.path.wstring()));
+        if(backup->retain)reportRestoreFailure(L"런타임",backup->path,reason);
         throw;
     }
 }
+void publishRuntime(const Path& from,const Path& to,SetupBackend backend,
+                    const std::atomic_bool& cancel,const SetupCallback& notify){
+    RuntimePublication prepared(from,to,backend,cancel,notify);
+    prepared.publish(cancel,notify,{});
+}
 }
 
-void installSetup(const Path& base,const SetupRequest& request,const std::atomic_bool& cancel,const SetupCallback& progress) try {
+ModelUpdates::ModelUpdates(const Path& models)
+    :directory(models/std::format(L".models-{}-{}",GetCurrentProcessId(),GetTickCount64())){
+    winrt::check_bool(CreateDirectoryW(directory.c_str(),nullptr));
+}
+ModelUpdates::~ModelUpdates(){
+    runtimeUpdate.reset();
+    targets.clear();
+    if(!retained){std::error_code ec;fs::remove_all(directory,ec);}
+}
+Path ModelUpdates::track(const Path& target,const Str& digest,uint64_t size,bool reused){
+    require(target.parent_path()==directory.parent_path(),"모델 대상 폴더 오류");
+    auto source=reused?target:directory/target.filename();
+    require(!prepared,"모델 준비가 이미 완료되었습니다.");
+    targets.push_back({target,source,digest,size,reused,{},{},{}});
+    return source;
+}
+void ModelUpdates::prepare(const std::atomic_bool& stop,const SetupCallback& notify,decltype(&CreateHardLinkW) link){
+    require(!prepared,"모델 준비가 이미 완료되었습니다.");
+    setup::checkCancel(stop);
+    // Hash on the download worker before runtime publication. Pin all inputs
+    // against writes and renames until the UI accepts (or cancels) this set.
+    for(auto& file:targets){
+        setup::checkCancel(stop);
+        auto handle=CreateFileW(file.source.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,0,nullptr);
+        if(handle==INVALID_HANDLE_VALUE)winrt::throw_last_error();
+        winrt::handle pin(handle);
+        require(setup::sameModel(file.source,{{},file.digest,file.size},stop,notify),
+                "설치 대기 중 모델 파일이 변경되었습니다.");
+        file.pin=std::move(pin);
+    }
+
+    // Backup creation and any multi-GB fallback copy belong to the worker.
+    // Do not let an exception escape through the Win32 progress callback.
+    struct CopyContext {
+        const std::atomic_bool& stop;
+        const SetupCallback& notify;
+        std::exception_ptr error;
+    } context{stop,notify,{}};
+    auto progress=[](LARGE_INTEGER total,LARGE_INTEGER transferred,LARGE_INTEGER,LARGE_INTEGER,
+                     DWORD,DWORD,HANDLE,HANDLE,void* state)noexcept ->DWORD{
+        auto& copy=*static_cast<CopyContext*>(state);
+        try{
+            if(copy.notify)copy.notify({L"기존 모델 백업 중",uint64_t(transferred.QuadPart),uint64_t(total.QuadPart)});
+        }catch(...){copy.error=std::current_exception();return PROGRESS_CANCEL;}
+        return copy.stop.load()?PROGRESS_CANCEL:PROGRESS_CONTINUE;
+    };
+    for(auto& file:targets){
+        setup::checkCancel(stop);
+        if(file.reused || !fs::exists(file.target))continue;
+        require(regular(file.target),"모델 파일 경로 오류");
+        auto raw=CreateFileW(file.target.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,0,nullptr);
+        if(raw==INVALID_HANDLE_VALUE)winrt::throw_last_error();
+        file.original.attach(raw);
+        file.previous=file.source;file.previous+=L".previous";
+        if(!link(file.previous.c_str(),file.target.c_str(),nullptr) &&
+           !CopyFileExW(file.target.c_str(),file.previous.c_str(),progress,&context,nullptr,COPY_FILE_FAIL_IF_EXISTS)){
+            auto error=GetLastError();
+            if(context.error)std::rethrow_exception(context.error);
+            setup::checkCancel(stop);
+            winrt::throw_hresult(HRESULT_FROM_WIN32(error));
+        }
+    }
+    setup::checkCancel(stop);
+    prepared=true;
+}
+void ModelUpdates::stageRuntime(const Path& files,const Path& destination,SetupBackend backend,
+                                const std::atomic_bool& cancel,const SetupCallback& notify){
+    require(prepared && !runtimeUpdate,"모델 준비 후 런타임을 준비하세요.");
+    setup::checkCancel(cancel);
+    // Retain the verified inputs across the worker/UI handoff. Neither the
+    // live DLLs nor the live models have changed if the user cancels here.
+    auto incoming=directory/L"runtime";
+    fs::rename(files,incoming);
+    runtimeUpdate=std::make_unique<setup::RuntimePublication>(incoming,destination,backend,cancel,notify);
+}
+void ModelUpdates::apply(const std::function<void()>& saveSettings){
+    require(std::exchange(prepared,false),"모델 검증 또는 백업이 끝나지 않았습니다.");
+    if(auto pending=std::move(runtimeUpdate)){
+        // The runtime lease and backups span the last model move and
+        // settings persistence. A failed model commit unwinds both sets.
+        pending->publish(std::atomic_bool{false},{},[&]{applyModels(saveSettings);});
+    }else{
+        setup::RuntimeLease lease;
+        applyModels(saveSettings);
+    }
+}
+void ModelUpdates::applyModels(const std::function<void()>& saveSettings){
+    std::vector<std::pair<Path,Path>> backups;
+    constexpr DWORD replace=MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH;
+    try{
+        for(auto& file:targets){
+            if(file.reused)continue;
+            const auto& target=file.target;
+            const auto& source=file.source;
+            if(file.previous.empty()){
+                // New, verified downloads remain reusable on a settings failure.
+                file.pin.close();
+                winrt::check_bool(MoveFileExW(source.c_str(),target.c_str(),MOVEFILE_WRITE_THROUGH));
+                continue;
+            }
+            backups.emplace_back(file.previous,target);
+            file.original.close();
+            file.pin.close();
+            if(!MoveFileExW(source.c_str(),target.c_str(),replace)){
+                auto error=GetLastError();
+                backups.pop_back();
+                winrt::throw_hresult(HRESULT_FROM_WIN32(error));
+            }
+        }
+        saveSettings();
+    }catch(...){
+        DWORD reason{};
+        for(auto it=backups.rbegin();it!=backups.rend();++it){
+            if(!MoveFileExW(it->first.c_str(),it->second.c_str(),replace)){
+                if(!reason)reason=GetLastError();
+                retained=true;
+            }
+        }
+        if(retained)setup::reportRestoreFailure(L"모델",directory,reason);
+        throw;
+    }
+}
+std::unique_ptr<ModelUpdates> installSetup(const Path& base,const SetupRequest& request,const std::atomic_bool& cancel,const SetupCallback& progress) try {
     using namespace setup;
     require(request.consent,"다운로드 및 라이선스 확인 동의가 필요합니다.");
     auto server=request.server;
@@ -575,21 +757,25 @@ void installSetup(const Path& base,const SetupRequest& request,const std::atomic
             throw;
         }
     };
+    ensureDirectory(base/L"models");
+    auto updates=std::make_unique<ModelUpdates>(base/L"models");
     auto model=[&](SetupModel id){
         notify({L"Hugging Face · 모델 정보 확인 중"});
         auto json=metadata(session.get(),L"https://huggingface.co/api/models/"+modelRepository(id)+L"?blobs=true",cancel);
         auto asset=modelAsset(json,id);
-        ensureDirectory(base/L"models");
         auto dest=base/L"models"/modelFilename(id);
-        if(sameModel(dest,asset,cancel,notify))cleanPartials(dest);
-        else download(asset,dest,true);
+        bool reused=sameModel(dest,asset,cancel,notify);
+        auto source=updates->track(dest,asset.sha256,asset.size,reused);
+        if(reused)cleanPartials(dest);
+        else download(asset,source,true);
     };
     model(server.model);
     if(server.draft)model(SetupModel::Small);
     checkCancel(cancel);
     if(!request.installRuntime){
         validateRuntime(base,server);
-        return;
+        updates->prepare(cancel,notify);
+        return updates;
     }
     ensureDirectory(base/L"runtime");
     Staging stage(base/L"runtime");
@@ -602,17 +788,21 @@ void installSetup(const Path& base,const SetupRequest& request,const std::atomic
         extractArchive(stage.path/file,files,package,cancel);
         checkCancel(cancel);
     };
+    Path destination;
     if(fast){
         extract(Package::CudaRuntime,L"https://pypi.org/pypi/nvidia-cuda-runtime/13.5.76/json",L"cuda-runtime.whl");
         extract(Package::Cublas,L"https://pypi.org/pypi/nvidia-cublas/13.11.0.59/json",L"cublas.whl");
         // The Python fast wrapper uses CUDA_PATH/bin/x64 via os.add_dll_directory.
         Path cuda=base/cudaDirectory;
         ensureDirectory(cuda);ensureDirectory(cuda/L"bin");
-        publishRuntime(files,cuda/L"bin/x64",server.backend,cancel,notify);
+        destination=cuda/L"bin/x64";
     }else{
         extract(Package::Vulkan,vulkanMetadata,L"llama-vulkan.zip");
-        publishRuntime(files,base/vulkanDirectory,server.backend,cancel,notify);
+        destination=base/vulkanDirectory;
     }
+    updates->prepare(cancel,notify);
+    updates->stageRuntime(files,destination,server.backend,cancel,notify);
+    return updates;
 }catch(...){
     if(!cancel)diag::exception(L"setup",L"Download or installation");
     throw;

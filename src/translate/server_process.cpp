@@ -3,6 +3,10 @@
 #include "server_process.h"
 #include "setup_downloader.h"
 
+#include <winsock2.h>
+#include <iphlpapi.h>
+#pragma comment(lib,"iphlpapi.lib")
+
 namespace md {
 Path glossaryPath(const Path& base,const Path& launcher,SetupBackend backend){
     auto local=base/glossaryRelative,fast=launcher/glossaryRelative;
@@ -107,6 +111,34 @@ static Str cudaEnvironment(const Path& cuda){
     if(!added)add(L"CUDA_PATH="+cuda.wstring());
     block.push_back(0);return block;
 }
+// The launcher may be the only process left in a live job. Require an
+// unambiguous loopback listener owned by that job, including after a reply.
+bool translation_detail::ManagedServerProcess::ownsListener(HANDLE group,unsigned port){
+    DWORD bytes{};
+    auto listeners=[&](void* table){
+        return GetExtendedTcpTable(table,&bytes,FALSE,AF_INET,TCP_TABLE_OWNER_PID_LISTENER,0);
+    };
+    if(listeners(nullptr)!=ERROR_INSUFFICIENT_BUFFER || !bytes)return false;
+    std::vector<unsigned char> buffer(bytes);
+    if(listeners(buffer.data())!=NO_ERROR)return false;
+    auto& table=*reinterpret_cast<MIB_TCPTABLE_OWNER_PID*>(buffer.data());
+    DWORD pid{};
+    for(DWORD i=0;i<table.dwNumEntries;++i){
+        const auto& row=table.table[i];
+        if(ntohs(static_cast<u_short>(row.dwLocalPort))!=port ||
+           (row.dwLocalAddr && row.dwLocalAddr!=htonl(INADDR_LOOPBACK)))continue;
+        if(pid && pid!=row.dwOwningPid)return false;
+        pid=row.dwOwningPid;
+    }
+    if(!pid)return false;
+    // Fail closed if the job grows beyond this bounded snapshot.
+    alignas(JOBOBJECT_BASIC_PROCESS_ID_LIST) unsigned char storage[4096]{};
+    auto& ids=*reinterpret_cast<JOBOBJECT_BASIC_PROCESS_ID_LIST*>(storage);
+    if(!QueryInformationJobObject(group,JobObjectBasicProcessIdList,&ids,sizeof(storage),nullptr))return false;
+    for(DWORD i=0;i<ids.NumberOfProcessIdsInList;++i)
+        if(ids.ProcessIdList[i]==pid)return true;
+    return false;
+}
 translation_detail::JobState translation_detail::ManagedServerProcess::queryJob(HANDLE group,HANDLE child)noexcept{
     JOBOBJECT_BASIC_ACCOUNTING_INFORMATION info{};
     if(!QueryInformationJobObject(group,JobObjectBasicAccountingInformation,&info,sizeof(info),nullptr))
@@ -128,6 +160,7 @@ std::optional<SetupBackend> translation_detail::ManagedServerProcess::refreshMan
     if(!launched)return {};
     auto state=childState();
     if(state==JobState::running)return launched;
+    modelConfirmed=false;
     if(state==JobState::unknown)return {}; // retain the lease and the next liveness check
     if(launcher){
         DWORD code{};
@@ -154,7 +187,10 @@ void translation_detail::ManagedServerProcess::stopManaged(std::chrono::millisec
     job.close();
     launched.reset();
     launchedKeys.reset();
+    launchedModel.reset();
+    modelConfirmed=false;
     childState={};
+    matchesListener={};
     runtimeLease.reset();
 }
 void translation_detail::ManagedServerProcess::shutdown(){
@@ -210,14 +246,35 @@ PROCESS_INFORMATION spawnServer(const Path& exe,Str& command,const Path& directo
     return pi;
 }
 
+bool translation_detail::ManagedServerProcess::acceptHealth(const HealthModel& actual){
+    // Match the frozen launch arguments, never the next selection in Settings.
+    // A launcher without an explicit model never receives a managed cache key.
+    bool match=launched.has_value();
+    if(actual.missingFastModel){
+        // Older Fast launchers only report readiness. Never accept this
+        // compatibility path on an HTTP response or launcher liveness alone.
+        match=launched==SetupBackend::Plamo3Fast && actual.model.empty() && actual.draft.empty() &&
+              matchesListener && matchesListener();
+    }else if(launchedModel){
+        const auto& expected=*launchedModel;
+        const auto draft=expected.backend==SetupBackend::Plamo3Fast && expected.draft
+                         ?modelFilename(SetupModel::Small):Str{};
+        match=actual.model==modelFilename(expected.model) && actual.draft==draft;
+    }
+    modelConfirmed=match;
+    return match;
+}
 void translation_detail::ManagedServerProcess::recordLaunch(const Config& cfg,std::function<JobState()> state){
     childState=std::move(state);
     launched=cfg.configuredBackend();
     launchedKeys.reset();
+    launchedModel.reset();
+    modelConfirmed=false;
     // The original launcher may choose its own model. Only namespace an
     // explicit model that was actually passed on the child command line.
     if(!cfg.installed)return;
-    const auto& installed=*cfg.installed;
+    launchedModel=cfg.installed;
+    const auto& installed=*launchedModel;
     const bool fast=installed.backend==SetupBackend::Plamo3Fast;
     const auto primary=installed.model==SetupModel::Eight?L"8b":installed.model==SetupModel::Two?L"2b":L"0.8b";
     launchedKeys.emplace(Str(L"local|plamo3|")+(fast?L"fast|":L"vulkan|")+primary+
@@ -279,6 +336,7 @@ void translation_detail::ManagedServerProcess::launch(const Config& cfg,const Ca
     runtimeLease=std::move(lease);
     try{
         recordLaunch(cfg,[this]{return queryJob(job.get(),launcher.get());});
+        matchesListener=[this,port=cfg.managedPort]{return ownsListener(job.get(),port);};
         require(!stop(),"Server launch cancelled");
         require(ResumeThread(thread.get())!=DWORD(-1),"Server start failed");
     }catch(...){

@@ -24,7 +24,15 @@ Result<void> translateUi(Blocks& blocks,Cache& cache,LabelRequest ask,Cancel sto
         bool pending=false;
         auto request=[&](size_t index,const Cancel& cancel){
             GlossaryScope workerScope(dictionary);
-            auto translated=trim(ask(tasks[index].text,cancel));
+            Str translated;
+            try{translated=trim(ask(tasks[index].text,cancel));}
+            catch(const TranslationFailure& error){
+                // Keep claiming independent labels. Provider failures still
+                // stop all lanes, and the HUD owns its coupled gate separately.
+                if(error.kind==FailureKind::Input || error.kind==FailureKind::Protocol)
+                    throw std::runtime_error(error.what());
+                throw;
+            }
             require(!translated.empty(),"Empty UI translation");
             return translated;
         };

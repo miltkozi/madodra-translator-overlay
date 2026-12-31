@@ -18,6 +18,12 @@ struct ServerTestAccess {
         cfg.installed=InstalledServer{SetupBackend::Plamo3Fast,SetupModel::Two};
         client.recordLaunch(cfg,std::move(query));
     }
+    static void legacyFast(Server& client,bool& owned){
+        Config cfg;
+        cfg.installed=InstalledServer{SetupBackend::Plamo3Fast,SetupModel::Eight};
+        client.recordLaunch(cfg,[]{return translation_detail::JobState::running;});
+        client.matchesListener=[&]{return owned;};
+    }
     static void loopback(Server& client,const Str& url){
         auto mock=parseEndpoint(TranslateProvider::RemotePlamo,url);
         require(client.isConfiguredReady() && mock.host==L"127.0.0.1","Expected configured loopback mock");
@@ -419,6 +425,46 @@ void failures(TestSuite& suite){
 }
 void partialAndProtocol(TestSuite& suite){
     Reply good{200,R"({"choices":[{"message":{"content":"성공"}}]})",{}};
+    {
+        auto now=Clock::now();
+        TranslationGate gate([&]{return now;});
+        Blocks screen{{BlockKind::Ui,{},L"説明",{}},{BlockKind::Ui,{},L"時計",{}}};
+        gate.observe(L"first",&screen);
+        gate.labelFailed(L"説明",TranslationFailure(FailureKind::Protocol,"bad reply"));
+        screen[1].ja=L"時刻";
+        gate.observe(L"second",&screen);
+        suite.test(!attempt([&]{gate.checkLabel(L"説明");}) && attempt([&]{gate.checkLabel(L"時刻");}) &&
+                   !gate.snapshot().blocked(now) && gate.labelRetry()==now+2s,
+                   L"Unrelated changes preserve individual cooldown without blocking the scene");
+        now+=2s;
+        gate.labelFailed(L"説明",TranslationFailure(FailureKind::Protocol,"bad reply"));
+        gate.observe(L"third",&screen);
+        now+=24h;
+        suite.test(!attempt([&]{gate.checkLabel(L"説明");}),L"Second failure remains suppressed across sibling changes");
+        screen.erase(screen.begin());
+        gate.observe(L"fourth",&screen);
+        suite.test(bool(attempt([&]{gate.checkLabel(L"説明");})),L"Retire missing label failure");
+    }
+    for(int code:{400,200}){
+        Reply bad{code,"{}",{}};
+        Mock mock({bad,bad,good,bad,bad});
+        auto now=Clock::now();
+        Server client(mock.config(OpenAiCompat),[&]{return now;});
+        Cache cache;
+        Blocks requestsUi={{BlockKind::Ui,{},L"一番長い手紙",{}},{BlockKind::Ui,{},L"二番目",{}},{BlockKind::Ui,{},L"次へ",{}}};
+        auto run=[&]{
+            auto batch=client.beginBatch(requestsUi);
+            return translateUi(requestsUi,cache,[&](const Str& text,const Cancel& cancel){
+                return client.translate(text,{},cancel,true,batch);
+            },running,{},1,false,client.cacheKeys());
+        };
+        bool isolated=!run() && mock.count==3 && requestsUi[2].ko==L"성공" && !client.failure().blocked(now) &&
+                      !run() && mock.count==3;
+        now+=3s;
+        int expected=code==400?3:5;
+        suite.test(isolated && !run() && mock.count==expected && !run() && mock.count==expected &&
+                   client.labelRetry()==Clock::time_point::max(),L"UI failures isolated per input / "+std::to_wstring(code));
+    }
     for(auto code:{429,503,401,456}){
         Mock mock({good,{code,"",{}},good});
         Server client(mock.config(OpenAiCompat));
@@ -550,11 +596,43 @@ void checkResponses(TestSuite& suite){
     for(int i=0;i<4;++i)suite.test(!localServer.healthy(),L"Local non-ready 2xx rejected / "+std::to_wstring(i));
     suite.test(localServer.healthy() && local.count==6,L"Local probe recovers on explicit ok");
     const Reply valid{200,R"({"choices":[{"finish_reason":"stop","message":{"content":"비밀 마법"}}]})",{}};
+    {
+        Server modelClient(Config{});
+        Mock models({health,{200,R"({"status":"ok","model":"plamo-3-translate-8b-Q4_K_M.gguf"})",{}},
+                     {200,R"({"status":"ok","model":"plamo-3-translate-2b-Q4_K_M.gguf"})",{}}});
+        ServerTestAccess::loopback(modelClient,models.url);
+        ServerTestAccess::managed(modelClient,[]{return translation_detail::JobState::running;});
+        auto check=[&]{
+            auto result=modelClient.probeModel(SetupBackend::Plamo3Fast,running,Clock::now()+2s);
+            return modelClient.confirmModel(result);
+        };
+        suite.test(!check() && !check() && !attempt([&]{return modelClient.cacheKeys();}) && check() &&
+                   modelClient.cacheKeys().ui.contains(L"|2b|"),L"Managed /health requires exact loaded model before cache access");
+    }
+    {
+        bool owned=false;
+        Server client(Config{});
+        Mock legacy({health,health,{200,R"({"status":"ok","model":""})",{}},
+                     {200,R"({"status":"ok","model":"plamo-3-translate-2b-Q4_K_M.gguf"})",{}},
+                     {200,R"({"status":"ok","model":"plamo-3-translate-8b-Q4_K_M.gguf"})",{}}});
+        ServerTestAccess::loopback(client,legacy.url);
+        ServerTestAccess::legacyFast(client,owned);
+        auto check=[&]{
+            return client.confirmModel(client.probeModel(SetupBackend::Plamo3Fast,running,Clock::now()+2s));
+        };
+        suite.test(!check() && !attempt([&]{return client.cacheKeys();}),L"Legacy health rejects unowned listener");
+        owned=true;
+        suite.test(check() && client.cacheKeys().ui.contains(L"|8b|"),L"Owned legacy Fast 8B accepts status-only health");
+        suite.test(!check() && !check() && !attempt([&]{return client.cacheKeys();}),
+                   L"Owned Fast rejects explicit empty and mismatching model fields");
+        suite.test(check() && client.cacheKeys().ui.contains(L"|8b|"),L"Owned Fast accepts matching explicit model");
+    }
     Mock replaced({valid,valid});
     ServerTestAccess::loopback(localServer,replaced.url);
     using translation_detail::JobState;
     int samples=0;
     ServerTestAccess::managed(localServer,[&]{return ++samples==1?JobState::running:JobState::unknown;});
+    localServer.confirmModel({L"plamo-3-translate-2b-Q4_K_M.gguf",{}});
     auto rejected=attempt([&]{return localServer.translate(source,{},running);});
     suite.test(!rejected && rejected.error().message.contains(L"관리 서버") && replaced.count==1,
                L"Valid loopback response cannot confirm an unknown managed job");
@@ -572,6 +650,8 @@ void checkResponses(TestSuite& suite){
         auto blocked=attempt(batch);
         bool deferred=!blocked && replaced.count==1 && cache.size()==0;
         state=JobState::running;
+        deferred&=!attempt(batch);
+        localServer.confirmModel({L"plamo-3-translate-2b-Q4_K_M.gguf",{}});
         suite.test(deferred && batch() && replaced.count==2 && cache.get(Str(L"ui|")+source).empty() &&
                    cache.get(localServer.cacheKeys().ui+source)==translated,
                    L"Unknown to running retries only in the managed cache namespace");

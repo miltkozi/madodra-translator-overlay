@@ -78,9 +78,12 @@ bool AppController::StoryPipeline::sceneInterrupted(const Frame& frame,SceneKind
 }
 
 bool AppController::StoryPipeline::storyLayoutChanged(const Frame& fresh) {
-    if (!scan.cfgNow.cinematic && !scan.frameContext.layout.subtitles && !fresh.movie(scan.frameContext.view)) return false;
-    bool film = storyLayout(scan.cfgNow,fresh,scan.frameContext.view).subtitles, letterbox = scan.cfgNow.cinematic && fresh.cinema(scan.frameContext.view);
-    if (film == scan.frameContext.layout.subtitles && (film || letterbox == scan.frameContext.cinema)) return false;
+    const auto view=scan.frameContext.view;
+    const auto layout=storyLayout(scan.cfgNow,fresh,view);
+    const bool film=layout.subtitles,letterbox=scan.cfgNow.cinematic && fresh.cinema(view);
+    const auto& old=scan.frameContext.layout;
+    if(film==old.subtitles && (film ? layout.regions[1].pixels(view)==old.regions[1].pixels(view)
+                                   : letterbox==scan.frameContext.cinema))return false;
     auto time = Clock::now();
     if (scan.s.dialogue.expireStoryLayout(film, letterbox, time)) scan.clear();
     if(refreshGuides(fresh,time))publishStory(fresh,scan.s.dialogue.display.layer);

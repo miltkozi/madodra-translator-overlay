@@ -305,7 +305,11 @@ JsonArray parseCache(std::string_view bytes){
     }
 }
 }
-Cache::Cache(Path file,size_t limit,bool readOnly):cap(limit),writable(!readOnly){
+Cache::Cache(Path file,size_t limit,bool readOnly):cap(limit){
+    open(file,readOnly);
+}
+void Cache::open(const Path& file,bool readOnly){
+    writable=!readOnly;
     persist=[file](const Rows& records){
         Apartment apartment;
         JsonArray data;

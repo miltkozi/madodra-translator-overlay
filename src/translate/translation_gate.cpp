@@ -28,8 +28,13 @@ void TranslationGate::succeeded(Clock::time_point now,std::wstring_view item){
     if(state.inputSpecific() && failedItem!=item)return;
     if(!state.blocked(now)){state={};delay=0s;failedBatch.clear();failedItem.clear();}
 }
-void TranslationGate::observe(std::wstring_view batch){
+void TranslationGate::observe(std::wstring_view batch,const Blocks* visible){
     std::lock_guard guard(lock);
+    // Keep a label's own suppression across unrelated OCR changes.
+    if(visible)std::erase_if(labelFailures,[&](const auto& entry){
+        return std::ranges::find(*visible,entry.first,&Block::ja)==visible->end();
+    });
+    else labelFailures.clear();
     if(state.inputSpecific() && failedBatch!=batch){
         state={};delay=0s;failedBatch.clear();failedItem.clear();
     }
@@ -37,6 +42,29 @@ void TranslationGate::observe(std::wstring_view batch){
 void TranslationGate::reset(){
     std::lock_guard guard(lock);
     state={};delay=0s;failedBatch.clear();failedItem.clear();
+    labelFailures.clear();
+}
+void TranslationGate::checkLabel(const Str& item)const{
+    std::lock_guard guard(lock);
+    auto it=labelFailures.find(item);
+    if(it!=labelFailures.end() && it->second.blocked(current()))
+        throw std::runtime_error(utf(it->second.notice));
+}
+void TranslationGate::labelFailed(const Str& item,const TranslationFailure& error){
+    std::lock_guard guard(lock);
+    auto& failure=labelFailures[item];
+    bool retry=error.kind==FailureKind::Protocol && failure.kind==FailureKind::None;
+    failure={error.kind,wide(error.what()),retry?current()+2s:Clock::time_point::max()};
+}
+void TranslationGate::labelSucceeded(const Str& item){
+    std::lock_guard guard(lock);
+    labelFailures.erase(item);
+}
+Clock::time_point TranslationGate::labelRetry()const{
+    std::lock_guard guard(lock);
+    auto next=Clock::time_point::max();
+    for(auto& entry:labelFailures)next=std::min(next,entry.second.retryAt);
+    return next;
 }
 void TranslationGate::check()const{
     std::lock_guard guard(lock);

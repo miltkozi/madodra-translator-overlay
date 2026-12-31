@@ -3,7 +3,8 @@
 
 namespace md {
 namespace setup {
-Result<void> finishSetup(Result<void> transfer,bool cancelled,const std::function<void()>& apply);
+Result<void> finishSetup(Result<void> transfer,bool cancelled,const std::function<void()>& commit,
+                         const std::function<void()>& afterCommit={},Str* warning=nullptr);
 }
 class SetupWindow {
 public:
@@ -11,7 +12,7 @@ public:
     using Apply=std::function<void(InstalledServer)>;
     ~SetupWindow();
     HWND handle()const{return window;}
-    void show(HINSTANCE,HWND owner,Apply);
+    void show(HINSTANCE,HWND owner,Apply,std::function<void()> refreshAfterCommit);
     void createHidden(HINSTANCE,HWND owner,const HardwareProbe&);
     void preview(const Path&,unsigned dpi,const RECT* workArea=nullptr);
     bool dispatch(MSG&);
@@ -24,12 +25,14 @@ private:
     SetupModel model{};
     bool vulkan{},runtimeChecked{},draft{},consent{},active{},completed{};
     unsigned dpi=96;
-    Apply apply;
+    Apply saveSettings;
+    std::function<void()> afterCommit;
     SetupProgress progress;
     std::atomic_bool stop=false,done=false;
     std::mutex guard;
     SetupProgress pending;
     Result<void> workerResult;
+    std::unique_ptr<ModelUpdates> modelUpdates;
     std::jthread worker;
     static LRESULT CALLBACK proc(HWND,UINT,WPARAM,LPARAM);
     void layout(unsigned requested,const RECT* suggested=nullptr,const RECT* previewArea=nullptr);

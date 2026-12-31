@@ -36,6 +36,7 @@ private:
     unsigned generation{};
     std::atomic<Action> action=Action::idle;
 };
+enum class ManagedIssue { none,unknown,unmatched,stopFailed };
 class AppController{
     friend struct WorkerTestAccess;
     struct ScanServices;
@@ -56,13 +57,14 @@ class AppController{
     std::atomic_bool closing=false,clearRequested=false;
     using Intent=ServerIntent::Action;
     ServerIntent pending;
-    bool idleProbe=false,acceptingClears=false;
+    bool idleProbe=false,acceptingClears=false,activated=true;
     std::jthread thread;
     enum class Startup { pending,ready,failed };
     std::atomic<Startup> startup=Startup::pending;
     void loop(Config,bool,bool verifyOcr);
     void warn(Str,unsigned id=0);
     void reportOcr(Ocr&,unsigned);
+    void retireManagedJobLocked();
     void setSpeed(unsigned translationGeneration,int tokensPerSecond);
     bool publish(Reply);
     // Serialize the final acceptance with update(), clearCache() and shutdown().
@@ -78,12 +80,15 @@ public:
     std::atomic_uint generation=1;
     std::atomic_bool online=false;
     std::atomic<std::optional<SetupBackend>> activeServer{std::nullopt};
+    std::atomic<ManagedIssue> managedIssue=ManagedIssue::none;
+    bool hasManagedJob()const{return activeServer.load() || managedIssue!=ManagedIssue::none;}
     std::atomic_size_t count=0;
     std::atomic_int speed=0;
     ~AppController();
     void startThread(HWND,bool,bool restoreManaged=false,bool verifyOcr=false);
     bool starting()const{return startup==Startup::pending;}
     void waitForStartup();
+    void activate();
     void update(Target,bool active,bool manual,bool skipUi=false);
     void toggleServer();
     bool busy()const{return pending.busy();}

@@ -110,17 +110,21 @@ void SettingsWindow::paint(HDC dc){
     };
     badge(406,162,info.linked?L"MadokaExedra 연결됨":L"게임 대기 중",info.linked);
     const bool local=cfg.provider==TranslateProvider::Local;
-    if(local){
+    if(local || info.hasManagedJob()){
         auto colon=cfg.host.rfind(L':');
         auto port=colon==Str::npos?Str{}:cfg.host.substr(colon);
-        badge(578,221,info.serverName(cfg)+L" "+port+(info.online?L" 연결됨":info.activeServer?L" 시작 중":L" 중지됨"),info.online);
+        Str serverLabel=info.serverName(cfg)+L" "+port+(info.online?L" 연결됨":info.activeServer?L" 시작 중":L" 중지됨");
+        if(info.issue==ManagedIssue::unknown)serverLabel=L"관리 서버 상태 확인 불가";
+        if(info.issue==ManagedIssue::unmatched)serverLabel=L"관리 서버 응답 미확인";
+        if(info.issue==ManagedIssue::stopFailed)serverLabel=L"관리 서버 중지 실패";
+        badge(578,221,serverLabel,info.online);
     }else badge(578,221,info.serverName(cfg),info.online);
     p.panel({24,64,382,348},card,15);p.panel({418,64,382,348},card,15);
     p.text({44,76,130,34},L"빠른 제어",17,ink,false,true);
     bool external=!managedEndpoint(cfg) || (info.online && !info.activeServer);
-    if(!local)p.text({252,78,134,31},L"외부 번역 모드",12,accent,true);
-    else if(external)p.text({252,78,134,31},L"외부 서버 · 연결 전용",12,muted,true);
-    else button(serverToggle,{271,78,115,31},info.busy?L"처리 중…":info.activeServer?L"서버 중지":L"서버 시작",!info.online);
+    if(!local && !info.hasManagedJob())p.text({252,78,134,31},L"외부 번역 모드",12,accent,true);
+    else if(external && !info.hasManagedJob())p.text({252,78,134,31},L"외부 서버 · 연결 전용",12,muted,true);
+    else button(serverToggle,{271,78,115,31},info.serverButton(),!info.online);
     auto key=[&](int id,Str title){return title+L"   Alt+"+cfg.keys[id-1];};
     if(local)toggle(launchAuto,{40,115,349,32},L"앱 실행 시 서버 자동 시작",cfg.autostart);
     else label(44,118,342,info.online?L"외부 번역 준비됨":L"외부 API / 서버 설정을 확인하세요.");

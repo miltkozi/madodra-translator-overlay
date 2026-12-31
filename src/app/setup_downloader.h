@@ -37,7 +37,35 @@ struct SetupRequest {
     InstalledServer server;
     bool installRuntime{},consent{};
 };
-void installSetup(const Path&,const SetupRequest&,const std::atomic_bool&,const SetupCallback&);
+namespace setup {class RuntimePublication;}
+// Publish models and the optional runtime together after the setup
+// dialog's final cancel check. All copying happens on the worker.
+class ModelUpdates {
+    Path directory;
+    struct ModelFile {
+        Path target,source;
+        Str digest;
+        uint64_t size;
+        bool reused;
+        winrt::handle pin,original;
+        Path previous;
+    };
+    std::vector<ModelFile> targets;
+    std::unique_ptr<setup::RuntimePublication> runtimeUpdate;
+    void applyModels(const std::function<void()>& saveSettings);
+    bool retained=false,prepared=false;
+public:
+    explicit ModelUpdates(const Path& models);
+    ModelUpdates(const ModelUpdates&)=delete;
+    ~ModelUpdates();
+    Path track(const Path& target,const Str& digest,uint64_t size,bool reused);
+    void prepare(const std::atomic_bool& stop,const SetupCallback& notify={},
+                 decltype(&CreateHardLinkW) link=CreateHardLinkW);
+    void stageRuntime(const Path& files,const Path& destination,SetupBackend,
+                      const std::atomic_bool& cancel,const SetupCallback& notify={});
+    void apply(const std::function<void()>& saveSettings);
+};
+std::unique_ptr<ModelUpdates> installSetup(const Path&,const SetupRequest&,const std::atomic_bool&,const SetupCallback&);
 void applySetup(const Path& base,Config&,const InstalledServer&,const Path& legacy=runtime);
 
 namespace setup {
@@ -75,6 +103,9 @@ inline constexpr std::string_view cudaFiles[]{"cudart64_13.dll","cublas64_13.dll
 bool hasCompleteVulkanRuntime(const Path& directory);
 bool hasCompleteCuda13Runtime(const Path& directory);
 bool cudaAvailable(const Path& localRoot,const Path& fast,const Path& cudaPath,const Path& toolkitRoot);
+Str sha256(std::string_view);
+Str fileSha256(const Path&);
+void verifyOcrAssets(const Path&,const std::atomic_bool&);
 void publishRuntime(const Path& staged,const Path& destination,SetupBackend,
                     const std::atomic_bool& cancel,const SetupCallback& notify={});
 bool allowedUrl(std::wstring_view url,unsigned redirects=0,bool modelFile=false);

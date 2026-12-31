@@ -59,7 +59,7 @@ void TrayPill::menu() {
     };
     add(options, L"제어 및 설정");
     if (!info.ocrStatus.empty()) add(options, info.ocrStatus);
-    if(cfg.provider==TranslateProvider::Local)add(serverToggle, info.busy ? L"처리 중…" : info.activeServer ? L"관리 서버 중지" : L"서버 시작");
+    if(cfg.provider==TranslateProvider::Local || info.hasManagedJob())add(serverToggle, info.serverButton());
     add(story, L"스토리 자동 번역", cfg.story);
     add(scan, L"전체 화면 한 번 번역", info.scanning);
     add(autoScan, L"자동 UI 스캔", cfg.autoUi);

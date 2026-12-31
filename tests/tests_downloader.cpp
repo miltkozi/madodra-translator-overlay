@@ -199,6 +199,85 @@ void publicationCancellationTests(TestSuite& suite,const Path& work){
                    backup(live).empty(),L"Rollback on cancellation after replacement "+std::to_wstring(after));
     }
 
+    // Stage the same DLL set with a real pending model, then retire it
+    // through the same late-cancel and settings paths as the setup dialog.
+    for(int step=0;step<4;++step){
+        auto models=work/(L"combined-"+std::to_wstring(step));
+        auto incoming=models/L"incoming",model=models/L"test.gguf";
+        fs::create_directories(incoming);
+        saveFile(model,L"old");
+        for(auto name:cudaFiles)fixtureImage(incoming/name);
+        cancel=false;
+        bool observed=false;
+        {
+            ModelUpdates updates(models);
+            saveFile(updates.track(model,sha256("new"),3,false),L"new");
+            auto transfer=attempt([&]{
+                auto noLinks=[](LPCWSTR,LPCWSTR,LPSECURITY_ATTRIBUTES)->BOOL{return FALSE;};
+                updates.prepare(cancel,[&](const SetupProgress& info){
+                    if(step==0 && info.status==L"기존 모델 백업 중")cancel=true;
+                },noLinks);
+                updates.stageRuntime(incoming,live,Plamo3Fast,cancel);
+            });
+            if(step==1)cancel=true;
+            bool deferred=previous(live) && readFile(model)==L"old";
+            winrt::handle lock;
+            if(step==2){
+                auto raw=CreateFileW(model.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,0,nullptr);
+                require(raw!=INVALID_HANDLE_VALUE,"Lock model during final publication");
+                lock.attach(raw);
+            }
+            auto result=finishSetup(std::move(transfer),cancel,[&]{
+                updates.apply([&]{
+                    observed=hasCompleteCuda13Runtime(live) && readFile(model)==L"new" && !backup(live).empty();
+                    throw std::runtime_error("Settings commit failed");
+                });
+            });
+            suite.test(deferred && !result && (step>=2 || cancel) && observed==(step==3) && previous(live) &&
+                       readFile(model)==L"old",L"Model cancel or failed commit preserves runtime / "+std::to_wstring(step));
+        }
+        suite.test(backup(live).empty(),L"Staged runtime retired after model failure / "+std::to_wstring(step));
+    }
+    {
+        auto models=work/L"double-failure",model=models/L"main.gguf";
+        auto incoming=models/L"incoming",target=models/L"live";
+        fs::create_directories(incoming);
+        fs::create_directory(target);
+        for(auto name:cudaFiles)fixtureImage(incoming/name);
+        saveFile(target/cudaFiles[0],L"old dll");
+        saveFile(model,L"old model");
+        cancel=false;
+        winrt::handle heldModel,heldRuntime;
+        Path modelBackup,runtimeBackup;
+        Str message;
+        {
+            ModelUpdates updates(models);
+            auto source=updates.track(model,sha256("new"),3,false);
+            modelBackup=source.parent_path();
+            saveFile(source,L"new");
+            updates.prepare(cancel);
+            updates.stageRuntime(incoming,target,Plamo3Fast,cancel);
+            runtimeBackup=backup(target);
+            auto hold=[](const Path& path){
+                auto raw=CreateFileW(path.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,0,nullptr);
+                require(raw!=INVALID_HANDLE_VALUE,"Deny replacement during rollback");
+                return winrt::handle(raw);
+            };
+            auto result=attempt([&]{updates.apply([&]{
+                heldModel=hold(model);
+                heldRuntime=hold(target/cudaFiles[0]);
+                throw std::runtime_error("config save rejected");
+            });});
+            require(!result,"Double rollback failure should be reported");
+            message=result.error().message;
+        }
+        suite.test(!runtimeBackup.empty() && message.contains(L"config save rejected") &&
+                   message.contains(L"모델 복구 실패 (Win32") && message.contains(L"런타임 복구 실패 (Win32") &&
+                   message.contains(modelBackup.native()) && message.contains(runtimeBackup.native()) &&
+                   readFile(modelBackup/L"main.gguf.previous")==L"old model" &&
+                   readFile(runtimeBackup/cudaFiles[0])==L"old dll",
+                   L"Simultaneous model and DLL restore failures retain both backups, reasons and paths");
+    }
     // Deny DELETE sharing on the new DLL so restoring the original must fail.
     for(auto name:cudaFiles)fixtureImage(stage/name);
     cancel=false;
@@ -248,6 +327,36 @@ void applyTests(TestSuite& suite,const Path& work){
     suite.test(repaired && current.installed==selected && loaded.installed==selected,
                L"Successful revalidation saves only the requested scratch config");
     auto saved=readFile(file);
+    {
+        auto base=work/L"post-commit",incoming=base/L"incoming",live=base/vulkanDirectory;
+        fs::create_directories(incoming);
+        fs::create_directories(live);
+        for(auto name:vulkanFiles)fixtureImage(incoming/name);
+        saveFile(live/vulkanFiles[0],L"old dll");
+        auto model=base/L"main.gguf";
+        saveFile(model,L"old");
+        Config settings;
+        settings.save(base/L"config.json");
+        ModelUpdates updates(base);
+        saveFile(updates.track(model,sha256("new"),3,false),L"new");
+        std::atomic_bool stop=false;
+        updates.prepare(stop);
+        updates.stageRuntime(incoming,live,SetupBackend::LlamaCppVulkan,stop);
+        bool refreshed=false;
+        Str warning;
+        auto committed=finishSetup({},false,[&]{
+            updates.apply([&]{applySetup(base,settings,selected);});
+        },[&]{
+            RuntimeLease released;
+            refreshed=true;
+            throw std::runtime_error("glossary sync failed");
+        },&warning);
+        Config persisted;persisted.load(base/L"config.json");
+        suite.test(committed && refreshed && warning.contains(L"glossary sync failed") &&
+                   persisted.installed==selected && settings.installed==selected &&
+                   readFile(model)==L"new" && hasCompleteVulkanRuntime(live),
+                   L"Post-commit refresh failure preserves saved config, model and runtime");
+    }
     auto noLauncher=attempt([&]{applySetup(dir,current,{SetupBackend::Plamo3Fast,SetupModel::Eight});});
     suite.test(!noLauncher && noLauncher.error().message.contains(L"Fast") &&
                current.installed==selected && readFile(file)==saved,
@@ -551,6 +660,64 @@ void TestSuite::downloader(){
     std::atomic_bool stop=false;
     test(!attempt([&]{installSetup(work,{{Plamo3Fast,Eight},false,false},stop,{});}) && fs::is_empty(work),
          L"Missing consent blocks all network and file changes");
+    {
+        auto mainFile=work/L"main.gguf",draftFile=work/L"draft.gguf";
+        saveFile(mainFile,L"old");
+        {
+            ModelUpdates pending(work);
+            saveFile(pending.track(mainFile,sha256("new"),3,false),L"new");
+            test(readFile(mainFile)==L"old",L"Model download leaves live files untouched while runtime is pending");
+        }
+        ModelUpdates pending(work);
+        saveFile(pending.track(mainFile,sha256("new"),3,false),L"new");
+        saveFile(pending.track(draftFile,sha256("verified"),8,false),L"verified");
+        bool replaced=false;
+        pending.prepare(stop);
+        auto result=attempt([&]{pending.apply([&]{
+            replaced=readFile(mainFile)==L"new";
+            throw std::runtime_error("Settings failure");
+        });});
+        test(!result && replaced && readFile(mainFile)==L"old" && readFile(draftFile)==L"verified",
+             L"Failed apply restores old models and retains verified additions");
+    }
+    for(bool cancelCopy:{true,false}){
+        auto target=work/L"copy-model.gguf";
+        std::string bytes(4*1024*1024,'A');
+        std::ofstream(target,std::ios::binary).write(bytes.data(),std::streamsize(bytes.size()));
+        ModelUpdates models(work);
+        auto staged=models.track(target,sha256("new"),3,false);
+        saveFile(staged,L"new");
+        std::atomic_bool cancelled=false;
+        const auto uiThread=GetCurrentThreadId();
+        bool copied=false,preparedCopy=false;
+        std::jthread worker([&]{
+            auto noLinks=[](LPCWSTR,LPCWSTR,LPSECURITY_ATTRIBUTES)->BOOL{return FALSE;};
+            preparedCopy=bool(attempt([&]{models.prepare(cancelled,[&](const SetupProgress& info){
+                if(info.status==L"기존 모델 백업 중" && info.bytesDone){
+                    copied=GetCurrentThreadId()!=uiThread && info.bytesTotal==bytes.size();
+                    if(cancelCopy)cancelled=true;
+                }
+            },noLinks);}));
+        });
+        worker.join();
+        bool applied=false;
+        auto publish=attempt([&]{models.apply([&]{applied=true;throw std::runtime_error("rollback");});});
+        test(copied && !publish && preparedCopy==!cancelCopy && applied==!cancelCopy && cancelled==cancelCopy &&
+             fileSha256(target)==sha256(bytes),cancelCopy?L"Worker cancels non-hardlink model backup before UI apply":
+                                                        L"Worker prepares fallback copy for UI rollback");
+    }
+    for(bool reused:{false,true})for(bool missing:{false,true}){
+        ModelUpdates models(work);
+        auto target=work/L"main.gguf",draft=work/L"draft.gguf";
+        saveFile(draft,L"good");
+        saveFile(models.track(target,sha256("new"),3,false),L"new");
+        auto source=models.track(draft,sha256("good"),4,reused);
+        if(!reused)saveFile(source,L"good");
+        if(missing)fs::remove(source);else saveFile(source,L"evil");
+        bool saved=false;
+        test(!attempt([&]{models.prepare(stop);models.apply([&]{saved=true;});}) && !saved && readFile(target)==L"old",
+             std::format(L"Tampered model rejects entire set / reused={} deleted={}",reused,missing));
+    }
     auto hf=JsonObject::Parse(LR"({"id":"pfnet/plamo-3-translate-8b-GGUF","siblings":[{"rfilename":"plamo-3-translate-8b-Q4_K_M.gguf","lfs":{"size":5280445728,"sha256":"94e5d3f91b421f7c8900ddaac27b11a19f7441426c954bbb25a2fd60a1640187"}}]})");
     test(modelAsset(hf,Eight).size==5280445728ull && !attempt([&]{modelAsset(hf,Two);}),
         L"HF repository + filename binding and 64-bit LFS size");

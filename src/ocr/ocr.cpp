@@ -1,4 +1,5 @@
-#include "worker.h"
+#include "ocr_cancel.h"
+#include "frame_observations.h"
 #include "ocr_preprocess.h"
 #include <MemoryBuffer.h>
 #include "ui_ocr.h"

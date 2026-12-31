@@ -147,6 +147,9 @@ static void protectText(OwnedFrame& dst,const Frame& src,RefreshLayer::Patch& pa
         int y0=std::max(0,r.y-apron),y1=std::min(src.h,r.bottom()+apron);
         if(ceiling)y1=std::min(y1,ceiling);
         int x0=std::max(0,r.x-apron),x1=std::min(src.w,r.right()+apron);
+        // Every write must be covered by the component and its damage.
+        x0=std::max(x0,patch.bounds.x);x1=std::min(x1,patch.bounds.right());
+        y0=std::max(y0,patch.bounds.y);y1=std::min(y1,patch.bounds.bottom());
         if(patch.leading){
             // Keep contrast protection inside the same obstacle-safe clip
             // as the text, including when the backdrop changes later.

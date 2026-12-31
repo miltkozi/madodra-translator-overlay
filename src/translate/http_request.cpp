@@ -41,7 +41,7 @@ static TranslationFailure httpError(TranslateProvider provider,int code,bool ope
     }
 }
 std::string HttpTransport::send(const TranslationGate& gate,const protocol::Request& spec,
-                                const Cancel& stop,bool* missing,Clock::time_point until){
+                                const Cancel& stop,bool* missing,Clock::time_point until,bool managedFast){
     const auto& route=spec.route;
     const auto& body=spec.body;
     if(!connection)throw std::runtime_error(utf(configurationError));
@@ -77,6 +77,10 @@ std::string HttpTransport::send(const TranslationGate& gate,const protocol::Requ
             auto type=L"Content-Type: "+wide(spec.contentType)+L"\r\n";
             winrt::check_bool(WinHttpAddRequestHeaders(r,type.c_str(),DWORD(-1),WINHTTP_ADDREQ_FLAG_ADD));
         }
+        // Leave room for transport and response parsing inside the local
+        // 10s receive / 12s overall deadline.
+        if(managedFast)winrt::check_bool(WinHttpAddRequestHeaders(r,L"X-Madodra-Budget-Ms: 8000\r\n",
+                                                                   DWORD(-1),WINHTTP_ADDREQ_FLAG_ADD));
         auto auth=headers();
         require(!stop(),"Request cancelled");
         if(Clock::now()>=deadline)winrt::throw_hresult(HRESULT_FROM_WIN32(ERROR_WINHTTP_TIMEOUT));

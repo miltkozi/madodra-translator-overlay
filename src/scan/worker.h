@@ -1,5 +1,5 @@
 #pragma once
-#include "ocr.h"
+#include "ocr_cancel.h"
 #include "translation.h"
 #include "app_controller.h"
 #include "frame_observations.h"
@@ -11,21 +11,6 @@ namespace md {
 bool adoptVerifiedStory(Blocks& proposed,Blocks&& verified);
 void commitStoryWrites(Cache&,const PendingWrites&,const Blocks&,const TranslationKeys&);
 
-// OCR and its nested recrops are synchronous on one worker. Standalone
-// tools and replay tests have no generation to cancel.
-namespace ocr_detail {
-inline thread_local const Cancel* currentCancel=nullptr;
-struct CancelScope {
-    Cancel callback;
-    const Cancel* previous;
-    explicit CancelScope(Cancel stop):callback(std::move(stop)),previous(std::exchange(currentCancel,&callback)){}
-    CancelScope(const CancelScope&)=delete;
-    ~CancelScope(){currentCancel=previous;}
-};
-inline bool cancelled(){return currentCancel && (*currentCancel)();}
-inline void checkpoint(){require(!cancelled(),"OCR cancelled");}
-}
-
 struct LocalStartup {
     enum class Phase { idle,preflight,starting,stopping };
     enum class Step { launch,retry,failed,finish };
@@ -34,6 +19,7 @@ struct LocalStartup {
     bool active()const{return phase!=Phase::idle;}
     void launched(Clock::time_point time){phase=Phase::starting;deadline=time+60s;}
     Step result(bool healthy,bool owned,Clock::time_point time)const{
+        if(phase==Phase::stopping)return owned?Step::retry:Step::finish;
         if(phase==Phase::preflight && !healthy)return Step::launch;
         if(phase==Phase::starting){
             if(!owned || time>=deadline)return Step::failed;
@@ -95,6 +81,17 @@ struct AppController::ScanServices {
     bool isSkills()const{return s.route==ScanRoute::Skills;}
     bool isBattle()const{return isSkills() || s.route==ScanRoute::Commands;}
     bool isAutoUi()const{return cfgNow.autoUi && !task.manual;}
+    Clock::time_point retryLabelsAt=Clock::time_point::max();
+    void pollLabelRetry(Clock::time_point now){
+        if(now<retryLabelsAt)return;
+        retryLabelsAt=Clock::time_point::max();
+        if(isAutoUi() && !task.skipUi && !isStoryMode())s.scheduler.automatic.request(now,true);
+    }
+    bool failedAutoUi=false;
+    void onlineAgain(){
+        if(std::exchange(failedAutoUi,false) && isAutoUi() && !task.skipUi && !isStoryMode() &&
+           !s.scheduler.manualStarted())s.scheduler.automatic.request(Clock::now(),true);
+    }
     bool isStoryMode()const{return s.route==ScanRoute::Dialogue && (cfgNow.story || isAutoUi());}
     RefreshLayer refreshLayer;
     uint64_t revision=0;
@@ -103,11 +100,14 @@ struct AppController::ScanServices {
         return app.publish({seen,region,std::move(frame),false,ui,cacheEntry.publication(++revision)});
     }
 
-    ScanServices(AppController& owner, const Config& config, bool probing)
+    ScanServices(AppController& owner, const Config& config, bool probing,bool validating=false)
         : app(owner), server(config),
-          cache(root / config.cache, 20000, probing) {
+          cache(root / config.cache, 20000, probing || validating) {
         if (probing) return;
         router.open(root / L"ocr_gpu");
+        if(!validating)reportCache();
+    }
+    void reportCache(){
         if (!cache.writable)
             app.warn(L"캐시를 안전하게 읽지 못했습니다. 이번 실행에서는 디스크에 저장하지 않습니다.");
         else if (cache.recovered)
@@ -172,6 +172,7 @@ struct AppController::Worker : ScanServices {
     std::function<void(const Config&,Cancel)> launchLocal=[this](const Config& cfg,Cancel stopLaunch){
         server.launchAfterFailedProbe(cfg,std::move(stopLaunch));
     };
+    std::function<void()> stopLocal=[this]{server.shutdown();};
     ConnectionProbe connectionProbe;
     LocalStartup local;
     unsigned launchGeneration=0;
@@ -181,8 +182,8 @@ struct AppController::Worker : ScanServices {
     Str reportedFailure;
     Clock::time_point nextHealth = Clock::now();
     IdleRelease idle;
-    Worker(AppController& owner,const Config& config,bool probing)
-        : ScanServices(owner,config,probing),probe(probing) {}
+    Worker(AppController& owner,const Config& config,bool probing,bool validating=false)
+        : ScanServices(owner,config,probing,validating),probe(probing) {}
 
     void serviceServer();
     bool prepareOcr();

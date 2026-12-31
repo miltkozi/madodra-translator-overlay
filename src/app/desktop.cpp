@@ -75,6 +75,7 @@ struct Desktop {
         info.busy = app.busy();
         info.online = app.online;
         info.activeServer = app.activeServer.load();
+        info.issue=app.managedIssue.load();
         info.count = app.count;
         info.speed = app.speed;
         info.linked = game.window != nullptr;
@@ -140,7 +141,7 @@ struct Desktop {
             sync(true);
         if (!info.note.empty() && ms(notified) > 8000)
             notice({});
-        else if (info.count != app.count || info.activeServer != app.activeServer.load() || info.online != app.online)
+        else if (info.count != app.count || info.issue!=app.managedIssue || info.activeServer != app.activeServer.load() || info.online != app.online)
             refresh();
     }
 
@@ -186,12 +187,13 @@ private:
     }
 
     void showSetup() {
-        if(app.busy() || app.activeServer.load()){notice(L"관리 서버를 중지한 후 설치하세요.");return;}
+        if(app.busy() || app.hasManagedJob()){notice(L"관리 서버를 중지한 후 설치하세요.");return;}
         if(updateWindow.handle()){notice(L"업데이트 창을 닫은 후 설치하세요.");return;}
         disarm();
         if (auto shown = attempt([&] {
             setupWindow.show(instance, settings.window, [this](InstalledServer selected) {
                 applySetup(root,cfg,selected);
+            }, [this] {
                 logConfig();
                 setConfiguredGlossary(configuredGlossaryPath(root,cfg));
                 manual = false;
@@ -315,9 +317,9 @@ private:
     }
 
     void toggleServer() {
-        if(setupWindow.handle() && !app.activeServer.load()){notice(L"설치 창을 닫은 후 서버를 시작하세요.");return;}
+        if(setupWindow.handle() && !app.hasManagedJob()){notice(L"설치 창을 닫은 후 서버를 시작하세요.");return;}
         if (app.busy()) return;
-        if (!managedEndpoint(cfg) || (app.online && !app.activeServer.load()))
+        if (!app.hasManagedJob() && (!managedEndpoint(cfg) || app.online))
             notice(L"외부 서버에 연결 중입니다. 앱에서 중지하지 않습니다.");
         else {
             app.toggleServer();
@@ -631,6 +633,7 @@ public:
     }
 
     void activateDesktop(bool afterUpdate=false){
+        if(cfg.obsOverlay)setObsOutput(true);
         if(cfg.autostart && managedEndpoint(cfg)){
             if(afterUpdate)app.toggleServer();
         }else winrt::check_bool(PostMessageW(pill,showSettingsMessage(),0,0));
@@ -661,7 +664,6 @@ public:
         pill = tray.handle();
         overlay.onClear=[this]{obs.clear();};
         overlay.create(instance, pill);
-        if (!probe && cfg.obsOverlay) setObsOutput(true);
         if(!updateToken.empty())settings.createHidden(instance);
         app.startThread(pill,probe,false,!updateToken.empty());
         winrt::check_bool(SetTimer(pill, 1, 100, nullptr)!=0);
@@ -694,7 +696,7 @@ public:
                     if(acknowledgeUpdate(updateToken))cleanupUpdate(root,true);
                 });
                 if(probe)DestroyWindow(pill);
-                else activateDesktop(true);
+                else {app.activate();activateDesktop(true);}
             }
         }
         return int(msg.wParam);

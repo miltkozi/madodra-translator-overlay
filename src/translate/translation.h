@@ -7,6 +7,7 @@
 #include "secret_store.h"
 
 namespace md {
+struct HealthModel {Str model,draft;bool missingFastModel=false;};
 class GlossaryMatcher;
 namespace setup {class RuntimeLease;}
 namespace protocol {struct Request;}
@@ -54,6 +55,7 @@ private:
     FailureState state;
     std::chrono::seconds delay{};
     Str failedBatch,failedItem;
+    std::unordered_map<Str,FailureState> labelFailures;
 public:
     explicit TranslationGate(Now source=Clock::now):timeSource(std::move(source)){}
     Clock::time_point current()const{return timeSource();}
@@ -63,7 +65,11 @@ public:
                 std::wstring_view batch={},std::wstring_view item={});
     void succeeded(){succeeded(current());}
     void succeeded(Clock::time_point now,std::wstring_view item={});
-    void observe(std::wstring_view batch);
+    void observe(std::wstring_view batch,const Blocks* visible=nullptr);
+    void checkLabel(const Str&)const;
+    void labelFailed(const Str&,const TranslationFailure&);
+    void labelSucceeded(const Str&);
+    Clock::time_point labelRetry()const;
     void reset();
     void check()const;
 };
@@ -82,7 +88,7 @@ protected:
     SecretString headers()const;
     void disconnect();
     void connect();
-    std::string send(const TranslationGate&,const protocol::Request&,const Cancel&,bool*,Clock::time_point);
+    std::string send(const TranslationGate&,const protocol::Request&,const Cancel&,bool*,Clock::time_point,bool managedFast=false);
 };
 
 class ProviderConnection : protected HttpTransport {
@@ -115,7 +121,13 @@ protected:
     winrt::handle job,launcher;
     std::optional<SetupBackend> launched;
     std::optional<TranslationKeys> launchedKeys;
+    std::optional<InstalledServer> launchedModel;
+    mutable std::atomic_bool modelConfirmed=false;
+    bool acceptHealth(const HealthModel&);
     std::function<JobState()> childState;
+    std::function<bool()> matchesListener;
+    static bool ownsListener(HANDLE,unsigned);
+    bool serviceOwned()const{return !matchesListener || matchesListener();}
     void recordLaunch(const Config&,std::function<JobState()>);
     Path launchedGlossary;
     void launch(const Config&,const Cancel&);
@@ -123,7 +135,9 @@ protected:
     void shutdown();
     bool confirmedAlive()const{return childState && childState()==JobState::running;}
     void requireLiveLaunch()const{
-        require(!launched || confirmedAlive(),"관리 서버 실행을 확인할 수 없어 번역을 취소했습니다.");
+        if(!launched)return;
+        if(!confirmedAlive() || !serviceOwned())modelConfirmed=false;
+        require(modelConfirmed.load(),"관리 서버와 모델을 확인할 수 없어 번역을 취소했습니다.");
     }
 };
 }
@@ -154,11 +168,18 @@ public:
     void launchAfterFailedProbe(const Config&,Cancel);
     std::optional<SetupBackend> refreshManagedChild(){return ManagedServerProcess::refreshManagedChild();}
     void shutdown(){ManagedServerProcess::shutdown();}
+    HealthModel probeModel(SetupBackend,Cancel,Clock::time_point);
+    const std::optional<InstalledServer>& managedModel()const{return launchedModel;}
+    bool modelReady()const{return modelConfirmed.load();}
+    void invalidateModel(){modelConfirmed=false;}
+    bool confirmModel(const HealthModel& identity){return acceptHealth(identity);}
+    bool matchesManagedService()const{return launched && serviceOwned();}
     bool ownsJob()const{return confirmedAlive();}
     bool managedLaunchRecorded()const{return launched.has_value();}
     std::optional<SetupBackend> activeBackend()const{return ownsJob()?launched:std::nullopt;}
     const Path& activeGlossary()const{return launchedGlossary;}
-    Str beginBatch(const Blocks&);
+    Str beginBatch(const Blocks&,bool coupled=false);
+    Clock::time_point labelRetry()const{return gate.labelRetry();}
     void acknowledge(std::wstring_view item={});
     void reportProtocolFailure(std::wstring_view batch,std::wstring_view item);
     Str translate(const Str&,const History&,Cancel,bool ui=false,std::wstring_view batch={},bool deferAck=false);
@@ -169,6 +190,7 @@ public:
         unsigned generation{},launch{};
         bool online{};
         std::optional<TranslationFailure> failure;
+        HealthModel identity;
     };
     void start(const Config&,unsigned generation,unsigned launch=0,std::function<void()> wake={},
                Clock::time_point limit=Clock::time_point::max());
@@ -179,8 +201,8 @@ public:
 private:
     friend struct WorkerTestAccess;
     using Check=std::function<void(Cancel,Clock::time_point)>;
-    static void testServer(const Config&,Cancel,Clock::time_point);
-    std::function<void(const Config&,Cancel,Clock::time_point)> connect=testServer;
+    static HealthModel testServer(const Config&,Cancel,Clock::time_point);
+    std::function<HealthModel(const Config&,Cancel,Clock::time_point)> connect=testServer;
     void dispatch(TranslateProvider,unsigned,unsigned,std::function<void()>,Clock::time_point,Check);
     Outcome result;
     std::atomic_bool complete=false;

@@ -7,6 +7,8 @@ param(
     [string]$Model8Path = 'F:\Local LLM\models\PLaMo-3-Translate-8B\plamo-3-translate-8b-Q4_K_M.gguf',
     [string]$CudaBin = "$env:ProgramFiles\NVIDIA GPU Computing Toolkit\CUDA\v13.3\bin\x64",
     [string]$Dumpbin,
+    [switch]$ArtifactsOnly,
+    [Parameter(DontShow)][IO.FileStream]$PublisherLock,
     [ValidateNotNullOrEmpty()][string]$ApkPath,
     [ValidatePattern('\A[0-9a-fA-F]{64}\z')][string]$ExpectedCertSha256
 )
@@ -14,32 +16,78 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 . "$PSScriptRoot/release-common.ps1"
 
-$zip = Get-Item -LiteralPath $ZipPath
-if ($zip.Name -cnotmatch '^MadodraOverlay-(v\d+\.\d+\.\d+)-win64\.zip$') { throw 'Unexpected Windows ZIP filename' }
-$version = $Matches[1]
-Assert-ReleaseVersion $version
-$apkName = "MadodraOverlay-$version-android.apk"
-$sibling = Join-Path $zip.DirectoryName $apkName
-if (!$ApkPath) { $ApkPath = $sibling }
-$apk = Get-Item -LiteralPath $ApkPath
-if (!$apk.Name.Equals($apkName) -or !$apk.DirectoryName.Equals($zip.DirectoryName, [StringComparison]::OrdinalIgnoreCase)) {
-    throw "Expected $apkName beside $($zip.Name)"
+# Keep the exact input set locked from the first lookup until extraction
+# completes. The packager already owns this lock when checking private staging.
+function Read-ReleaseSnapshot {
+    $resolvedZip = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($ZipPath)
+    $folder = [IO.DirectoryInfo]::new([IO.Path]::GetDirectoryName($resolvedZip))
+    $dist = $folder.FullName
+    $ownLock = $null
+    if ($PublisherLock) {
+        $dist = [IO.Path]::GetFullPath("$repo/dist")
+        if (!$ArtifactsOnly -or !$PublisherLock.CanWrite -or $PublisherLock.Name -ne "$dist.lock" -or
+            $folder.Parent.FullName -ne [IO.Path]::GetFullPath($repo) -or
+            $folder.Name -cnotmatch '^\.dist-v\d+\.\d+\.\d+-[0-9a-f]{32}$') {
+            throw 'Invalid release staging lock'
+        }
+    } else {
+        try {
+            $ownLock = [IO.FileStream]::new("$dist.lock", [IO.FileMode]::OpenOrCreate,
+            [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+        } catch [IO.IOException] {
+            throw "Release snapshot locked or inaccessible: $dist.lock"
+        }
+    }
+    try {
+        foreach ($candidate in [IO.Directory]::GetDirectories([IO.Path]::GetDirectoryName($dist),'.dist-v*')) {
+            if ([IO.File]::Exists("$candidate/.publishing")) {
+                throw "Incomplete release publication. Run package-release.ps1 to recover $candidate"
+            }
+        }
+        $zip = Get-Item -LiteralPath $ZipPath
+        if ($zip.Name -cnotmatch '^MadodraOverlay-(v\d+\.\d+\.\d+)-win64\.zip$') { throw 'Unexpected Windows ZIP filename' }
+        $version = $Matches[1]
+        Assert-ReleaseVersion $version
+        $apkName = "MadodraOverlay-$version-android.apk"
+        $sibling = Join-Path $zip.DirectoryName $apkName
+        if (!$ApkPath) { $ApkPath = $sibling }
+        $apk = Get-Item -LiteralPath $ApkPath
+        if (!$apk.Name.Equals($apkName) -or !$apk.DirectoryName.Equals($zip.DirectoryName, [StringComparison]::OrdinalIgnoreCase)) {
+            throw "Expected $apkName beside $($zip.Name)"
+        }
+        $expected = @(
+            Get-ChecksumLine $zip.FullName $zip.Name
+            Get-ChecksumLine $apk.FullName $apk.Name
+        )
+        $manifest = [IO.File]::ReadAllBytes("$($zip.DirectoryName)/SHA256SUMS.txt")
+        if ($manifest.Length -ge 3 -and $manifest[0] -eq 0xef -and $manifest[1] -eq 0xbb -and $manifest[2] -eq 0xbf) {
+            throw 'SHA256SUMS.txt must not have a UTF-8 BOM'
+        }
+        if ($manifest -contains 0x0d) { throw 'SHA256SUMS.txt must use LF line endings only' }
+        $expectedBytes = [Text.Encoding]::UTF8.GetBytes(($expected -join "`n") + "`n")
+        if (![Linq.Enumerable]::SequenceEqual($manifest, $expectedBytes)) {
+            throw 'SHA256SUMS.txt does not exactly match the release artifacts'
+        }
+        Write-Host "SHA256SUMS.txt OK: $($expected.Count) artifact(s)."
+        Test-ReleaseApk $apk.FullName $version $ExpectedCertSha256
+        if ($ArtifactsOnly) {
+            $archive = [IO.Compression.ZipFile]::OpenRead($zip.FullName)
+            try {
+                if (!$archive.GetEntry('MadodraOverlay.exe')) { throw 'Missing release executable' }
+                foreach ($entry in $archive.Entries) {
+                    $stream = $entry.Open()
+                    try { $stream.CopyTo([IO.Stream]::Null) } finally { $stream.Dispose() }
+                }
+            } finally { $archive.Dispose() }
+            return
+        }
+        [IO.Compression.ZipFile]::ExtractToDirectory($zip.FullName,$root)
+    } finally {
+        if ($ownLock) { $ownLock.Dispose() }
+    }
 }
-$expected = @(
-    Get-ChecksumLine $zip.FullName $zip.Name
-    Get-ChecksumLine $apk.FullName $apk.Name
-)
-$manifest = [IO.File]::ReadAllBytes("$($zip.DirectoryName)/SHA256SUMS.txt")
-if ($manifest.Length -ge 3 -and $manifest[0] -eq 0xef -and $manifest[1] -eq 0xbb -and $manifest[2] -eq 0xbf) {
-    throw 'SHA256SUMS.txt must not have a UTF-8 BOM'
-}
-if ($manifest -contains 0x0d) { throw 'SHA256SUMS.txt must use LF line endings only' }
-$expectedBytes = [Text.Encoding]::UTF8.GetBytes(($expected -join "`n") + "`n")
-if (![Linq.Enumerable]::SequenceEqual($manifest, $expectedBytes)) {
-    throw 'SHA256SUMS.txt does not exactly match the release artifacts'
-}
-Write-Host "SHA256SUMS.txt OK: $($expected.Count) artifact(s)."
-Test-ReleaseApk $apk.FullName $version $ExpectedCertSha256
+
+if ($ArtifactsOnly) { Read-ReleaseSnapshot; return }
 if (!$Dumpbin) {
     $Dumpbin = Get-Command dumpbin.exe -CommandType Application -ErrorAction Ignore | Select-Object -First 1 -ExpandProperty Source
     if (!$Dumpbin) {
@@ -265,12 +313,12 @@ function Test-FastServer([object[]]$AllowedGpus,[string]$Size,[int]$K,[switch]$F
 $before = (Get-UserFileState) -join '|'
 $original = @{}
 try {
+    Read-ReleaseSnapshot
     foreach ($variable in Get-ChildItem Env: | Where-Object Name -Match '^(PATH|CUDA_.*|PYTHON.*|VIRTUAL_ENV|CONDA_PREFIX)$') {
         $original[$variable.Name] = $variable.Value
         Remove-Item -LiteralPath "Env:$($variable.Name)"
     }
     $env:PATH = "$system;$env:SystemRoot"
-    [IO.Compression.ZipFile]::ExtractToDirectory($zip.FullName,$root)
     Test-ReleaseTree $root
     Test-Imports
     Test-Overlay

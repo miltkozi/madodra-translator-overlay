@@ -120,6 +120,7 @@ ScanState::ManualTrigger AppController::UiPipeline::beginUiScan(const Frame& fra
 }
 
 void AppController::UiPipeline::process(const Frame& frame) {
+    scan.pollLabelRetry(scan.frameContext.now);
     // Select once, before OCR can cross another request's deadline.
     const ScanTicket ticket=scan.s.ticket(beginUiScan(frame),scan.task.manual);
     const auto trigger=ticket.trigger;
@@ -201,6 +202,9 @@ void AppController::UiPipeline::process(const Frame& frame) {
     if (scan.stop() || scan.s.flash.paused) return;
     if(stale || !scan.commitUi(staged,[&]{return validated || current().has_value();}))
         return retryUi(interrupted,ticket);
+    scan.retryLabelsAt=Clock::time_point::max();
+    scan.failedAutoUi=!result && scan.isAutoUi() && !scan.task.skipUi &&
+                      scan.cfgNow.provider==TranslateProvider::Local;
     const bool retained=attemptUi.finish(scan.s,*found,Clock::now());
     if(!result){
         const auto failure=scan.server.failure();
@@ -210,6 +214,7 @@ void AppController::UiPipeline::process(const Frame& frame) {
             if(!retained && !scan.s.anchors.showingUi && !scan.s.anchors.holdingMenu)scan.clear(scan.task.manual);
             return;
         }
+        if(scan.isAutoUi())scan.retryLabelsAt=scan.server.labelRetry();
         scan.app.warn(result.error().message);
     }
     if(!retained && !scan.s.anchors.holdingMenu)scan.clear(scan.task.manual);

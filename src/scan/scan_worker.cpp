@@ -5,6 +5,8 @@ namespace md {
 void AppController::ScanServices::resetScan(bool sameWindow) {
     engine.clearTitle();
     refreshLayer.clear();
+    retryLabelsAt=Clock::time_point::max();
+    failedAutoUi=false;
     s.reset(sameWindow);
     combat={};
 }
@@ -178,7 +180,9 @@ void AppController::Worker::iteration(CaptureCadence& cadence){
         std::unique_lock guard(app.lock);
         auto deadline=connectionProbe.running()?local.deadline:std::min(nextHealth,local.deadline);
         app.wake.wait_until(guard,deadline,[&]{
-            return app.closing || app.generation!=seen || app.clearRequested || app.busy()!=local.active() || connectionProbe.ready();
+            const bool retryStop=local.phase==LocalStartup::Phase::stopping;
+            const bool intentChanged=retryStop?app.busy():app.busy()!=local.active();
+            return app.closing || app.generation!=seen || app.clearRequested || intentChanged || connectionProbe.ready();
         });
         return;
     }
@@ -267,19 +271,29 @@ void AppController::Worker::finishServices(){
     }
 }
 void AppController::loop(Config initial,bool probe,bool verifyOcr) {
-    Worker worker(*this,initial,probe);
+    Worker worker(*this,initial,probe,verifyOcr);
     if(verifyOcr){
         auto& engine=worker.engine;
         engine.prepare(initial.ocrBackend,root/L"ocr_gpu",initial.ocrModel,[this]{return closing.load();});
         require(!closing && !engine.requested.empty(),"OCR initialization cancelled");
-        if(initial.ocrBackend==L"winrt"){
+        if(!engine.accelerated()){
             auto native=winrt::Windows::Media::Ocr::OcrEngine::TryCreateFromLanguage(
                 winrt::Windows::Globalization::Language(L"ja"));
             require(bool(native),"Windows Japanese OCR (ja) is unavailable");
-        }else require(engine.accelerated(),"Updated OCR runtime could not initialize");
+        }
         reportOcr(engine,generation);
     }
     startup=Startup::ready;startup.notify_all();
+    if(verifyOcr){
+        std::unique_lock guard(lock);
+        wake.wait(guard,[&]{return closing || activated;});
+        if(closing)return;
+        guard.unlock();
+        if(!probe){
+            worker.cache.activate(root/initial.cache);
+            worker.reportCache();
+        }
+    }
     worker.runLoop();
 }
 }

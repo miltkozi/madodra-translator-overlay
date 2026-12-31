@@ -5,8 +5,80 @@ namespace md {
 void AppController::Worker::serviceServer() {
     jobUnconfirmed=false;
     if(probe || app.generation!=seen)return;
+    // Called with app.lock held. Joining a probe must always happen outside
+    // this lock because its completion callback takes the same lock.
+    auto currentLocked=[&]{return !app.closing && app.state.translationGeneration==task.translationGeneration;};
+    Intent action;
+    {
+        std::lock_guard guard(app.lock);
+        if(app.generation!=seen || !currentLocked())return;
+        action=app.pending.forSnapshot(seen);
+    }
+    auto reportServer=[&](std::optional<SetupBackend> backend,bool alive,bool finish,Str notice={},ManagedIssue issue=ManagedIssue::none){
+        const bool retired=app.activeServer.load() && !backend;
+        if(retired)history.clear();
+        if(retired || (finish && local.active())){
+            resetScan();
+            app.publish({seen,{}, {},task.manual});
+        }
+        std::lock_guard guard(app.lock);
+        // Ownership is independent of the provider generation. Only the
+        // outgoing transport's health and notices are stale after a switch.
+        if(!server.managedLaunchRecorded() && !backend && issue==ManagedIssue::none)
+            app.retireManagedJobLocked();
+        if(!currentLocked())return false;
+        setActiveGlossary(backend?std::optional<Path>(server.activeGlossary()):std::nullopt);
+        app.activeServer=backend;
+        app.managedIssue=issue;
+        if(alive && !app.online)onlineAgain();
+        app.online=alive;
+        if(!notice.empty()){
+            app.message=std::move(notice);
+            app.noteGeneration=0;
+        }
+        if(finish && local.active()){
+            app.pending.finish(seen);
+            local={};
+        }
+        PostMessageW(app.receiver,ready,0,0);
+        return true;
+    };
+    auto stopJob=[&](Str notice={}){
+        connectionProbe.cancel();
+        server.invalidateModel();
+        local.phase=LocalStartup::Phase::stopping;
+        local.deadline=Clock::time_point::max();
+        auto stopped=attempt([&]{
+            stopLocal();
+            require(!server.managedLaunchRecorded(),"관리 서버 종료 미확인");
+        });
+        if(!stopped){
+            jobUnconfirmed=true;
+            nextHealth=Clock::now()+2s;
+            reportServer({},false,false,L"관리 서버 중지 실패 · 다시 시도합니다.",ManagedIssue::stopFailed);
+            std::lock_guard guard(app.lock);
+            if(currentLocked())app.pending.finish(seen);
+            return;
+        }
+        if(!reportServer({},false,true,std::move(notice)))local={};
+        nextHealth=Clock::now();
+    };
     if(task.translationGeneration!=translationGeneration){
         connectionProbe.cancel();
+        if(server.managedLaunchRecorded() || local.phase==LocalStartup::Phase::stopping){
+            if(local.phase!=LocalStartup::Phase::stopping || action==Intent::stop || Clock::now()>=nextHealth)
+                stopJob();
+            if(local.phase==LocalStartup::Phase::stopping)return;
+            action=Intent::idle;
+        }
+        // The previous job may have exited during the generation change,
+        // before the new provider had a chance to enter the stop path.
+        {
+            std::lock_guard guard(app.lock);
+            app.retireManagedJobLocked();
+            if(!currentLocked())return;
+            action=app.pending.forSnapshot(seen);
+        }
         local={};
         observedSuccess=remoteSuccess.load();
         remoteOnline=false;
@@ -17,11 +89,10 @@ void AppController::Worker::serviceServer() {
         translationGeneration=task.translationGeneration;
         nextHealth=Clock::now();
     }
-    // Called with app.lock held. Joining a probe must always happen outside
-    // this lock because its completion callback takes the same lock.
-    auto currentLocked=[&]{return !app.closing && app.state.translationGeneration==translationGeneration;};
     auto startProbe=[&]{
-        connectionProbe.start(cfgNow,translationGeneration,launchGeneration,[owner=&app]{
+        auto config=cfgNow;
+        config.installed=server.managedModel();
+        connectionProbe.start(config,translationGeneration,launchGeneration,[owner=&app]{
             // Synchronize with the predicate-to-wait transition.
             std::lock_guard guard(owner->lock);
             owner->wake.notify_one();
@@ -73,44 +144,15 @@ void AppController::Worker::serviceServer() {
         if(currentLocked() && app.online.exchange(available)!=available)PostMessageW(app.receiver,ready,0,0);
         return;
     }
-    Intent action;
-    {
-        std::lock_guard guard(app.lock);
-        if(app.generation!=seen || !currentLocked())return;
-        action=app.pending.forSnapshot(seen);
-    }
-    auto reportServer=[&](std::optional<SetupBackend> backend,bool alive,bool finish,Str notice={}){
-        const bool retired=app.activeServer.load() && !backend;
-        if(retired)history.clear();
-        if(retired || (finish && local.active())){
-            resetScan();
-            app.publish({seen,{}, {},task.manual});
-        }
-        std::lock_guard guard(app.lock);
-        if(!currentLocked())return false;
-        setActiveGlossary(backend?std::optional<Path>(server.activeGlossary()):std::nullopt);
-        app.activeServer=backend;
-        app.online=alive;
-        if(!notice.empty()){
-            app.message=std::move(notice);
-            app.noteGeneration=0;
-        }
-        if(finish && local.active()){
-            app.pending.finish(seen);
-            local={};
-        }
-        PostMessageW(app.receiver,ready,0,0);
-        return true;
-    };
     if(action!=Intent::idle && !local.active()){
         connectionProbe.cancel();
         ++launchGeneration;
         local.phase=action==Intent::start?LocalStartup::Phase::preflight:LocalStartup::Phase::stopping;
         nextHealth=Clock::now();
-        if(action==Intent::stop){
-            server.shutdown();
-            if(!reportServer(std::nullopt,false,false))return;
-        }
+    }
+    if(local.phase==LocalStartup::Phase::stopping){
+        if(action==Intent::stop || Clock::now()>=nextHealth)stopJob();
+        return;
     }
     auto outcome=connectionProbe.take(translationGeneration,launchGeneration);
     if(outcome){
@@ -126,14 +168,23 @@ void AppController::Worker::serviceServer() {
         // the job is indeterminate, without terminating or replacing the job.
         connectionProbe.cancel();
         nextHealth=Clock::now()+500ms;
-        if(app.online || app.activeServer.load() || local.active()){
-            const bool finish=local.active() && (local.phase!=LocalStartup::Phase::starting ||
-                                                  Clock::now()>=local.deadline);
-            reportServer({},false,finish,finish?L"관리 서버 실행을 확인할 수 없습니다.":Str{});
-        }
+        if(app.managedIssue!=ManagedIssue::unknown || local.active())
+            reportServer({},false,true,L"관리 서버 실행을 확인할 수 없습니다.",ManagedIssue::unknown);
         return;
     }
-    if(!local.active() && app.activeServer.load() && !backend){
+    if(backend && !server.matchesManagedService()){
+        server.invalidateModel();
+        // No /health response can substitute for a matching listener.
+        jobUnconfirmed=true;
+        connectionProbe.cancel();
+        nextHealth=Clock::now()+250ms;
+        if(local.phase==LocalStartup::Phase::starting && Clock::now()>=local.deadline)
+            stopJob(L"관리 서버 응답을 확인하지 못했습니다.");
+        else if(app.managedIssue!=ManagedIssue::unmatched)
+            reportServer({},false,false,{},ManagedIssue::unmatched);
+        return;
+    }
+    if(!local.active() && app.hasManagedJob() && !backend){
         connectionProbe.cancel();
         outcome.reset();
         ++launchGeneration;
@@ -141,12 +192,22 @@ void AppController::Worker::serviceServer() {
         nextHealth=Clock::now();
     }
     auto time=Clock::now();
+    if(backend && !server.modelReady())jobUnconfirmed=true;
     if(!outcome && time<local.deadline){
         if(!connectionProbe.running() && time>=nextHealth)startProbe();
         return;
     }
     bool alive=outcome && outcome->online;
-    Str notice;
+    if(backend){
+        if(alive)alive=server.confirmModel(outcome->identity);
+        else server.invalidateModel();
+        jobUnconfirmed=!alive;
+        if(!alive && !local.active()){
+            reportServer({},false,false,{},ManagedIssue::unmatched);
+            nextHealth=time+2s;
+            return;
+        }
+    }
     const auto step=local.result(alive,backend.has_value(),time);
     if(step==LocalStartup::Step::retry){
         nextHealth=time+100ms;
@@ -170,26 +231,24 @@ void AppController::Worker::serviceServer() {
             history.clear();
             local.launched(Clock::now());
             nextHealth=Clock::now();
-            if(!reportServer(server.refreshManagedChild(),false,false))return;
-            startProbe();
+            auto launched=server.refreshManagedChild();
+            if(launched && server.matchesManagedService())startProbe();
+            else nextHealth=Clock::now()+100ms;
             return;
         }
         diag::error(L"server",L"Managed startup failed: {}",diag::detail(started.error().message));
-        server.shutdown();
-        backend.reset();
-        notice=started.error().message;
+        stopJob(started.error().message);
+        return;
     }else if(step==LocalStartup::Step::failed){
         connectionProbe.cancel();
         if(time>=local.deadline)diag::error(L"server",L"/health timeout after 60s");
         else diag::error(L"server",L"/health failed during startup");
-        server.shutdown();
-        backend.reset();
-        alive=false;
-        notice=L"관리 서버 시작 실패 · 실행 환경을 확인하세요.";
+        stopJob(L"관리 서버 시작 실패 · 실행 환경을 확인하세요.");
+        return;
     }
     if(alive && (!app.online || action==Intent::start))diag::info(L"server",L"/health ready");
     if(!alive && app.online && action!=Intent::stop)diag::warn(L"server",L"/health lost");
-    if(!reportServer(backend,alive,true,std::move(notice)))return;
+    if(!reportServer(backend,alive,true))return;
     nextHealth=Clock::now()+(alive?5s:2s);
 }
 

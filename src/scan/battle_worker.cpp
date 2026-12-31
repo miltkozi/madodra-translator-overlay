@@ -9,7 +9,7 @@ std::optional<Str> DesktopBattleHud::beginBatch(Server& server,Clock::time_point
     Blocks visible;
     for(auto plate:{&title,&ultimate,&action})
         if(plate->confirmed && !plate->label.ja.empty())visible.push_back(plate->label);
-    auto batch=server.beginBatch(visible);
+    auto batch=server.beginBatch(visible,true);
     if(server.failure().blocked(time))return {};
     return batch;
 }

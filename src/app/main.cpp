@@ -20,7 +20,7 @@ void output(Str s){
 #ifdef MADODRA_TEST_BUILD
 constexpr auto singletonName=L"Local\\MadodraOverlay.Native.Tests";
 constexpr bool testBuild=true;
-void testBeforeCommit(const Path&,HANDLE);
+winrt::handle testBeforeCommit(const Path&,HANDLE,bool);
 constexpr BeforeCommit beforeCommit=testBeforeCommit;
 #else
 constexpr auto singletonName=desktopMutex;
@@ -78,12 +78,25 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR cmdLine,int){
         root=Path(exe).parent_path();
         if(a.size()==2 && a[0]==L"--apply-update")
             return runUpdater(testBuild?nullptr:instance,a[1],Path(exe),singletonName,beforeCommit);
+        if(a.size()==1 && a[0]==L"--recover-update"){
+            require(root.filename()==L"payload" && root.parent_path().filename()==L"update_staging" &&
+                    Path(exe).filename()==L"MadodraOverlay.exe" && fs::canonical(exe)==Path(exe),
+                    "업데이트 복구 실행 경로 오류");
+            root=root.parent_path().parent_path();
+            acquireDesktop(singleton,true);
+            stage=L"recovery";
+            update::recoverInterrupted(root);
+            if constexpr(!testBuild)MessageBoxW(nullptr,L"이전 버전으로 복구했습니다. 앱을 다시 실행하세요.",L"Madodra",MB_OK);
+            return 0;
+        }
         Str updateToken;
         if(!a.empty() && a[0]==L"--post-update-cleanup"){
             require(a.size()==2 && a[1].size()==32 && a[1].find_first_not_of(L"0123456789abcdef")==Str::npos,
                     "잘못된 업데이트 확인 번호입니다.");
             updateToken=a[1];a.clear();
         }
+        // Validate all packaged DLLs before the replacement opens any OCR library.
+        if(!updateToken.empty())setup::verifyOcrAssets(root,std::atomic_bool{false});
         Config cfg;
         if(!a.empty() && a[0]==L"--self-test")return cli(a,cfg);
         if(a.size()==1 && a.front()==L"--idle-probe")return desktop(instance,cfg,true);
@@ -103,6 +116,11 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR cmdLine,int){
         // the settings activation path must leave the live log files alone.
         if(a.empty()){
             if(!acquireDesktop(singleton,!updateToken.empty()))return 0;
+            if(updateToken.empty()){
+                stage=L"recovery";
+                if(update::beginRecovery(root))return 0;
+                stage=L"startup";
+            }
             diag::start(root,instance);
             OSVERSIONINFOW version{};
             version.dwOSVersionInfoSize=sizeof(version);
@@ -126,6 +144,8 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR cmdLine,int){
     }catch(...){
         diag::exception(L"app",stage);
         auto e=errorText();
+        if constexpr(!testBuild)if(std::wstring_view(stage)==L"recovery")
+            MessageBoxW(nullptr,(e+L"\n앱을 종료하고 다시 시도하세요. 계속 실패하면 update_backup을 보존한 뒤 이전 배포판을 복원하세요.").c_str(),L"Madodra",MB_ICONERROR);
         OutputDebugStringW(e.c_str());
         if(apartment)try{JsonObject result;put(result,L"error",e);output(Str(result.Stringify()));}catch(...){}
         return 1;

@@ -257,7 +257,9 @@ Str mergeGlossaryText(const Str& official,const Str& previous,Str* conflicts){
 
 namespace {
 constexpr auto stageName=L"update_staging",backupName=L"update_backup";
-constexpr auto marker=L".madodra-update";
+constexpr auto marker=L".madodra-update",markerTmp=L".madodra-update.tmp",transactionName=L"transaction";
+constexpr auto approvalFence=L"awaiting-approval";
+constexpr View stageToken=L"madodra-staging-v1\n",completedToken=L"madodra-complete-v1\n";
 constexpr auto conflictName=L"madoka_exedra.conflicts.txt";
 bool existsPlain(const Path& path,bool directory){
     auto flags=GetFileAttributesW(path.c_str());
@@ -273,17 +275,126 @@ void checkRoot(const Path& base){
     require(base.is_absolute() && base!=base.root_path() && base==base.lexically_normal() &&
             existsPlain(base,true) && fs::canonical(base)==base,"업데이트 대상 경로 오류");
 }
-void createFresh(const Path& dir){
+Str eventToken(){
+    std::array<UCHAR,16> bytes{};
+    check_hresult(BCryptGenRandom(nullptr,bytes.data(),DWORD(bytes.size()),BCRYPT_USE_SYSTEM_PREFERRED_RNG));
+    Str token;
+    for(auto n:bytes)token+=std::format(L"{:02x}",n);
+    return token;
+}
+void createPrivateDirectory(const Path& dir){
     winrt::check_bool(CreateDirectoryW(dir.c_str(),nullptr));
 }
-void writeNew(const Path& path,View text){
+void writeNew(const Path& path,View text,decltype(&FlushFileBuffers) flush=FlushFileBuffers){
     auto data=utf(text);
     auto file=CreateFileW(path.c_str(),GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
     if(file==INVALID_HANDLE_VALUE)winrt::throw_last_error();
     winrt::handle handle(file);
     DWORD written{};
     winrt::check_bool(WriteFile(file,data.data(),DWORD(data.size()),&written,nullptr));
-    require(written==data.size() && FlushFileBuffers(file),"업데이트 파일 저장 실패");
+    require(written==data.size() && flush(file),"업데이트 파일 저장 실패");
+}
+bool tokenMatches(const Path& dir,View expected){
+    const auto file=dir/marker;
+    return existsPlain(file,false) && fs::file_size(file)==expected.size() && readFile(file)==expected;
+}
+bool legacyStage(const Path& dir){
+    // Older downloaders wrote an empty ownership flag at the staging root.
+    // It is never evidence of a completed transaction.
+    return dir.filename()==stageName && existsPlain(dir/marker,false) && fs::file_size(dir/marker)==0;
+}
+bool ownedStage(const Path& dir){return tokenMatches(dir,stageToken) || legacyStage(dir);}
+bool completeTransaction(const Path& dir){
+    return !existsPlain(dir/approvalFence,false) && tokenMatches(dir,completedToken);
+}
+void publishMarker(const Path& dir,View token,decltype(&FlushFileBuffers) flush=FlushFileBuffers,
+                   const std::function<void(const Path&)>& beforePublish={}){
+    auto tmp=dir/markerTmp;
+    if(existsPlain(tmp,false))winrt::check_bool(DeleteFileW(tmp.c_str()));
+    try{
+        writeNew(tmp,token,flush);
+        if(beforePublish)beforePublish(tmp);
+        winrt::check_bool(MoveFileExW(tmp.c_str(),(dir/marker).c_str(),
+                                     MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH));
+    }catch(...){
+        DeleteFileW(tmp.c_str());
+        throw;
+    }
+}
+// Serialize ownership of this one random name, not the whole installation.
+// A crashed initializer releases its kernel handle automatically.
+winrt::handle reserveInit(View nonce){
+    auto name=Str(L"Global\\MadodraOverlay.StageInit.")+Str(nonce);
+    winrt::handle lease(CreateEventW(nullptr,TRUE,FALSE,name.c_str()));
+    if(GetLastError()==ERROR_ALREADY_EXISTS)return {};
+    return lease;
+}
+
+// An initializer can only have created its single temporary or published
+// file. Never recurse, follow a link or remove a sibling's other contents.
+void discardInit(const Path& dir,bool allowPublished,bool transaction=false){
+    if(!existsPlain(dir,true))return;
+    Path file;
+    for(const auto& entry:fs::directory_iterator(dir)){
+        if(!file.empty())return;
+        file=entry.path();
+        if(!existsPlain(file,false))return;
+        auto name=file.filename();
+        if(name==(transaction?L"plan.tmp":markerTmp))continue;
+        if(!allowPublished || name!=(transaction?L"replacing.txt":marker))return;
+        if(!transaction && !tokenMatches(dir,stageToken))return;
+    }
+    if(!file.empty())winrt::check_bool(DeleteFileW(file.c_str()));
+    winrt::check_bool(RemoveDirectoryW(dir.c_str()));
+}
+
+void cleanupStageStarts(const Path& stage){
+    if(stage.filename()!=stageName)return;
+    constexpr View prefix=L"update_staging.init.";
+    for(const auto& entry:fs::directory_iterator(stage.parent_path())){
+        auto name=entry.path().filename().wstring();
+        if(!name.starts_with(prefix))continue;
+        View suffix=View(name).substr(prefix.size());
+        auto dot=suffix.find('.');
+        if(!dot || dot>10 || suffix.front()=='0' ||
+           suffix.substr(0,dot).find_first_not_of(L"0123456789")!=View::npos)continue;
+        auto nonce=suffix.substr(dot+1);
+        if(nonce.size()!=32 || nonce.find_first_not_of(L"0123456789abcdef")!=View::npos)continue;
+        // Unrelated or inaccessible lookalikes cannot block a fresh update.
+        if(auto lease=reserveInit(nonce))
+            (void)attempt([&]{discardInit(entry.path(),true);});
+    }
+    // Older builds exposed the fixed path before writing its marker.
+    // A published marker always belongs to the ordinary ownership checks.
+    if(existsPlain(stage,true) && !existsPlain(stage/marker,false))
+        discardInit(stage,false);
+}
+
+template<class Initialize>
+void createFresh(const Path& dir,Initialize initialize){
+    auto nonce=eventToken();
+    auto lease=reserveInit(nonce);
+    require(bool(lease),"업데이트 준비 폴더를 예약하지 못했습니다.");
+    auto tmp=dir;
+    tmp+=std::format(L".init.{}.{}",GetCurrentProcessId(),nonce);
+    createPrivateDirectory(tmp);
+    try{
+        initialize(tmp);
+        // Never replace a destination that appeared while publishing.
+        winrt::check_bool(MoveFileExW(tmp.c_str(),dir.c_str(),MOVEFILE_WRITE_THROUGH));
+    }catch(...){
+        if(!attempt([&]{discardInit(tmp,true,dir.filename()==transactionName);}))
+            diag::warn(L"update",L"Initializer cleanup deferred");
+        throw;
+    }
+}
+void finishApproval(const Path& backup){
+    require(tokenMatches(backup,completedToken),"업데이트 완료 기록이 올바르지 않습니다.");
+    if(existsPlain(backup/approvalFence,false))winrt::check_bool(DeleteFileW((backup/approvalFence).c_str()));
+}
+void completeRollback(const Path& backup){
+    update::publishCompletion(backup);
+    finishApproval(backup);
 }
 bool bundled(View path){
     // Only ship the documentation images reviewed by release-common.ps1.
@@ -341,11 +452,15 @@ std::vector<Path> payloadFiles(const Path& payload){
             "올바른 Windows x64 배포판이 아닙니다.");
     std::ranges::sort(files);
     auto exe=std::ranges::find(files,Path(exeName));
-    std::rotate(exe,exe+1,files.end());
+    // Install the recovery entry point before any resource it may have
+    // to roll back, including when the original app predates journals.
+    std::rotate(files.begin(),exe,exe+1);
     return files;
 }
 void removeOwned(const Path& dir){
-    if(!existsPlain(dir,true) || !existsPlain(dir/marker,false) || fs::file_size(dir/marker)!=0)return;
+    if(!existsPlain(dir,true))return;
+    const bool disposable=dir.filename()==stageName?ownedStage(dir):completeTransaction(dir);
+    if(!disposable)return;
     // Never recurse through junctions, even if a leftover tree has been altered.
     std::vector<Path> directories;
     for(auto& item:fs::recursive_directory_iterator(dir)){
@@ -367,12 +482,22 @@ winrt::handle launch(const Path& image,const Str& arguments,const Path& cwd){
     return winrt::handle(process.hProcess);
 }
 }
+void update::publishCompletion(const Path& directory,decltype(&FlushFileBuffers) flush){
+    publishMarker(directory,completedToken,flush);
+}
 void cleanupUpdate(const Path& base,bool retry) noexcept{
     for(int i=0;;++i){
         try{
             checkRoot(base);
-            removeOwned(base/backupName);
-            removeOwned(base/stageName);
+            auto backup=base/backupName;
+            if(existsPlain(backup,true) && !completeTransaction(backup))return;
+            auto stage=base/stageName;
+            if(existsPlain(stage,true) && existsPlain(stage/transactionName,true) &&
+               !completeTransaction(stage/transactionName))return;
+            cleanupStageStarts(stage);
+            removeOwned(backup);
+            if(ownedStage(stage))removeOwned(stage/transactionName);
+            removeOwned(stage);
             return;
         }catch(...){
             if(!retry || i>=30){diag::warn(L"update",L"Cleanup deferred");return;}
@@ -382,21 +507,18 @@ void cleanupUpdate(const Path& base,bool retry) noexcept{
 }
 void stageUpdateArchive(const Path& archive,const Path& payload,const std::atomic_bool& stop){
     require(existsPlain(archive,false) && fs::file_size(archive)<=zipLimit,"ZIP 크기 초과");
-    createFresh(payload);
+    createPrivateDirectory(payload);
     setup::extractArchive(archive,payload,setup::Package::Overlay,stop);
     payloadFiles(payload);
     require(!stop,"업데이트를 취소했습니다.");
 }
-void update::createStaging(const Path& stage,const std::function<void(const Path&)>& writeMarker){
-    createFresh(stage);
-    try{
-        if(writeMarker)writeMarker(stage/marker);
-        else writeNew(stage/marker,L"");
-    }catch(...){
-        // Remove only the directory this attempt created, and only if empty.
-        if(!RemoveDirectoryW(stage.c_str()))diag::warn(L"update",L"Staging cleanup failed ({})",GetLastError());
-        throw;
-    }
+void update::createStaging(const Path& stage,const std::function<void(const Path&)>& beforePublish){
+    checkRoot(stage.parent_path());
+    cleanupStageStarts(stage);
+    createFresh(stage,[&](const Path& tmp){
+        publishMarker(tmp,stageToken,FlushFileBuffers,beforePublish);
+        require(tokenMatches(tmp,stageToken),"업데이트 준비 폴더 표시 오류");
+    });
 }
 void downloadUpdate(const Path& base,const UpdateInfo& info,const std::atomic_bool& stop,const SetupCallback& notify){
     checkRoot(base);
@@ -442,13 +564,6 @@ void waitForChildSignal(HANDLE child,HANDLE signal,const char* error,DWORD timeo
     HANDLE events[]{child,signal};
     require(WaitForMultipleObjects(DWORD(std::size(events)),events,FALSE,timeout)==WAIT_OBJECT_0+1,error);
 }
-Str eventToken(){
-    std::array<UCHAR,16> bytes{};
-    check_hresult(BCryptGenRandom(nullptr,bytes.data(),DWORD(bytes.size()),BCRYPT_USE_SYSTEM_PREFERRED_RNG));
-    Str token;
-    for(auto n:bytes)token+=std::format(L"{:02x}",n);
-    return token;
-}
 winrt::handle createEvent(const Str& name){
     winrt::handle event(CreateEventW(nullptr,TRUE,FALSE,name.c_str()));
     require(event && GetLastError()!=ERROR_ALREADY_EXISTS,"업데이트 확인 이벤트를 만들지 못했습니다.");
@@ -463,86 +578,186 @@ bool acknowledgeUpdate(const Str& token){
     require(ack && commit && confirmed && cleanup && SetEvent(ack.get()),"업데이트 시작을 확인하지 못했습니다.");
     require(WaitForSingleObject(commit.get(),handshakeTimeout)==WAIT_OBJECT_0 && SetEvent(confirmed.get()),
             "업데이트 완료를 확인하지 못했습니다.");
-    // Only the updater knows when it has accepted the receipt and marked the
-    // backup disposable. After confirmation a missed cleanup can wait until next launch.
-    if(WaitForSingleObject(cleanup.get(),handshakeTimeout)==WAIT_OBJECT_0)return true;
-    diag::warn(L"update",L"Commit confirmed, cleanup deferred");
-    return false;
+    // The published marker stays provisional until this child receives
+    // the handoff. A failed release always leaves rollback discoverable.
+    require(WaitForSingleObject(cleanup.get(),handshakeTimeout)==WAIT_OBJECT_0,
+            "업데이트 거래 기록을 확인하지 못했습니다. 앱을 다시 실행하세요.");
+    finishApproval(root/backupName);
+    return true;
 }
-void applyStagedUpdate(const Path& base,const std::function<void()>& restart){
+#include "update_journal.h"
+
+namespace {
+std::optional<Plan> pendingPlan(const Path& base){
+    auto backup=base/backupName,stage=base/stageName;
+    const bool active=existsPlain(backup,true);
+    const bool staged=existsPlain(stage,true) && existsPlain(stage/transactionName,true);
+    if(!active && !staged)return {};
+    checkRoot(base);
+    require(!active || !staged,"업데이트 복구 기록이 중복되었습니다.");
+    if(staged){
+        require(ownedStage(stage),"업데이트 준비 폴더가 잘못되었습니다.");
+        backup=stage/transactionName;
+    }
+    if(completeTransaction(backup))return {};
+    if(existsPlain(backup/journalName,false)){
+        auto plan=readPlan(base,backup);
+        if(plan.phase!=L"preparing"){
+            if(!staged || plan.finalizing() || !existsPlain(backup/L"new/0",false))return plan;
+            // Nothing was ever installed. Only the staging directory changed.
+        }
+    }else{
+        if(!existsPlain(stage,true) || !ownedStage(stage))reportBackup(backup);
+        for(const auto& entry:fs::directory_iterator(backup))
+            if((entry.path().filename()!=L"plan.tmp" && entry.path().filename()!=markerTmp) ||
+               !existsPlain(entry.path(),false))reportBackup(backup);
+    }
+    completeRollback(backup);
+    cleanupUpdate(base);
+    return {};
+}
+}
+bool update::recoverInterrupted(const Path& base){
+    auto plan=pendingPlan(base);
+    if(!plan)return false;
+    restoreTransaction(base,plan->container,*plan);
+    return true;
+}
+
+bool update::beginRecovery(const Path& base){
+    auto plan=pendingPlan(base);
+    if(!plan)return false;
+    const auto& backup=plan->container;
+    if(plan->finalizing()?!existsPlain(backup/L"old/0",false):
+                          existsPlain(backup/L"new"/std::to_wstring(plan->imageSlot),false)){
+        // The mapped executable is still (or already) the original. A
+        // completed rename was verified against the journal in readPlan.
+        restoreTransaction(base,backup,*plan);
+        cleanupUpdate(base);
+        return false;
+    }
+    // The staged updater is the very same image as this replacement.
+    // Reuse it so even failed launches and retries leave no helper copies.
+    auto stage=base/stageName,payload=stage/L"payload",helper=payload/exeName;
+    require(existsPlain(stage,true) && ownedStage(stage) && existsPlain(payload,true) &&
+            existsPlain(helper,false) && setup::fileSha256(base/exeName)==setup::fileSha256(helper),
+            "복구 실행 파일을 확인할 수 없습니다. update_backup을 보존하세요.");
+    launch(helper,L"--recover-update",base);
+    return true;
+}
+
+// The handoff owns the commit point. No fallible journal work follows
+// a successful release of the replacement process.
+static void applyTransaction(const Path& base,const std::function<void(const Str&)>& commitUpdate){
     checkRoot(base);
     auto stage=base/stageName,payload=stage/L"payload",backup=base/backupName;
     require(existsPlain(stage,true) && existsPlain(base/exeName,false),"설치 경로 오류");
     auto files=payloadFiles(payload);
-    createFresh(backup);
-    struct Change {Path ready,target,previous;bool existed;};
+    struct Change {Path relative;bool existed;std::optional<Str> merged;};
     std::vector<Change> changes;
     std::vector<Path> created;
-    size_t moved=0;
-    constexpr DWORD replace=MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH;
-    try{
-        // Copy into private, same-volume paths first. No partial writes to live files.
-        createFresh(backup/L"new");
-        auto prepare=[&](const Path& relative)->Change&{
-            Change change{backup/L"new"/std::to_wstring(changes.size()),base/relative,backup/relative,false};
-            change.existed=existsPlain(change.target,false);
-            if(change.existed){
-                fs::create_directories(change.previous.parent_path());
-                winrt::check_bool(CopyFileW(change.target.c_str(),change.previous.c_str(),TRUE));
-            }
-            return changes.emplace_back(std::move(change));
-        };
-        for(auto& relative:files){
-            auto parent=base;
-            for(auto& part:relative.parent_path()){
-                parent/=part;
-                if(!existsPlain(parent,true)){createFresh(parent);created.push_back(parent);}
-            }
-            auto& change=prepare(relative);
-            auto source=payload/relative;
-            auto name=relative.generic_wstring();
-            if(change.existed && (name==glossaryRelative || name==fastGlossary)){
-                require(fs::file_size(source)<=(16u<<20) && fs::file_size(change.previous)<=(16u<<20),"용어집 크기 초과");
-                Str conflicts;
-                writeNew(change.ready,mergeGlossaryText(readFile(source),readFile(change.previous),&conflicts));
-                if(!conflicts.empty()){
-                    auto& sibling=prepare(relative.parent_path()/conflictName);
-                    Str history;
-                    if(sibling.existed){
-                        require(fs::file_size(sibling.previous)<=(32u<<20),"용어집 충돌 기록 크기 초과");
-                        history=readFile(sibling.previous);
-                        if(!history.empty() && !history.ends_with('\n'))history+=L"\r\n";
-                    }
-                    writeNew(sibling.ready,history+L"# 업데이트에서 공식 번역으로 교체된 이전 용어입니다. 필요한 번역을 복원하세요.\r\n"+conflicts);
+    std::set<Path> planned;
+    // Plan conflict files and missing parents without changing the live tree.
+    for(auto& relative:files){
+        Path parent;
+        for(auto& part:relative.parent_path()){
+            parent/=part;
+            if(!existsPlain(base/parent,true) && planned.insert(parent).second)created.push_back(parent);
+        }
+        auto& change=changes.emplace_back(relative,existsPlain(base/relative,false),std::nullopt);
+        auto source=payload/relative;
+        auto name=relative.generic_wstring();
+        if(change.existed && (name==glossaryRelative || name==fastGlossary)){
+            require(fs::file_size(source)<=(16u<<20) && fs::file_size(base/relative)<=(16u<<20),"용어집 크기 초과");
+            Str conflicts;
+            change.merged=mergeGlossaryText(readFile(source),readFile(base/relative),&conflicts);
+            if(!conflicts.empty()){
+                auto sibling=relative.parent_path()/conflictName;
+                bool existed=existsPlain(base/sibling,false);
+                Str history;
+                if(existed){
+                    require(fs::file_size(base/sibling)<=(32u<<20),"용어집 충돌 기록 크기 초과");
+                    history=readFile(base/sibling);
+                    if(!history.empty() && !history.ends_with('\n'))history+=L"\r\n";
                 }
-            }else winrt::check_bool(CopyFileW(source.c_str(),change.ready.c_str(),TRUE));
+                changes.emplace_back(sibling,existed,history+L"# 업데이트에서 공식 번역으로 교체된 이전 용어입니다. 필요한 번역을 복원하세요.\r\n"+conflicts);
+            }
         }
+    }
+    Str entries;
+    for(auto& dir:created)entries+=L"D "+dir.generic_wstring()+L"\n";
+    for(auto& change:changes)entries+=(change.existed?L"R ":L"A ")+change.relative.generic_wstring()+L"\n";
+    require(!existsPlain(backup,true) && ownedStage(stage),"업데이트 백업 경로 오류");
+    const auto active=backup;
+    backup=stage/transactionName;
+    // A backup's ownership record is the preparing journal, never a
+    // completion marker. Publish it before its fixed name becomes visible.
+    createFresh(backup,[&](const Path& tmp){publishPlan(tmp,L"preparing",entries);});
+    bool applying=false;
+    try{
+        createPrivateDirectory(backup/L"new");
+        createPrivateDirectory(backup/L"dirs");
+        for(size_t i=0;i<created.size();++i)createPrivateDirectory(backup/L"dirs"/std::to_wstring(i));
+        entries.clear();
+        for(auto& dir:created)entries+=L"D "+dir.generic_wstring()+L"\n";
+        size_t slot=0;
         for(auto& change:changes){
-            winrt::check_bool(MoveFileExW(change.ready.c_str(),change.target.c_str(),replace));
-            ++moved;
+            auto ready=backup/L"new"/std::to_wstring(slot++);
+            auto previous=backup/change.relative;
+            if(change.existed){
+                fs::create_directories(previous.parent_path());
+                winrt::check_bool(CopyFileW((base/change.relative).c_str(),previous.c_str(),TRUE));
+            }
+            entries+=(change.existed?L"R ":L"A ")+change.relative.generic_wstring();
+            if(change.existed)entries+=L" "+fingerprint(previous);
+            entries+=L"\n";
+            if(change.merged)writeNew(ready,*change.merged);
+            else winrt::check_bool(CopyFileW((payload/change.relative).c_str(),ready.c_str(),TRUE));
         }
-        if(restart)restart();
+        publishPlan(backup,L"applying",entries);
+        require(readPlan(base,backup).imageSlot==0,"업데이트 실행 파일 교체 순서 오류");
+        slot=0;
+        for(auto& change:changes){
+            auto ready=backup/L"new"/std::to_wstring(slot++);
+            winrt::check_bool(MoveFileExW(ready.c_str(),(base/change.relative).c_str(),
+                MOVEFILE_WRITE_THROUGH|(change.existed?MOVEFILE_REPLACE_EXISTING:0)));
+            if(slot==1){
+                // Before this point a legacy binary can discard staging.
+                // After the EXE move the new binary recognizes both locations.
+                applying=true;
+                winrt::check_bool(MoveFileExW(backup.c_str(),active.c_str(),MOVEFILE_WRITE_THROUGH));
+                backup=active;
+                // Consume directory slots too, so a crash immediately after
+                // the EXE swap cannot remove a folder created by the user.
+                for(size_t i=0;i<created.size();++i){
+                    auto dir=backup/L"dirs"/std::to_wstring(i);
+                    winrt::check_bool(MoveFileExW(dir.c_str(),(base/created[i]).c_str(),MOVEFILE_WRITE_THROUGH));
+                }
+            }
+        }
+        writeNew(backup/approvalFence,L"");
+        // Full backup hashing is finished before the child even launches.
+        const auto verified=readPlan(base,backup);
+        commitUpdate(update::journalText(verified.phase,verified.records));
     }catch(const ReplacementStillRunning&){
-        // Never replace live files under a process whose exit could not be confirmed.
         reportBackup(backup);
     }catch(...){
-        bool recovered=true;
-        while(moved){
-            auto& change=changes[--moved];
-            // Restore from a copy so an incomplete rollback leaves the entire backup intact.
-            if(change.existed){
-                if(!CopyFileW(change.previous.c_str(),change.ready.c_str(),TRUE) ||
-                   !MoveFileExW(change.ready.c_str(),change.target.c_str(),replace))recovered=false;
-            }else if(!DeleteFileW(change.target.c_str()))recovered=false;
+        if(applying)restoreTransaction(base,backup,readPlan(base,backup));
+        else{
+            // No live move succeeded. Keep failures confined to staging.
+            if(existsPlain(backup/journalName,false))readPlan(base,backup);
+            completeRollback(backup);
+            removeOwned(backup);
         }
-        for(auto it=created.rbegin();it!=created.rend();++it)
-            if(!RemoveDirectoryW(it->c_str()))recovered=false;
-        // An interrupted transaction or failed rollback must never be garbage-collected.
-        if(!recovered)reportBackup(backup);
-        writeNew(backup/marker,L"");
         throw;
     }
-    if(!attempt([&]{writeNew(backup/marker,L"");}))diag::warn(L"update",L"Backup retained");
+}
+void applyStagedUpdate(const Path& base,const std::function<void()>& restart){
+    applyTransaction(base,[&](const Str&){
+        if(restart)restart();
+        update::publishCompletion(base/backupName);
+        finishApproval(base/backupName);
+    });
 }
 namespace {
 INT_PTR CALLBACK failureDialog(HWND h,UINT msg,WPARAM wp,LPARAM lp){
@@ -562,7 +777,7 @@ int runUpdater(HINSTANCE instance,const Path& target,const Path& executable,cons
     try{
         checkRoot(target);
         auto stage=target/stageName,payload=stage/L"payload",manifest=stage/L"manifest.json";
-        require(existsPlain(stage,true) && existsPlain(payload,true) && existsPlain(stage/marker,false) &&
+        require(existsPlain(stage,true) && existsPlain(payload,true) && ownedStage(stage) &&
                 existsPlain(payload/exeName,false) && executable==payload/exeName &&
                 fs::canonical(executable)==executable && existsPlain(manifest,false) && fs::file_size(manifest)<65536,
                 "업데이트 실행 경로가 올바르지 않습니다.");
@@ -598,7 +813,8 @@ int runUpdater(HINSTANCE instance,const Path& target,const Path& executable,cons
         auto confirmed=createEvent(confirmedPrefix+token);
         auto cleanup=createEvent(cleanupPrefix+token);
         winrt::handle child;
-        applyStagedUpdate(target,[&]{
+        applyTransaction(target,[&](const Str& verifiedJournal){
+            auto backup=target/backupName;
             // Keep the singleton handle open during handoff, so ordinary launches
             // still take the existing-instance path even between the two owners.
             winrt::check_bool(ReleaseMutex(mutex.get()));
@@ -607,9 +823,22 @@ int runUpdater(HINSTANCE instance,const Path& target,const Path& executable,cons
                 child=launch(image,L"--post-update-cleanup "+token,target);
                 // First-use DirectML graph compilation can exceed a commit handshake.
                 waitForChildSignal(child.get(),ack.get(),"새 앱이 시작되지 않아 이전 버전으로 복구합니다.",45000);
-                if(beforeCommit)beforeCommit(target,child.get());
+                auto inspection=beforeCommit?beforeCommit(target,child.get(),false):winrt::handle{};
                 winrt::check_bool(SetEvent(commit.get()));
                 waitForChildSignal(child.get(),confirmed.get(),"새 앱의 업데이트 완료 응답이 없어 이전 버전으로 복구합니다.");
+                if(beforeCommit)beforeCommit(target,child.get(),true);
+                // Compare only the bounded, previously verified journal on
+                // this short timer. Recovery rehashes every backup on error.
+                auto journal=backup/journalName;
+                require(existsPlain(journal,false) && fs::file_size(journal)==verifiedJournal.size() &&
+                        readFile(journal)==verifiedJournal,"업데이트 승인 중 복구 기록이 변경되었습니다.");
+                auto requireLive=[&]{
+                    require(WaitForSingleObject(child.get(),0)==WAIT_TIMEOUT,"승인 중 새 앱이 종료되었습니다.");
+                };
+                requireLive();
+                update::publishCompletion(backup);
+                requireLive();
+                winrt::check_bool(SetEvent(cleanup.get()));
             }catch(...){
                 // Only the child we just created can still be loading the new image.
                 if(child && WaitForSingleObject(child.get(),0)!=WAIT_OBJECT_0){
@@ -619,10 +848,11 @@ int runUpdater(HINSTANCE instance,const Path& target,const Path& executable,cons
                 auto wait=WaitForSingleObject(mutex.get(),10000);
                 owned=wait==WAIT_OBJECT_0 || wait==WAIT_ABANDONED;
                 if(!owned)throw ReplacementStillRunning{};
+                // The child has not removed approvalFence. If the provisional
+                // marker is locked, recovery will retry its removal next launch.
                 throw;
             }
         });
-        if(!SetEvent(cleanup.get()))OutputDebugStringW(L"Update cleanup deferred until next launch");
         return 0;
     }catch(...){
         auto message=L"업데이트에 실패했습니다. "+errorText();

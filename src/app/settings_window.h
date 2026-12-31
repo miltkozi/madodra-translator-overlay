@@ -1,5 +1,5 @@
 #pragma once
-#include "config.h"
+#include "app_controller.h"
 namespace md {
 enum Command:int{
     story=1,scan,edit,visible,original,terms,autoScan,
@@ -11,6 +11,13 @@ enum Command:int{
 struct Status{
     bool busy=false,linked=false,online=false,hidden=false,scanning=false;
     std::optional<SetupBackend> activeServer;
+    ManagedIssue issue=ManagedIssue::none;
+    bool hasManagedJob()const{return activeServer || issue!=ManagedIssue::none;}
+    const wchar_t* serverButton()const{
+        if(busy)return L"처리 중…";
+        if(issue==ManagedIssue::stopFailed)return L"중지 재시도";
+        return hasManagedJob()?L"서버 중지":L"서버 시작";
+    }
     Str serverName(const Config&)const;
     const wchar_t* glossaryNotice(const Config&)const;
     Str pendingNotice(const Config&)const;

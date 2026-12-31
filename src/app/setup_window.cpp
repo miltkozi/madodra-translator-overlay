@@ -62,9 +62,10 @@ void SetupWindow::createHidden(HINSTANCE instance,HWND owner,const HardwareProbe
         layout(GetDpiForWindow(window));refresh();
     }catch(...){DestroyWindow(window);window=nullptr;throw;}
 }
-void SetupWindow::show(HINSTANCE instance,HWND owner,Apply callback){
+void SetupWindow::show(HINSTANCE instance,HWND owner,Apply callback,std::function<void()> refreshAfterCommit){
     if(!window){
-        apply=std::move(callback);
+        saveSettings=std::move(callback);
+        afterCommit=std::move(refreshAfterCommit);
         createHidden(instance,owner,probeHardware(root));
         RECT r{};GetWindowRect(owner,&r);layout(GetDpiForWindow(window),&r);
     }
@@ -213,7 +214,7 @@ void SetupWindow::begin(){
         worker=std::jthread([this,request,base=root]{
             workerResult=attempt([&]{
                 Apartment apartment;
-                installSetup(base,request,stop,[&](const SetupProgress& info){
+                modelUpdates=installSetup(base,request,stop,[&](const SetupProgress& info){
                     std::lock_guard lock(guard);pending=info;
                 });
             });
@@ -222,12 +223,23 @@ void SetupWindow::begin(){
         active=true;SetFocus(GetDlgItem(window,IDCANCEL));
     }catch(...){KillTimer(window,1);throw;}
 }
-Result<void> setup::finishSetup(Result<void> transfer,bool cancelled,const std::function<void()>& apply){
+Result<void> setup::finishSetup(Result<void> transfer,bool cancelled,const std::function<void()>& commit,
+                               const std::function<void()>& afterCommit,Str* warning){
     // A rollback failure carries the retained backup path, even when Stop
     // was the original cause. Never replace a worker error with cancellation.
     if(!transfer)return transfer;
     if(cancelled)return std::unexpected(Error{L"설치를 취소했습니다. 설정은 그대로 유지됩니다."});
-    return attempt(apply);
+    auto result=attempt(commit);
+    if(result && afterCommit){
+        // Commit has already returned and the new config is on disk.
+        // Refresh failures cannot undo a successfully installed model.
+        auto refreshed=attempt(afterCommit);
+        if(!refreshed){
+            diag::warn(L"setup",L"Post-install refresh failed: {}",diag::detail(refreshed.error().message));
+            if(warning)*warning=L"설치 완료 · 화면 갱신 실패. 앱을 다시 시작하세요. "+refreshed.error().message;
+        }
+    }
+    return result;
 }
 void SetupWindow::poll(){
     if(!active)return;
@@ -237,15 +249,20 @@ void SetupWindow::poll(){
         InvalidateRect(window,nullptr,FALSE);return;
     }
     KillTimer(window,1);worker.join();active=false;
+    Str warning;
     auto result=setup::finishSetup(std::move(workerResult),stop.load(),[&]{
-        apply({vulkan?SetupBackend::LlamaCppVulkan:SetupBackend::Plamo3Fast,model,!vulkan && rec.blackwell,draft});
-    });
+        modelUpdates->apply([&]{
+            saveSettings({vulkan?SetupBackend::LlamaCppVulkan:SetupBackend::Plamo3Fast,model,!vulkan && rec.blackwell,draft});
+        });
+    },afterCommit,&warning);
+    modelUpdates.reset();
     completed=result.has_value();
     if(completed)diag::info(L"setup",L"Installation complete");
     else if(stop)diag::warn(L"setup",L"Installation cancelled");
     else diag::error(L"setup",L"Installation or apply failed: {}",diag::detail(result.error().message));
     progress={completed?L"설치 완료 · 다음 서버 시작부터 적용됩니다.":result.error().message};
-    if(!completed){
+    if(!completed || !warning.empty()){
+        if(completed)progress.status=std::move(warning);
         SetWindowTextW(errorField,progress.status.c_str());
         SendMessageW(errorField,EM_SETSEL,0,0);
         ShowWindow(errorField,SW_SHOWNA);

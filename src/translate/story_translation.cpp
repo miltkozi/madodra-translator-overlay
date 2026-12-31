@@ -51,7 +51,7 @@ Result<void> translateStory(Blocks& blocks,const StoryRequest& ask,Cache& cache,
 Result<void> translate(Blocks& blocks,Server& server,Cache& cache,History& history,int turns,Cancel stop,
                        PendingWrites* staged,TranslationCoordinator coordinator,unsigned slots,bool* translated){
     if(translated)*translated=false;
-    const auto batch=server.beginBatch(blocks);
+    const auto batch=server.beginBatch(blocks,true);
     return translateStory(blocks,[&](const Str& input,const History& context,const Cancel& cancel,bool ui){
         return server.translate(input,context,cancel,ui,batch,true);
     },cache,history,turns,std::move(stop),staged,server.cacheKeys(),[&](bool ok,std::wstring_view item){

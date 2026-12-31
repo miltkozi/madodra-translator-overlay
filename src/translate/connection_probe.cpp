@@ -44,15 +44,18 @@ bool translation_detail::ProviderConnection::healthy(Cancel stop){
 
 // Each probe owns its session. It never reads the scan worker or posts a
 // result into a window that might have gone away while WinHTTP was waiting.
-void ConnectionProbe::testServer(const Config& config,Cancel stop,Clock::time_point deadline){
+HealthModel ConnectionProbe::testServer(const Config& config,Cancel stop,Clock::time_point deadline){
     Apartment apartment;
     Server client(config);
+    if(config.provider==TranslateProvider::Local && config.installed)
+        return client.probeModel(config.installed->backend,std::move(stop),deadline);
     client.testConnection(std::move(stop),deadline);
+    return {};
 }
 void ConnectionProbe::start(const Config& config,unsigned generation,unsigned launch,
                             std::function<void()> wake,Clock::time_point limit){
-    dispatch(config.provider,generation,launch,std::move(wake),limit,[config,check=connect](Cancel stop,Clock::time_point deadline){
-        check(config,std::move(stop),deadline);
+    dispatch(config.provider,generation,launch,std::move(wake),limit,[this,config,check=connect](Cancel stop,Clock::time_point deadline){
+        result.identity=check(config,std::move(stop),deadline);
     });
 }
 void ConnectionProbe::dispatch(TranslateProvider provider,unsigned generation,unsigned launch,

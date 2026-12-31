@@ -44,8 +44,9 @@ void AppController::startThread(HWND handle,bool probe,bool restoreManaged,bool 
     {
         std::lock_guard guard(lock);
         receiver=handle;state.config=cfg;state.translationGeneration=1;idleProbe=probe;
-        acceptingClears=!probe;
-        activeServer=std::nullopt;online=false;
+        activated=!verifyOcr;
+        acceptingClears=!probe && activated;
+        activeServer=std::nullopt;managedIssue=ManagedIssue::none;online=false;
         pending.finish(generation);
         if(!probe && !verifyOcr && (restoreManaged || cfg.autostart) && managedEndpoint(cfg))pending.queue(Intent::start,generation);
     }
@@ -57,7 +58,7 @@ void AppController::startThread(HWND handle,bool probe,bool restoreManaged,bool 
         }catch(...){
             {
                 std::lock_guard guard(lock);
-                online=false;activeServer=std::nullopt;speed=0;
+                online=false;activeServer=std::nullopt;managedIssue=ManagedIssue::none;speed=0;
                 activeBackend.clear();activeModel.clear();activeTier.clear();activeStatus.clear();
                 pending.finish(generation);
                 acceptingClears=false;
@@ -73,6 +74,13 @@ void AppController::startThread(HWND handle,bool probe,bool restoreManaged,bool 
 void AppController::waitForStartup(){
     startup.wait(Startup::pending);
     require(startup==Startup::ready,"작업 스레드를 시작하지 못했습니다.");
+}
+void AppController::activate(){
+    std::lock_guard guard(lock);
+    require(startup==Startup::ready && !closing,"작업 스레드 활성화 실패");
+    activated=true;
+    acceptingClears=!idleProbe;
+    wake.notify_all();
 }
 AppController::~AppController(){shutdown();}
 void AppController::shutdown(){
@@ -94,8 +102,11 @@ void AppController::update(Target game,bool active,bool manual,bool skipUi){
     // snapshots. Focus, target, and next-launch installation edits leave it intact.
     auto translationGeneration=state.translationGeneration;
     if(!cfg.sameTranslation(state.config)){
-        pending.finish(generation);
-        online=false;activeServer=std::nullopt;speed=0;
+        // A stop follows the owned process, even across provider changes.
+        if(pending.forSnapshot(generation)!=Intent::stop)pending.finish(generation);
+        online=false;speed=0;
+        if(activeServer.load() && managedIssue==ManagedIssue::none)managedIssue=ManagedIssue::unknown;
+        activeServer=std::nullopt;
         ++translationGeneration;
     }
     state={cfg,game,active,manual,skipUi,prepareAfter,translationGeneration};
@@ -105,10 +116,20 @@ void AppController::setSpeed(unsigned translationGeneration,int tokensPerSecond)
     std::lock_guard guard(lock);
     if(!closing && state.translationGeneration==translationGeneration)speed=tokensPerSecond;
 }
+void AppController::retireManagedJobLocked(){
+    // Only the worker owns launches. A confirmed exit also retires stop
+    // requests queued after its snapshot, without consuming a newer start.
+    const bool stopping=pending.forSnapshot(generation)==Intent::stop;
+    if(!hasManagedJob() && !stopping)return;
+    if(stopping)pending.finish(generation);
+    activeServer=std::nullopt;
+    managedIssue=ManagedIssue::none;
+    PostMessageW(receiver,ready,0,0);
+}
 void AppController::toggleServer(){
     std::lock_guard guard(lock);
-    if(!closing && !idleProbe && startup!=Startup::failed && !pending.busy() && managedEndpoint(state.config)){
-        pending.queue(activeServer.load()?Intent::stop:Intent::start,generation);
+    if(!closing && activated && !idleProbe && startup!=Startup::failed && !pending.busy() && (managedEndpoint(state.config) || hasManagedJob())){
+        pending.queue(hasManagedJob()?Intent::stop:Intent::start,generation);
         wake.notify_one();
     }
 }

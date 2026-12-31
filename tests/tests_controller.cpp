@@ -177,6 +177,132 @@ struct WorkerTestAccess {
                    L"Leaving the solo guide for combat cannot repaint dialogue over battle");
     }
 
+    static void naturalExitDuringSwitch(TestSuite& suite){
+        for(bool retry:{false,true}){
+            AppController app;
+            app.cfg.installed=InstalledServer{SetupBackend::Plamo3Fast,SetupModel::Eight};
+            app.state.config=app.cfg;
+            AppController::Worker worker(app,app.cfg,true);
+            worker.probe=false;
+            worker.task=app.state;
+            worker.seen=app.generation;
+            app.activeServer=SetupBackend::Plamo3Fast;
+            app.online=true;
+            worker.server.recordLaunch(app.cfg,[&]{
+                // The user changes providers inside the worker's liveness
+                // sample, before the natural exit can be published.
+                app.cfg.provider=TranslateProvider::OpenAiCompat;
+                app.cfg.externalEndpoint=L"http://127.0.0.1:18083";
+                app.cfg.externalModel=L"after-exit";
+                app.update({},false,false);
+                if(retry)app.toggleServer();
+                return JobState::stopped;
+            });
+            worker.serviceServer();
+            bool retired=!app.hasManagedJob() && !app.busy() && !app.online && !worker.server.managedLaunchRecorded();
+            worker.seen=app.generation;
+            worker.task=app.state;
+            worker.serviceServer();
+            suite.test(retired && !app.busy() && app.online && !app.hasManagedJob() &&
+                       worker.server.cacheKeys().ui.contains(L"after-exit"),
+                       retry?L"Provider switch retires stop queued during natural exit":
+                             L"Provider switch retires unknown job despite stale health generation");
+        }
+    }
+    static void changingProviderWhileStopping(TestSuite& suite){
+        AppController app;
+        app.cfg.installed=InstalledServer{SetupBackend::Plamo3Fast,SetupModel::Two};
+        app.state.config=app.cfg;
+        AppController::Worker worker(app,app.cfg,true);
+        worker.probe=false;
+        worker.server.recordLaunch(app.cfg,[]{return JobState::running;});
+        app.activeServer=SetupBackend::Plamo3Fast;
+        int attempts=0;
+        worker.stopLocal=[&]{
+            if(++attempts<=5)throw std::runtime_error("busy");
+            worker.server.shutdown();
+        };
+        app.cfg.provider=TranslateProvider::OpenAiCompat;
+        app.cfg.externalEndpoint=L"http://127.0.0.1:18083";
+        app.cfg.externalModel=L"changed";
+        auto update=[&]{
+            app.update({},false,false);
+            worker.seen=app.generation;
+            worker.task=app.state;
+        };
+        update();
+        bool blocked=true;
+        for(int i=0;i<5;++i){
+            worker.nextHealth=Clock::now();
+            worker.serviceServer();
+            blocked&=worker.local.phase==LocalStartup::Phase::stopping && !app.online && !app.busy() &&
+                     app.managedIssue==ManagedIssue::stopFailed && worker.server.managedLaunchRecorded() &&
+                     worker.translationGeneration!=app.state.translationGeneration;
+        }
+        app.cfg.externalModel=L"latest";
+        update();
+        blocked&=app.managedIssue==ManagedIssue::stopFailed;
+        app.toggleServer();
+        blocked&=app.busy();
+        worker.serviceServer();
+        suite.test(blocked && attempts==6 && !worker.local.active() && !app.hasManagedJob() && app.online &&
+                   worker.translationGeneration==app.state.translationGeneration &&
+                   worker.server.cacheKeys().ui.contains(L"latest"),
+                   L"Changing providers preserves stop retries until confirmed, then uses latest settings");
+    }
+
+    static void stopRecovery(TestSuite& suite){
+        AppController app;
+        app.cfg.installed=InstalledServer{SetupBackend::Plamo3Fast,SetupModel::Two};
+        app.cfg.autoUi=true;
+        app.state.config=app.cfg;
+        AppController::Worker worker(app,app.cfg,true);
+        worker.task=app.state;
+        worker.probe=false;
+        worker.seen=app.generation;
+        auto state=JobState::running;
+        worker.server.recordLaunch(app.cfg,[&]{return state;});
+        worker.server.matchesListener=[]{return false;};
+        worker.serviceServer();
+        suite.test(worker.jobUnconfirmed && !app.online && app.managedIssue==ManagedIssue::unmatched &&
+                   !attempt([&]{return worker.server.cacheKeys();}),L"Launcher alone cannot claim another listener's model");
+        state=JobState::unknown;
+        worker.serviceServer();
+        app.toggleServer();
+        suite.test(app.managedIssue==ManagedIssue::unknown && !app.activeServer.load() && app.busy() &&
+                   app.pending.forSnapshot(worker.seen)==ServerIntent::Action::stop,L"Unknown job remains stoppable");
+        int stops=0;
+        worker.stopLocal=[&]{
+            if(++stops==1)throw std::runtime_error("busy");
+            if(stops==3)worker.server.shutdown();
+        };
+        worker.serviceServer();
+        bool retained=app.managedIssue==ManagedIssue::stopFailed && !app.busy() &&
+                      worker.local.phase==LocalStartup::Phase::stopping && !worker.connectionProbe.running();
+        worker.nextHealth=Clock::now();
+        worker.serviceServer();
+        retained&=app.managedIssue==ManagedIssue::stopFailed && worker.jobUnconfirmed && stops==2;
+        app.toggleServer();
+        worker.serviceServer();
+        suite.test(retained && !app.hasManagedJob() && !app.busy() && !worker.local.active() && stops==3,
+                   L"Stop retries exceptions and incomplete exits independently of health until confirmed");
+        auto now=Clock::now();
+        worker.retryLabelsAt=now+2s;
+        worker.pollLabelRetry(now);
+        bool analyzing=worker.s.scheduler.retry<=now && !worker.s.scheduler.automatic.isPending();
+        worker.pollLabelRetry(now+2s);
+        suite.test(analyzing && worker.s.scheduler.automatic.isPending(),L"Label retry allows scene analysis before its deadline");
+        worker.s.scheduler.automatic.cancel();
+        worker.failedAutoUi=true;
+        worker.onlineAgain();
+        bool scheduled=worker.s.scheduler.automatic.isUrgent() && worker.s.scheduler.automatic.isPending();
+        worker.s.scheduler.automatic.cancel();
+        worker.onlineAgain();
+        worker.failedAutoUi=true;worker.task.skipUi=true;worker.onlineAgain();
+        worker.failedAutoUi=true;worker.task.skipUi=false;worker.task.manual=true;worker.onlineAgain();
+        suite.test(scheduled && !worker.s.scheduler.automatic.isPending(),
+                   L"Online recovery schedules one failed automatic UI and preserves dismissal and manual requests");
+    }
     static void managedExit(TestSuite& suite){
         Server server(Config{});
         server.job.attach(CreateJobObjectW(nullptr,nullptr));
@@ -349,7 +475,13 @@ struct WorkerTestAccess {
         suite.test(server.cacheKeys().ui==L"ui|" && server.cacheKeys().story==L"story|",
                    L"An installed model alone cannot identify an independent local server");
         bool running=true;
-        auto launch=[&]{server.recordLaunch(config,[&]{return running?JobState::running:JobState::stopped;});};
+        auto launch=[&]{
+            server.recordLaunch(config,[&]{return running?JobState::running:JobState::stopped;});
+            auto installed=*config.installed;
+            require(!attempt([&]{return server.cacheKeys();}),"Managed keys leaked before health");
+            require(server.confirmModel({modelFilename(installed.model),
+                    installed.draft?modelFilename(SetupModel::Small):Str{}}),"Managed health fixture");
+        };
         launch();
         auto eight=server.cacheKeys();
         cache.set(eight.ui+L"注文",L"주문");
@@ -458,8 +590,24 @@ struct WorkerTestAccess {
             state=JobState::running;
             worker.nextHealth=Clock::now()+5s;
             worker.serviceServer();
-            suite.test(deferred && !worker.jobUnconfirmed && worker.server.cacheKeys().ui.starts_with(L"local|plamo3|"),
-                       L"Unknown job defers scan before OCR and resumes with managed keys only");
+            deferred&=worker.jobUnconfirmed && !attempt([&]{return worker.server.cacheKeys();});
+            auto reply=[&](SetupModel reported){
+                worker.connectionProbe.connect=[reported](const Config&,Cancel,Clock::time_point){
+                    return HealthModel{modelFilename(reported),{}};
+                };
+                worker.nextHealth=Clock::now();
+                worker.serviceServer();
+                auto deadline=Clock::now()+2s;
+                while(!worker.connectionProbe.ready() && Clock::now()<deadline)Sleep(1);
+                require(worker.connectionProbe.ready(),"Managed model probe timeout");
+                worker.serviceServer();
+            };
+            reply(SetupModel::Eight);
+            suite.test(deferred && !app.online && worker.jobUnconfirmed && !attempt([&]{return worker.server.cacheKeys();}),
+                       L"Unknown to running blocks scanning until matching model health");
+            reply(SetupModel::Two);
+            suite.test(!worker.jobUnconfirmed && app.online && worker.server.cacheKeys().ui.starts_with(L"local|plamo3|"),
+                       L"Matching model health resumes managed scans");
         }
         healthState(suite,TranslateProvider::Local);
         healthState(suite,TranslateProvider::RemotePlamo);
@@ -578,6 +726,7 @@ struct WorkerTestAccess {
                 WaitForSingleObject(release.get(),3000);
             }
             if(check<=3)throw std::runtime_error("not ready");
+            return HealthModel{modelFilename(SetupModel::Eight),modelFilename(SetupModel::Small)};
         };
         auto awaitProbe=[&]{
             std::unique_lock guard(app.lock);
@@ -681,6 +830,75 @@ struct WorkerTestAccess {
         suite.test(app.online && worker.server.isConfiguredReady() &&
                    worker.server.failure().kind==FailureKind::None,L"Transient initialization retries after backoff");
     }
+    static void pendingSkip(TestSuite& suite){
+        // Keep captured PC Skip controls and reproduce the opening
+        // player's shallower gutters and visible picture seams.
+        const auto source=root/L"refs/jp/스크린샷 2026-12-26 220357.png";
+        if(!suite.hasFixture(source))return;
+        auto opening=OwnedFrame::load(source);
+        auto v=opening.view();
+        for(int y=0;y<v.h;++y){
+            const int row=y*1080/v.h;
+            if(row>=1020 && row<1064)continue;
+            auto first=opening.data.begin()+size_t(v.y+y)*opening.w+v.x;
+            if(row<140 || row>=940)std::fill_n(first,v.w,0xff000000u);
+            else if(row<180 || row>890)std::fill_n(first,v.w,0xff707070u);
+        }
+        AppController app;
+        app.cfg.cinematic=false;
+        app.cfg.story=false;
+        app.cfg.cache=(suite.scratch/L"pending-skip.json").wstring();
+        AppController::Worker worker(app,app.cfg,true);
+        worker.cfgNow=app.cfg;
+        worker.frameContext.view=v;
+        AppController::StoryPipeline story{worker};
+        auto next=storyLayout(app.cfg,opening,v);
+        auto cancel=[&](const Config& prior){
+            worker.frameContext.layout=prior;
+            return story.storyLayoutChanged(opening);
+        };
+        auto displaced=app.cfg;displaced.subtitles=true;
+        suite.test(guideLayout(opening,v)==GuideLayout::SkipOnly && !opening.movie(v) && next.subtitles &&
+             cancel(app.cfg) && cancel(displaced) && !cancel(next),
+             std::format(L"Cinematic off / solo Skip={}, movie={}, letterbox={}, subtitles={}",
+                     guideLayout(opening,v)==GuideLayout::SkipOnly,opening.movie(v),letterboxMovie(opening,v),next.subtitles));
+    }
+
+    static void verifyBeforeActivation(TestSuite& suite){
+        AppController app;
+        auto file=suite.scratch/L"validation-cache.json";
+        auto backup=file;backup+=L".corrupt";
+        saveFile(file,L"[");
+        app.cfg.cache=file.wstring();
+        app.cfg.ocrBackend=L"gpu#9999";
+        app.cfg.ocrModel=L"v5";
+        app.cfg.provider=TranslateProvider::OpenAiCompat;
+        app.cfg.externalEndpoint=L"http://127.0.0.1:18083";
+        app.cfg.externalModel=L"activation-test";
+        app.startThread(nullptr,false,false,true);
+        auto verified=attempt([&]{app.waitForStartup();});
+        auto native=winrt::Windows::Media::Ocr::OcrEngine::TryCreateFromLanguage(
+            winrt::Windows::Globalization::Language(L"ja"));
+        suite.test(bool(verified)==bool(native),L"Update accepts missing GPU exactly when Japanese WinRT is available");
+        if(!verified){
+            app.shutdown();
+            app.cfg.ocrBackend=replayGpu();
+            app.startThread(nullptr,false,false,true);
+            app.waitForStartup();
+        }
+        app.clearCache();
+        app.toggleServer();
+        Sleep(100);
+        suite.test(!app.busy() && !app.online && !app.clearRequested && !fs::exists(backup) && readFile(file)==L"[",
+                   L"Verification holds real worker, cache repair and commands before activation");
+        app.activate();
+        auto deadline=Clock::now()+4s;
+        while(!app.online && Clock::now()<deadline)Sleep(10);
+        app.shutdown();
+        suite.test(app.online && fs::exists(backup) && readFile(backup)==L"[",
+                   L"Activation opens writable cache and starts service loop");
+    }
+
     static void serviceFailures(TestSuite& suite){
         AppController app;
         app.cfg.cache=(suite.scratch/L"service-worker.json").wstring();
@@ -1167,6 +1385,11 @@ void TestSuite::controller() {
     WorkerTestAccess::battleCommit(*this);
     WorkerTestAccess::apartmentRetry(*this);
     WorkerTestAccess::modelKeys(*this);
+    WorkerTestAccess::pendingSkip(*this);
+    WorkerTestAccess::verifyBeforeActivation(*this);
+    WorkerTestAccess::naturalExitDuringSwitch(*this);
+    WorkerTestAccess::changingProviderWhileStopping(*this);
+    WorkerTestAccess::stopRecovery(*this);
     WorkerTestAccess::managedExit(*this);
     WorkerTestAccess::speedGeneration(*this);
     WorkerTestAccess::probes(*this);
