@@ -2,8 +2,15 @@
 #include "scan_state.h"
 #include "ui_ocr.h"
 #include "test_frames.h"
+#include "../ocr_gpu/madodra_ocr_gpu.h"
 
 namespace md {
+namespace ocr_detail {
+madodra_ocr_adapter_t chooseOcrAdapter(std::wstring_view,madodra_ocr_adapter_t,
+                                      std::span<const madodra_ocr_adapter_t>);
+bool selectSubtitles(const Frame&,Rect,const LayoutConfig&,std::wstring_view,std::optional<Block>&,
+                     const std::function<Blocks(const Frame&,Rect,bool)>&);
+}
 namespace {
 struct GpuTiming {
     double prepareMs{},scanMs{};
@@ -47,6 +54,123 @@ Result<Blocks> TimedOcr::scan(const Frame& frame,Rect view,const Config& config,
     return result;
 }
 void TestSuite::storyShort(){
+    {
+        OwnedFrame f(1920,1080);
+        const auto v=f.rect();
+        auto fill=[](OwnedFrame& frame,Rect area,uint32_t color){
+            for(int y=area.y;y<area.bottom();++y)
+                std::fill_n(frame.data.data()+size_t(y)*frame.w+area.x,area.w,color);
+        };
+        fill(f,{0,240,1920,560},0xff447799u);
+        auto layout=cfg.layout(true,true);
+        const auto band=layout.regions[1].pixels(v);
+        const Rect top{840,922,240,32},bottom{720,974,480,32};
+        auto line=[](Rect r){return Block{BlockKind::Dialogue,r,L"そうだよ",{},{r}};};
+        const Blocks complete{line(top),line(bottom)};
+        Blocks wideRows=complete;
+        auto check=[&](const Frame& frame,Blocks narrow,Str expected,Str description,std::wstring_view tier=L"5S"){
+            Str calls;
+            std::optional<Block> body;
+            auto ok=ocr_detail::selectSubtitles(frame,v,layout,tier,body,[&](const Frame& input,Rect,bool wide){
+                if(&input!=&frame){calls+=L"R";return Blocks{};}
+                calls+=wide?L"W":L"N";
+                return wide?wideRows:narrow;
+            });
+            test((expected.empty() || frame.film(v)) && !frame.movie(v) && ok && calls==expected &&
+                 (expected.empty()?!body:body && body->lines.size()==wideRows.size() &&
+                  body->ja.starts_with(wideRows.front().ja)),
+                 L"Film detector / "+description+L" / "+calls);
+        };
+        check(f,complete,L"",L"blank bar rejects hallucinated text without inference");
+        fill(f,band,0xff101010u);
+        check(f,complete,L"",L"solid level-16 bar skips OCR");
+        fill(f,band,0xff060606u);
+        check(f,complete,L"",L"uniform near-black bar skips OCR");
+        fill(f,{band.x,960,band.w,24},0xff0f0f0fu);
+        check(f,complete,L"",L"uniform scanlines ignore a lifted player gutter");
+        fill(f,{938,964,44,16},0xff1e1e1eu);
+        check(f,{},L"W",L"luminance 30 strokes over a 15 background");
+        wideRows={line({910,954,100,24})};
+        wideRows.front().ja=L"ここにいるよ";
+        for(unsigned lum:{128u,30u}){
+            fill(f,band,0xff000000u);
+            if(lum==30)fill(f,{band.x,948,band.w,40},0xff101010u);
+            Canvas canvas(f);
+            require(canvas.text(band,L"ここにいるよ",L"Yu Gothic",16,0xff000000u|lum*0x010101u),"Dim film fixture");
+            canvas.finish();
+            check(f,{},L"W",lum==30?L"level 30 subtitle on 16":L"luminance 128 subtitle",L"v6S");
+        }
+        fill(f,{band.x,948,band.w,40},0xff101010u);
+        fill(f,{938,964,44,16},0xff131313u);
+        check(f,complete,L"",L"three levels of compression noise");
+        fill(f,{938,964,44,16},0xff141414u);
+        check(f,{},L"W",L"four levels of contrast require wide detection");
+        wideRows=complete;
+        fill(f,band,0xff000000u);
+        fill(f,{938,966,44,3},0xffffffffu);
+        check(f,complete,L"W",L"filtered tiny run cannot validate a reading");
+        fill(f,band,0xff000000u);
+        for(auto r:{top,bottom})for(int x=r.x;x<r.right();x+=8)
+            fill(f,{x,r.y,4,r.h},0xffffffffu);
+        check(f,complete,L"N",L"two covered lines");
+        check(f,complete,L"N",L"covered v6S",L"v6S");
+        check(f,complete,L"N",L"covered v6M",L"v6M");
+        check(f,complete,L"W",L"v5 retains wide detection",L"v5");
+        check(f,{},L"NW",L"visible ink without a detection");
+        check(f,{line(bottom)},L"NRW",L"missing top after native recovery");
+        check(f,{line({870,922,210,32}),line(bottom)},L"NW",L"clipped left under wider second line");
+        check(f,{line(top),line({720,974,420,32})},L"NW",L"clipped right");
+        auto invalid=complete;
+        for(auto& row:invalid)row.ja=L"123";
+        check(f,invalid,L"NW",L"rejected text cannot cover ink");
+        wideRows.front()=line({840,922,268,32});
+        wideRows.front().ja+=L"…";
+        for(unsigned lum:{125u,52u,30u}){
+            for(int x:{1086,1094,1102})fill(f,{x,938,3,3},0xff000000u|lum*0x010101u);
+            check(f,complete,L"NW",L"ellipsis beyond first line at luminance "+std::to_wstring(lum));
+        }
+        fill(f,{1086,938,19,3},0xff000000u);
+        fill(f,{band.x,944,band.w,3},0xff101010u);
+        for(int x:{1086,1094,1102})fill(f,{x,944,3,3},0xff1e1e1eu);
+        check(f,complete,L"NW",L"level 30 ellipsis on 16 extends past first line");
+        fill(f,{band.x,944,band.w,3},0xff000000u);
+        wideRows=complete;
+        fill(f,{944,954,6,20},0xffffffffu);
+        check(f,complete,L"W",L"merged ink cannot validate two baselines");
+        fill(f,{944,954,6,20},0xff000000u);
+        layout.regions[1].y-=26./v.h;
+        check(f,{},L"W",L"custom film band even on black");
+        fill(f,{band.x,band.y-26,band.w,26},0xff336699u);
+        check(f,{},L"W",L"custom band includes 26 rows of video");
+        layout=cfg.layout(true,true);
+        fill(f,{band.x,band.y+2,band.w,2},0xff000077u);
+        check(f,{},L"W",L"thin dark blue video edge in default band");
+    }
+    if(fs::exists(dir/L"vid_204116/633.png")){
+        auto fade=OwnedFrame::load(dir/L"vid_204116/633.png");
+        auto v=fade.view();
+        auto layout=storyLayout(cfg,fade,v);
+        Str calls;
+        std::optional<Block> body;
+        auto ok=ocr_detail::selectSubtitles(fade,v,layout,L"5S",body,[&](const Frame&,Rect,bool wide){
+            calls+=wide?L"W":L"N";
+            return Blocks{};
+        });
+        test(layout.subtitles && fade.film(v) && !fade.movie(v) && ok && calls==L"W",
+             L"Film F633 fade with no strong baseline uses wide detection");
+    }
+    if(fs::exists(dir/L"1498.png")){
+        auto movie=OwnedFrame::load(dir/L"1498.png");
+        auto v=movie.view();
+        auto layout=storyLayout(cfg,movie,v);
+        int calls=0;
+        std::optional<Block> body;
+        bool ok=ocr_detail::selectSubtitles(movie,v,layout,L"5S",body,[&](const Frame&,Rect band,bool wide){
+            calls+=wide && band==layout.regions[1].pixels(v)?1:10;
+            return Blocks{};
+        });
+        test(movie.movie(v) && layout.subtitles && ok && calls==1,L"Movie player keeps a single wide pass on black");
+    }
     if(!replayInputs({dir/L"vid_story6",dir/L"story_shaa_raw_2026-12-30.jpg"}))return;
     {
         auto f=OwnedFrame::load(dir/L"story_shaa_raw_2026-12-30.jpg");
@@ -442,6 +566,10 @@ void TestSuite::rubyGuards(){
 }
 void TestSuite::ocr() {
     rubyGuards();
+    const bool runtimePresent=fs::is_regular_file(root/L"ocr_gpu/madodra_ocr_gpu.dll");
+    const auto backend=replayGpu();
+    const bool gpuSelected=runtimePresent && ocrChoice(backend).index>=0;
+    const Str cpuTier=ocrModels(root/L"ocr_gpu",-1,0).filename()==L"models_5s"?L"5S":L"v5";
     auto runVideo6=[&](TimedOcr& session){
         const bool ranSoak=(selected(L"ocr") || selected(L"ocr.video6")) && video6(session);
         // Explicit soak selection remains independent of the external V6
@@ -456,18 +584,63 @@ void TestSuite::ocr() {
         logLine(replay.report());
     };
     if(!selected(L"ocr")){
-        if(!fs::exists(root/L"ocr_gpu/madodra_ocr_gpu.dll") || ocrChoices().size()<=2){
-            recordSkip(L"GPU OCR and replay cases / runtime or GPU absent");
+        if(!gpuSelected){
+            recordSkip(L"GPU OCR and replay cases / no GPU selected for "+backend);
             return;
         }
-        auto& session=preparedOcr(replayGpu());
-        test(session.accelerated() && !session.tier.empty(),L"Dynamic PP-OCR "+session.tier+L" / "+session.adapter);
+        auto& session=preparedOcr(backend);
+        test(session.accelerated() && session.adapter!=L"ONNX (CPU)" && !session.tier.empty(),
+             L"Dynamic PP-OCR "+session.tier+L" / "+session.adapter);
         runVideo6(session);
         if(selected(L"ocr.video7"))video7();
         return;
     }
     test(clean(L"魔 法 少 女") == L"魔法少女" && clean(L"MP +10%") == L"MP +10%" && !japanese(L"123!"),
          L"Japanese cleanup");
+    {
+        using ocr_detail::chooseOcrAdapter;
+        auto adapter=[](int index,uint64_t mib){
+            madodra_ocr_adapter_t device{};
+            device.index=index;
+            device.vram_mib=mib;
+            return device;
+        };
+        test(chooseOcrAdapter(L"auto",adapter(-1,8192),{}).index<0 &&
+             chooseOcrAdapter(L"cpu",adapter(0,8192),{}).index<0,
+             L"Absent adapter and explicit CPU use ONNX CPU");
+        for(unsigned mib:{128u,2048u,3071u,3072u,3960u,8192u}){
+            auto choice=chooseOcrAdapter(L"auto",adapter(0,mib),{});
+            test(choice.index==(mib<3072?-1:0) && choice.vram_mib==(mib<3072?0u:mib),
+                 L"OCR auto threshold / "+std::to_wstring(mib));
+        }
+        const std::array mixed{adapter(0,4096),adapter(1,2048)};
+        auto chosen=chooseOcrAdapter(L"auto",mixed[1],mixed);
+        test(chosen.index==0 && chosen.vram_mib==4096 && chooseOcrAdapter(L"auto",adapter(-1,0),mixed).index==0,
+             L"Small secondary GPU cannot hide a 4 GiB primary");
+        const std::array integrated{adapter(0,128),adapter(1,2048),adapter(-1,8192)};
+        test(chooseOcrAdapter(L"auto",integrated[1],integrated).index<0,L"Only low-VRAM hardware selects CPU");
+        test(chooseOcrAdapter(L"gpu:Iris Xe",mixed[1],mixed).index==1 &&
+             chooseOcrAdapter(L"gpu#1",mixed[1],mixed).index==1 &&
+             chooseOcrAdapter(L"auto",adapter(1,3960),mixed).index==1 &&
+             !attempt([&]{return chooseOcrAdapter(L"gpu#3",adapter(-1,0),mixed);}),
+             L"Keep manual low-VRAM GPU and eligible auto selection pinned");
+        const std::array iris{adapter(0,128)};
+        test(chooseOcrAdapter(L"auto",iris[0],iris).index<0 &&
+             chooseOcrAdapter(L"gpu#0",iris[0],iris).index==0 &&
+             chooseOcrAdapter(L"gpu:Iris Xe",iris[0],iris).index==0,
+             L"Iris Xe alone uses CPU for auto and GPU for explicit replay");
+        Config preview;
+        preview.ocrBackend=L"cpu";
+        test(previewOcrTier(preview,scratch/L"absent").empty(),L"Absent runtime hides CPU model badge");
+        if(runtimePresent){
+            const auto& cpu=ocrChoice(L"cpu");
+            test(cpu.label==L"ONNX (CPU)" && cpu.index<0 && ocrChoices().size()>=3 &&
+                 &ocrChoice(L"winrt",-1)==&cpu && ocrChoice(L"cpu",1).value==L"winrt" &&
+                 &ocrChoice(ocrChoice(L"cpu",-1).value,1)==&cpu,L"ONNX CPU selectable before Windows OCR");
+            test(cpu.previewTier==cpuTier && previewOcrTier(preview)==cpu.previewTier &&
+                 previewOcrTier(cfg)==ocrChoice(cfg.ocrBackend).previewTier,L"OCR CPU and auto badge match model selection");
+        }
+    }
     test(!uiLabel(L"十・") && !uiLabel(L"☆十。") && uiLabel(L"次") && uiLabel(L"魔法少女"),
          L"Single glyph after punctuation removal");
     Blocks ruby = {
@@ -497,9 +670,9 @@ void TestSuite::ocr() {
         auto fallback = missing.scan(f, view, cfg, false);
         test(!missing.accelerated() && missing.notice.contains(L"Windows") && fallback && !fallback->empty(),
              L"Missing OCR runtime falls back to real Windows Japanese OCR");
-        if (fs::exists(root / L"ocr_gpu/madodra_ocr_gpu.dll") && ocrChoices().size() > 2) {
-            auto& session=preparedOcr(replayGpu());
-            test(session.accelerated() && !session.tier.empty(),
+        if (gpuSelected) {
+            auto& session=preparedOcr(backend);
+            test(session.accelerated() && session.adapter!=L"ONNX (CPU)" && !session.tier.empty(),
                  L"Dynamic PP-OCR " + session.tier + L" / " + session.adapter);
             auto verify = [&](Str filename, bool ui, std::initializer_list<Str> expected) {
                 Path path = root / L"refs/jp" / filename;
@@ -571,18 +744,66 @@ void TestSuite::ocr() {
             video5Frames(restored);
             if (GetEnvironmentVariableW(L"MADODRA_VIDEO_V4",nullptr,0)) finalFrames(restored);
             else recordSkip(L"optional Video 4 frames / MADODRA_VIDEO_V4 unset");
-            auto& onnx=preparedOcr(L"cpu",L"v5");
+        }else recordSkip(L"GPU OCR and replay cases / no GPU selected for "+backend);
+        if(runtimePresent){
+            auto& onnx=preparedOcr(L"cpu");
             auto cpu = onnx.scan(f, view, cfg, false);
-            test(onnx.accelerated() && onnx.tier == L"v5" && onnx.adapter == L"ONNX (CPU)" && cpu &&
+            test(onnx.accelerated() && onnx.tier==cpuTier && onnx.tier==ocrChoice(L"cpu").previewTier &&
+                     onnx.adapter == L"ONNX (CPU)" && cpu &&
                      !cpu->empty(),
-                 L"ONNX CPU backend runs Japanese OCR without DirectML");
+                 L"ONNX CPU auto runs without DirectML / "+cpuTier);
+            auto verifyFade=[&](TimedOcr& engine,unsigned percent,int expectedPeak){
+                auto faded=OwnedFrame::load(dir/L"vid_204116/400.png");
+                auto v=faded.view();
+                auto layout=storyLayout(cfg,faded,v);
+                auto band=layout.regions[1].pixels(v);
+                int peak=0;
+                for(int y=band.y;y<band.bottom();++y)for(int x=band.x;x<band.right();++x){
+                    auto& pixel=faded.data[size_t(y)*faded.w+x];
+                    auto fade=[&](int shift){return ((pixel>>shift&255u)*percent/100)<<shift;};
+                    pixel=0xff000000u|fade(16)|fade(8)|fade(0);
+                    peak=std::max(peak,luminance(pixel));
+                }
+                Str calls;
+                std::optional<Block> body;
+                auto ok=ocr_detail::selectSubtitles(faded,v,layout,engine.tier,body,[&](const Frame&,Rect,bool wide){
+                    calls+=wide?L"W":L"N";
+                    return Blocks{};
+                });
+                auto lines=engine.scan(faded,v,layout,false);
+                test(layout.subtitles && faded.film(v) && !faded.movie(v) && peak==expectedPeak &&
+                     ok && calls==L"W" && lines &&
+                     lines->size()==1 && lines->front().ja==L"あんたは自業自得なだけでしょ",
+                     std::format(L"CPU {} reads F400 at {}% brightness / peak {} / {}",engine.tier,percent,peak,calls));
+            };
+            if(fs::exists(dir/L"vid_204116/400.png")){
+                if(cpuTier==L"5S")verifyFade(onnx,24,58);
+                if(ocrModels(root/L"ocr_gpu",-1,0,L"v6s").filename()==L"models_v6_small"){
+                    auto& compact=preparedOcr(L"cpu",L"v6s");
+                    test(compact.tier==L"v6S" && compact.adapter==L"ONNX (CPU)",L"F400 low-contrast v6S backend");
+                    verifyFade(compact,6,14);
+                    engines.erase({L"cpu",L"v6S"});
+                }
+            }
             // Exercise a real release on the same object, then retire it.
             onnx.prepare(L"winrt");
             test(!onnx.accelerated() && onnx.tier.empty() && onnx.adapter.contains(L"Windows"),
                  L"Switch to Windows OCR releases session");
+            engines.erase({L"cpu",cpuTier});
+            auto& mobile=preparedOcr(L"cpu",L"v5");
+            auto explicitCpu=mobile.scan(f,view,cfg,false);
+            test(mobile.accelerated() && mobile.tier==L"v5" && mobile.adapter==L"ONNX (CPU)" &&
+                 explicitCpu && !explicitCpu->empty(),L"ONNX CPU explicit v5 remains selectable");
+            if(fs::exists(dir/L"vid_204116/640.png")){
+                auto film=OwnedFrame::load(dir/L"vid_204116/640.png");
+                auto v=film.view();
+                auto lines=mobile.scan(film,v,storyLayout(cfg,film,v),false);
+                test(lines && lines->size()==1 && lines->front().ja==L"自分のためにだけ生きてれば\nなにもかも自分のせいだ",
+                     L"CPU v5 wide film detection preserves F640 dialogue");
+            }
             engines.erase({L"cpu",L"v5"});
-            workerModelSwitch();
-        }else recordSkip(L"GPU OCR and replay cases / runtime or GPU absent");
+        }
+        if(gpuSelected)workerModelSwitch();
     }
 }
 

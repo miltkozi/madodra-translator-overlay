@@ -16,6 +16,11 @@ struct SetupRecommendation {
     bool blackwell{},needsCudaRuntime{},needsVulkanServer{},canDraft{};
 };
 HardwareProbe probeHardware(const Path& base);
+uint64_t largestAdapterVram();
+constexpr bool useCpuForSmallLlama(const HardwareProbe& hw,SetupModel model){
+    return model==SetupModel::Small && hw.vramBytes<(3ull<<30);
+}
+Str llamaServerArgs(SetupModel model,const HardwareProbe& hw,unsigned logicalThreads);
 SetupRecommendation recommendSetup(const HardwareProbe&);
 Str modelRepository(SetupModel);
 Str modelFilename(SetupModel);

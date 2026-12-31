@@ -624,6 +624,22 @@ void TestSuite::downloader(){
     using enum SetupBackend;
     auto work=scratch/std::format(L"downloader-{}",GetTickCount64());fs::create_directories(work);
     constexpr uint64_t GiB=1ull<<30;
+    for(uint64_t bytes:{0ull,128ull<<20,2*GiB,3*GiB-1,3*GiB,3960ull<<20}){
+        HardwareProbe probe;
+        probe.vramBytes=bytes;
+        for(auto model:{Small,Two,Eight}){
+            const bool cpu=model==Small && bytes<3*GiB;
+            const auto args=llamaServerArgs(model,probe,8);
+            test(useCpuForSmallLlama(probe,model)==cpu &&
+                 args.contains(modelFilename(model)) &&
+                 args.contains(cpu?L" -ngl 0 --device none -t 4 --ctx-size":L" -ngl 99 --ctx-size") &&
+                 args.contains(L"--device")==cpu && args.contains(L" -t ")==cpu,
+                 std::format(L"llama.cpp / {} bytes / {}",bytes,modelFilename(model)));
+        }
+    }
+    for(auto [threads,count]:{std::pair{0u,2}, {2u,2}, {12u,6}, {16u,8}, {64u,8}})
+        test(llamaServerArgs(Small,{},threads).contains(std::format(L" -t {} ",count)),
+             std::format(L"Game CPU budget / {} logical threads",threads));
     auto profile=[&](const wchar_t* name,unsigned gib,int major,int minor,int version,bool dlls,bool llama,
                      SetupBackend backend,SetupModel model,bool blackwell,bool needsCuda,bool needsVulkan){
         HardwareProbe hw{name,gib*GiB,major>0,major,minor,version,dlls,llama};

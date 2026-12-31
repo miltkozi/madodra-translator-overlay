@@ -179,20 +179,29 @@ void applySetup(const Path& base,Config& current,const InstalledServer& selected
     try{current.save(base/L"config.json");}
     catch(...){current.installed=previous;throw;}
 }
-HardwareProbe probeHardware(const Path& base){
-    HardwareProbe result;
+static std::vector<DXGI_ADAPTER_DESC1> hardwareAdapters(){
     com_ptr<IDXGIFactory1> factory;
     std::vector<DXGI_ADAPTER_DESC1> adapters;
-    unsigned nvidiaCount=0;
     if(SUCCEEDED(CreateDXGIFactory1(__uuidof(IDXGIFactory1),factory.put_void()))){
         for(UINT i=0;;++i){
             com_ptr<IDXGIAdapter1> item;DXGI_ADAPTER_DESC1 desc{};
             if(FAILED(factory->EnumAdapters1(i,item.put())))break;
             if(FAILED(item->GetDesc1(&desc)) || (desc.Flags&DXGI_ADAPTER_FLAG_SOFTWARE))continue;
-            if(desc.VendorId==0x10de)++nvidiaCount;
             adapters.push_back(desc);
         }
     }
+    return adapters;
+}
+// A llama.cpp launch needs neither CUDA initialization nor a setup file scan.
+uint64_t largestAdapterVram(){
+    uint64_t bytes=0;
+    for(const auto& desc:hardwareAdapters())bytes=std::max<uint64_t>(bytes,desc.DedicatedVideoMemory);
+    return bytes;
+}
+HardwareProbe probeHardware(const Path& base){
+    HardwareProbe result;
+    auto adapters=hardwareAdapters();
+    unsigned nvidiaCount=unsigned(std::ranges::count(adapters,0x10deu,&DXGI_ADAPTER_DESC1::VendorId));
     // Prefer the largest supported CUDA device. Retain the largest display
     // adapter for Vulkan if none can run this Fast engine.
     bool foundFast=false;

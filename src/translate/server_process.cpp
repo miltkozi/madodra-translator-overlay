@@ -5,6 +5,7 @@
 
 #include <winsock2.h>
 #include <iphlpapi.h>
+#include <thread>
 #pragma comment(lib,"iphlpapi.lib")
 
 namespace md {
@@ -40,18 +41,33 @@ Path configuredGlossaryPath(const Path& base,const Config& cfg){
     }
     return glossaryPath(base,defaultFastDirectory(base,runtime),backend);
 }
-Str serverArguments(const Config& cfg){
+Str llamaServerArgs(SetupModel model,const HardwareProbe& hw,unsigned logicalThreads){
+    const Str device=useCpuForSmallLlama(hw,model)
+        ?L" -ngl 0 --device none -t "+std::to_wstring(std::clamp(logicalThreads/2,2u,8u))
+        :L" -ngl 99";
+    return L"--host 127.0.0.1 --port 18082 --model \"models\\"+modelFilename(model)+L"\""+device+
+           L" --ctx-size 4096 --parallel 4 --alias plamo-3-translate --jinja --no-prefill-assistant";
+}
+static Str serverArguments(const Config& cfg,bool& cpu){
     require(managedEndpoint(cfg),"External endpoint is connect-only");
+    if(cfg.installed && cfg.installed->backend==SetupBackend::LlamaCppVulkan){
+        auto model=cfg.installed->model;
+        HardwareProbe hw;
+        if(model==SetupModel::Small)hw.vramBytes=largestAdapterVram();
+        cpu=useCpuForSmallLlama(hw,model);
+        return llamaServerArgs(model,hw,cpu?std::thread::hardware_concurrency():0u);
+    }
     Str common=L"--port "+std::to_wstring(cfg.managedPort)+L" --slots "+std::to_wstring(cfg.serverSlots)+
            L" --max-ctx "+std::to_wstring(cfg.serverCtx);
     if(!cfg.installed)return common;
     auto& server=*cfg.installed;
     auto model=[](SetupModel size){return L"\"models\\"+modelFilename(size)+L"\"";};
-    if(server.backend==SetupBackend::LlamaCppVulkan)
-        return L"--host 127.0.0.1 --port 18082 --model "+model(server.model)+
-               L" -ngl 99 --ctx-size 4096 --parallel 4 --alias plamo-3-translate --jinja --no-prefill-assistant";
     return L"--host 127.0.0.1 "+common+L" --model "+model(server.model)+L" --draft "+
            (server.draft?model(SetupModel::Small):L"none");
+}
+Str serverArguments(const Config& cfg){
+    bool cpu=false;
+    return serverArguments(cfg,cpu);
 }
 FastLaunch fastLaunchCommand(const Path& base,const Config& cfg,const Path& legacy){
     auto dir=cfg.installed?checkedFastDirectory(base,*cfg.installed,legacy):defaultFastDirectory(base,legacy);
@@ -291,6 +307,7 @@ void translation_detail::ManagedServerProcess::launch(const Config& cfg,const Ca
     auto lease=std::make_shared<setup::RuntimeLease>();
     Path exe;
     Str line,env;
+    bool cpu=false;
     if(cfg.installed){
         require(fs::is_regular_file(root/L"models"/modelFilename(cfg.installed->model)),"설치된 모델을 확인하세요.");
         if(cfg.installed->draft)require(fs::is_regular_file(root/L"models"/modelFilename(SetupModel::Small)),
@@ -300,7 +317,7 @@ void translation_detail::ManagedServerProcess::launch(const Config& cfg,const Ca
         launchedGlossary=configuredGlossaryPath(root,cfg);
         exe=root/vulkanDirectory/L"llama-server.exe";
         require(setup::hasCompleteVulkanRuntime(exe.parent_path()),"Vulkan 런타임을 복구 설치하세요.");
-        line=L"\""+exe.wstring()+L"\" "+serverArguments(cfg);
+        line=L"\""+exe.wstring()+L"\" "+serverArguments(cfg,cpu);
     }else{
         auto launch=fastLaunchCommand(root,cfg);
         ensurePortableGlossary(launch.terms);
@@ -317,7 +334,8 @@ void translation_detail::ManagedServerProcess::launch(const Config& cfg,const Ca
     winrt::check_bool(SetInformationJobObject(group.get(),JobObjectExtendedLimitInformation,&limits,sizeof(limits)));
     const auto summary=cfg.configuredBackend()==SetupBackend::Plamo3Fast?
         L"Launch plamo3-fast cmd.exe / plamo3_server.py port=18082":
-        L"Launch Vulkan llama-server.exe port=18082";
+        cpu?L"Launch llama-server.exe CPU (-ngl 0 --device none) port=18082":
+            L"Launch llama-server.exe Vulkan (-ngl 99) port=18082";
     diag::info(L"server",L"{}",summary);
     auto pi=spawnServer(exe,line,root,env.empty()?nullptr:env.data(),summary,stop);
     winrt::handle child(pi.hProcess),thread(pi.hThread);

@@ -32,10 +32,7 @@ public:
         madodra_ocr_config_t cfg=MADODRA_OCR_CONFIG_INIT;
         cfg.adapter_hint=hint.c_str();cfg.reuse_batches=1;
         if(backend.starts_with(L"gpu#"))cfg.adapter_index=std::stoi(backend.substr(4));
-        madodra_ocr_adapter_t selected{};
-        require(api.select_adapter(&cfg,&selected)==0 && (backend==L"cpu" || selected.index>=0),"No matching GPU");
-        // Keep retries on the adapter selected above. Never switch GPUs on failure.
-        cfg.adapter_index=selected.index;
+        auto selected=selectDevice(api,backend,cfg);
         auto base=fs::absolute(directory);
         auto models=ocrModels(base,selected.index,selected.vram_mib,model);
         auto open=[&](const Path& folder){
@@ -47,7 +44,7 @@ public:
                 api.create(&config,error,sizeof(error)),api.destroy);
             require(bool(session),error);
             require(!cancelled(),"OCR initialization cancelled");
-            require(api.info(session.get(),name,sizeof(name),&isGpu)==0 && (backend==L"cpu" || isGpu),"GPU session unavailable");
+            require(api.info(session.get(),name,sizeof(name),&isGpu)==0 && bool(isGpu)==(selected.index>=0),"OCR device unavailable");
             Str device=isGpu?wide(name):L"ONNX (CPU)";
             tier=modelTier(folder);
             context=session.release();

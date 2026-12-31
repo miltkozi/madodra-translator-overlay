@@ -49,9 +49,10 @@ void TestSuite::video8Frames(){
         }
         if(!selected(L"video8.bench") && !selected(L"video8.acquire"))return sweeps.run(*this);
     }
-    if(!fs::exists(root/L"ocr_gpu/madodra_ocr_gpu.dll") || ocrChoices().size()<=2){
+    const auto backend=replayGpu();
+    if(!fs::exists(root/L"ocr_gpu/madodra_ocr_gpu.dll") || ocrChoice(backend).index<0){
         sweeps.run(*this);
-        recordSkip(L"V8 GPU and OCR runtime unavailable");
+        recordSkip(L"V8 no GPU selected for "+backend);
         return;
     }
     for(Str model:{L"5s",L"v6m"}){
@@ -59,9 +60,9 @@ void TestSuite::video8Frames(){
             recordSkip(L"V8 missing model "+model);
             continue;
         }
-        auto& engine=preparedOcr(replayGpu(),model);
+        auto& engine=preparedOcr(backend,model);
         logLine(L"V8 "+engine.adapter+L" / "+engine.tier);
-        if(!engine.accelerated() || engine.tier!=(model==L"5s"?L"5S":L"v6M")){
+        if(!engine.accelerated() || engine.adapter==L"ONNX (CPU)" || engine.tier!=(model==L"5s"?L"5S":L"v6M")){
             recordSkip(L"V8 failed to load "+model);
             continue;
         }

@@ -236,7 +236,7 @@ void TestSuite::storage() {
         test(ocrModels(base, 0, 8192) == medium && ocrModels(base, 1, 16384) == medium,
              L"8192 MiB and above selects v6M");
         test(ocrModels(base, 1, 8191) == mobile && ocrModels(base, -1, 16384) == mobile,
-             L"CPU and smaller GPUs select v5");
+             L"CPU and smaller GPUs fall back to v5 without 5S");
         Config preview;
         preview.ocrBackend=L"winrt";preview.ocrModel=L"v6m";
         test(previewOcrTier(preview).empty(),L"Windows OCR preview has no model badge");
@@ -247,12 +247,21 @@ void TestSuite::storage() {
         test(previewOcrTier(preview,base)==L"v5",L"Missing requested model previews actual v5 fallback");
         test(ocrModels(base,0,8192,L"5s")==mobile && ocrModels(base,0,8192,L"v6s")==mobile,
              L"Absent explicit OCR models fall back to v5");
+        preview.ocrModel=L"auto";
+        test(previewOcrTier(preview,base)==L"v5",L"CPU auto previews v5 when 5S is absent");
         for(auto folder:{L"models_5s",L"models_v6_small"}){
             fs::create_directories(base/folder);
-            for(auto file:{L"det.onnx",L"rec.onnx",L"dict.txt"})saveFile(base/folder/file,L"fixture");
+            for(auto file:{L"det.onnx",L"rec.onnx"})saveFile(base/folder/file,L"fixture");
         }
+        test(ocrModels(base,-1,0)==mobile && previewOcrTier(preview,base)==L"v5",
+             L"CPU auto rejects 5S without a dictionary");
+        for(auto folder:{L"models_5s",L"models_v6_small"})saveFile(base/folder/L"dict.txt",L"fixture");
         test(ocrModels(base,1,4096)==base/L"models_5s" && ocrModels(base,1,8192)==medium &&
-             ocrModels(base,-1,0)==mobile,L"OCR Auto selects 5S, v6M or CPU v5");
+             ocrModels(base,-1,0)==base/L"models_5s" && ocrModels(base,-1,16384)==base/L"models_5s" &&
+             previewOcrTier(preview,base)==L"5S",L"OCR auto uses 5S on CPU and reserves v6M for large GPUs");
+        preview.ocrModel=L"v5";
+        test(ocrModels(base,-1,0,L"v5")==mobile && previewOcrTier(preview,base)==L"v5",
+             L"CPU explicit v5 overrides installed 5S");
         test(ocrModels(base,0,4096,L"v6m")==medium && ocrModels(base,0,16384,L"5s")==base/L"models_5s" &&
              ocrModels(base,0,4096,L"v6s")==base/L"models_v6_small" && ocrModels(base,0,16384,L"v5")==mobile,
              L"OCR model override independent of GPU capacity");
@@ -290,7 +299,10 @@ void TestSuite::storage() {
         bool unique = choices.size() >= 2;
         for (auto& choice : choices) {
             unique &= std::ranges::count(choices, choice.value, &OcrChoice::value) == 1;
-            if (choice.index >= 0) unique &= ocrChoice(L"gpu#" + std::to_wstring(choice.index)).value == choice.value;
+            if (choice.index >= 0) {
+                const auto& manual=ocrChoice(L"gpu#" + std::to_wstring(choice.index));
+                unique &= choice.value==L"auto" ? manual.index>=0 && manual.value!=L"auto" : manual.value==choice.value;
+            }
         }
         test(unique && ocrChoice(L"auto", -1).value == L"winrt" && ocrChoice(L"winrt", 1).value == L"auto",
              L"Unique adapters and selector wraparound / " + choices.front().label);

@@ -77,16 +77,19 @@ Blocks Ocr::scanGpu(const Frame& f,Rect view,const RecognitionConfig& cfg,bool u
     if(ui)return scanGpuUi(*gpu,*this,f,view,skills);
     if(f.speechPanel(view).w)return {};
     auto speaker=cfg.regions[0].pixels(view),dialogue=cfg.regions[1].pixels(view);
-    auto band=cfg.subtitles?dialogue:united(speaker,dialogue);
+    auto band=united(speaker,dialogue);
     bool cinematic=cfg.cinematic && !cfg.subtitles && f.cinema(view);
     if(cinematic)band=cinematicBand(f,view,band);
     auto plate=cfg.subtitles?Rect{}:speakerCrop(f,view,speaker);
     const bool extended=plate.w>speaker.w;
     if(extended)speaker=plate;
-    auto rows=gpu->story(f,band,*this,cfg.subtitles,cfg.subtitles?Rect{}:speaker);
-    if(cfg.subtitles && f.film(view) && !f.movie(view))
-        recoverFilmLine(f,band,rows,[&](const Frame& mask){return gpu->story(mask,mask.rect(),*this,false);});
-    if(!cfg.subtitles){
+    std::optional<Block> name,body;
+    if(cfg.subtitles){
+        if(!ocr_detail::selectSubtitles(f,view,cfg,tier,body,[&](const Frame& frame,Rect roi,bool wide){
+            return gpu->story(frame,roi,*this,wide);
+        }))return {};
+    }else{
+        auto rows=gpu->story(f,band,*this,false,speaker);
         gpu->recoverRubyBase(f,band,rows,*this,speaker);
         // A long plate extends beyond the configured short-name ROI.
         // Re-read inside the two stars before any character-level cleanup.
@@ -97,11 +100,10 @@ Blocks Ocr::scanGpu(const Frame& f,Rect view,const RecognitionConfig& cfg,bool u
                 rows.insert(rows.begin(),cropped.begin(),cropped.end());
             }
         }
+        if(!cinematic)
+            recoverStoryHead(f,view,dialogue,rows,[&](const Frame& frame,Rect roi){return gpu->story(frame,roi,*this,false);});
+        if(!selectStory(f,view,cfg,speaker,rows,name,body))return {};
     }
-    std::optional<Block> name,body;
-    if(!cfg.subtitles && !cinematic)
-        recoverStoryHead(f,view,dialogue,rows,[&](const Frame& frame,Rect roi){return gpu->story(frame,roi,*this,false);});
-    if(!selectStory(f,view,cfg,speaker,rows,name,body))return {};
     if(body && !cfg.subtitles && unclosedDialogue(body->ja) && body->lines.size()>=2){
         // The narrow recognizer sometimes loses the end of a long second line.
         for(const auto& row:gpu->story(f,band,*this,true,speaker))

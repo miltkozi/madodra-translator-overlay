@@ -142,27 +142,57 @@ void recoverStoryHead(const Frame& f,Rect view,Rect band,Blocks& rows,const Read
 // A short first line can disappear in the wide detector pass even though
 // its strokes are as tall as the longer line. Count separated ink bands
 // before spending a single extra inference on the missing baseline.
-static Rect missingFilmLine(const Frame& f,Rect band,const Blocks& rows){
-    std::vector<Rect> runs;
+struct FilmInk {
+    std::vector<Rect> runs, faint;
+    bool black=true;
+};
+static FilmInk filmInk(const Frame& f,Rect band){
+    FilmInk ink;
+    int black=0;
     const int gap=std::max(2,band.h/24);
+    const int margin=std::max(1,band.h/24);
+    auto append=[&](std::vector<Rect>& runs,Rect line){
+        if(!runs.empty() && line.y-runs.back().bottom()<=gap)runs.back()=united(runs.back(),line);
+        else runs.push_back(line);
+    };
     for(int y=band.y;y<band.bottom();++y){
         auto row=f.pixels().data()+size_t(y)*f.w;
+        // The bottom gutter can brighten gently towards the player controls.
+        // Measure fades against the dark side margins on the same scanline.
+        const int floor=std::min(luminance(row[band.x]),luminance(row[band.right()-1]));
+        // Allow only three levels of compression noise. At a 6% fade
+        // even the brightest parts of the letters can be below 15.
+        const int faintThreshold=std::min(135,floor+4);
         int left=band.right(),right=0,bright=0,dark=0;
+        int first=band.right(),last=0,background=0;
         for(int x=band.x;x<band.right();++x){
             int l=luminance(row[x]);
+            if((row[x]&0x00e0e0e0u)==0)++background;
+            else if(x<band.x+margin || x>=band.right()-margin || y<band.y+margin || y>=band.bottom()-margin)
+                ink.black=false;
             dark+=l<95;
+            // Keep faint strokes and punctuation even if the strong-line
+            // probe below would discard the whole row.
+            if(l<faintThreshold)continue;
+            first=std::min(first,x);
+            last=x+1;
             if(l<135)continue;
             left=std::min(left,x);
             right=x+1;
             ++bright;
         }
-        if(dark*2<band.w || bright<std::max(2,band.w/700))continue;
-        Rect line{left,y,right-left,1};
-        if(!runs.empty() && y-runs.back().bottom()<=gap)runs.back()=united(runs.back(),line);
-        else runs.push_back(line);
+        black+=background;
+        if(background*2<band.w)ink.black=false;
+        if(last>first)append(ink.faint,{first,y,last-first,1});
+        if(dark*2>=band.w && bright>=std::max(2,band.w/700))append(ink.runs,{left,y,right-left,1});
     }
     // A pointer tip at the upper crop edge can produce a tiny third run.
-    std::erase_if(runs,[&](Rect r){return r.h<band.h/8;});
+    std::erase_if(ink.runs,[&](Rect r){return r.h<band.h/8;});
+    if(10LL*black<9LL*band.w*band.h)ink.black=false;
+    return ink;
+}
+static Rect missingFilmLine(const Frame& f,Rect band,const Blocks& rows,const FilmInk& ink){
+    const auto& runs=ink.runs;
     if(runs.size()!=2 || std::min(runs[0].h,runs[1].h)*3<2*std::max(runs[0].h,runs[1].h))return {};
     for(auto r:runs){
         if(r.h<band.h/7 || r.w<r.h || abs(2*(r.x-band.x)+r.w-band.w)>band.w/5)return {};
@@ -180,8 +210,9 @@ static Rect missingFilmLine(const Frame& f,Rect band,const Blocks& rows){
     return {left,top,std::min(band.right(),r.right()+r.h)-left,std::min(band.bottom(),r.bottom()+pad)-top};
 }
 
-void recoverFilmLine(const Frame& f,Rect band,Blocks& rows,const std::function<Blocks(const Frame&)>& retry){
-    auto r=missingFilmLine(f,band,rows);
+static void recoverFilmLine(const Frame& f,Rect band,Blocks& rows,const FilmInk& ink,
+                            const std::function<Blocks(const Frame&)>& retry){
+    auto r=missingFilmLine(f,band,rows,ink);
     if(!r.w)return;
     OwnedFrame mask(r.w,r.h);
     for(int y=0;y<r.h;++y)for(int x=0;x<r.w;++x){
@@ -212,4 +243,44 @@ void recoverFilmLine(const Frame& f,Rect band,Blocks& rows,const std::function<B
     std::ranges::sort(rows,{},[](const Block& b){return b.box.y;});
 }
 
+void recoverFilmLine(const Frame& f,Rect band,Blocks& rows,const std::function<Blocks(const Frame&)>& retry){
+    recoverFilmLine(f,band,rows,filmInk(f,band),retry);
+}
+
+namespace ocr_detail {
+bool selectSubtitles(const Frame& f,Rect view,const LayoutConfig& cfg,std::wstring_view tier,std::optional<Block>& body,
+                     const std::function<Blocks(const Frame&,Rect,bool)>& read){
+    const auto band=cfg.regions[1].pixels(view);
+    const bool movie=f.movie(view);
+    const bool film=!movie && f.film(view,false);
+    const bool defaultBand=!movie && band==LayoutConfig{}.layout(false,true).regions[1].pixels(view);
+    const auto ink=(film || defaultBand)?filmInk(f,band):FilmInk{};
+    auto pass=[&](bool wide){
+        auto rows=read(f,band,wide);
+        if(film)recoverFilmLine(f,band,rows,ink,[&](const Frame& mask){return read(mask,mask.rect(),false);});
+        std::optional<Block> name;
+        body.reset();
+        return selectStory(f,view,cfg,{},rows,name,body);
+    };
+    if(!defaultBand || !ink.black ||
+       (tier!=L"5S" && tier!=L"v6S" && tier!=L"v6M"))return pass(true);
+    // A flat level-16 gutter can fail the stricter film probe. Suppress
+    // blank reads there too, but reserve narrow detection for confirmed film.
+    if(ink.faint.empty()){body.reset();return true;}
+    // Require one or two distinct baselines at both thresholds. A fade,
+    // tiny reaction or merged pair needs the original wide detector.
+    if(!film || ink.runs.empty() || ink.runs.size()>2 || ink.faint.size()!=ink.runs.size() ||
+       std::ranges::any_of(ink.faint,[&](Rect r){return r.h>band.h*2/5;}))return pass(true);
+    if(!pass(false) || !body || body->lines.size()!=ink.runs.size())return pass(true);
+    // Check accepted lines after recovery, including dim terminal marks.
+    // A wider second line cannot cover a clipped first line.
+    for(size_t i=0;i<ink.runs.size();++i){
+        auto run=ink.runs[i],faint=ink.faint[i],box=body->lines[i];
+        if(abs(box.y+box.h/2-run.y-run.h/2)>=run.h/2 ||
+           faint.y<box.y-1 || faint.bottom()>box.bottom()+1 ||
+           faint.x<box.x || faint.right()>box.right())return pass(true);
+    }
+    return true;
+}
+}
 }

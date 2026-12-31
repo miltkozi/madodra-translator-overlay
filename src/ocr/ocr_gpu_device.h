@@ -4,6 +4,26 @@
 #include <dxgi1_2.h>
 
 namespace md {
+namespace ocr_detail {
+bool usableAutoGpu(const madodra_ocr_adapter_t& adapter){
+    return adapter.index>=0 && adapter.vram_mib>=3072;
+}
+madodra_ocr_adapter_t chooseOcrAdapter(std::wstring_view backend,madodra_ocr_adapter_t selected,
+                                      std::span<const madodra_ocr_adapter_t> adapters){
+    // Preserve the runtime's secondary GPU preference if it meets our budget.
+    // A smaller secondary must not hide an eligible primary.
+    if(backend==L"auto"){
+        if(usableAutoGpu(selected))return selected;
+        for(const auto& adapter:adapters)if(usableAutoGpu(adapter))return adapter;
+    }else if(backend!=L"cpu"){
+        require(selected.index>=0,"No matching GPU");
+        return selected;
+    }
+    madodra_ocr_adapter_t cpu{};
+    cpu.index=-1;
+    return cpu;
+}
+}
 namespace {
 struct Api {
     struct Library {
@@ -32,7 +52,27 @@ struct Api {
     }
     explicit Api(const Path& dir):library{load(dir)}{}
     Api(const Api&)=delete;
+    std::vector<madodra_ocr_adapter_t> adapters()const{
+        int count=list_adapters(nullptr,0);
+        if(count<=0)return {};
+        std::vector<madodra_ocr_adapter_t> items(static_cast<size_t>(count));
+        int n=list_adapters(items.data(),count);
+        items.resize(size_t(std::clamp(n,0,count)));
+        return items;
+    }
 };
+madodra_ocr_adapter_t selectDevice(Api& api,const Str& backend,madodra_ocr_config_t& cfg,
+                                   const std::vector<madodra_ocr_adapter_t>* catalog=nullptr){
+    madodra_ocr_adapter_t selected{};
+    if(api.select_adapter(&cfg,&selected)!=0)selected.index=-1;
+    std::vector<madodra_ocr_adapter_t> alternatives;
+    if(!catalog && backend==L"auto" && !ocr_detail::usableAutoGpu(selected))alternatives=api.adapters();
+    selected=ocr_detail::chooseOcrAdapter(backend,selected,catalog?*catalog:alternatives);
+    if(selected.index<0)cfg.adapter_hint="cpu";
+    // Pin model retries to this device, including explicit low-VRAM GPUs.
+    cfg.adapter_index=selected.index;
+    return selected;
+}
 Str shortName(Str name){
     for(std::wstring_view prefix:{L"NVIDIA GeForce ",L"NVIDIA ",L"AMD Radeon ",L"Intel(R) "})
         if(name.starts_with(prefix))return name.substr(prefix.size());
@@ -50,8 +90,12 @@ Str modelTier(const Path& folder){
     for(const auto& model:modelChoices)if(model.folder==name)return Str(model.tier);
     return {};
 }
+const OcrChoice& cpuChoice(){
+    static const OcrChoice cpu{L"cpu",L"ONNX (CPU)",-1,modelTier(ocrModels(root/L"ocr_gpu",-1,0))};
+    return cpu;
+}
 struct Catalog {
-    std::vector<OcrChoice> entries{{L"auto",L"GPU 자동"}};
+    std::vector<OcrChoice> entries{{L"auto",L"자동 (Windows OCR)"}};
     std::map<Str,Str> aliases;
 };
 Catalog options(){
@@ -61,23 +105,19 @@ Catalog options(){
         Api api(root/L"ocr_gpu");
         madodra_ocr_config_t cfg=MADODRA_OCR_CONFIG_INIT;
         cfg.adapter_hint="auto";
-        madodra_ocr_adapter_t chosen{};
+        auto adapters=api.adapters();
+        auto chosen=selectDevice(api,L"auto",cfg,&adapters);
         auto previewTier=[](const madodra_ocr_adapter_t& a){
             return modelTier(ocrModels(root/L"ocr_gpu",a.index,a.vram_mib));
         };
-        if(api.select_adapter(&cfg,&chosen)==0 && chosen.index>=0){
-            result[0].label+=L" ("+shortName(wide(chosen.name))+L")";
-            result[0].previewTier=previewTier(chosen);
-        }
-        int count=api.list_adapters(nullptr,0);
-        if(count<=0)return;
-        std::vector<madodra_ocr_adapter_t> adapters(static_cast<size_t>(count));
-        int n=api.list_adapters(adapters.data(),count);
+        result[0].label=chosen.index<0?L"자동 (ONNX CPU)":L"자동 ("+shortName(wide(chosen.name))+L")";
+        result[0].index=chosen.index;
+        result[0].previewTier=previewTier(chosen);
         com_ptr<IDXGIFactory1> factory;
         CreateDXGIFactory1(__uuidof(IDXGIFactory1),factory.put_void());
         std::map<uint64_t,Str> physical;
-        for(int i=0;i<std::min(n,count);++i){
-            auto& a=adapters[i];Str name=wide(a.name),value=L"gpu:"+name;
+        for(const auto& a:adapters){
+            Str name=wide(a.name),value=L"gpu:"+name;
             if(a.index<0 || name.empty())continue;
             Str key=L"gpu#"+std::to_wstring(a.index);
             com_ptr<IDXGIAdapter1> item;DXGI_ADAPTER_DESC1 desc{};
@@ -92,6 +132,7 @@ Catalog options(){
             catalog.aliases.emplace(key,value);
             result.push_back({value,label,a.index,previewTier(a)});
         }
+        result.push_back(cpuChoice());
     });
     result.push_back({L"winrt",L"Windows OCR (CPU)"});
     return catalog;
@@ -107,7 +148,7 @@ const std::vector<OcrChoice>& ocrChoices(){
     return devices().entries;
 }
 const OcrChoice& ocrChoice(const Str& current,int step){
-    static const OcrChoice cpu{L"cpu",L"ONNX (CPU)",-1,L"v5"},missing{L"",L"GPU 연결 확인"};
+    static const OcrChoice missing{L"",L"GPU 연결 확인"};
     auto& choices=ocrChoices();
     auto& aliases=devices().aliases;
     auto& value=aliases.contains(current)?aliases.at(current):current;
@@ -118,7 +159,7 @@ const OcrChoice& ocrChoice(const Str& current,int step){
             return choices[(i+step+n)%n];
     }
     if(step)return step>0?choices.front():choices.back();
-    return current==L"cpu"?cpu:missing;
+    return current==L"cpu"?cpuChoice():missing;
 }
 
 const OcrModel& ocrModelChoice(std::wstring_view value,int step){
@@ -129,7 +170,7 @@ const OcrModel& ocrModelChoice(std::wstring_view value,int step){
 }
 Path ocrModels(const Path& directory,int adapterIndex,uint64_t vramMiB,std::wstring_view model){
     auto value=ocrModelChoice(model).value;
-    if(value==L"auto")value=adapterIndex<0?L"v5":vramMiB>=8192?L"v6m":L"5s";
+    if(value==L"auto")value=adapterIndex>=0 && vramMiB>=8192?L"v6m":L"5s";
     auto folder=directory/ocrModelChoice(value).folder;
     std::error_code ec;
     for(auto file:{L"det.onnx",L"rec.onnx",L"dict.txt"})
@@ -142,7 +183,7 @@ Str previewOcrTier(const Config& cfg,const Path& directory){
     const auto& device=ocrChoice(cfg.ocrBackend);
     if(device.value.empty())return {};
     auto model=cfg.ocrModel;
-    if(model==L"auto"){
+    if(model==L"auto" && device.value!=L"cpu"){
         for(const auto& choice:modelChoices)if(choice.tier==device.previewTier)model=choice.value;
     }
     auto folder=ocrModels(directory,device.index,0,model);

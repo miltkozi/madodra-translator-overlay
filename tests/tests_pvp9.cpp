@@ -246,12 +246,13 @@ void TestSuite::pvp9(){
         recordSkip(L"V9 OCR runtime missing");return;
     }
     const auto gpu=replayGpu();
+    const bool gpuSelected=ocrChoice(gpu).index>=0;
     for(Str model:{L"v6m",L"5s",L"v5"}){
         bool cpu=model==L"v5";
         Str expected=cpu?L"v5":model==L"5s"?L"5S":L"v6M";
-        if(!cpu && ocrChoices().size()<=2){recordSkip(L"V9 missing GPU for "+expected);continue;}
+        if(!cpu && !gpuSelected){recordSkip(L"V9 no GPU selected for "+gpu+L" / "+expected);continue;}
         auto& engine=preparedOcr(cpu?L"cpu":gpu,model);
-        if(!engine.accelerated() || engine.tier!=expected){
+        if(!engine.accelerated() || (engine.adapter==L"ONNX (CPU)")!=cpu || engine.tier!=expected){
             recordSkip(L"V9 failed to load "+expected);continue;
         }
         logLine(L"V9 "+engine.adapter+L" / "+engine.tier);
