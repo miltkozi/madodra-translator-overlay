@@ -54,6 +54,22 @@ class KeyStoreSecretStore(context: Context) {
     fun remove(provider: Provider, origin: String) {
         prefs.commitChecked { remove(slot(provider, origin)) }
     }
+
+    internal fun status(provider: Provider, origin: String) = storedKeyStatus { read(provider, origin) }
+}
+
+internal enum class StoredKey { MISSING, VALID, DAMAGED }
+
+// Only the classification may leave the worker. A broken entry still needs a delete action.
+internal fun storedKeyStatus(read: () -> String): StoredKey = try {
+    val value = read()
+    when {
+        value.isEmpty() -> StoredKey.MISSING
+        value.isBlank() -> StoredKey.DAMAGED
+        else -> StoredKey.VALID
+    }
+} catch (_: Exception) {
+    StoredKey.DAMAGED
 }
 
 internal class SecretCipher(private val key: SecretKey) {
@@ -77,7 +93,7 @@ internal class SecretCipher(private val key: SecretKey) {
 }
 
 enum class OcrChoice(val key: String, val title: String) {
-    ONNX_V6_SMALL("onnx_v6_small", "파인튜닝 OCR v6 Small (기본 · 고정밀)"),
+    ONNX_V6_SMALL("onnx_v6_small", "파인튜닝 OCR v6 Small (고정밀)"),
     ONNX_HYBRID_5S("onnx_5s", "파인튜닝 OCR Hybrid 5S (고속 · 경량 검출)"),
     MLKIT("mlkit", "ML Kit 일본어 OCR (초경량 · 호환)");
 
@@ -93,7 +109,7 @@ enum class OcrChoice(val key: String, val title: String) {
 }
 
 enum class OcrAccelerator(val key: String, val title: String) {
-    CPU("cpu", "CPU (기본 · 게임 간섭 없음)"),
+    CPU("cpu", "CPU (호환성 우선)"),
     NPU("npu", "NPU (스냅드래곤 QNN · 게임 간섭 최소)"),
     GPU("gpu", "GPU (하드웨어 가속 · 게임 프레임/발열 주의)");
 
@@ -103,12 +119,28 @@ enum class OcrAccelerator(val key: String, val title: String) {
     }
 }
 
-internal class PreferenceReader(private val values: () -> Map<String, *>) {
+internal data class OcrSelection(val engine: OcrChoice, val accelerator: OcrAccelerator, val automatic: Boolean) {
+    val cpuEngine get() = if (automatic && accelerator == OcrAccelerator.NPU && engine == OcrChoice.ONNX_V6_SMALL)
+        OcrChoice.ONNX_HYBRID_5S else engine
+}
+
+internal class PreferenceReader(
+    private val recommended: OcrSelection = OcrSelection(OcrChoice.ONNX_V6_SMALL, OcrAccelerator.CPU, true),
+    private val values: () -> Map<String, *>
+) {
     @Volatile var damaged = false
-    val ocrEngine get() = OcrChoice.fromKey(string(OcrChoice.PREFERENCE, OcrChoice.ONNX_V6_SMALL.key))
-    val ocrAccelerator get() = OcrAccelerator.fromKey(string(OcrAccelerator.PREFERENCE, OcrAccelerator.CPU.key))
-    fun string(name: String, fallback: String): String {
-        val value = values()[name] ?: return fallback
+    // A single legacy override also pins the other field to its historical default.
+    val selection get(): OcrSelection {
+        val snapshot = values()
+        if (OcrChoice.PREFERENCE !in snapshot && OcrAccelerator.PREFERENCE !in snapshot) return recommended
+        return OcrSelection(
+            OcrChoice.fromKey(string(OcrChoice.PREFERENCE, "", snapshot)),
+            OcrAccelerator.fromKey(string(OcrAccelerator.PREFERENCE, "", snapshot)), automatic = false)
+    }
+    val ocrEngine get() = selection.engine
+    val ocrAccelerator get() = selection.accelerator
+    fun string(name: String, fallback: String, snapshot: Map<String, *> = values()): String {
+        val value = snapshot[name] ?: return fallback
         if (value is String) return value
         damaged = true
         return fallback
@@ -118,7 +150,9 @@ internal class PreferenceReader(private val values: () -> Map<String, *>) {
 class Settings(private val context: Context) {
     private val prefs = context.getSharedPreferences("translation", Context.MODE_PRIVATE)
     private val secrets = KeyStoreSecretStore(context)
-    private val reader = PreferenceReader { prefs.all }
+    internal val recommended = defaultOcrSelection(context)
+    private val reader = PreferenceReader(recommended) { prefs.all }
+    internal val selection get() = reader.selection
     val needsRepair get() = reader.damaged
     val selected get(): Provider {
         val name = reader.string("provider", Provider.PLAMO.key)
@@ -142,21 +176,60 @@ class Settings(private val context: Context) {
         return (custom + "\n").utf8() + bundled.strictText().removePrefix("\uFEFF").utf8()
     }
 
-    fun save(config: Configuration, key: String, terms: String, engine: OcrChoice = ocrEngine,
-             accelerator: OcrAccelerator = ocrAccelerator) = MobileCore().use { core ->
+    @androidx.annotation.WorkerThread
+    internal fun serverState(config: Configuration): ServerState {
+        val ep = try {
+            MobileCore().use { it.validate(config) }
+        } catch (_: Exception) {
+            return ServerState()
+        } catch (_: LinkageError) {
+            return ServerState()
+        }
+        // The local loopback placeholder alone does not mean the user has set up a server.
+        val saved = config == configuration() && (ep.needsKey || prefs.contains(config.provider.key + ".url"))
+        return ServerState(saved, ep.needsKey, secrets.status(config.provider, ep.origin))
+    }
+
+    private fun SharedPreferences.Editor.advanced(terms: String, ocr: OcrSelection) {
+        putString("terms", terms)
+        if (ocr.automatic) {
+            remove(OcrChoice.PREFERENCE)
+            remove(OcrAccelerator.PREFERENCE)
+        } else {
+            putString(OcrChoice.PREFERENCE, ocr.engine.key)
+            putString(OcrAccelerator.PREFERENCE, ocr.accelerator.key)
+        }
+    }
+
+    internal fun saveAdvanced(terms: String, ocr: OcrSelection) {
+        MobileCore().use { it.load(glossary(terms)) }
+        prefs.commitChecked { advanced(terms, ocr) }
+    }
+
+    fun save(config: Configuration, key: String, terms: String, engine: OcrChoice? = null,
+             accelerator: OcrAccelerator? = null) {
+        val ocr = if (engine == null && accelerator == null) selection
+            else OcrSelection(engine ?: ocrEngine, accelerator ?: ocrAccelerator, automatic = false)
+        saveServer(config, key, terms, ocr)
+    }
+
+    internal fun saveServer(config: Configuration, key: String, terms: String = overrides,
+                            ocr: OcrSelection = selection) = MobileCore().use { core ->
         val ep = core.validate(config)
         core.load(glossary(terms))
         val p = config.provider
         if (p == Provider.OPENAI || p == Provider.PFN_PLAMO) require(config.model.isNotBlank())
         if (key.isNotEmpty()) secrets.save(p, ep.origin, key)
-        else if (ep.needsKey && secrets.read(p, ep.origin).isEmpty()) throw TranslationError(Failure.Auth)
+        else when (secrets.status(p, ep.origin)) {
+            StoredKey.DAMAGED -> throw TranslationError(Failure.Auth)
+            StoredKey.MISSING -> if (ep.needsKey) throw TranslationError(Failure.Auth)
+            StoredKey.VALID -> Unit
+        }
         prefs.commitChecked {
             putString("provider", p.key)
             putString(p.key + ".url", config.url)
             putString(p.key + ".model", config.model)
-            putString("terms", terms)
-            putString(OcrChoice.PREFERENCE, engine.key)
-            putString(OcrAccelerator.PREFERENCE, accelerator.key)
+            advanced(terms, ocr)
             if (p == Provider.AZURE) putString("region", config.region)
         }
         reader.damaged = false

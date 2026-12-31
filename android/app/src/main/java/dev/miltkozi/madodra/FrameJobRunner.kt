@@ -62,7 +62,7 @@ internal class FrameJobRunner(
     fun initialize(settings: Settings) {
         core.load(settings.glossary())
         translator = settings.backend(core)
-        ocr = ocrStats.open(context, settings.ocrEngine, settings.ocrAccelerator, publisher::notifyFallback)
+        ocr = ocrStats.open(context, settings.selection, publisher::notifyFallback)
     }
 
     fun resetBuffers() {

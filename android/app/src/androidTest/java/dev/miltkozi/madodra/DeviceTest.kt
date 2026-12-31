@@ -12,6 +12,9 @@ import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 import android.os.SystemClock
+import android.view.View
+import android.view.ViewGroup
+import android.widget.TextView
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -318,6 +321,12 @@ class DeviceTest {
             saved.save(Configuration(Provider.PLAMO), "", "", OcrChoice.MLKIT, OcrAccelerator.GPU)
             assertEquals(OcrAccelerator.GPU, Settings(fixture).ocrAccelerator)
             assertEquals(OcrChoice.MLKIT, Settings(fixture).ocrEngine)
+            assertTrue(saved.serverState(saved.configuration()).ready)
+            saved.saveAdvanced("", saved.recommended)
+            saved.saveServer(Configuration(Provider.PLAMO), "")
+            assertFalse(prefs.contains(OcrChoice.PREFERENCE))
+            assertFalse(prefs.contains(OcrAccelerator.PREFERENCE))
+            assertEquals(saved.recommended, Settings(fixture).selection)
         } finally {
             val edit = prefs.edit()
             names.forEach { key ->
@@ -589,6 +598,32 @@ class DeviceTest {
         assertTrue(lines.all { it.width > 0 && it.height > 0 })
         val mobile = OnnxMobileOcrEngine(context).use { it.recognize(bitmap) }
         assertTrue(mobile.toString(), mobile.any { it.text.contains("魔法少女") && it.confidence >= .52f })
+    }
+
+    @Test fun mainRestoresExpandedSettingsAndUnsavedOcrChoice() {
+        fun find(view: View, prefix: String): TextView? {
+            if (view is TextView && view.text.startsWith(prefix)) return view
+            if (view is ViewGroup) for (index in 0 until view.childCount)
+                find(view.getChildAt(index), prefix)?.let { return it }
+            return null
+        }
+        fun MainActivity.control(prefix: String) = requireNotNull(find(window.decorView, prefix)) { prefix }
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity {
+                assertFalse(it.control("자동 추천으로 복원").isShown)
+                it.control("⚙ 고급 설정").performClick()
+                it.control(OcrChoice.MLKIT.title).performClick()
+                assertTrue(it.control("문자 인식: 수동").text.contains("ML Kit"))
+            }
+            scenario.recreate()
+            scenario.onActivity {
+                assertTrue(it.control("문자 인식: 수동").text.contains("ML Kit"))
+                val reset = it.control("자동 추천으로 복원")
+                assertTrue(reset.isShown)
+                reset.performClick()
+                assertEquals(Settings(it).recommended.summary, it.control("문자 인식: 자동 추천").text.toString())
+            }
+        }
     }
 
     @Test fun mainAndDiagnostics() {

@@ -211,8 +211,8 @@ class OnnxMobileOcrTest {
         val assets = File("src/main/assets")
         val labels = assets.resolve(choice.asset("dict.txt")).readLines()
         assertEquals(12937, labels.size)
-        return MobilePaddleOcr(labels, requested, notifyFallback = notify, choice = choice) { file ->
-            assets.resolve(choice.asset(file)).inputStream().channel.use { it.map(FileChannel.MapMode.READ_ONLY, 0, it.size()) }
+        return MobilePaddleOcr(labels, requested, notifyFallback = notify, choice = choice) { asset ->
+            assets.resolve(asset).inputStream().channel.use { it.map(FileChannel.MapMode.READ_ONLY, 0, it.size()) }
         }
     }
 

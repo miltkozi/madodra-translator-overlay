@@ -17,6 +17,17 @@ import org.json.JSONTokener
 
 internal const val QNN_WIDTH = 960
 internal const val QNN_HEIGHT = 448
+private const val HTP_LIBRARY = "libQnnHtp.so"
+
+internal fun defaultOcrSelection(context: Context) = defaultOcrSelection(
+    Build.SOC_MANUFACTURER, Build.HARDWARE, Build.BOARD,
+    File(context.applicationInfo.nativeLibraryDir, HTP_LIBRARY).isFile
+)
+
+internal fun defaultOcrSelection(manufacturer: String, hardware: String, board: String, hasHtpLib: Boolean) =
+    if (hasHtpLib && eligibleForQnn(manufacturer, hardware, board))
+        OcrSelection(OcrChoice.ONNX_V6_SMALL, OcrAccelerator.NPU, automatic = true)
+    else OcrSelection(OcrChoice.ONNX_HYBRID_5S, OcrAccelerator.CPU, automatic = true)
 
 // API 31+ exposes the SoC vendor independently of the handset brand.
 internal fun eligibleForQnn(manufacturer: String, hardware: String, board: String): Boolean {
@@ -135,7 +146,7 @@ internal class QnnDetector(private val context: Context?, private val accelerato
         check(eligibleForQnn(Build.SOC_MANUFACTURER, Build.HARDWARE, Build.BOARD)) { "unsupported_soc" }
         check(OrtProvider.QNN in OrtEnvironment.getAvailableProviders()) { "provider_unavailable" }
         val npu = accelerator == OcrAccelerator.NPU
-        val backend = File(context.applicationInfo.nativeLibraryDir, if (npu) "libQnnHtp.so" else "libQnnGpu.so")
+        val backend = File(context.applicationInfo.nativeLibraryDir, if (npu) HTP_LIBRARY else "libQnnGpu.so")
         check(backend.isFile) { "backend_missing" }
         val config = mutableMapOf("backend_path" to backend.absolutePath)
         if (npu) {

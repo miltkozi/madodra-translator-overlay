@@ -71,14 +71,15 @@ internal class FallbackOcrEngine(
 internal class OnnxMobileOcrEngine(
     context: Context, choice: OcrChoice = OcrChoice.ONNX_V6_SMALL,
     accelerator: OcrAccelerator = OcrAccelerator.CPU, stats: OcrStats = OcrStats(),
+    cpuEngine: OcrChoice = choice,
     notifyFallback: () -> Unit = {}
 ) : OcrEngine {
     private val assets = context.applicationContext.assets
     private val pixels = PixelScratch()
     private val model = run {
         val labels = assets.open(choice.asset("dict.txt")).bufferedReader().use { it.readLines() }
-        MobilePaddleOcr(labels, accelerator, stats, notifyFallback, context.applicationContext, choice) { file ->
-            assets.openFd(choice.asset(file)).use { fd ->
+        MobilePaddleOcr(labels, accelerator, stats, notifyFallback, context.applicationContext, choice, cpuEngine) { asset ->
+            assets.openFd(asset).use { fd ->
                 fd.createInputStream().use { stream ->
                     stream.channel.map(FileChannel.MapMode.READ_ONLY, fd.startOffset, fd.length)
                 }
@@ -405,9 +406,11 @@ internal fun configureCpuThreads(options: OrtSession.SessionOptions, xnnpack: Bo
 internal class MobilePaddleOcr(
     labels: List<String>, requested: OcrAccelerator = OcrAccelerator.CPU,
     private val stats: OcrStats = OcrStats(), notifyFallback: () -> Unit = {},
-    private val context: Context? = null, private val choice: OcrChoice = OcrChoice.ONNX_V6_SMALL,
+    private val context: Context? = null, choice: OcrChoice = OcrChoice.ONNX_V6_SMALL,
+    private val cpuEngine: OcrChoice = choice,
     private val map: (String) -> ByteBuffer
 ) : Closeable {
+    private var activeEngine = choice
     private val env = OrtEnvironment.getEnvironment()
     private val input = OcrInput()
     private val db = DbNet()
@@ -449,7 +452,13 @@ internal class MobilePaddleOcr(
             recordFailure = { record("runtime", it) })
     }
 
-    private fun cpuSessions() = openSessions()
+    // Both ONNX variants share the dictionary and recognizer. Change the detector
+    // only on full CPU recovery, never for a dynamic crop of a healthy QNN pair.
+    private fun cpuSessions(): OcrSessions<OrtSession.SessionOptions, OrtSession> {
+        activeEngine = cpuEngine
+        stats.model = activeEngine
+        return openSessions()
+    }
 
     private fun openSessions(qnn: QnnDetector? = null, failedStage: (String) -> Unit = {}):
         OcrSessions<OrtSession.SessionOptions, OrtSession> {
@@ -470,7 +479,7 @@ internal class MobilePaddleOcr(
                 failedStage(stage)
                 if (context != null) Log.d("MadodraCapture",
                     "ocr session failed stage=$stage tier=$tier error=${failure.javaClass.simpleName} ${safeOrtDetail(failure)}")
-            }) { file, options -> env.createSession(map(file), options) }
+            }) { file, options -> env.createSession(map(activeEngine.asset(file)), options) }
     }
 
     private fun detect(detector: OrtSession, w: Int, h: Int, frame: FloatArray) =
@@ -516,7 +525,7 @@ internal class MobilePaddleOcr(
                 detect(detector, width, height, frame)
             }
         } catch (failure: Exception) {
-            if (context != null) Log.d("MadodraCapture", detectorFailureLog(choice, failure))
+            if (context != null) Log.d("MadodraCapture", detectorFailureLog(activeEngine, failure))
             throw failure
         }
         stats.resolved = sessions.resolved

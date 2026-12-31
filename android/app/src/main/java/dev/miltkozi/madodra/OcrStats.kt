@@ -8,7 +8,7 @@ import android.util.Log
 internal class OcrStats {
     var resolved = OcrAccelerator.CPU
     var fallbackReason: String? = null
-    private var model = OcrChoice.ONNX_V6_SMALL
+    var model = OcrChoice.ONNX_V6_SMALL
     private var requested = OcrAccelerator.CPU
     var initMs = 0L
     private var detNs = 0L
@@ -55,8 +55,8 @@ internal class OcrStats {
         fallbackReason = null
     }
 
-    fun open(context: Context, choice: OcrChoice, accelerator: OcrAccelerator,
-             notify: (String) -> Unit): OcrEngine {
+    fun open(context: Context, selection: OcrSelection, notify: (String) -> Unit): OcrEngine {
+        val (choice, accelerator) = selection
         beginOpen(choice, accelerator)
         fun start(actual: OcrChoice): OcrEngine {
             val start = System.nanoTime()
@@ -64,8 +64,9 @@ internal class OcrStats {
             val engine = if (actual == OcrChoice.MLKIT) {
                 resolved = OcrAccelerator.CPU
                 MlKitJapaneseOcrEngine().also { it.stats = this }
-            } else OnnxMobileOcrEngine(context, actual, accelerator, this) {
-                notify("${accelerator.name} 가속 미지원/실패 · CPU 모드로 전환됨")
+            } else OnnxMobileOcrEngine(context, actual, accelerator, this, selection.cpuEngine) {
+                val cpu = if (selection.cpuEngine != actual) "Hybrid 5S · CPU" else "CPU"
+                notify("${accelerator.name} 가속 미지원/실패 · $cpu 모드로 전환됨")
             }
             initMs = (System.nanoTime() - start) / 1_000_000
             if (BuildConfig.DEBUG) Log.d("MadodraCapture", "${status()} initMs=$initMs")

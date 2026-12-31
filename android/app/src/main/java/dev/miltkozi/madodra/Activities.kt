@@ -7,6 +7,8 @@ import android.app.ForegroundServiceStartNotAllowedException
 import androidx.lifecycle.MutableLiveData
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Canvas
 import android.graphics.Paint
@@ -23,6 +25,8 @@ import androidx.appcompat.app.AlertDialog
 import androidx.core.content.FileProvider
 import androidx.core.graphics.createBitmap
 import androidx.core.net.toUri
+import androidx.core.view.isVisible
+import androidx.core.widget.doAfterTextChanged
 import androidx.lifecycle.Lifecycle
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.materialswitch.MaterialSwitch
@@ -68,9 +72,10 @@ internal fun launchProjection(start: () -> Unit): String? = try {
 
 abstract class Screen : AppCompatActivity() {
     protected lateinit var panel: LinearLayout
+    protected lateinit var scroll: ScrollView
     protected lateinit var result: TextView
     protected val settings by lazy { Settings(this) }
-    private val worker = Executors.newSingleThreadExecutor()
+    protected val worker = Executors.newSingleThreadExecutor()
     private var diagnostic = false
     private var inPlace = false
     private var checkExclusion = false
@@ -88,6 +93,8 @@ abstract class Screen : AppCompatActivity() {
             checkExclusion -> "단일 앱 오버레이 제외 확인 중…"
             diagnostic && Build.VERSION.SDK_INT < 34 -> "5초 후 한 프레임을 검사합니다. 지금 게임으로 전환하세요."
             diagnostic -> "첫 프레임 대기 중…"
+            Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
+                PackageManager.PERMISSION_GRANTED -> "공유 시작 · 앱에서 ‘번역 중지’를 누르면 공유가 끝납니다."
             else -> "공유 시작 · 알림에서 중지할 수 있습니다"
         }
     }
@@ -105,8 +112,10 @@ abstract class Screen : AppCompatActivity() {
                 insets
             }
         }
-        setContentView(ScrollView(this).apply { addView(panel) })
+        scroll = ScrollView(this).apply { addView(panel) }
+        setContentView(scroll)
         label(if (diagnostic) "기기 진단" else "마도라 번역 모바일", 26f, 0xfff2b4d3.toInt())
+        if (!diagnostic) label("게임 속 일본어 대사와 메뉴를 한국어로 번역해요.", 14f)
         result = label("", 15f, 0xffc6ccff.toInt()).apply { accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE }
         CaptureReceiver.channel(diagnostic).observe(this) { result.text = it }
     }
@@ -119,7 +128,7 @@ abstract class Screen : AppCompatActivity() {
 
     protected fun capture(place: Boolean = false, probe: Boolean = false) {
         if ((!diagnostic || probe) && !SystemSettings.canDrawOverlays(this)) {
-            result.text = "다른 앱 위에 표시 권한을 먼저 허용하세요"
+            result.text = if (diagnostic) "다른 앱 위에 표시 권한을 먼저 허용하세요" else OVERLAY_GUIDE
             return
         }
         inPlace = place
@@ -147,16 +156,17 @@ abstract class Screen : AppCompatActivity() {
         panel.addView(this)
     }
 
-    protected fun runTask(action: () -> String, success: () -> Unit = {}) {
+    protected fun runTask(action: () -> String, acceptResult: () -> Boolean = { true },
+                          complete: (Boolean) -> Unit = {}) {
         result.text = "확인 중…"
         worker.execute {
             val answer = runCatching(action)
             runOnUiThread {
-                if (!isDestroyed && !isFinishing) {
+                if (!isDestroyed && !isFinishing && acceptResult()) {
                     result.text = answer.getOrElse {
                         "FAIL · " + ((it as? TranslationError)?.kind?.description ?: "주소, 키, 용어 형식 또는 기기 상태를 확인하세요")
                     }
-                    if (answer.isSuccess) success()
+                    complete(answer.isSuccess)
                 }
             }
         }
@@ -172,173 +182,474 @@ internal fun liveSwitchChecked(api: Int, saved: Boolean?) = api >= 34 && saved !
 
 class MainActivity : Screen() {
     private lateinit var place: MaterialSwitch
-    private lateinit var ocrChoice: OcrChoice
-    private lateinit var accelerator: OcrAccelerator
+    private lateinit var terms: EditText
+    private lateinit var ocr: OcrSelection
+    private lateinit var badge: TextView
+    private lateinit var advanced: View
+    private lateinit var permissions: View
+    private lateinit var permissionTitle: TextView
+    private lateinit var permissionHelp: TextView
+    private lateinit var overlayButton: View
+    private lateinit var notificationButton: View
+    private lateinit var server: ServerForm
+    private lateinit var playGuide: TextView
     private val updateWorker = Executors.newSingleThreadExecutor()
     private lateinit var updater: AppUpdater
+    private val notifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
+        refreshPermissions()
+        if (!allowed && Build.VERSION.SDK_INT >= 33) {
+            result.text = NOTIFICATION_GUIDE
+            if (!shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS)) {
+                AlertDialog.Builder(this).setTitle("알림을 켜시겠어요?")
+                    .setMessage("알림 없이도 번역할 수 있어요. 게임 중 알림에서 번역을 중지하려면 앱 알림 설정을 켜세요.")
+                    .setNegativeButton("취소", null)
+                    .setPositiveButton("설정 열기") { _, _ ->
+                        openPermissionSettings(Intent(SystemSettings.ACTION_APP_NOTIFICATION_SETTINGS)
+                            .putExtra(SystemSettings.EXTRA_APP_PACKAGE, packageName), NOTIFICATION_SETTINGS_ERROR)
+                    }.show()
+            }
+        }
+    }
+
     override fun onSaveInstanceState(out: Bundle) {
         out.putBoolean("liveChecked", place.isChecked)
-        out.putString(OcrChoice.PREFERENCE, ocrChoice.key)
-        out.putString(OcrAccelerator.PREFERENCE, accelerator.key)
+        out.putBoolean("advanced", advanced.isVisible)
+        out.putBoolean("automatic", ocr.automatic)
+        out.putString(OcrChoice.PREFERENCE, ocr.engine.key)
+        out.putString(OcrAccelerator.PREFERENCE, ocr.accelerator.key)
+        if (terms.length() <= 65536) out.putString("terms", terms.text.toString())
+        server.saveState(out)
         super.onSaveInstanceState(out)
     }
-    private val notifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
+
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
-        label("일본어 → 한국어   ·   기기 내 OCR\n화면 공유 중 인식한 글자와 문맥, 해당 용어만 선택한 서버로 보냅니다. 민감한 화면에서는 공유를 중지하세요.")
-        button("표시 권한 설정") {
-            startActivity(Intent(SystemSettings.ACTION_MANAGE_OVERLAY_PERMISSION, "package:$packageName".toUri()))
+        ocr = restoreSelection(settings.selection, settings.recommended,
+            state?.takeIf { it.containsKey("automatic") }?.getBoolean("automatic"),
+            state?.getString(OcrChoice.PREFERENCE), state?.getString(OcrAccelerator.PREFERENCE))
+        result.apply {
+            background = roundedSurface(0xff25243e.toInt(), 0xff494568.toInt())
+            setPadding(dp(14), dp(12), dp(14), dp(12))
         }
-        if (Build.VERSION.SDK_INT >= 33) button("중지 알림 허용") { notifications.launch(Manifest.permission.POST_NOTIFICATIONS) }
-        place = MaterialSwitch(this).apply {
-            text = "실시간 원본 치환 (단일 앱 공유)"
-            isChecked = liveSwitchChecked(Build.VERSION.SDK_INT, state?.getBoolean("liveChecked", true))
-            visibility = if (Build.VERSION.SDK_INT >= 34) View.VISIBLE else View.GONE
-            panel.addView(this)
+        badge = label(ocr.summary, 14f, lavender)
+        permissions = section(card = true) { permissionControls() }
+        server = ServerForm(state)
+        section(card = true, accent = true) { playControls() }
+        val toggle = secondary("⚙ 고급 설정") {}
+        advanced = section(card = true) { advancedControls(state) }
+        fun expand(show: Boolean) {
+            advanced.isVisible = show
+            toggle.text = if (show) "⚙ 고급 설정 접기  ▴" else "⚙ 고급 설정  ▾"
         }
-        label(if (Build.VERSION.SDK_INT >= 34)
-            "게임 한 개를 공유하세요. 확인 후 자동 모드에서 대사와 메뉴를 함께 번역합니다. 대사만 보려면 스토리를 누르세요. 전체 화면 공유 또는 확인 실패 시 자막과 1회 스캔을 사용합니다."
-        else "스토리는 대사를 자동 번역합니다. UI 스캔을 누르면 한 장만 번역하며 스크롤 후 다시 누를 수 있습니다.", 13f)
-        val start = button("설정 저장 후 번역 시작") {}
+        expand(state?.getBoolean("advanced") == true)
+        toggle.setOnClickListener { expand(!advanced.isVisible) }
+        server.refresh()
+        runTask({
+            MobileCore().use { it.load(settings.glossary()) }
+            CaptureReceiver.channel(false).value ?: "준비를 마치면 ‘번역 시작하기’를 눌러 주세요."
+        })
+    }
+
+    override fun onResume() {
+        super.onResume()
+        refreshPermissions()
+    }
+
+    // Reuse Screen's controls inside nested columns, including the existing update section.
+    private fun section(card: Boolean = false, accent: Boolean = false, build: () -> Unit): LinearLayout {
+        val parent = panel
+        val column = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            if (card) {
+                background = if (accent) roundedSurface(0xff2a2541.toInt(), 0xff8374ba.toInt())
+                    else roundedSurface(0xff1e2030.toInt(), 0xff3e4056.toInt())
+                setPadding(dp(16), dp(10), dp(16), dp(12))
+            }
+        }
+        parent.addView(column, LinearLayout.LayoutParams(-1, -2).apply {
+            if (card) bottomMargin = dp(12)
+        })
+        panel = column
+        try { build() } finally { panel = parent }
+        return column
+    }
+
+    private fun secondary(caption: String, action: () -> Unit) = button(caption, action).apply {
+        backgroundTintList = ColorStateList.valueOf(0xff373650.toInt())
+        setTextColor(0xffe7e3ff.toInt())
+        cornerRadius = dp(12)
+    }
+
+    private fun field(name: String) = EditText(this).apply {
+        hint = name
+        isSingleLine = true
+        isSaveEnabled = false
+        minHeight = dp(48)
+        panel.addView(this)
+    }
+
+    private fun guide(message: String, target: View? = null) {
+        result.text = message
+        if (target != null) Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+        scroll.post { scroll.smoothScrollTo(0, target?.let { it.top - dp(8) } ?: 0) }
+    }
+
+    private fun openPermissionSettings(intent: Intent, failure: String) {
+        runCatching { startActivity(intent) }.recoverCatching {
+            startActivity(Intent(SystemSettings.ACTION_APPLICATION_DETAILS_SETTINGS, "package:$packageName".toUri()))
+        }.onFailure { guide(failure) }
+    }
+
+    private fun permissionControls() {
+        permissionTitle = label("", 18f)
+        permissionHelp = label("", 14f)
+        overlayButton = button("다른 앱 위에 표시 허용") {
+            openPermissionSettings(Intent(SystemSettings.ACTION_MANAGE_OVERLAY_PERMISSION, "package:$packageName".toUri()),
+                OVERLAY_SETTINGS_ERROR)
+        }
+        notificationButton = button("알림 허용") {
+            if (Build.VERSION.SDK_INT >= 33) notifications.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+
+    private fun refreshPermissions(): PermissionState {
+        val state = permissionState(Build.VERSION.SDK_INT, SystemSettings.canDrawOverlays(this),
+            Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) ==
+                PackageManager.PERMISSION_GRANTED)
+        permissionTitle.text = if (state.complete) "✅ 1단계 · 권한 준비 완료" else "1단계 · 권한 허용"
+        permissionTitle.setTextColor(if (state.complete) readyGreen else lavender)
+        permissionHelp.isVisible = !state.complete
+        permissionHelp.text = when {
+            !state.overlay && !state.notifications -> "게임 위에 표시하려면 표시 권한이 필요해요. 알림은 선택 사항입니다."
+            !state.overlay -> "설정에서 마도라가 게임 위에 번역을 표시하도록 허용하세요."
+            else -> NOTIFICATION_GUIDE
+        }
+        overlayButton.isVisible = !state.overlay
+        notificationButton.isVisible = !state.notifications
+        state.updatedGuide(result.text.toString())?.let { result.text = it }
+        return state
+    }
+
+    private fun playControls() {
+        label("3단계 · 게임 번역 시작", 20f, lavender)
+        playGuide = label("")
+        button("▶ 번역 시작하기") {
+            if (!refreshPermissions().canStart) guide(OVERLAY_GUIDE, permissions)
+            else server.refresh(begin = true)
+        }.apply {
+            textSize = 21f
+            minHeight = dp(72)
+            cornerRadius = dp(16)
+            backgroundTintList = ColorStateList.valueOf(lavender)
+            setTextColor(0xff241941.toInt())
+        }
         val stopIntent = Intent(this, CaptureService::class.java)
-        button("공유 중지") { stopService(stopIntent); result.text = "중지됨" }
-        button("기기 진단 및 연결 테스트") {
-            startActivity(Intent(this, DiagnosticActivity::class.java)
-                .putExtra(OcrChoice.PREFERENCE, ocrChoice.key)
-                .putExtra(OcrAccelerator.PREFERENCE, accelerator.key))
+        secondary("■ 번역 중지") {
+            server.cancelStart()
+            stopService(stopIntent)
+            guide("번역을 중지했습니다.")
+        }
+        label("글자는 기기에서 인식하며 인식한 글자와 문맥, 해당 용어만 선택한 서버로 보냅니다. 민감한 화면에서는 공유를 중지하세요.", 13f)
+    }
+
+    private fun saveAdvanced(start: ServerChecks.Request? = null) {
+        if (start == null) server.cancelStart()
+        val custom = terms.text.toString()
+        val selected = ocr
+        scroll.smoothScrollTo(0, 0)
+        runTask({
+            if (start != null) settings.saveServer(start.config, "", custom, selected)
+            else settings.saveAdvanced(custom, selected)
+            "고급 설정 저장 완료 · 다음 공유부터 적용"
+        }, acceptResult = { start == null || server.finishStart(start) }) { success ->
+            if (start != null) when {
+                !success -> server.refresh()
+                !refreshPermissions().canStart -> guide(OVERLAY_GUIDE, permissions)
+                else -> capture(place.isChecked)
+            }
+        }
+    }
+
+    private inner class ServerForm(state: Bundle?) {
+        private var editing = state?.getBoolean("serverEditing") == true
+        private var provider = Provider.entries.find { it.key == state?.getString("server") } ?: settings.selected
+        private lateinit var title: TextView
+        private lateinit var warning: TextView
+        private lateinit var toggle: MaterialButton
+        private lateinit var editor: View
+        private lateinit var picker: Spinner
+        private lateinit var hint: TextView
+        private lateinit var url: EditText
+        private lateinit var model: EditText
+        private lateinit var region: EditText
+        private lateinit var key: EditText
+        private lateinit var pro: MaterialSwitch
+        private lateinit var forget: View
+        private lateinit var trial: TextView
+        private val checks = ServerChecks()
+        private val refreshLater = Runnable { refresh() }
+        private val card = section(card = true) {
+            title = label("2단계 · 번역 서버 확인 중…", 18f, lavender)
+            warning = label("", 14f, 0xffffcc99.toInt())
+            toggle = secondary("서버 설정 변경") {
+                editing = !editing
+                if (!editing) {
+                    picker.setSelection(settings.selected.ordinal)
+                    show(settings.configuration())
+                }
+                refresh()
+            }
+            trial = label(TRIAL_NOTICE, 13f, 0xffffcc99.toInt())
+            editor = section {
+                picker = Spinner(this@MainActivity).apply {
+                    adapter = ProviderAdapter(this@MainActivity)
+                    minimumHeight = dp(52)
+                    panel.addView(this)
+                }
+                hint = label("", 14f)
+                url = field("서버 주소")
+                model = field("모델")
+                region = field("Azure 리전 (선택)")
+                pro = MaterialSwitch(this@MainActivity).apply {
+                    setText(R.string.deepl_plan)
+                    panel.addView(this)
+                }
+                key = field("API 키").apply {
+                    inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+                    importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
+                    imeOptions = imeOptions or android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+                }
+                button("저장 및 연결 테스트") { save(test = true) }
+                secondary("저장") { save(test = false) }
+                forget = secondary("저장 키 삭제") {
+                    checks.invalidate()
+                    val c = config()
+                    key.text.clear()
+                    scroll.smoothScrollTo(0, 0)
+                    runTask({ settings.forget(c); "저장 키 삭제 완료" }) { refresh() }
+                }
+            }
         }
 
-        label("문자 인식 엔진", 20f)
-        ocrChoice = OcrChoice.fromKey(state?.getString(OcrChoice.PREFERENCE) ?: settings.ocrEngine.key)
-        accelerator = OcrAccelerator.fromKey(state?.getString(OcrAccelerator.PREFERENCE) ?: settings.ocrAccelerator.key)
-        val accelerators = RadioGroup(this)
-        fun selectEngine(engine: OcrChoice) {
-            ocrChoice = engine
-            accelerators.visibility = if (engine == OcrChoice.MLKIT) View.GONE else View.VISIBLE
+        init {
+            warning.isVisible = false
+            toggle.isVisible = false
+            trial.isVisible = false
+            editor.isVisible = false
+            forget.isVisible = false
+            picker.setSelection(provider.ordinal)
+            val saved = settings.configuration(provider)
+            val address = state?.getString("url") ?: saved.url
+            val isPro = state?.getBoolean("deeplPro", address == DEEPL_PRO) ?: (address == DEEPL_PRO)
+            show(saved.copy(url = serverAddress(provider, address, isPro),
+                model = state?.getString("model") ?: saved.model, region = state?.getString("region") ?: saved.region))
+            picker.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+                override fun onItemSelected(parent: AdapterView<*>, v: View?, position: Int, id: Long) {
+                    val selected = Provider.entries[position]
+                    if (provider != selected) {
+                        show(settings.configuration(selected))
+                        refresh()
+                    }
+                }
+                override fun onNothingSelected(parent: AdapterView<*>) {}
+            }
+            pro.setOnCheckedChangeListener { _, _ -> key.text.clear(); refresh() }
+            key.doAfterTextChanged { cancelStart() }
+            for (field in listOf(url, region, model)) field.doAfterTextChanged {
+                invalidateChecks()
+                forget.isVisible = false
+                card.removeCallbacks(refreshLater)
+                card.postDelayed(refreshLater, 300)
+            }
         }
-        val engines = RadioGroup(this)
-        OcrChoice.entries.forEach { engine ->
-            engines.addView(RadioButton(this).apply {
-                id = View.generateViewId()
-                text = engine.title
-                isChecked = engine == ocrChoice
-                setOnCheckedChangeListener { _, checked -> if (checked) selectEngine(engine) }
-            })
+
+        fun saveState(out: Bundle) {
+            out.putBoolean("serverEditing", editing)
+            out.putString("server", provider.key)
+            // Never put the API key in the view hierarchy or saved state.
+            val address = config().url
+            if (address.length <= 2048) out.putString("url", address)
+            if (provider == Provider.DEEPL) out.putBoolean("deeplPro", pro.isChecked)
+            if (model.length() <= 2048) out.putString("model", model.text.toString())
+            if (region.length() <= 32) out.putString("region", region.text.toString())
         }
-        panel.addView(engines)
-        label("검출 가속 · ML Kit에는 적용되지 않음", 16f)
-        OcrAccelerator.entries.forEach { backend ->
-            accelerators.addView(RadioButton(this).apply {
-                id = View.generateViewId()
-                text = backend.title
-                isChecked = backend == accelerator
-                setOnCheckedChangeListener { _, checked -> if (checked) accelerator = backend }
-            })
-        }
-        panel.addView(accelerators)
-        selectEngine(ocrChoice)
-        label("번역 서버", 20f)
-        val warning = label("", 14f, 0xffffcc99.toInt())
-        fun checkSettings() {
-            warning.text = if (settings.needsRepair) "일부 저장 설정을 읽지 못했습니다. 기본값을 확인하고 다시 저장하세요." else ""
-            warning.visibility = if (settings.needsRepair) View.VISIBLE else View.GONE
-        }
-        val picker = Spinner(this).apply {
-            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, Provider.entries.map { it.title })
-            panel.addView(this, -1, dp(52))
-        }
-        fun field(name: String) = EditText(this).apply {
-            hint = name
-            isSingleLine = true
-            isSaveEnabled = false
-            panel.addView(this)
-        }
-        val url = field("서버 주소")
-        val model = field("모델")
-        val region = field("Azure 리전 (선택)")
-        val pro = MaterialSwitch(this).apply {
-            setText(R.string.deepl_plan)
-            panel.addView(this)
-        }
-        val key = field("새 API 키 · 공란이면 이 서버의 저장 키 유지").apply {
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-            importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
-            imeOptions = imeOptions or android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
-        }
-        val serverHint = label("", 13f)
-        fun provider() = Provider.entries[picker.selectedItemPosition]
-        fun showProvider(p: Provider) {
-            val c = settings.configuration(p)
-            checkSettings()
+
+        private fun show(c: Configuration) {
+            provider = c.provider
             key.text.clear()
             url.setText(c.url)
             model.setText(c.model)
             region.setText(c.region)
             pro.isChecked = c.url == DEEPL_PRO
-            pro.visibility = if (p == Provider.DEEPL) View.VISIBLE else View.GONE
-            url.visibility = if (p.defaultModel.isNotEmpty()) View.VISIBLE else View.GONE
-            model.visibility = url.visibility
-            serverHint.text = if (p == Provider.PFN_PLAMO)
-                "API 키 필수 · HTTPS를 사용하세요. 연결 테스트는 짧은 문장을 번역합니다.\n" +
-                    "plamo-3.0-translate-trial은 2027-01-31에 종료됩니다. 이후에는 요금을 확인하고 " +
-                    "모델을 plamo-3.0-translate로 직접 변경하세요. 유료 모델로 자동 전환하지 않습니다."
-            else "사설망 HTTP는 암호화되지 않습니다. 신뢰하는 네트워크만 사용하세요."
-            region.visibility = if (p == Provider.AZURE) View.VISIBLE else View.GONE
+            pro.isVisible = provider == Provider.DEEPL
+            url.isVisible = provider.defaultModel.isNotEmpty()
+            model.isVisible = url.isVisible
+            region.isVisible = provider == Provider.AZURE
+            hint.text = provider.guide
         }
-        picker.setSelection(settings.selected.ordinal)
-        picker.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
-            override fun onItemSelected(parent: AdapterView<*>, v: View?, position: Int, id: Long) = showProvider(Provider.entries[position])
-            override fun onNothingSelected(parent: AdapterView<*>) {}
-        }
-        showProvider(settings.selected)
-        fun config(): Configuration {
-            val p = provider()
-            val address = if (p == Provider.DEEPL) (if (pro.isChecked) DEEPL_PRO else p.defaultUrl) else url.text.toString().trim()
+
+        private fun config(): Configuration {
+            val p = provider
+            val address = serverAddress(p, url.text.toString(), pro.isChecked)
             val selectedModel = model.text.toString().trim()
             return if (p == Provider.PFN_PLAMO)
                 Configuration(p, address.ifBlank { p.defaultUrl }, selectedModel.ifBlank { p.defaultModel })
             else Configuration(p, address, selectedModel, region.text.toString().trim())
         }
-        button("이 서버의 저장 키 삭제") {
-            val c = config()
-            key.text.clear()
-            runTask({ settings.forget(c); "저장 키 삭제 완료" })
+
+        private fun invalidateChecks() {
+            if (checks.isSaving && result.text.toString() == "확인 중…") result.text = "번역 시작을 취소했습니다."
+            checks.invalidate()
         }
-        label("개인 용어집  ·  기본 870개보다 우선", 17f)
-        val terms = field("예시   まどか => 마도카").apply {
-            isSingleLine = false
-            minLines = 3
-            maxLines = 8
-            setText(settings.overrides)
+
+        fun cancelStart() {
+            if (!checks.hasStart) return
+            invalidateChecks()
+            refresh()
         }
-        checkSettings()
-        fun save(begin: Boolean = false, test: Boolean = false) {
+
+        fun finishStart(request: ServerChecks.Request) = checks.finishStart(request, config())
+
+        fun refresh(begin: Boolean = false) {
+            if (isFinishing || isDestroyed) return
+            card.removeCallbacks(refreshLater)
+            if (!begin && checks.isSaving) invalidateChecks()
+            val request = checks.request(config(), begin)
+            forget.isVisible = false
+            warning.isVisible = false
+            worker.execute {
+                val status = settings.serverState(request.config)
+                runOnUiThread {
+                    // Never apply a previous provider's key status to a newer draft.
+                    if (isDestroyed || isFinishing) return@runOnUiThread
+                    val ready = status.ready && key.text.isBlank() && !settings.needsRepair
+                    if (!checks.accept(request, config(), ready)) return@runOnUiThread
+                    if (request.begin && !ready) editing = true
+                    display(status)
+                    if (request.begin) {
+                        if (ready) saveAdvanced(request)
+                        else guide(if (status.key == StoredKey.DAMAGED) DAMAGED_KEY_GUIDE
+                            else "2단계에서 번역 서버를 선택하고 필요한 정보를 저장해 주세요.", card)
+                    }
+                }
+            }
+        }
+
+        private fun display(status: ServerState) {
+            val damaged = status.key == StoredKey.DAMAGED
+            val collapsed = status.collapsed(editing) && key.text.isBlank() && !settings.needsRepair
+            title.text = if (collapsed) "✅ 2단계 · ${provider.title} 연결 준비됨" else "2단계 · 번역 서버"
+            title.setTextColor(if (collapsed) readyGreen else lavender)
+            warning.text = if (damaged) DAMAGED_KEY_GUIDE else "일부 저장 설정을 읽지 못했습니다. 기본값을 확인하고 다시 저장하세요."
+            warning.isVisible = damaged || settings.needsRepair
+            toggle.isVisible = editing || collapsed
+            toggle.text = if (editing) "변경 취소" else "서버 설정 변경"
+            trial.isVisible = provider == Provider.PFN_PLAMO && (!collapsed || config().model == provider.defaultModel)
+            editor.isVisible = !collapsed
+            forget.isVisible = status.hasKey
+            key.hint = when {
+                damaged -> "새 API 키"
+                status.hasKey -> "새 API 키 · 비워 두면 저장 키 유지"
+                status.needsKey -> "API 키 (필수)"
+                else -> "API 키 (선택)"
+            }
+        }
+
+        private fun save(test: Boolean) {
+            checks.invalidate()
             val c = config()
             val secret = key.text.toString().trim()
-            val custom = terms.text.toString()
-            val engine = ocrChoice
-            val backend = accelerator
             key.text.clear()
-            (panel.parent as ScrollView).smoothScrollTo(0, 0)
+            scroll.smoothScrollTo(0, 0)
             runTask({
-                settings.save(c, secret, custom, engine, backend)
+                settings.saveServer(c, secret)
                 if (test) {
                     MobileCore().use { settings.backend(it).probe() }
                     "연결 성공 · ${c.provider.title}"
-                } else "저장 완료 · 다음 공유부터 적용"
-            }) {
-                checkSettings()
-                if (begin) capture(place.isChecked)
+                } else "서버 저장 완료 · 다음 공유부터 적용"
+            }) { success ->
+                editing = !success || c != config() || key.text.isNotEmpty()
+                refresh()
             }
         }
-        start.setOnClickListener { save(begin = true) }
-        button("설정 저장") { save() }
-        button("설정 저장 후 연결 테스트") { save(test = true) }
+    }
+
+    private fun advancedControls(state: Bundle?) {
+        label("문자 인식 모드", 18f, lavender)
+        val automatic = MaterialSwitch(this).apply {
+            text = "자동 추천"
+            panel.addView(this)
+        }
+        val engines = RadioGroup(this)
+        val accelerators = RadioGroup(this)
+        fun radio(group: RadioGroup, caption: String, checked: () -> Unit) {
+            group.addView(RadioButton(this).apply {
+                id = View.generateViewId()
+                isSaveEnabled = false
+                text = caption
+                minHeight = dp(48)
+                setOnClickListener { checked() }
+            })
+        }
+        val reset = secondary("자동 추천으로 복원") {}
+        label("문자 인식 엔진", 16f)
+        panel.addView(engines)
+        label("검출 가속 · ML Kit에는 적용되지 않음", 16f)
+        panel.addView(accelerators)
+        fun display(selected: OcrSelection) {
+            if (ocr != selected) server.cancelStart()
+            ocr = selected
+            badge.text = selected.summary
+            automatic.isChecked = selected.automatic
+            reset.isVisible = !selected.automatic
+            engines.check(engines.getChildAt(selected.engine.ordinal).id)
+            accelerators.check(accelerators.getChildAt(selected.accelerator.ordinal).id)
+            accelerators.isVisible = selected.engine != OcrChoice.MLKIT
+        }
+        OcrChoice.entries.forEach { engine ->
+            radio(engines, engine.title) { display(ocr.copy(engine = engine, automatic = false)) }
+        }
+        OcrAccelerator.entries.forEach { backend ->
+            radio(accelerators, backend.title) { display(ocr.copy(accelerator = backend, automatic = false)) }
+        }
+        automatic.setOnCheckedChangeListener { _, checked ->
+            if (checked != ocr.automatic) display(if (checked) settings.recommended else ocr.copy(automatic = false))
+        }
+        reset.setOnClickListener { display(settings.recommended) }
+        display(ocr)
+
+        place = MaterialSwitch(this).apply {
+            text = "실시간 원본 치환 (단일 앱 공유)"
+            isChecked = liveSwitchChecked(Build.VERSION.SDK_INT, state?.getBoolean("liveChecked", true))
+            isVisible = Build.VERSION.SDK_INT >= 34
+            panel.addView(this)
+        }
+        fun showGuide(live: Boolean) {
+            playGuide.text = if (live)
+                "버튼을 누른 뒤 뜨는 창에서 ‘단일 앱’을 선택하고 게임을 고르면 대사와 메뉴가 자동으로 번역됩니다."
+            else "화면 공유를 허용하고 게임으로 전환하세요. 대사는 자동 번역되며 메뉴는 ‘UI 스캔’을 누르면 번역됩니다."
+        }
+        showGuide(place.isChecked)
+        place.setOnCheckedChangeListener { _, checked -> server.cancelStart(); showGuide(checked) }
+        label(if (Build.VERSION.SDK_INT >= 34)
+            "단일 앱 공유를 확인하면 대사와 메뉴를 자동 번역합니다. 대사만 보려면 스토리를 누르세요. 전체 화면 공유 또는 확인 실패 시 자막과 1회 스캔을 사용합니다."
+        else "스토리는 대사를 자동 번역합니다. UI 스캔을 누르면 한 장만 번역하며 스크롤 후 다시 누를 수 있습니다.", 13f)
+        label("개인 용어집 · 기본 1,052개보다 우선", 17f, lavender)
+        terms = field("예시   まどか => 마도카").apply {
+            isSingleLine = false
+            minLines = 3
+            maxLines = 8
+            setText(state?.getString("terms") ?: settings.overrides)
+        }
+        terms.doAfterTextChanged { server.cancelStart() }
+        button("고급 설정 저장") { saveAdvanced() }
+        secondary("기기 진단 및 연결 테스트") {
+            startActivity(Intent(this, DiagnosticActivity::class.java)
+                .putExtra(OcrChoice.PREFERENCE, ocr.engine.key)
+                .putExtra(OcrAccelerator.PREFERENCE, ocr.accelerator.key)
+                .putExtra("automatic", ocr.automatic))
+        }
         updateSection()
-        runTask({
-            MobileCore().use { it.load(settings.glossary()) }
-            CaptureReceiver.channel(false).value ?: "스토리 자막 준비 완료"
-        })
     }
 
     private fun updateSection() {
@@ -443,13 +754,15 @@ class DiagnosticActivity : Screen() {
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
         info = label("", 14f)
-        val choice = OcrChoice.fromKey(intent.getStringExtra(OcrChoice.PREFERENCE) ?: settings.ocrEngine.key)
-        val accelerator = OcrAccelerator.fromKey(intent.getStringExtra(OcrAccelerator.PREFERENCE) ?: settings.ocrAccelerator.key)
+        val selection = restoreSelection(settings.selection, settings.recommended,
+            intent.getBooleanExtra("automatic", false), intent.getStringExtra(OcrChoice.PREFERENCE),
+            intent.getStringExtra(OcrAccelerator.PREFERENCE))
+        val (choice, accelerator) = selection
         label(choice.title + if (choice == OcrChoice.MLKIT) "" else " · ${accelerator.name}")
         button("OCR 속도 검사 · 일본어 예문") {
             runTask({
                 val stats = OcrStats()
-                stats.open(applicationContext, choice, accelerator) { message ->
+                stats.open(applicationContext, selection) { message ->
                     runOnUiThread { Toast.makeText(applicationContext, message, Toast.LENGTH_LONG).show() }
                 }.use { engine ->
                     val bitmap = createBitmap(1544, 720)
