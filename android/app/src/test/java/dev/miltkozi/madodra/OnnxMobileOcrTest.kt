@@ -231,21 +231,43 @@ class OnnxMobileOcrTest {
         }
     }
 
-    @Test fun hybridAvoidsXnnpackOnlyForCpuAndDynamicDetectors() {
-        for (qnn in listOf(false, true)) {
+    @Test fun hybridUsesAllAvailableCpuTiersForDetectorDynamicDetectorAndRecognizer() {
+        val choice = OcrChoice.ONNX_HYBRID_5S
+        for (cpuTiers in listOf(OcrTier.cpu(false), OcrTier.cpu(true))) for (qnn in listOf(false, true)) {
             val attempts = mutableListOf<Pair<String, OcrTier>>()
             var tier = OcrTier.CPU_BASIC
-            OcrSessions({ AutoCloseable {} }, { _, t -> tier = t }, cpuTiers = OcrTier.cpu(true),
-                choice = OcrChoice.ONNX_HYBRID_5S, detectorTiers = if (qnn) OcrTier.accelerated else null
+            OcrSessions({ AutoCloseable {} }, { _, t -> tier = t }, cpuTiers = cpuTiers,
+                detectorTiers = if (qnn) OcrTier.accelerated else null
             ) { file, _ ->
-                attempts += file to tier
-                if (tier == OcrTier.CPU_ALL) throw ai.onnxruntime.OrtException("retry")
+                attempts += choice.asset(file) to tier
+                if (!tier.qnn && tier != cpuTiers.last()) throw ai.onnxruntime.OrtException("retry")
                 AutoCloseable {}
             }.use { if (qnn) it.dynamicDetector }
-            val cpu = listOf("det.onnx" to OcrTier.CPU_ALL, "det.onnx" to OcrTier.CPU_BASIC)
-            val rec = "rec.onnx" to OcrTier.XNNPACK_ALL
-            assertEquals(if (qnn) listOf("det.onnx" to OcrTier.QNN_ALL, rec) + cpu else cpu + rec, attempts)
+            val det = "ocr_5s/det.onnx"
+            val cpu = cpuTiers.map { det to it }
+            val rec = cpuTiers.map { "ocr_v6_small/rec.onnx" to it }
+            assertEquals(if (qnn) listOf(det to OcrTier.QNN_ALL) + rec + cpu else cpu + rec, attempts)
         }
+    }
+
+    @Test fun hybridRejectsNonfiniteCpuAndDynamicMapsAndLogsOnlySafeDetails() {
+        val choice = OcrChoice.ONNX_HYBRID_5S
+        for (active in listOf(OcrAccelerator.CPU, OcrAccelerator.NPU)) {
+            val pair = OcrSessions({ AutoCloseable {} }, { _, _ -> }, cpuTiers = OcrTier.cpu(true),
+                detectorTiers = if (active == OcrAccelerator.CPU) null else OcrTier.accelerated
+            ) { _, _ -> AutoCloseable {} }
+            DetectorSessions(pair, active, { error("unexpected fallback") }, { fail() }).use { sessions ->
+                val failure = assertThrows(IllegalStateException::class.java) {
+                    sessions.detect(2, 1) { _, _, _ -> floatArrayOf(0f, Float.NaN) }
+                }
+                assertEquals("ocr detector failed choice=onnx_5s stage=runtime error=IllegalStateException nonfinite_output",
+                    detectorFailureLog(choice, failure))
+                assertEquals(active, sessions.resolved)
+            }
+        }
+        val wrapped = OcrInitException(IllegalStateException("EP_FAIL /private/model.onnx\nQNN"))
+        assertEquals("ocr detector failed choice=onnx_5s stage=runtime error=IllegalStateException EP_FAIL",
+            detectorFailureLog(choice, wrapped))
     }
 
     @Test fun hybridUsesOnly5sDetectorAndReadsS23Story() {

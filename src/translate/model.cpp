@@ -144,7 +144,7 @@ void DesktopConfig::load(const Path& f){
     if(version<schemaVersion && keys.size()==6)keys+=letters[letters.find_first_not_of(keys)];
     require(keys.size()==7 && keys.find_first_not_of(letters)==Str::npos,"Invalid alt_keys");
     episode=o.GetNamedBoolean(L"scan_episode_title",true);
-    autoUi=o.GetNamedBoolean(L"auto_ui",false);
+    autoUi=o.GetNamedBoolean(L"auto_ui",defaultAutoUi);
     auto integer=[&](auto key,unsigned fallback,unsigned minVal,unsigned maxVal){
         auto n=o.GetNamedNumber(key,fallback);
         require(n>=minVal && n<=maxVal && std::floor(n)==n,"Invalid server setting");

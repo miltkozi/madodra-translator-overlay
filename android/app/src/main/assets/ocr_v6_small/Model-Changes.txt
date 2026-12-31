@@ -12,8 +12,12 @@ ONNX Runtime Android 1.24.3 is distributed under the MIT License.
 See OnnxRuntime.txt and ORT-Notices.txt.
 
 Hybrid 5S pairs this unchanged recognizer and dictionary with the
-PP-OCRv5 mobile detector in ../ocr_5s/det.onnx. The detector is from the
-RapidAI RapidOCR v3.10.0 ONNX exports with FP16 internals and FP32 I/O.
+official RapidAI RapidOCR PP-OCRv5 mobile detector in ../ocr_5s/det.onnx.
+This is the unmodified FP32 ch_PP-OCRv5_det_mobile.onnx (4,819,576 bytes).
+SHA-256: 4D97C44A20D30A81AAD087D6A396B08F786C4635742AFC391F6621F5C6AE78AE
+The FP32 graph avoids nonfinite outputs from FP16 BatchNormalization on
+ARM64 CPU/XNNPACK and supports QNN HTP FP16 execution. The Windows
+DirectML build uses a separate FP16 conversion.
 https://www.modelscope.cn/models/RapidAI/RapidOCR/files
 See PaddleOCR.txt for the Apache License 2.0.
 Qualcomm QNN runtime notices and license are in ../qnn/.

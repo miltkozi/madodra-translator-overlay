@@ -10,13 +10,21 @@ $releaseScreenshots = @(
     'docs/screenshots/07_setup.png','docs/screenshots/08_update.png','docs/screenshots/09_external.png'
 )
 $cudaFiles = 'cudart64_13.dll','cublas64_13.dll','cublasLt64_13.dll'
-$inputs = foreach ($line in Get-Content -LiteralPath "$PSScriptRoot/release-inputs.sha256") {
+$releaseInputs = foreach ($line in Get-Content -LiteralPath "$PSScriptRoot/release-inputs.sha256") {
     if ($line -notmatch '^([0-9A-F]{64})  ([a-z0-9_./-]+)$' -or $line.Contains('..')) {
         throw "Invalid release input: $line"
     }
     $source = $Matches[2]
     $target = $source -replace '^fast/',"$fastRelative/" -replace '^crt/','ocr_gpu/'
     [pscustomobject]@{ Source = $source; Target = $target; Hash = $Matches[1] }
+}
+# Only desktop inputs are staged and required in the Windows ZIP.
+$inputs = @($releaseInputs | Where-Object Source -NotLike 'android/*')
+
+function Get-ReleaseHash([string]$Source) {
+    $pins = @($releaseInputs | Where-Object Source -ceq $Source)
+    if ($pins.Count -ne 1) { throw "Expected one release hash for $Source" }
+    return $pins[0].Hash
 }
 
 function Assert-Digest([string]$File, [string]$Expected) {
@@ -75,19 +83,20 @@ function Get-AndroidBuildTools {
 
 function Assert-ApkOcrAssets([IO.Compression.ZipArchive]$Archive) {
     foreach ($file in 'v6_small/det.onnx','v6_small/rec.onnx','v6_small/dict.txt','5s/det.onnx') {
-        $source = "ocr_gpu/models_$file"
-        $pins = @($inputs | Where-Object Source -ceq $source)
-        if ($pins.Count -ne 1) { throw "Expected one release hash for $source" }
         $path = "assets/ocr_$file"
+        # Only v6 Small is byte-identical across Android and Windows.
+        $source = if ($file -eq '5s/det.onnx') { "android/app/src/main/$path" } else { "ocr_gpu/models_$file" }
+        $expected = Get-ReleaseHash $source
         $entry = $Archive.GetEntry($path)
         if (!$entry -or !$entry.Length) { throw "Missing or empty APK entry: $path" }
+        if ($file -eq '5s/det.onnx' -and $entry.Length -ne 4819576) { throw "Unexpected FP32 model size: $path" }
         if ($file.EndsWith('.onnx') -and $entry.CompressedLength -ne $entry.Length) {
             throw "Cannot memory-map compressed APK model: $path"
         }
         $stream = $entry.Open()
         try { $digest = (Get-FileHash -InputStream $stream -Algorithm SHA256).Hash }
         finally { $stream.Dispose() }
-        if ($digest -ne $pins[0].Hash) { throw "SHA-256 mismatch: $path" }
+        if ($digest -ne $expected) { throw "SHA-256 mismatch: $path" }
     }
     foreach ($duplicate in 'rec.onnx','dict.txt') {
         if ($Archive.GetEntry("assets/ocr_5s/$duplicate")) { throw "Unexpected duplicate 5S asset: $duplicate" }

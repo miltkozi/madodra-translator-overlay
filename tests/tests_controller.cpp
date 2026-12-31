@@ -785,8 +785,16 @@ void TestSuite::timing() {
         repairDialogue(quoted);
         test(quoted==L"（願い事は、何か考えておきなさい）", L"Paired dialogue punctuation survives cleanup");
         Config defaults;
+        test(defaults.story && defaults.episode && defaults.autoUi && !RecognitionConfig{}.autoUi,
+             L"Desktop enables all three quick controls by default while shared auto UI stays off");
+        defaults.autoUi = false;
+        defaults.save(scratch / L"default.json");
+        defaults = Config{};
+        defaults.load(scratch / L"default.json");
+        test(!defaults.autoUi, L"Explicitly disabled auto UI survives save and reload");
         saveFile(scratch / L"default.json", L"{}");
         defaults.load(scratch / L"default.json");
+        test(defaults.story && defaults.episode && defaults.autoUi, L"Missing quick control keys restore desktop defaults");
         test(cfg.pollMs(true) == 25 && copy.pollMs(true) == 25 && defaults.pollMs(true) == 25 &&
              defaults.pollMs(false) == 100, L"Foreground poll defaults to 25 ms through save and reload");
         saveFile(scratch / L"default.json", LR"({"poll_ms":100})");
@@ -1220,8 +1228,7 @@ void TestSuite::overlay() {
     gate.request(t);
     bool stable = !gate.due(t + 114ms) && gate.due(t + 115ms);
     gate.start(t,AutoScan::Start::PreservePending);
-    test(!cfg.autoUi && stable && !gate.due(t + 899ms) && gate.due(t + 900ms),
-         L"Auto UI default off / stability / cooldown");
+    test(stable && !gate.due(t + 899ms) && gate.due(t + 900ms), L"Auto UI stability / cooldown");
     Status info;
     SettingsWindow settings(cfg, info);
     {

@@ -2,12 +2,24 @@
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot/../scripts/release-common.ps1"
 
-$models = 'v6_small/det.onnx', 'v6_small/rec.onnx', 'v6_small/dict.txt', '5s/det.onnx'
-foreach ($file in $models) {
-    $hash = (Get-FileHash -LiteralPath "$repo/ocr_gpu/models_$file" -Algorithm SHA256).Hash
+$windows5s = 'ocr_gpu/models_5s/det.onnx'
+$android5s = 'android/app/src/main/assets/ocr_5s/det.onnx'
+if ($windows5s -cnotin $inputs.Source -or $android5s -cin $inputs.Source) { throw 'Wrong 5S detector in Windows inputs' }
+if ((Get-Item -LiteralPath "$repo/$windows5s").Length -ne 2394845) { throw "Unexpected FP16 model size: $windows5s" }
+if ((Get-Item -LiteralPath "$repo/$android5s").Length -ne 4819576) { throw "Unexpected FP32 model size: $android5s" }
+foreach ($file in $windows5s, $android5s) {
+    Assert-Digest "$repo/$file" (Get-ReleaseHash $file)
+}
+Write-Host 'Verified Windows FP16 and Android FP32 5S detector sizes and SHA-256 hashes.'
+
+$shared = 'v6_small/det.onnx', 'v6_small/rec.onnx', 'v6_small/dict.txt'
+foreach ($file in $shared) {
+    $hash = Get-ReleaseHash "ocr_gpu/models_$file"
+    Assert-Digest "$repo/ocr_gpu/models_$file" $hash
     Assert-Digest "$PSScriptRoot/app/src/main/assets/ocr_$file" $hash
 }
-foreach ($corrupt in @('') + $models) {
+$models = $shared + '5s/det.onnx'
+foreach ($corrupt in @('', 'windows5s') + $models) {
     $buffer = [IO.MemoryStream]::new()
     try {
         $zip = [IO.Compression.ZipArchive]::new($buffer, [IO.Compression.ZipArchiveMode]::Create, $true)
@@ -15,6 +27,9 @@ foreach ($corrupt in @('') + $models) {
             foreach ($file in $models) {
                 $path = "assets/ocr_$file"
                 $data = [IO.File]::ReadAllBytes("$PSScriptRoot/app/src/main/$path")
+                if ($corrupt -eq 'windows5s' -and $file -eq '5s/det.onnx') {
+                    $data = [IO.File]::ReadAllBytes("$repo/$windows5s")
+                }
                 if ($file -eq $corrupt) { $data[0] = $data[0] -bxor 1 }
                 $stream = $zip.CreateEntry($path, [IO.Compression.CompressionLevel]::NoCompression).Open()
                 try { $stream.Write($data, 0, $data.Length) }
@@ -28,11 +43,13 @@ foreach ($corrupt in @('') + $models) {
             Assert-ApkOcrAssets $archive
             if ($corrupt) { throw "Accepted altered asset: $corrupt" }
         } catch {
-            if (!$corrupt -or $_.Exception.Message -cne "SHA-256 mismatch: assets/ocr_$corrupt") { throw }
+            $expected = if ($corrupt -eq 'windows5s') { 'Unexpected FP32 model size: assets/ocr_5s/det.onnx' }
+                        else { "SHA-256 mismatch: assets/ocr_$corrupt" }
+            if (!$corrupt -or $_.Exception.Message -cne $expected) { throw }
         } finally { $archive.Dispose() }
     } finally { $buffer.Dispose() }
 }
-Write-Host 'Passed 5 OCR asset checks (originals and one byte altered in each file).'
+Write-Host 'Passed 6 OCR asset checks (originals, Windows detector swap and one byte altered in each file).'
 
 # Small synthetic DSP files keep these checks independent of the Gradle cache.
 function Add-TestAsset([IO.Compression.ZipArchive]$Zip, [string]$Path, [byte[]]$Data) {

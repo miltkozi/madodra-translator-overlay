@@ -121,7 +121,6 @@ internal class OcrSessions<O : AutoCloseable, S : AutoCloseable>(
     private val options: () -> O,
     private val configure: (O, OcrTier) -> Unit,
     cpuTiers: List<OcrTier> = listOf(OcrTier.CPU_BASIC),
-    choice: OcrChoice = OcrChoice.ONNX_V6_SMALL,
     detectorTiers: List<OcrTier>? = null,
     private val onFailure: (String, OcrTier, Throwable) -> Unit = { _, _, _ -> },
     private val open: (String, O) -> S
@@ -129,14 +128,11 @@ internal class OcrSessions<O : AutoCloseable, S : AutoCloseable>(
     private val owned = ArrayDeque<AutoCloseable>()
     val detector: S
     val recognizer: S
-    // The 5s detector can return an empty/nonfinite map on XNNPACK. This
-    // also applies to crops and CPU fallback after a successful QNN warmup.
-    private val cpuDetector = if (choice == OcrChoice.ONNX_HYBRID_5S) OcrTier.cpu(false) else cpuTiers
-    val dynamicDetector by lazy(LazyThreadSafetyMode.NONE) { create("det.onnx", cpuDetector) }
+    val dynamicDetector by lazy(LazyThreadSafetyMode.NONE) { create("det.onnx", cpuTiers) }
 
     init {
         try {
-            detector = create("det.onnx", detectorTiers ?: cpuDetector)
+            detector = create("det.onnx", detectorTiers ?: cpuTiers)
             recognizer = create("rec.onnx", cpuTiers)
         } catch (failure: Throwable) {
             close()
@@ -219,6 +215,11 @@ private fun safeOrtDetail(failure: Throwable): String {
     val code = (failure as? OrtException)?.code?.name
     return (listOfNotNull(code) + tokens.findAll(stripDiagnosticPath(line)).map { it.value })
         .distinct().joinToString(" ").take(160)
+}
+
+internal fun detectorFailureLog(choice: OcrChoice, failure: Exception): String {
+    val cause = (failure as? OcrInitException)?.cause ?: failure
+    return "ocr detector failed choice=${choice.key} stage=runtime error=${cause.javaClass.simpleName} ${safeOrtDetail(cause)}"
 }
 
 internal fun OcrStats.acceleratorFallbackLog(requested: OcrAccelerator, stage: String, failure: Throwable): String {
@@ -416,7 +417,7 @@ internal class MobilePaddleOcr(
             } else options.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.BASIC_OPT)
             if (tier.qnn) requireNotNull(qnn).configure(options)
             if (tier.xnnpack) options.addXnnpack(mapOf("intra_op_num_threads" to threads.toString()))
-        }, cpuTiers = cpu, choice = choice, detectorTiers = if (qnn == null) null else OcrTier.accelerated,
+        }, cpuTiers = cpu, detectorTiers = if (qnn == null) null else OcrTier.accelerated,
             onFailure = { stage, tier, failure ->
                 failedStage(stage)
                 if (context != null) Log.d("MadodraCapture",
@@ -462,8 +463,13 @@ internal class MobilePaddleOcr(
         val (dw, dh) = detectorSize(w, h)
         val frame = input.resize(argb, w, Box(0, 0, w, h), dw, dh)
         val start = System.nanoTime()
-        val map = sessions.detect(dw, dh) { detector, width, height ->
-            detect(detector, width, height, frame)
+        val map = try {
+            sessions.detect(dw, dh) { detector, width, height ->
+                detect(detector, width, height, frame)
+            }
+        } catch (failure: Exception) {
+            if (context != null) Log.d("MadodraCapture", detectorFailureLog(choice, failure))
+            throw failure
         }
         stats.resolved = sessions.resolved
         stats.detection(if (dw == QNN_WIDTH && dh == QNN_HEIGHT) sessions.resolved else OcrAccelerator.CPU,

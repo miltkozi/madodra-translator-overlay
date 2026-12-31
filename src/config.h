@@ -41,6 +41,8 @@ struct DesktopConfig;
 using Config=DesktopConfig;
 struct DesktopConfig : ScanPolicy {
     static constexpr unsigned schemaVersion=3;
+    static constexpr bool defaultAutoUi=true;
+    DesktopConfig(){autoUi=defaultAutoUi;}
     TranslateProvider provider=TranslateProvider::Local;
     Str externalEndpoint,externalModel,azureRegion,apiKeyDpapi,apiKeyOrigin;
     Str translationIssue; // Keep the original file untouched until an explicit provider repair.
