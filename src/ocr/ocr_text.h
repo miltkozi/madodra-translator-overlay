@@ -10,7 +10,7 @@ Str clean(Str);
 bool japanese(std::wstring_view);
 bool uiLabel(std::wstring_view);
 enum class RubyMode { EraseOnly, Story, WinrtStory, Speaker };
-void removeRuby(Blocks&,RubyMode mode=RubyMode::Story,Rect speaker={});
+void removeRuby(Blocks&,RubyMode mode=RubyMode::Story,Rect speaker={},const Frame* frame=nullptr);
 // A title's original stroke-to-gap contrast is stable even when the
 // background itself has a large number of gold edges.
 class TitleInk {

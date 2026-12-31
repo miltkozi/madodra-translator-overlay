@@ -242,7 +242,7 @@ Blocks Ocr::read(const Frame& f,Rect region,bool full,bool contrast,double force
         emit();
     }
     std::sort(lines.begin(),lines.end(),[](auto& a,auto& b){return a.box.y<b.box.y;});
-    removeRuby(lines,mode);
+    removeRuby(lines,mode,{},&f);
     if(!full)return lines;
     joinFragments(lines);
     if(region==f.rect()){

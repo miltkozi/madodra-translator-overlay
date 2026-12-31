@@ -157,7 +157,7 @@ Blocks postprocess(const Frame& f,const LayoutConfig& layout,SceneKind scene,boo
     }
     std::ranges::sort(rows,{},[](const Block& b){return b.box.y*2+b.box.h;});
     auto speaker=ui || layout.subtitles?Rect{}:speakerCrop(f,view,layout.regions[0].pixels(view));
-    removeRuby(rows,ui?RubyMode::EraseOnly:RubyMode::Story,speaker);
+    removeRuby(rows,ui?RubyMode::EraseOnly:RubyMode::Story,speaker,&f);
     // Confirm an actual first dialogue line independently of detector order.
     // A weak second box alone must never preempt centered narration.
     if(weak){
@@ -184,7 +184,7 @@ Blocks postprocess(const Frame& f,const LayoutConfig& layout,SceneKind scene,boo
         }else if(!layout.subtitles && allowNarration(pass,f,view)){
             const auto band=narrationBand.pixels(view);
             std::erase_if(rows,[&](const Block& b){return !inside(b.box,band);});
-            rows=narration(joinNarration(std::move(rows)),view);
+            rows=narration(joinNarration(std::move(rows)),view,&f);
         }else rows.clear();
     }
     finishOcr(f,view,layout,ui,false,false,rows);
@@ -804,7 +804,7 @@ MobileBatch MobileEngine::ingestOcr(uint64_t ticket,std::span<const MobileBox> b
             repair(ja,true);
             hits.push_back({BlockKind::Ui,r,std::move(ja),{},{r}});
         }
-        removeRuby(hits,RubyMode::EraseOnly);
+        removeRuby(hits,RubyMode::EraseOnly,{},&s.jobFrame);
         normalizeGlossary(hits);
         MobileBatch batch{ticket,{},{},false};
         if(s.combat.plate(crop.band)){

@@ -254,7 +254,7 @@ private:
             appendDetection(frame,lines,{roi.x+b.x,roi.y+b.y,b.w,b.h},std::move(s),b.confidence,ui,battle);
         }
         std::ranges::sort(lines,{},[](auto& b){return b.box.y*2+b.box.h;});
-        removeRuby(lines,mode,speaker);
+        removeRuby(lines,mode,speaker,&frame);
         return lines;
     }
 public:

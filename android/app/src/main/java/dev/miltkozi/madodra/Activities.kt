@@ -471,7 +471,7 @@ class DiagnosticActivity : Screen() {
             runTask({
                 val start = SystemClock.elapsedRealtime()
                 val count = runCatching { MobileCore().use { it.selfTest(MobileCore.bundled(this)) } }.getOrNull()
-                val status = if (count == 1043) "PASS · 용어 $count" else "FAIL · 코어 검사"
+                val status = if (count == 1052) "PASS · 용어 $count" else "FAIL · 코어 검사"
                 "$status · 루비 · PvP · 주소 · RGBA\n${SystemClock.elapsedRealtime() - start} ms"
             })
         }

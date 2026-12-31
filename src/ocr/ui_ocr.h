@@ -39,7 +39,15 @@ void finishUi(const Frame&,Rect,Blocks&,bool skills);
 void fitBattleAction(Block&,Rect);
 bool cleanUiLine(Block&,float confidence=1,Rect view={},bool battle=false);
 Blocks joinNarration(Blocks);
-Blocks narration(Blocks,Rect);
+Blocks narration(Blocks,Rect,const Frame* frame=nullptr);
+// Share the contrast transform between the OCR mask and raw-frame ink checks.
+inline int narrationInkLevel(uint32_t pixel,bool black){
+    int level=black && coloredInk(pixel)
+        ?std::max({int(pixel>>16&255),int(pixel>>8&255),int(pixel&255)}):luminance(pixel);
+    return std::clamp((level-(black?84:128))*3,0,255);
+}
+Rect rubyInkRows(const Frame&,Rect,bool blackNarration=false);
+bool rubyInkFits(Rect upper,Rect lower);
 using ReadRegion=std::function<Blocks(const Frame&,Rect)>;
 void recoverRubyKana(const Frame&,Rect,Blocks&,const ReadRegion&);
 Blocks readNarration(const Frame&,Rect,const ReadRegion&);

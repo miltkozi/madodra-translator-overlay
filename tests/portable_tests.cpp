@@ -207,11 +207,15 @@ void glossaryBoundaries(){
         check(keys==hits,strToUtf8(line).c_str());
     }
     auto all=glossary->translationTerms(raw);
-    check(all.size()==1043 && glossaryLabel(L"★4以上キオクが1体確定")==L"★4 이상 기억 1체 확정",
+    check(all.size()==1052 && glossaryLabel(L"★4以上キオクが1体確定")==L"★4 이상 기억 1체 확정",
           "all bundled terms and gacha label");
     check(glossaryLabel(L"アタシとあーしの方程式")==L"나와 너의 방정식" &&
           glossaryLabel(L"常設開催")==L"상설 개최" && glossaryLabel(L"常設開催のお知らせ").empty(),
           "event title translation and exact UI labels");
+    check(glossaryLabel(L"めでたがはらで初詣 ～正月遊びは命がけ!?～")==L"메데타가하라에서 첫 참배 ～정월 놀이는 목숨 걸고!?～" &&
+          glossaryLabel(L"想いを乗せる凧 ～願わくば安寧を～")==L"마음을 실은 연 ～바라건대 안녕을～" &&
+          glossaryLabel(L"トラブルシューターは秘密を隠したい")==L"트러블슈터는 비밀을 숨기고 싶다" &&
+          glossaryLabel(L"パラレルストーリー")==L"패러렐 스토리","2027 New Year events and parallel story label");
     for(auto text:{L"つかいま…",L"つかいま？"}){
         auto terms=glossary->translationTerms(text);
         check(terms.size()==1 && terms[0].first==L"つかいま" && terms[0].second==L"사역마",
@@ -2304,6 +2308,149 @@ void uiGeometry(){
     for(Rect r:caption.ruby)
         check(united(caption.erase,r)==caption.erase,"dirty bounds enclose detached UI ruby");
 }
+void shortHiraganaRuby(){
+    // v6M reads the first glyph of 凧あげ inconsistently. Its padded ruby
+    // overlaps the first dialogue box by ten pixels (slightly over 1/6).
+    constexpr Rect reading{1011,881,73,36},line{759,907,478,57};
+    auto filter=[](Str text,Rect box,Str base,Rect body,Rect speaker={},const Frame* frame=nullptr){
+        Blocks rows{{BlockKind::Dialogue,box,text,{}},{BlockKind::Dialogue,body,base,{}}};
+        removeRuby(rows,RubyMode::Story,speaker,frame);
+        return rows;
+    };
+    // Keep the detector boxes fixed. Only the height of the upper strokes
+    // changes. The 42-pixel baseline extends into the bottom of the ruby box.
+    BattleFrame scene(1280,1000);
+    for(int x=775;x<1220;x+=46)scene.paint({x,915,7,42});
+    for(int h:{0,18,23,24,34}){
+        auto sample=scene;
+        if(h){
+            int y=reading.y+(reading.h-h)/2;
+            for(int x:{1027,1049})sample.paint({x,y,4,h});
+        }
+        for(auto text:{L"あげに、独楽回し…",L"凧あげに、独楽回し…"}){
+            auto rows=filter(h==34?L"いや":L"こま",reading,text,line,{},&sample.f);
+            if(h==18 || h==23)
+                check(rows.size()==1 && rows[0].ja==text && rows[0].ruby==std::vector{reading},
+                      "ink smaller than 55 percent is erased over the kanji");
+            else
+                check(rows.size()==2 && rows[1].ruby.empty(),"missing or full-size ink cannot confirm padded ruby");
+        }
+    }
+    check(filter(L"こま",reading,L"凧あげに、独楽回し…",line).size()==2,
+          "padded readings require a frame even with the observed v6M boxes");
+    scene.paint({1027,889,4,18});
+    scene.paint({1049,889,4,18});
+    check(filter(L"こま",reading,L"これはかなだけです",line,{},&scene.f).size()==2,
+          "small ink still requires a kanji beneath the reading");
+    check(filter(L"こま",reading,L"凧あげに、独楽回し…",line,line,&scene.f).size()==2,
+          "padded dialogue readings do not apply to a name plate");
+    // The upper ink ends at y=917. Moving the baseline up one pixel
+    // crosses the permitted 42/6 overlap without changing either box.
+    for(int top:{910,909}){
+        BattleFrame overlap(1280,1000);
+        overlap.paint({1027,899,3,18});
+        overlap.paint({1049,899,3,18});
+        overlap.paint({775,top,12,42});
+        auto rows=filter(L"こま",reading,L"凧あげに、独楽回し…",line,{},&overlap.f);
+        check(rows.size()==(top==910?1u:2u),"ink overlap is bounded by one sixth of the baseline height");
+    }
+    constexpr Rect body{100,100,400,50};
+    auto keep=[&](Str text,Rect box,Str base){
+        auto rows=filter(text,box,base,body);
+        auto label=strToUtf8(L"keep separate line / "+text+L" / h="+std::to_wstring(box.h));
+        check(rows.size()==2 && rows[0].ja==text && rows[1].ja==base && rows[1].ruby.empty(),label.c_str());
+    };
+    for(auto reply:{L"いや",L"はい",L"ええ",L"でも",L"うん",L"ああ",L"まあ",L"そう",L"ねえ"}){
+        keep(reply,{270,70,60,30},L"これは大事なこと");
+        keep(reply,{270,68,60,30},L"これは大事なこと");
+        keep(reply,{270,71,60,30},L"これは大事なこと");
+        keep(reply,{100,68,60,30},L"大事なことだよ");
+    }
+    constexpr Rect speaker{743,793,434,61};
+    for(int y:{857,853,852}){ // Even an overlapping dialogue box is outside the plate.
+        for(int h:{27,30}){
+            auto rows=filter(L"さな",{930,853-h,60,h},L"これは大事なこと",{760,y,400,50},speaker);
+            check(rows.size()==2 && rows.front().ja==L"さな" && rows.back().ruby.empty(),
+                  "two-kana speaker inside the plate cannot become dialogue ruby");
+        }
+    }
+    {
+        constexpr Rect nameReading{411,396,40,10};
+        auto rows=filter(L"みき",nameReading,L"美樹さやか",{411,408,138,19},{371,396,217,31});
+        check(rows.size()==1 && rows[0].ja==L"美樹さやか" && rows[0].ruby==std::vector{nameReading},
+              "a reading and name on the same speaker plate stay together");
+    }
+    for(int y:{468,470}){
+        auto rows=filter(L"いや",{970,y,60,30},L"これは大事なこと",{760,500,400,50});
+        auto combined=narration(rows,{0,0,1920,1080});
+        check(rows.size()==2 && combined.size()==1 && combined[0].ja==L"いや\nこれは大事なこと" &&
+              combined[0].ruby.empty(),"separate narration survives story and centered ruby passes");
+    }
+    {
+        BattleFrame page(1920,1080);
+        const auto& frame=page.f;
+        page.paint({948,471,6,24});
+        page.paint({966,471,6,24});
+        for(int x=775;x<1150;x+=46)page.paint({x,504,7,42});
+        auto rows=filter(L"いや",{930,468,60,30},L"これは大事なこと",{760,500,400,50},{},&frame);
+        auto retained=[](const Blocks& text){
+            return text.size()==1 && text[0].ja==L"いや\nこれは大事なこと" &&
+                   text[0].lines.size()==2 && text[0].ruby.empty();
+        };
+        check(rows.size()==2 && retained(narration(rows,frame.rect(),&frame)),
+              "centered 24/42-pixel dialogue survives both ruby passes");
+        auto merged=readNarration(frame,frame.rect(),[&](const Frame& pass,Rect){return &pass==&frame?rows:Blocks{};});
+        check(retained(merged),"narration reconciliation retains original frame ink evidence");
+    }
+    {
+        BattleFrame page(1920,1080);
+        const auto& frame=page.f;
+        page.paint({948,475,6,18});
+        page.paint({966,475,6,18});
+        page.paint({947,504,25,42});
+        constexpr Rect centered{930,469,60,30};
+        for(auto source:std::array<const Frame*,2>{&frame,nullptr}){
+            auto rows=filter(L"ゆき",centered,L"雪",{935,500,50,50},{},source);
+            auto combined=narration(rows,frame.rect(),source);
+            check(rows.size()==2 && combined.size()==1 && combined[0].ja==L"雪" &&
+                  combined[0].ruby==std::vector{centered},"centered 18/42-pixel reading with or without frame");
+        }
+    }
+    for(int height:{18,24}){
+        BattleFrame page(1920,1080);
+        const auto& frame=page.f;
+        page.paint(frame.rect(),0xff000000);
+        page.paint({948,471,6,height});
+        page.paint({966,471,6,height});
+        page.paint({947,504,25,42},0xffdc2828);
+        const auto band=narrationBand.pixels(frame.rect());
+        const Rect upperBox{930,468,60,30},base{935,500,50,50};
+        Blocks rows{{BlockKind::Dialogue,upperBox,height==18?L"ゆき":L"いや",{}},
+                    {BlockKind::Dialogue,base,L"雪",{}}};
+        auto direct=narration(rows,frame.rect(),&frame);
+        if(height==18)
+            check(direct.size()==1 && direct[0].ja==L"雪" && direct[0].ruby==std::vector{upperBox} &&
+                  direct[0].box==base,"mobile red narration erases a small white reading");
+        else
+            check(direct.size()==1 && direct[0].ja==L"いや\n雪" && direct[0].ruby.empty() &&
+                  direct[0].lines==std::vector{upperBox,base},"mobile red narration preserves full-size dialogue");
+        auto result=readNarration(frame,frame.rect(),[&](const Frame& pass,Rect){
+            if(&pass==&frame)return Blocks{};
+            auto local=[&](Rect r){return Rect{r.x-band.x,r.y-band.y,r.w,r.h};};
+            return Blocks{{BlockKind::Dialogue,local(upperBox),height==18?L"ゆき":L"いや",{}},
+                          {BlockKind::Dialogue,local(base),L"雪",{}}};
+        });
+        if(height==18)
+            check(result.size()==1 && result[0].ja==L"雪" && result[0].ruby==std::vector{upperBox} &&
+                  result[0].box==base,"mask-only red narration retains the ruby erase rectangle in frame coordinates");
+        else
+            check(result.size()==1 && result[0].ja==L"いや\n雪" && result[0].ruby.empty() &&
+                  result[0].lines==std::vector{upperBox,base},"mask-only red narration preserves full-size dialogue");
+    }
+    auto tight=filter(L"ゆき",{270,71,60,27},L"きれいな雪だよね",body);
+    check(tight.size()==1 && tight[0].ruby.size()==1,"unpadded reading retains the original gap allowance");
+    for(int h:{28,33})keep(L"いや",{270,101-h,60,h},L"これは大事なこと");
+}
 void atejiRuby(){
     const Rect box{100,78,64,18};
     auto verify=[&](Str base,Str ruby,Str expected,float score=.95f,BlockKind kind=BlockKind::Dialogue,RubyMode mode=RubyMode::Story){
@@ -3284,7 +3431,7 @@ int main(int argc,char** argv){
         homeBeforeNavigation();homePanelPublication();battleProviderDelay();retryAndReplacement();snapshotObstacles();ocrVariants();touchRoster();mobileHomeSequence();resultGeometry();battleTargetAndLimits();
         battleTransactions();battleScheduling();battleViewports();movingEnemy();towerIsolation();
         battleHudSnapshots();frameOwnership();copyParity();eraseParity();projectionParity();motionParity();hashParity();
-        translationProtocol();unicode();glossaryBoundaries();images();routing();endpoints();atejiRuby();story();cinemaDialogue();cancellation();overlay();autoRoute();
+        translationProtocol();unicode();glossaryBoundaries();images();routing();endpoints();shortHiraganaRuby();atejiRuby();story();cinemaDialogue();cancellation();overlay();autoRoute();
         layoutProfiles();soloSkip();gameplay(nullptr);titleLogo();movieRegressions();touchDialogue();resultFade();platformParity();vacancyGrowth();
         if(argc==2)gameplay(argv[1]);
         opening(540);opening(720);

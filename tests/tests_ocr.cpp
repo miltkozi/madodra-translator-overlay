@@ -180,6 +180,17 @@ void TestSuite::storyShort(){
         auto shot=[&](Str name,const Str& expected){
             read(OwnedFrame::load(dir/(L"story_"+name+L"_2026-12-30.jpg")),expected,name);
         };
+        const auto koma=dir/L"story_mami_ruby_koma_2027-01-01.jpg";
+        if(hasFixture(koma)){
+            auto f=OwnedFrame::load(koma);
+            auto v=f.view();
+            auto rows=engine.scan(f,v,storyLayout(cfg,f,v),false,false,NarrationScan::Skip).value();
+            auto body=std::ranges::find(rows,BlockKind::Dialogue,&Block::kind);
+            test(body!=rows.end() && body->lines.size()==2 && !body->ruby.empty() &&
+                 body->ja.contains(L"独楽回し") && body->ja.contains(L"\n迷ってしまうわね") &&
+                 std::ranges::none_of(rows,[](const Block& row){return row.ja.contains(L"こま");}),
+                 label+L"mami / two-kana ruby over 独楽 / "+(body==rows.end()?L"(missing)":body->ja));
+        }
         shot(L"emiri_gasagasa_raw",emiri);
         shot(L"shaa_raw",cry);
         shot(L"rena_itsu_raw",rena);

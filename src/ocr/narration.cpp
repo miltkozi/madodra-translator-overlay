@@ -80,7 +80,8 @@ Blocks reconcileRows(Blocks raw,Blocks masked,Rect v){
 }
 // A phonetic reading above a centered place name can be wider than
 // its base. Their separation is much smaller than the normal line pitch.
-void removeCenteredRuby(Blocks& rows){
+void removeCenteredRuby(Blocks& rows,const Frame* frame,bool black){
+    auto ink=[&](Rect box){return rubyInkRows(*frame,box,black);};
     for(size_t i=1;i<rows.size();++i){
         auto& ruby=rows[i-1];
         auto a=ruby.box,b=rows[i].box;
@@ -89,26 +90,37 @@ void removeCenteredRuby(Blocks& rows){
         if(hasRubyBase(rows[i].ja,b,a) && !ruby.ja.empty() && std::ranges::all_of(ruby.ja,[](wchar_t ch){
             return (ch>=0x3041 && ch<=0x3096) || ch==0x309d || ch==0x309e || (ch>=0x30a0 && ch<=0x30ff);
         })){
+            // A centered dialogue line can pass the geometry check after
+            // removeRuby has already rejected it at its actual ink height.
+            if(frame && 100*a.h>=55*b.h && !rubyInkFits(ink(a),ink(b)))continue;
             rows[i].ruby.push_back(a);
             ruby.ja.clear();
         }
     }
 }
+bool blackBackground(const Frame::Hash& samples){
+    return std::ranges::count_if(samples,[](int l){return l<20;})>int(samples.size())/2;
+}
+}
+static Blocks assembleNarration(Blocks lines,Rect view,const Frame* frame,bool black);
+Blocks narration(Blocks lines,Rect view,const Frame* frame){
+    const auto band=narrationBand.pixels(view);
+    const bool black=frame && lines.size()>1 && band.x>=0 && band.y>=0 && band.w>0 && band.h>0 &&
+                     band.right()<=frame->w && band.bottom()<=frame->h && blackBackground(frame->hash(band,false));
+    return assembleNarration(std::move(lines),view,frame,black);
 }
 // Dark intertitles use the same glyph outlines for white and saturated
 // text. Normalize those to a single foreground before text detection.
 Blocks readNarration(const Frame& f,Rect v,const ReadRegion& read){
     auto band=narrationBand.pixels(v);
     auto samples=f.hash(band,false);
+    const bool black=blackBackground(samples);
     if(std::ranges::count_if(samples,[](int l){return l>160;})>int(samples.size())/9)
-        return narration(joinNarration(read(f,band)),v);
+        return assembleNarration(joinNarration(read(f,band)),v,&f,black);
     OwnedFrame mask(band.w,band.h);
-    bool black=std::ranges::count_if(samples,[](int l){return l<20;})>int(samples.size())/2;
     for(int y=0;y<band.h;++y)for(int x=0;x<band.w;++x){
         auto p=f.pixels()[size_t(band.y+y)*f.w+band.x+x];
-        int l=luminance(p);
-        if(black && coloredInk(p))l=std::max({int(p>>16&255),int(p>>8&255),int(p&255)});
-        int level=std::clamp((l-(black?84:128))*3,0,255);
+        int level=narrationInkLevel(p,black);
         mask.data[size_t(y)*band.w+x]=0xff000000u|uint32_t(level)*0x010101u;
     }
     auto lines=read(mask,mask.rect());
@@ -120,10 +132,11 @@ Blocks readNarration(const Frame& f,Rect v,const ReadRegion& read){
     }
     // Classify centered ruby only after matching both passes, since the
     // mask may merge the reading into a taller detection than the original.
-    return narration(reconcileRows(joinNarration(read(f,band)),joinNarration(std::move(lines)),v),v);
+    auto merged=reconcileRows(joinNarration(read(f,band)),joinNarration(std::move(lines)),v);
+    return assembleNarration(std::move(merged),v,&f,black);
 }
-Blocks narration(Blocks lines, Rect view) {
-    removeCenteredRuby(lines);
+static Blocks assembleNarration(Blocks lines,Rect view,const Frame* frame,bool black){
+    removeCenteredRuby(lines,frame,black);
     Block text{BlockKind::Dialogue,{},L"",L""};
     text.narration=true;
     for (auto& line : lines) {

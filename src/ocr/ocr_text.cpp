@@ -182,7 +182,36 @@ bool katakanaRuby(const Block& reading,const Block& base,RubyMode mode,bool plat
 }
 }
 
-void removeRuby(Blocks& lines,RubyMode mode,Rect speaker){
+// Detector padding can include the tips of glyphs from the adjacent line.
+// Split only across a dark gap at the edge, never between central strokes.
+Rect rubyInkRows(const Frame& frame,Rect box,bool blackNarration){
+    if(box.w<2 || box.h<3 || box.x<0 || box.y<0 || box.x>frame.w-box.w || box.y>frame.h-box.h)return {};
+    const auto pixels=frame.pixels();
+    const int gap=std::max(2,box.h/16),minimum=std::max(2,box.w/64);
+    int top=box.bottom(),bottom=box.y,rows=0;
+    for(int y=box.y;y<box.bottom();++y){
+        const auto* row=pixels.data()+size_t(y)*frame.w+box.x;
+        int bright=0;
+        for(int x=0;x<box.w && bright<minimum;++x)
+            bright+=(blackNarration?narrationInkLevel(row[x],true):luminance(row[x]))>172;
+        if(bright<minimum)continue;
+        if(rows && y-bottom>=gap){
+            if(bottom<=box.y+box.h/4)rows=0;
+            else if(y>=box.bottom()-box.h/4)break;
+        }
+        if(!rows)top=y;
+        bottom=y+1;
+        ++rows;
+    }
+    if(rows<std::max(3,box.h/5))return {};
+    return {box.x,top,box.w,bottom-top};
+}
+
+bool rubyInkFits(Rect upper,Rect lower){
+    return upper.h && lower.h && 100*upper.h<55*lower.h && upper.bottom()<=lower.y+lower.h/6;
+}
+
+void removeRuby(Blocks& lines,RubyMode mode,Rect speaker,const Frame* frame){
     auto isHiraganaOnly=[](std::wstring_view text){
         return !text.empty() && std::ranges::all_of(text,[](wchar_t ch){
             return (ch>=0x3041 && ch<=0x3096) || ch==0x309d || ch==0x309e || ch==0x30fc;
@@ -196,22 +225,38 @@ void removeRuby(Blocks& lines,RubyMode mode,Rect speaker){
     struct Annotation{Block* base;size_t offset;const Str* reading;};
     std::vector<Annotation> annotations;
     std::vector<bool> skip(lines.size());
+    // Measure at most once per detection, only for plausible padded pairs.
+    std::vector<std::optional<Rect>> ink;
+    auto inkRows=[&](const Block& line){
+        if(ink.empty())ink.resize(lines.size());
+        auto& cached=ink[size_t(&line-lines.data())];
+        if(!cached)cached=rubyInkRows(*frame,line.box);
+        return *cached;
+    };
     for(size_t i=0;i<lines.size();++i){
         auto ruby=lines[i].box;
         const bool hiragana=isHiraganaOnly(lines[i].ja);
+        const bool shortReading=hiragana && lines[i].ja.size()==2;
+        const bool onPlate=inside(ruby,speaker);
         for(auto& base:lines){
             auto b=base.box;
             int dy=b.y-ruby.bottom();
-            if(dy< -b.h/6 || dy>b.h/2)continue;
+            const bool padded=100*ruby.h>=55*b.h;
+            if(dy< -(shortReading && padded?b.h/4:b.h/6) || dy>b.h/2)continue;
             int overlap=std::min(b.right(),ruby.right())-std::max(b.x,ruby.x);
             if(overlap*2<ruby.w)continue;
             // Mixed story crops contain both dialogue and speaker names.
             // Keep the plate's exact glossary key and its erase geometry.
-            bool plate=mode==RubyMode::Speaker || inside(b,speaker);
+            const bool baseOnPlate=inside(b,speaker);
+            if(onPlate && !baseOnPlate)continue;
+            bool plate=mode==RubyMode::Speaker || baseOnPlate;
             bool recognized=katakanaRuby(lines[i],base,mode,plate,dy,overlap);
-            // The medium detector pads the phonetic line more than 5S.
-            // Keep the original three-kana minimum except for verified ateji.
-            if(100*ruby.h>=55*b.h){
+            if(padded && shortReading){
+                if(!frame || plate || mode==RubyMode::EraseOnly || base.kind!=BlockKind::Dialogue ||
+                   lines[i].kind!=BlockKind::Dialogue || 3*ruby.h>2*b.h || dy>b.h/5 ||
+                   4*ruby.w>b.w || overlap<ruby.w || !hasRubyBase(base.ja,b,ruby,true))continue;
+                if(!rubyInkFits(inkRows(lines[i]),inkRows(base)))continue;
+            }else if(padded){
                 if(3*ruby.h>2*b.h || dy>b.h/5 || (!recognized && !kanaReading(lines[i].ja)) ||
                    !hasRubyBase(base.ja,b,ruby))continue;
             }else if(!recognized && ((!hiragana && !std::ranges::all_of(lines[i].ja,[](wchar_t ch){
