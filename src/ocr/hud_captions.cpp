@@ -115,6 +115,7 @@ void rewardCaptions(Blocks& rows,const Frame& f,Rect v,const Foreground& front){
         }
     }
     bool result=front.reward==RewardPanel::Result;
+    if(result)v=resultView(f,v);
     bool limit=front.reward==RewardPanel::Limit;
     std::erase_if(rows,[&](const Block& b){
         auto r=b.box;
@@ -215,10 +216,11 @@ void applyHudCaptions(const Frame& f,Rect v,Blocks& rows,bool skills){
     }
     if((front.bounds.w || front.close) && layout!=GuideLayout::Corridor){
         autoFormationElements(rows,f,v);
-        splitGuides(f,v,rows);
+        if(inputProfile(f).keyboard)splitGuides(f,v,rows);
         return;
     }
     if(layout==GuideLayout::None)autoFormationElements(rows,f,v);
+    if(!inputProfile(f).keyboard)return;
     bool shopEvidence=layout==GuideLayout::Home && std::ranges::any_of(rows,[&](const Block& b){
         return (inside(b.box,hud::navigation.pixels(v)) &&
                 (textRules::containsAny(b.ja,textRules::legal))) ||

@@ -39,14 +39,15 @@ internal class FramePipeline(
         val metrics = session.wm.currentWindowMetrics
         val sw = metrics.bounds.width()
         val sh = metrics.bounds.height()
-        val safe = metrics.safe().scale(sw, sh, w, h)
+        val area = CaptureArea(sw, sh, state.width, state.height)
+        val safe = area.insets(metrics.safe(), w, h)
         val hybrid = active == Mode.STORY && !live && !diagnostic
         // Stable system bar reservations keep the controls reachable. The game itself
         // uses the immersive display, so hidden bars must not shift dialogue detection.
         val shown = metrics.windowInsets.getInsets(android.view.WindowInsets.Type.systemBars() or
             android.view.WindowInsets.Type.displayCutout())
-        val visible = SafeArea(shown.left, shown.top, shown.right, shown.bottom).scale(sw, sh, w, h)
-        val geometry = FrameGeometry(w, h, sw, sh, safe, visible)
+        val visible = area.insets(SafeArea(shown.left, shown.top, shown.right, shown.bottom), w, h)
+        val geometry = FrameGeometry(w, h, sw, sh, safe, visible, area)
         reader.reset(id, active)
 
         fun attach(hybridMask: Box?) {
@@ -66,7 +67,7 @@ internal class FramePipeline(
                         // the same mask after the new layer geometry is drawn.
                         main.post { if (id.active) restart() }
                     }
-                    if (bar != null) attach(bar.fitMask(sw, sh, w, h))
+                    if (bar != null) attach(area.mask(bar, w, h).takeIf { it.w > 0 && it.h > 0 })
                     else if (SystemClock.uptimeMillis() < deadline) main.postDelayed(::awaitLayout, 32)
                     else session.failCapture(id)
                 }
@@ -102,13 +103,25 @@ internal class CaptureTrace(private val log: (String) -> Unit) {
 
     fun observe(d: Decision, now: Long) {
         val mode = when {
+            d.scene == CoreScene.TRANSITION -> "pause"
             d.battle && d.ui -> "battle"
             d.ui -> "ui"
-            d.crop != null -> "cinema"
-            else -> "story"
+            d.cropKind == CropKind.SUBTITLE -> "cinema"
+            d.scene == CoreScene.STORY && d.ticket == 0L && d.dialogue == null -> "hold"
+            d.scene == CoreScene.STORY || d.ticket != 0L -> "story"
+            else -> "idle"
         }
-        if (route != mode && now >= nextRoute) {
-            log("route=$mode clear=${d.clear}")
+        val reason = when {
+            !d.clear -> "none"
+            d.clearReason != null -> d.clearReason
+            d.scene == CoreScene.TRANSITION -> "transition"
+            route.isEmpty() -> "initial"
+            route != mode -> "route"
+            else -> "content"
+        }
+        if (d.clear || d.cancelledTicket != 0L || route != mode && now >= nextRoute) {
+            log("scene=${d.scene} route=$mode cropKind=${d.cropKind} clearReason=$reason " +
+                "cancelled=${d.cancelledTicket} hudRevision=${d.hudRevision}")
             route = mode
             nextRoute = now + 400
         }

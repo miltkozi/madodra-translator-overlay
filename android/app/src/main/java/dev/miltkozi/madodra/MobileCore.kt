@@ -33,9 +33,10 @@ data class Decision(val ticket: Long, val clear: Boolean, val viewport: List<Int
                     val nextDueMs: Long = -1,
                     val cropKind: CropKind = if (crop == null) CropKind.NONE else CropKind.SUBTITLE,
                     val battleBandId: Int = 0, val battleBandRevision: Long = 0,
-                    val hudChanged: Boolean = false, val hudRevision: Long = 0, val cancelledTicket: Long = 0) {
+                    val hudChanged: Boolean = false, val hudRevision: Long = 0, val cancelledTicket: Long = 0,
+                    val clearReason: String? = null, val reuseUi: Boolean = false) {
     val battle get() = scene == CoreScene.BATTLE_COMMAND || scene == CoreScene.BATTLE_ACTION ||
-        cropKind == CropKind.BATTLE || hudChanged
+        cropKind == CropKind.BATTLE
 }
 
 internal fun decodeDecision(d: LongArray, mode: CoreMode): Decision = with(JniSchema) {
@@ -93,7 +94,21 @@ internal fun decodeRequest(data: ByteArray): ProviderRequest {
     return ProviderRequest(fields[1], fields[2], fields[3], fields[4] == "1", fields[5].utf8())
 }
 
+// Diagnostic extensions are optional on v4. Keep required JNI failures fatal.
+internal class OptionalClearReason {
+    private var available = true
+    fun read(fetch: () -> String): String? {
+        if (!available) return null
+        return try { fetch() } catch (_: UnsatisfiedLinkError) {
+            available = false
+            null
+        }
+    }
+}
+
 class MobileCore : Closeable {
+    private val diagnostic = OptionalClearReason()
+    private var retryExtension = true
     companion object {
         init { System.loadLibrary("madodra_android") }
         // Stateless calls use standard UTF-8, independent of the frame session and its lock.
@@ -147,7 +162,13 @@ class MobileCore : Closeable {
         // already spans the entire buffer, including on repeated debounce polls.
         val input = if (buffer.remaining() == buffer.capacity()) buffer else buffer.slice()
         nativeIngestFrameRgbaV4(open(), input, w, h, rowStride, pixelStride, ocrAvailable, fields)
-        return decodeDecision(fields, mode).also {
+        var decision = decodeDecision(fields, mode)
+        if (retryExtension && decision.ui && !decision.battle && decision.ticket != 0L) {
+            try {
+                if (nativeReuseUi(open(), decision.ticket)) decision = decision.copy(reuseUi = true)
+            } catch (_: UnsatisfiedLinkError) { retryExtension = false }
+        }
+        return (if (decision.clear) decision.copy(clearReason = diagnostic.read { nativeClearReason(open()) }) else decision).also {
             if (it.clear || it.ticket != 0L || it.cancelledTicket == battleTicket) battleTicket = it.battleBandRevision
         }
     }
@@ -181,9 +202,25 @@ class MobileCore : Closeable {
         stageStory(id, Replies().apply { answers.forEach(::add) }).also { commit(id) }
     @Synchronized internal fun stageStory(id: Long, answers: Replies) =
         JSONObject(nativeSubmitTranslations(open(), id, answers.array()).strictText())
-    @Synchronized internal fun completeUi(id: Long, answers: List<IndexedReply>, status: UiStatus) =
-        JSONObject(nativeCompleteUi(open(), id, answers.map { it.index }.toIntArray(),
+    @Synchronized internal fun completeUi(id: Long, answers: List<IndexedReply>, status: UiStatus,
+                                         retryDelay: Long? = null, attempted: Boolean = true): JSONObject {
+        if (retryDelay != null && status == UiStatus.PARTIAL && mode == CoreMode.AUTO) {
+            if (battleTicket == id) {
+                try { nativeSetBattleRetry(open(), id, retryDelay, attempted) }
+                catch (_: UnsatisfiedLinkError) { /* Legacy v4 plate cadence. */ }
+            } else if (retryExtension) {
+                try { nativeSetUiRetry(open(), id, retryDelay) }
+                catch (_: UnsatisfiedLinkError) { retryExtension = false }
+            }
+        }
+        return JSONObject(nativeCompleteUi(open(), id, answers.map { it.index }.toIntArray(),
             answers.map { it.bytes }.toTypedArray(), status.id).strictText())
+    }
+    @Synchronized internal fun deferOcr(ticket: Long, delayMs: Long): Boolean = try {
+        nativeDeferOcr(open(), ticket, delayMs)
+        true
+    } catch (_: UnsatisfiedLinkError) { false }
+
     @Synchronized internal fun commit(ticket: Long) = nativeCommit(open(), ticket)
     @Synchronized internal fun resetCapture() = nativeResetCapture(open())
     fun validate(config: Configuration): Endpoint = decodeEndpoint(config.provider,
@@ -210,6 +247,11 @@ class MobileCore : Closeable {
     private external fun nativeLoadGlossary(h: Long, data: ByteArray)
     private external fun nativeSetViewport(h: Long, mode: Int, l: Int, t: Int, r: Int, b: Int, aspect: Double,
                                            maskX: Int, maskY: Int, maskW: Int, maskH: Int)
+    private external fun nativeReuseUi(h: Long, ticket: Long): Boolean
+    private external fun nativeDeferOcr(h: Long, ticket: Long, delayMs: Long)
+    private external fun nativeSetBattleRetry(h: Long, ticket: Long, delayMs: Long, attempted: Boolean)
+    private external fun nativeSetUiRetry(h: Long, ticket: Long, delayMs: Long)
+    private external fun nativeClearReason(h: Long): String
     private external fun nativeReadBattleSnapshot(h: Long, expectedRevision: Long): ByteArray
     private external fun nativeIngestFrameRgbaV4(h: Long, plane: ByteBuffer, w: Int, height: Int, row: Int,
                                               pixel: Int, ocrAvailable: Boolean, fields: LongArray)

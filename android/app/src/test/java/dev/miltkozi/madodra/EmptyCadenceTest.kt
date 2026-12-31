@@ -227,7 +227,7 @@ class EmptyCadenceTest {
         read(2, 1000)
         assertFalse(poll(2000))
         for (battle in listOf(ui.copy(scene = CoreScene.BATTLE_ACTION), ui.copy(scene = CoreScene.BATTLE_COMMAND),
-            ui.copy(hudChanged = true), ui.copy(cropKind = CropKind.BATTLE))) {
+            ui.copy(scene = CoreScene.BATTLE_ACTION, hudChanged = true), ui.copy(cropKind = CropKind.BATTLE))) {
             cadence.observe(battle, 2000)
             repeat(5) { assertTrue(poll(2001, current = 7)) }
             assertEquals(listOf(160L, 250L, 400L, 1000L), (0..3).map { cadence.delay(it, 6000) })

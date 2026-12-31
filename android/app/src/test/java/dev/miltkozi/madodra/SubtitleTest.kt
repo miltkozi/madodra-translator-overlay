@@ -1,5 +1,12 @@
 package dev.miltkozi.madodra
 
+import android.graphics.Bitmap
+import com.google.android.gms.tasks.TaskCompletionSource
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.Executor
+import java.util.concurrent.Semaphore
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import org.json.JSONArray
 import org.junit.Assert.*
 import org.junit.Test
@@ -99,6 +106,72 @@ class SubtitleTest {
         assertSame(weak, recoverSecondLine(weak, ticket) { listOf(second.copy(text = "noise")) })
         assertSame(weak, recoverSecondLine(weak, ticket) { listOf(second.copy(confidence = .21f)) })
         assertSame(weak, recoverSecondLine(weak, ticket) { listOf(second.copy(width = 45)) })
+    }
+
+    @Test fun optionalFailuresPreservePrimaryDialogueAndSubtitleButRespectCancellation() {
+        val primary = listOf(dialogue)
+        val weak = listOf(good.copy(confidence = .49f))
+        for (error in listOf(DynamicDetectorCooldown(2000), IllegalStateException("nonfinite_output"),
+            ai.onnxruntime.OrtException("auxiliary"))) {
+            assertSame(primary, recoverSecondLine(primary, story) { throw error })
+            val result = chooseSubtitle(true, view, { true }) { if (it) weak else throw error }
+            assertTrue(result.inverted)
+            assertSame(weak, result.lines)
+            assertSame(error, assertThrows(Exception::class.java) {
+                chooseSubtitle(true, view, { true }) { if (it) emptyList() else throw error }
+            })
+        }
+        for (error in listOf(TimeoutException(), java.util.concurrent.CancellationException(), InterruptedException(),
+            OcrInitException(IllegalStateException()))) {
+            assertSame(error, assertThrows(Exception::class.java) {
+                recoverSecondLine(primary, story) { throw error }
+            })
+            assertSame(error, assertThrows(Exception::class.java) {
+                chooseSubtitle(true, view, { true }) { if (it) weak else throw error }
+            })
+        }
+    }
+
+    @Test fun stalledOptionalMlKitPassStopsCaptureBeforeTheSlotCanBeReturned() {
+        // Tasks.await checks Android's Looper. On the JVM use a timed future
+        // for the wait, with the real Google Task controlling completion.
+        val signal = TaskCompletionSource<List<Line>>()
+        val result = CompletableFuture<List<Line>>()
+        val direct = Executor { it.run() }
+        signal.task.addOnCompleteListener(direct) { result.complete(it.result) }
+        val engine = object : OcrEngine {
+            override fun recognize(bitmap: Bitmap): List<Line> = error("unused")
+            override fun whenIdle(action: () -> Unit) {
+                signal.task.addOnCompleteListener(direct) { action() }
+            }
+            override fun close() = Unit
+        }
+        val generation = CaptureGeneration().apply { select(7) }
+        val pool = ImagePool({ _, _ -> Any() }, {})
+        val slot = Semaphore(1)
+        slot.acquire()
+        val capture = pool.acquire(48, 12)
+        var finishes = 0
+        try {
+            chooseSubtitle(true, view, { generation.valid(7) }) { inverted ->
+                if (inverted) listOf(good.copy(confidence = .49f)) else result.get(20, TimeUnit.MILLISECONDS)
+            }
+            fail("optional timeout was swallowed")
+        } catch (failure: Exception) {
+            assertTrue(FrameJobRunner.finishIfTimedOut(failure) {
+                assertFalse(signal.task.isComplete)
+                generation.invalidate()
+                finishes++
+            })
+        } finally {
+            pool.releaseWhenIdle(capture, engine, slot::release)
+        }
+        assertEquals(1, finishes)
+        assertFalse(generation.active)
+        assertFalse(slot.tryAcquire())
+        pool.discard()
+        signal.setResult(emptyList())
+        assertEquals(1, slot.availablePermits())
     }
 
     @Test fun retryOnNonemptyGarbageWeakOrBadGeometry() {
@@ -269,9 +342,15 @@ class SubtitleTest {
             trace.observe(d, now)
             trace.result(2, 1, 1, now)
         }
-        assertEquals(listOf("route=cinema clear=false", "ticket=2 route=cinema crop=1178x80",
+        assertEquals(listOf("scene=UNKNOWN route=cinema cropKind=SUBTITLE clearReason=none cancelled=0 hudRevision=0",
+            "ticket=2 route=cinema crop=1178x80",
             "ticket=2 lines=1 requests=1"), lines)
-        trace.observe(d.copy(ticket = 0, crop = null), 500)
-        assertEquals("route=story clear=false", lines.last())
+        val pause = d.copy(ticket = 0, crop = null, cropKind = CropKind.NONE, scene = CoreScene.TRANSITION, clear = true)
+        trace.observe(pause, 500)
+        trace.observe(pause, 510)
+        assertEquals(5, lines.size)
+        assertTrue(lines.takeLast(2).all {
+            it == "scene=TRANSITION route=pause cropKind=NONE clearReason=transition cancelled=0 hudRevision=0"
+        })
     }
 }

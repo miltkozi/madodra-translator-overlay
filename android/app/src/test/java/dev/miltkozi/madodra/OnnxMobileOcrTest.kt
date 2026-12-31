@@ -155,9 +155,9 @@ class OnnxMobileOcrTest {
         }
     }
 
-    private fun fixture(name: String): Fixture? {
+    private fun fixture(name: String): Fixture {
         val fixture = File("../../qa/$name")
-        if (!fixture.isFile) return null
+        org.junit.Assume.assumeTrue("Optional OCR fixture unavailable: $name", fixture.isFile)
         // The Android test compile classpath omits the host JDK's ImageIO.
         val image = Class.forName("javax.imageio.ImageIO").getMethod("read", File::class.java).invoke(null, fixture)
         val w = image.javaClass.getMethod("getWidth").invoke(image) as Int
@@ -270,6 +270,90 @@ class OnnxMobileOcrTest {
             detectorFailureLog(choice, wrapped))
     }
 
+    @Test fun nonfiniteBlankOrLowScoreInvalidatesWholeCtcLine() {
+        val decoder = CtcDecoder(listOf("字"))
+        val box = Box(0, 0, 10, 10)
+        val scores = floatArrayOf(.1f, .9f, 0f, .9f, .1f, 0f)
+        assertEquals("字", decoder.decode(scores, 2, box)?.text)
+        for (i in scores.indices) assertNull(decoder.decode(scores.clone().also { it[i] = Float.NaN }, 2, box))
+    }
+
+    @Test fun syntheticHomeProbesRequireIndependentNavigationAndCtcEvidence() {
+        val inputs = listOf(Line("光の間", 209, 657, 63, 30), Line("ガチャ", 918, 662, 62, 30),
+            Line("クエスト", 1263, 661, 79, 24), Line("章スタ", 1221, 240, 67, 27))
+        assertEquals(960 to 448, detectorSize(1544, 720))
+        assertTrue(homeProbes(inputs.take(1), 1544, 720).isEmpty())
+        val probes = homeProbes(inputs, 1544, 720)
+        assertEquals(listOf("プレイヤーマッチ", "ユニオン", "ショップ", "パーティ", null), probes.map { it.label })
+        for (p in probes) {
+            val box = p.box
+            val good = Line(p.label ?: "３章スター", box.x, box.y, box.w, box.h, .94f)
+            assertEquals(p.label ?: "3章スタート", p.accept(good)?.text)
+            assertNull(p.accept(good.copy(text = "魔法少女")))
+            assertNull(p.accept(good.copy(confidence = .5f)))
+        }
+    }
+
+    @Test fun chapterMayPrecedeNavigationOnlyWithIndependentHomeEvidence() {
+        val stamina = Line("92/21", 734, 19, 64, 30, .995f)
+        val max = Line("Max", 828, 19, 50, 29, .998f)
+        val event = Line("あと13日", 225, 286, 77, 27, .986f)
+        val fragment = Line("章スタ", 1222, 242, 65, 24, .999f)
+        fun probes(vararg rows: Line) = homeProbes(rows.toList(), 1544, 720)
+        for (detail in listOf(max, event)) {
+            for (text in listOf("章ス", "章スタ")) {
+                val probe = probes(stamina, detail, fragment.copy(text = text)).single()
+                assertNull(probe.label)
+                assertEquals(Box(1198, 238, 132, 31), probe.box)
+                assertEquals("3章スタート", probe.accept(Line("3章スタート", 1198, 238, 132, 31, .9577f))?.text)
+                assertNull(probe.accept(fragment))
+            }
+            assertTrue(probes(detail, fragment).isEmpty())
+            assertTrue(probes(stamina.copy(y = 480), detail, fragment).isEmpty())
+            assertTrue(probes(stamina, detail, fragment.copy(x = 340)).isEmpty())
+            assertTrue(probes(stamina, detail, fragment.copy(text = "3章スタート")).isEmpty())
+            assertTrue(probes(stamina, detail.copy(confidence = .4f), fragment).isEmpty())
+        }
+        assertTrue(probes(stamina, fragment).isEmpty())
+        assertTrue(probes(max, event, fragment).isEmpty())
+    }
+
+    @Test fun chapterFragmentsAndPlayerMatchVariantsNeedTheVerifiedHomeSlot() {
+        for ((w, h) in listOf(1544 to 720, 1280 to 720, 1920 to 1080)) {
+            fun line(text: String, dx: Int, y: Int) =
+                Line(text, w / 2 + (dx - 30) * h / 720, (y - 12) * h / 720, 60 * h / 720, 24 * h / 720)
+            val links = listOf(line("光の間", -531, 675), line("ガチャ", 177, 675))
+            val fragment = line("3章ス", 476, 253)
+            assertTrue(homeProbes(links.take(1) + fragment, w, h).isEmpty())
+            assertTrue(homeProbes(links.map { it.copy(y = 100) } + fragment, w, h).isEmpty())
+            val probes = homeProbes(links + fragment, w, h)
+            val chapter = probes.single { it.label == null }
+            assertEquals(w / 2 + 426 * h / 720, chapter.box.x)
+            assertEquals("3章スタート", chapter.accept(fragment.copy(text = "3章スタート", confidence = .9317f))?.text)
+            assertNull(chapter.accept(fragment))
+            val player = probes.single { it.label == "プレイヤーマッチ" }
+            for (variant in listOf("プレイヤーマッ", "プレイヤーマッテ")) {
+                val match = line(variant, -354, 675).copy(confidence = .9529f)
+                assertEquals("プレイヤーマッチ", player.accept(match)?.text)
+                assertNull(player.accept(match.copy(confidence = .89f)))
+                assertNull(probes.single { it.label == "ユニオン" }.accept(match))
+            }
+        }
+    }
+
+    @Test fun bundledDetectorsHandleSyntheticFramesAndCancellationWithoutLocalImages() {
+        for (choice in listOf(OcrChoice.ONNX_HYBRID_5S, OcrChoice.ONNX_V6_SMALL)) model(choice).use { model ->
+            val (w, h) = 960 to 448
+            val pixels = IntArray(w * h) { 0x292939 }
+            assertTrue(model.recognize(pixels, w, h).isEmpty())
+            val frame = render(pixels, w, h, "その日", 420, 245, 32, 0xffffff)
+            model.paired(frame, w, h, "synthetic").requireLine("その日")
+            var checks = 0
+            assertTrue(model.recognize(frame, w, h) { ++checks == 1 }.isEmpty())
+            assertEquals(2, checks)
+        }
+    }
+
     @Test fun hybridUsesOnly5sDetectorAndReadsS23Story() {
         val choice = OcrChoice.ONNX_HYBRID_5S
         assertEquals("ocr_5s/det.onnx", choice.asset("det.onnx"))
@@ -277,7 +361,7 @@ class OnnxMobileOcrTest {
             assertEquals(OcrChoice.ONNX_V6_SMALL.asset(file), choice.asset(file))
         model(choice).use { model ->
             assertTrue(model.recognize(IntArray(320 * 192), 320, 192).isEmpty())
-            val image = fixture(s23) ?: return
+            val image = fixture(s23)
             val (w, h) = image.size
             val lines = model.paired(image.capture(), w, h, "5s")
             assertTrue(lines.requireLine(dialogue).y > h * .75)
@@ -400,7 +484,7 @@ class OnnxMobileOcrTest {
     @Test fun bundledModelsRunOnHostAndReadStoryWhenFixtureAvailable() {
         model().use { model ->
             assertTrue(model.recognize(IntArray(320 * 192), 320, 192).isEmpty())
-            val image = fixture(s23) ?: return
+            val image = fixture(s23)
             val original = model.paired(image.argb, image.w, image.h, "original")
             original.requireLine(dialogue)
             assertEquals(original.sortedBy { it.y }, original)
@@ -424,7 +508,7 @@ class OnnxMobileOcrTest {
     }
 
     @Test fun shortAntialiasedTextAndDialogueAreReadTogether() {
-        val image = fixture(s23) ?: return
+        val image = fixture(s23)
         val (w, h) = image.size
         val capture = image.capture()
         model().use { model ->
@@ -459,7 +543,7 @@ class OnnxMobileOcrTest {
     }
 
     @Test fun sideBySideChoicesAreNotDuplicated() {
-        val image = fixture(s23) ?: return
+        val image = fixture(s23)
         val (w, h) = image.size
         model().use { model ->
             for (gap in listOf(24, 40, 60, 80, 120)) {
@@ -490,7 +574,7 @@ class OnnxMobileOcrTest {
     }
 
     @Test fun outdoorStoryPreservesFullFrameSpeakerAndDialogue() {
-        val image = fixture("story_emiri_gasagasa_raw_2026-12-30.jpg") ?: return
+        val image = fixture("story_emiri_gasagasa_raw_2026-12-30.jpg")
         val (w, h) = image.size
         model().use { model ->
             val lines = model.paired(image.capture(), w, h, "emiri")

@@ -92,17 +92,13 @@ struct Session {
     std::string glossary;
     jlong hudRevision{};
     std::string hudSnapshot;
+    const char* clearReason="none";
+    jlong reuseTicket{};
 
     void updateHud(const FrameDecision& d) {
         if (d.clear) hudSnapshot.clear();
         if (!d.hudChanged) return;
-        MobileBatch hud{};
-        hud.replace = true;
-        for (const auto& row : d.hudBlocks) {
-            hud.captions.push_back({row.kind, {strToUtf8(row.ja), strToUtf8(row.ko)},
-                row.box, row.noErase ? Rect{} : row.box, row.lines, row.ruby});
-        }
-        hudSnapshot = hud.json();
+        hudSnapshot = d.snapshot().json();
         ++hudRevision;
     }
 };
@@ -329,12 +325,31 @@ NATIVE(void, nativeIngestFrameRgbaV4)(JNIEnv* env, jobject, jlong h, jobject buf
         auto& s = session(h);
         auto d = s.engine.ingestFrame({{ptr, size_t(size)}, w, height, size_t(stride), size_t(pixel)},
                                                Clock::now(), ocrAvailable == JNI_TRUE);
+        s.reuseTicket=d.reuseUi?jlong(d.ticket):0;
+        s.clearReason=d.clear?d.clearReason:"none";
         s.updateHud(d);
         packDecision(fields, d, s.mode, s.hudRevision);
         env->SetLongArrayRegion(result, 0, wire::LENGTH, fields.data());
         check(env);
         return 0;
     });
+}
+NATIVE(jboolean, nativeReuseUi)(JNIEnv* env, jobject, jlong h, jlong ticket) {
+    return boundary<jboolean>(env, [&] { return jboolean(ticket && session(h).reuseTicket == ticket); });
+}
+NATIVE(void, nativeDeferOcr)(JNIEnv* env, jobject, jlong h, jlong id, jlong delayMs) {
+    boundary(env, [&] { session(h).engine.deferOcr(id, delayMs); return 0; });
+}
+
+NATIVE(void, nativeSetBattleRetry)(JNIEnv* env, jobject, jlong h, jlong id, jlong delayMs, jboolean attempted) {
+    boundary(env, [&] { session(h).engine.setUiRetry(id, delayMs, attempted == JNI_TRUE); return 0; });
+}
+
+NATIVE(void, nativeSetUiRetry)(JNIEnv* env, jobject, jlong h, jlong id, jlong delayMs) {
+    boundary(env, [&] { session(h).engine.setUiRetry(id, delayMs); return 0; });
+}
+NATIVE(jstring, nativeClearReason)(JNIEnv* env, jobject, jlong h) {
+    return boundary<jstring>(env, [&] { return env->NewStringUTF(session(h).clearReason); });
 }
 NATIVE(jbyteArray, nativeReadBattleSnapshot)(JNIEnv* env, jobject, jlong h, jlong expected) {
     return boundary<jbyteArray>(env, [&] {

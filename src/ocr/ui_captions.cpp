@@ -136,7 +136,7 @@ void homeCaptions(const Frame& f,Blocks& rows,Rect v){
            !b.ja.contains(L"SNS") && !b.ja.contains(L"サイト"))return true;
         // The unlock text can remain faintly detectable after its panel
         // is gone. A fresh Home pass must never resurrect it.
-        return inside(b.box,center) && (textRules::containsAny(b.ja,textRules::homeNotice) || b.box.w>v.w/4);
+        return inside(b.box,center) && textRules::containsAny(b.ja,textRules::homeNotice);
     });
     for(auto& b:rows){
         countdown(b);
@@ -148,12 +148,33 @@ void homeCaptions(const Frame& f,Blocks& rows,Rect v){
             b.lines={b.box};
             b.clipped=true;
         }
+        const bool touch=!inputProfile(f).keyboard;
+        if(touch && inside(b.box,hud::navigation.pixels(v)) &&
+           (textRules::matches(b.ja,textRules::homeLinks) || b.ja==L"ショップ" || b.ja==L"ガチャ")){
+            if(b.ja==L"ショップ")b.ko=L"상점";
+            b.singleLine=b.clipped=true;
+            // Recognition padding includes the bottom of the icon above.
+            const int h=std::min(b.box.h,scaledInt(60,v.h,2160));
+            b.inkHeight=std::min(h,scaledInt(43,v.h,2160));
+            b.box.y+=(b.box.h-h)/2;
+            b.box.h=h;
+            b.lines={b.box};
+        }
         if(b.ja==L"限定キオクピックアッ")b.ja+=L'プ';
-        if(b.ja.starts_with(L"3章スタ") && inside(b.box,hud::chapterPromo.pixels(centeredView(v)))){
+        const auto chapterView=touch?resultView(f,v):centeredView(v);
+        const bool touchLink=touch && inside(b.box,hudBox(chapterView,3090,680,3620,840));
+        if((b.ja.starts_with(L"3章スタ") || (touchLink && b.ja==L"3章ス")) &&
+           inside(b.box,hud::chapterPromo.pixels(chapterView))){
             b.ja=L"3章スタート";
-            // OCR can stop at タ on the translucent chapter link.
-            if(inside(b.box,hud::chapterLink.pixels(centeredView(v)))){
-                auto link=hud::chapterLinkText.pixels(centeredView(v));
+            if(touchLink){
+                // The touch chevron sits beyond the final ト. Desktop's
+                // chapterLinkText ends near the middle of this button.
+                b.box=hudBox(chapterView,3200,727,3578,792);
+                b.lines={b.box};
+                b.inkHeight=scaledInt(47,v.h,2160);
+                b.clipped=b.singleLine=true;
+            }else if(!touch && inside(b.box,hud::chapterLink.pixels(chapterView))){
+                auto link=hud::chapterLinkText.pixels(chapterView);
                 b.box=united(b.box,link);
                 b.box.w=link.right()-b.box.x;
                 b.lines={b.box};
@@ -207,6 +228,7 @@ void corridorCaptions(const Frame& f,Rect v,Blocks& rows){
     }
 }
 void resultCaptions(const Frame& f,Rect v,Blocks& rows,RewardPanel panel){
+    v=resultView(f,v);
     auto column=hud::resultColumn.pixels(v);
     for(auto& b:rows){
         if(b.ja.starts_with(textRules::memoryTitle) && inside(b.box,column) && b.box.x<v.x+v.w*3/10){
@@ -284,7 +306,7 @@ void finishUi(const Frame& f,Rect v,Blocks& rows,bool skills){
             // The actual OCR stays inside the card. Restore only the
             // verified fixed close guide, keeping BS/Esc untouched.
             hud_detail::Hud h{f,v};
-            if(h.skillCloseGuide()!=hud_detail::SkillGuide::Missing && h.bright(1822,1030,77,30,155)>2){
+            if(inputProfile(f).keyboard && h.skillCloseGuide()!=hud_detail::SkillGuide::Missing && h.bright(1822,1030,77,30,155)>2){
                 auto r=hudBox(v,3640,2055,3798,2138);
                 rows.push_back({BlockKind::Ui,r,L"閉じる",L"닫기",{r},true,false,true});
             }
@@ -303,7 +325,17 @@ void finishUi(const Frame& f,Rect v,Blocks& rows,bool skills){
         }
         bool homeNav=!front.bounds.w && !front.close && !shopEvidence && navHits>=2 &&
                      std::ranges::any_of(rows,[&](const Block& b){return b.ja==textRules::homeEntry && inside(b.box,navBand);});
-        if((layout==GuideLayout::Home || homeNav) && !front.bounds.w && !shopEvidence)homeCaptions(f,rows,v);
+        // During the fade the numeric stamina row is already filtered.
+        // Require a fully read chapter and an independent event countdown.
+        const auto content=resultView(f,v);
+        const bool earlyHome=!homeNav && !inputProfile(f).keyboard && !front.close &&
+            std::ranges::any_of(rows,[&](const Block& b){
+                return b.ja==L"3章スタート" && inside(b.box,hudBox(content,3090,680,3620,840));
+            }) && std::ranges::any_of(rows,[&](const Block& b){
+                return b.ja.starts_with(L"あと") && (b.ja.ends_with(L"日") || b.ja.ends_with(L"時間")) &&
+                       inside(b.box,hudBox(content,180,840,960,960));
+            });
+        if((layout==GuideLayout::Home || homeNav || earlyHome) && !front.bounds.w && !shopEvidence)homeCaptions(f,rows,v);
         else if(layout==GuideLayout::Corridor && !front.toast)corridorCaptions(f,v,rows);
         else if(SceneRouter::anchors(f,v)==SceneKind::BattleCommand)battleCaptions(f,rows,v,layout);
         else resultCaptions(f,v,rows,front.reward);

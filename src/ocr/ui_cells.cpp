@@ -11,7 +11,7 @@ void markTable(Blocks& rows){
     struct Pair { Rect label,value; };
     std::vector<Pair> pairs;
     for(auto& value:rows){
-        if(value.ja.empty() || value.ja.find_first_not_of(L"0123456789,%.+-")!=Str::npos ||
+        if(value.ja.empty() || value.ja.find_first_not_of(L"0123456789０１２３４５６７８９,%.+-，％．＋－")!=Str::npos ||
            value.ja.find_first_of(digits)==Str::npos)continue;
         auto v=value.box;
         Rect closest{};
@@ -115,7 +115,12 @@ struct Ink {
 };
 
 void isolateNumber(const Frame& f,Block& b,Blocks& suffixes){
-    View s=b.ja;
+    Str compact=b.ja;
+    if(compact.starts_with(L"挑戦可能")){
+        std::erase(compact,L' ');
+        std::erase(compact,L'　');
+    }
+    View s=compact;
     auto first=s.find_first_of(digits);
     if(first==s.npos)return;
     auto end=s.find_first_not_of(digits,first);
@@ -127,7 +132,7 @@ void isolateNumber(const Frame& f,Block& b,Blocks& suffixes){
         if(s[end]==L'%' || s[end]==L'％')return;
         --first;
         if(!uiLabel(s.substr(0,first)) || !uiLabel(s.substr(end)))return;
-    }else if(first && s[end]==L'/' && end+1<s.size() && s.find_first_not_of(digits,end+1)==s.npos){
+    }else if(first && (s[end]==L'/' || s[end]==L'／') && end+1<s.size() && s.find_first_not_of(digits,end+1)==s.npos){
         if(!uiLabel(s.substr(0,first)))return;
         end=s.size();
     }else if(first || !b.leading || !uiLabel(s.substr(end)))return;

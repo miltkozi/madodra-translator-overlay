@@ -44,6 +44,12 @@ data class SafeArea(val left: Int = 0, val top: Int = 0, val right: Int = 0, val
 data class Box(val x: Int, val y: Int, val w: Int, val h: Int) {
     val right get() = x + w
     val bottom get() = y + h
+    fun intersect(other: Box): Box {
+        val l = maxOf(x, other.x)
+        val t = maxOf(y, other.y)
+        return Box(l, t, (minOf(right, other.right) - l).coerceAtLeast(0),
+            (minOf(bottom, other.bottom) - t).coerceAtLeast(0))
+    }
     fun scaled(sw: Int, sh: Int, w: Int, h: Int): Box {
         fun sx(n: Int) = (n.toDouble() * w / sw).roundToInt()
         fun sy(n: Int) = (n.toDouble() * h / sh).roundToInt()
@@ -79,8 +85,10 @@ internal class SubtitleLayout(private val sw: Int, private val sh: Int) {
 
 // MediaProjection fits the display into the even-sized capture. The inverse
 // must remove that exact padding before scaling back to display coordinates.
-internal class CaptureTransform(sw: Int, sh: Int, w: Int, h: Int) {
-    val scale = minOf(w.toDouble() / sw, h.toDouble() / sh)
+internal class CaptureTransform(sw: Int, sh: Int, w: Int, h: Int, taskW: Int = sw, taskH: Int = sh) {
+    // MediaProjection reports task size but no window origin. A letterboxed
+    // full-screen app is centered; only the task is fitted into the plane.
+    val scale = minOf(w.toDouble() / taskW, h.toDouble() / taskH)
     val dx = (w - sw * scale) / 2
     val dy = (h - sh * scale) / 2
     fun displayX(x: Int) = ((x - dx) / scale).toFloat()
@@ -92,8 +100,22 @@ internal class CaptureTransform(sw: Int, sh: Int, w: Int, h: Int) {
     }
 }
 
-internal fun Box.fitMask(sw: Int, sh: Int, w: Int, h: Int): Box {
-    val transform = CaptureTransform(sw, sh, w, h)
+internal data class CaptureArea(val sw: Int, val sh: Int, val taskW: Int, val taskH: Int) {
+    fun commonInsets(safe: SafeArea): SafeArea {
+        val x = (sw - taskW + 1).coerceAtLeast(0) / 2
+        val y = (sh - taskH + 1).coerceAtLeast(0) / 2
+        return SafeArea(maxOf(safe.left, x), maxOf(safe.top, y), maxOf(safe.right, x), maxOf(safe.bottom, y))
+    }
+    fun transform(w: Int, h: Int) = CaptureTransform(sw, sh, w, h, taskW, taskH)
+    fun insets(safe: SafeArea, w: Int, h: Int): SafeArea {
+        val content = mask(Box(safe.left, safe.top, sw - safe.left - safe.right, sh - safe.top - safe.bottom), w, h)
+        return SafeArea(content.x, content.y, w - content.right, h - content.bottom)
+    }
+    fun mask(r: Box, w: Int, h: Int) = r.fitMask(sw, sh, w, h, taskW, taskH)
+}
+
+internal fun Box.fitMask(sw: Int, sh: Int, w: Int, h: Int, taskW: Int = sw, taskH: Int = sh): Box {
+    val transform = CaptureTransform(sw, sh, w, h, taskW, taskH)
     val scale = transform.scale
     val dx = transform.dx
     val dy = transform.dy

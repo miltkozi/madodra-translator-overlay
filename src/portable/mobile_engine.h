@@ -17,6 +17,7 @@ struct MobileOptions {
     // Empty for unmasked capture, including live story and automatic mode.
     Rect hybridSubtitleMask{};
     bool deferCommit=false; // Validate the latest projection before committing.
+    LayoutProfile profile=LayoutProfile::touchOnly();
 };
 // Standard UTF-8 bytes, checked before conversion or batch processing.
 struct MobileLimits {
@@ -30,6 +31,18 @@ struct MobileBox {
     float confidence=1;
     bool normalized=false; // false means pixels
 };
+struct MobileCaption {
+    BlockKind kind{};
+    TextPair text;
+    // Protected UI labels and ordinary story captions leave erase empty.
+    // Other UI labels bound line/ruby masks. Movie subtitles replace placement.
+    Rect placement{},erase{};
+    std::vector<Rect> lines,ruby;
+    int inkHeight=0;
+    bool leading=false,singleLine=false;
+    int eraseBottom=0;
+};
+struct MobileBatch;
 struct FrameDecision {
     uint64_t ticket{}; // nonzero only when OCR is due on this capture
     Rect viewport{};
@@ -46,17 +59,13 @@ struct FrameDecision {
     Blocks hudBlocks{};
     std::optional<BattleHud::Crop> battleCrop{};
     uint64_t cancelledTicket{}; // Retire a single job independently of the HUD.
-    bool needsOcr()const{return ticket!=0;}
+    const char* clearReason="none"; // Static diagnostic token outside the v4 decision vector.
+    bool reuseUi=false; // Timed HTTP retry owns the observed OCR rows.
+    std::vector<MobileCaption> uiCaptions{};
+    MobileBatch snapshot()const;
+    bool needsOcr()const{return ticket!=0 && !reuseUi;}
 };
 using MobileRequest=TranslationTask;
-struct MobileCaption {
-    BlockKind kind{};
-    TextPair text;
-    // Protected UI labels and ordinary story captions leave erase empty.
-    // Other UI labels bound line/ruby masks. Movie subtitles replace placement.
-    Rect placement{},erase{};
-    std::vector<Rect> lines,ruby;
-};
 struct StaleCapture:std::runtime_error { using std::runtime_error::runtime_error; };
 enum class UiStatus { Complete, Partial };
 struct IndexedReply { size_t index; std::string text; };
@@ -88,6 +97,9 @@ public:
                          Clock::time_point now=Clock::now());
     MobileBatch completeUi(uint64_t ticket,std::span<const IndexedReply>,UiStatus,
                            Clock::time_point now=Clock::now());
+    // Zero parks permanent failures, positive values are provider backoff.
+    void setUiRetry(uint64_t ticket,int64_t delayMs,bool attempted=true);
+    void deferOcr(uint64_t ticket,int64_t delayMs,Clock::time_point now=Clock::now());
     void commit(uint64_t ticket);
     void cancel(uint64_t ticket);
     static Endpoint validateEndpoint(TranslateProvider,std::string_view url,std::string_view region={});

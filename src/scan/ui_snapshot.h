@@ -32,8 +32,9 @@ class UiSnapshot {
 
     std::vector<Box> boxes;
     Blocks visible;
+    std::vector<bool> retired;
     Rect sourceView{};
-    bool homeSpeaking=false;
+    bool touchHome=false,homeSpeaking=false;
     Frame::Hash homeInk{};
     bool speechChanged(const Frame&)const;
     Rect panel{};
@@ -63,6 +64,12 @@ public:
     bool withdrawn(const Blocks&,const Frame&)const;
     void stabilizeExchangeHeading(const Frame&,Rect,Blocks&) const;
     std::span<const Block> detectedRows()const{return visible;}
+    Blocks overlayRows()const{
+        Blocks out;
+        for(size_t i=0;i<visible.size();++i)if(retired.empty() || !retired[i])out.push_back(visible[i]);
+        return out;
+    }
+    bool mobileHome()const{return touchHome;}
     bool tracksLabels() const { return !boxes.empty(); }
     bool isBanner() const { return banner.has_value(); }
     bool canRepaint(const Frame&,Rect plate={}) const;
@@ -138,6 +145,11 @@ class UiObserver {
     std::optional<Roi> lastCollection;
     void seedCollection(const Frame&,Rect);
     bool collectionAppeared(const Frame&,Rect);
+    // Central writing is distinct from the animated portrait and side banners.
+    using HomeBands=std::array<uint64_t,128>;
+    HomeBands homeBaseline{},homePrevious{};
+    static HomeBands homeBands(const Frame&);
+    bool homeGrowth(const Frame&);
     ContentWatch content;
     bool speechPending=false, speechSettled=false;
     Frame::Hash pendingInk{};

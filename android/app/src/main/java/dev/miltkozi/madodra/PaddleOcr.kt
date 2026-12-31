@@ -24,6 +24,70 @@ internal fun recognitionSize(box: Box, height: Int): Pair<Int, Int> {
     return minOf(width, pitch) to pitch
 }
 
+// Keep the accelerator's fixed detector shape. When independent Home links
+// establish the row, recognize just the missing slots from the original pixels.
+// A slot is a search area, never a source of text without recognizer evidence.
+internal data class HomeProbe(val box: Box, val label: String?) {
+    fun accept(line: Line): Line? {
+        if (line.confidence !in .80f..1f) return null
+        val text = line.text.trim()
+        if (label != null) {
+            val playerVariant = label == "プレイヤーマッチ" && line.confidence >= .90f &&
+                (text == "プレイヤーマッ" || text == "プレイヤーマッテ")
+            if (text != label && !playerVariant && !(label == "ユニオン" && text == "ュニオン")) return null
+            return line.copy(text = label)
+        }
+        val chapter = text.trimEnd('>', '＞', ' ').map {
+            if (it in '０'..'９') '0' + (it - '０') else it
+        }.joinToString("")
+        if (!Regex("[0-9]{1,2}章スター(?:ト)?").matches(chapter)) return null
+        return line.copy(text = chapter.removeSuffix("ト") + "ト")
+    }
+}
+
+internal fun homeProbes(lines: List<Line>, w: Int, h: Int): List<HomeProbe> {
+    if (w * 9 + 8 < h * 16 || h < 360) return emptyList()
+    val links = listOf("光の間", "プレイヤーマッチ", "ユニオン", "ショップ", "ガチャ", "パーティ", "クエスト")
+    fun x(i: Int) = (w / 2.0 + (i - 3) * .246 * h).roundToInt()
+    fun scale(n: Int) = (n * h / 720.0).roundToInt()
+    val found = links.indices.filter { i ->
+        lines.any { line ->
+            line.text == links[i] && line.confidence >= .75f &&
+                abs(line.x + line.width / 2 - x(i)) < scale(40) &&
+                abs(line.y + line.height / 2 - scale(675)) < scale(16)
+        }
+    }
+    val navigation = found.size >= 2 && (0 in found || found.size >= 3)
+    val chapter = lines.any {
+        it.text.contains("章ス") && !it.text.matches(Regex("[0-9]{1,2}章スタート")) &&
+            abs(it.y + it.height / 2 - scale(253)) < scale(28) &&
+            abs(it.x + it.width / 2 - (w / 2 + scale(492))) < scale(70)
+    }
+    // The stamina bar fades in before the navigation. Only probe the
+    // chapter button on this evidence, never the still invisible links.
+    if (!navigation) {
+        if (!chapter) return emptyList()
+        fun near(line: Line, dx: Int, y: Int, tolerance: Int) = line.confidence >= .80f &&
+            abs(line.x + line.width / 2 - (w / 2 + scale(dx))) < scale(tolerance) &&
+            abs(line.y + line.height / 2 - scale(y)) < scale(20)
+        val stamina = lines.any { near(it, -6, 34, 50) && it.text.matches(Regex("[0-9]{1,4}/[0-9]{1,4}")) }
+        val detail = lines.any {
+            near(it, 81, 34, 35) && it.text == "Max" ||
+                near(it, -450, 300, 130) && it.text.matches(Regex("あと[0-9]{1,3}(日|時間)"))
+        }
+        if (!stamina || !detail) return emptyList()
+    }
+    return buildList {
+        if (navigation) for (i in links.indices) if (i !in found) {
+            val width = scale(if (i == 1) 156 else 98)
+            add(HomeProbe(Box(x(i) - width / 2, scale(661), width, scale(29)), links[i]))
+        }
+        if (chapter) {
+            add(HomeProbe(Box(w / 2 + scale(426), scale(238), scale(132), scale(31)), null))
+        }
+    }
+}
+
 internal class OcrInput {
     private val left = IntArray(960)
     private val right = IntArray(960)
@@ -179,7 +243,9 @@ internal class CtcDecoder(labels: List<String>) {
             var best = 0
             var peak = scores[offset]
             // The model already emits softmax probabilities.
-            if (peak < .5f) for (i in 1 until stride) {
+            if (!peak.isFinite()) return null
+            for (i in 1 until stride) {
+                if (!scores[offset + i].isFinite()) return null
                 if (scores[offset + i] > peak) {
                     best = i
                     peak = scores[offset + i]

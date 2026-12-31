@@ -13,8 +13,9 @@ private fun ByteBuffer.rgb(offset: Int) =
 
 // A later positive match of the pill's three colored dots revokes the sampled
 // result before the frame enters the core. Absence alone never enables live mode.
-internal fun gripCaptured(p: Plane, grip: Box?, sw: Int, sh: Int): Boolean? {
-    val area = grip?.fit(sw, sh, p.w, p.h) ?: return null
+internal fun gripCaptured(p: Plane, grip: Box?, sw: Int, sh: Int,
+                          task: CaptureArea = CaptureArea(sw, sh, sw, sh)): Boolean? {
+    val area = grip?.fit(sw, sh, p.w, p.h, task.taskW, task.taskH) ?: return null
     if (area.h < 12 || area.h / 6 >= area.w / 2 ||
         area.x < 0 || area.y < 0 || area.right > p.w || area.bottom > p.h) return null
     return matchesGrip(area) { x, y ->
@@ -22,11 +23,12 @@ internal fun gripCaptured(p: Plane, grip: Box?, sw: Int, sh: Int): Boolean? {
     }
 }
 
-internal fun controlsCaptured(p: Plane, controls: PillFrame?, sw: Int, sh: Int): Boolean? {
-    val current = gripCaptured(p, controls?.grip, sw, sh)
+internal fun controlsCaptured(p: Plane, controls: PillFrame?, sw: Int, sh: Int,
+                              task: CaptureArea = CaptureArea(sw, sh, sw, sh)): Boolean? {
+    val current = gripCaptured(p, controls?.grip, sw, sh, task)
     if (current != false) return current
     val previous = controls?.previousGrip ?: return false
-    return gripCaptured(p, previous, sw, sh)
+    return gripCaptured(p, previous, sw, sh, task)
 }
 
 // Commit signals submission only. Require two display callbacks and check
@@ -71,8 +73,8 @@ internal class ExclusionVerifier(
         checkPosition()
     }
 
-    fun verify(id: CaptureGeneration, epoch: Long, frame: Plane, controls: PillFrame?, sw: Int, sh: Int) =
-        acceptLiveFrame(id, controlsCaptured(frame, controls, sw, sh)) {
+    fun verify(id: CaptureGeneration, epoch: Long, frame: Plane, controls: PillFrame?, sw: Int, sh: Int, task: CaptureArea) =
+        acceptLiveFrame(id, controlsCaptured(frame, controls, sw, sh, task)) {
             session.discard()
             main.post { revokeLive(epoch) }
         }
@@ -146,7 +148,7 @@ internal class ExclusionVerifier(
             drawing = true
             windows.probeMarker(sw, sh, { id.active }) { marker ->
                 if (marker == null || !canObserveMarker()) finish(ProbeResult(ProbeReason.MARKER_HIDDEN))
-                else readProbe(id, w, h, marker.fit(sw, sh, w, h)) { result, received, stamp ->
+                else readProbe(id, w, h, marker.fit(sw, sh, w, h, state.width, state.height)) { result, received, stamp ->
                     val current = wm.currentWindowMetrics.bounds
                     if (SystemClock.uptimeMillis() >= settlement.deadline) {
                         timeout()

@@ -87,8 +87,8 @@ internal class ProbeFrames(val deadline: Long) {
 
 // The overlay and projection callback report current-orientation coordinates.
 // Fit the complete logical display into the output, including centered letterboxing.
-internal fun Box.fit(sw: Int, sh: Int, w: Int, h: Int): Box {
-    val scale = minOf(w.toDouble() / sw, h.toDouble() / sh)
+internal fun Box.fit(sw: Int, sh: Int, w: Int, h: Int, taskW: Int = sw, taskH: Int = sh): Box {
+    val scale = CaptureTransform(sw, sh, w, h, taskW, taskH).scale
     fun x(v: Int) = ((w - sw * scale) / 2 + v * scale).roundToInt()
     fun y(v: Int) = ((h - sh * scale) / 2 + v * scale).roundToInt()
     return Box(x(x), y(y), x(right) - x(x), y(bottom) - y(y))

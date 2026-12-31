@@ -10,7 +10,7 @@ struct BattleHud {
         bool confirmed=false; // OCR agreement only.
         bool needsTranslation()const{return confirmed && !label.ja.empty() && label.ko.empty();}
         uint64_t signature{};
-        unsigned misses{};
+        unsigned misses{},translationMisses{};
         Clock::time_point next{};
     };
     Plate title,action,follow,ultimate;
@@ -40,13 +40,14 @@ struct BattleHud {
     using Lookup=std::function<Str(const Str&)>;
     void observeFrame(const Frame&,Rect,Clock::time_point);
     static constexpr size_t frameBudget=4;
-    std::vector<Crop> planCrops(size_t budget=frameBudget,bool retryTranslation=false);
+    std::vector<Crop> planCrops(size_t budget=frameBudget,bool retryTranslation=false,
+                                const std::function<bool(Rect)>& eligible={});
     Plate readPlate(const Frame&,const Crop&,Blocks,const Lookup&);
     void commitPlate(const Crop&,Plate);
-    void retry(const Crop&);
+    void retry(const Crop&,bool attempted=false,std::optional<Clock::time_point> deadline={});
     bool valid(const Crop&)const;
     bool followCrop(Crop&)const;
-    void acceptOcr(const Frame&,const Crop&,Blocks,const Lookup&);
+    void acceptOcr(const Frame&,const Crop&,Blocks,const Lookup&,Rect originalCrop={});
     Blocks buildBlocks()const;
     Plate* plate(Band);
     Blocks observe(const Frame&,Rect,Clock::time_point,const ReadRegion&,const Lookup&);
@@ -69,6 +70,7 @@ private:
         Str fragment{};
         Rect anchor{};
         unsigned misses{};
+        Frame::Hash ink{};
     };
     std::vector<Reading> readings;
     struct CachedPlate {Crop crop; Block label;};

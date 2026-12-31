@@ -35,6 +35,14 @@ inline Rect centeredView(Rect v){
     int w=std::min(v.w,scaledInt(1920,v.h,1080));
     return {v.x+(v.w-w)/2,v.y,w,v.h};
 }
+// Result artwork stays centered on the physical display. Move it only
+// when an inset would obscure the fitted 16:9 content on that axis.
+inline Rect resultView(const Frame& f,Rect safe){
+    int w=std::min(safe.w,scaledInt(1920,safe.h,1080));
+    int h=std::min(safe.h,scaledInt(1080,safe.w,1920));
+    return {std::clamp((f.w-w)/2,safe.x,safe.right()-w),
+            std::clamp((f.h-h)/2,safe.y,safe.bottom()-h),w,h};
+}
 // The playfield extends sideways. Menus, portraits and commands keep their
 // height scale, with the outer controls inset from each safe edge.
 struct BattleViews {

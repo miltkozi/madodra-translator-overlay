@@ -12,9 +12,33 @@ CommandSelection underlinedCommand(const Frame& f,Rect v){
     if(h.underline(hud::skillRule.x,hud::skillRule.y))return CommandSelection::Skill;
     return CommandSelection::None;
 }
+// Touch ultimates hide the formation. Require the independent playback
+// controls and a long, isolated title baseline on the lower-right ribbon.
+static bool ultimateRibbon(const Frame& f,const BattleViews& views){
+    const Hud controls{f,{views.right.x,views.center.y,views.right.w,views.center.h}};
+    if(!controls.touchControls())return false;
+    const Hud title{f,views.center};
+    int occupied=0;
+    for(int x=1350;x<1750;x+=50){
+        int edges=0,flanks=0;
+        for(int j=x;j<x+48;j+=3){
+            for(int y=908;y<950;y+=4)
+                edges+=title.lum(j,y)>165 && title.lum(j,y)-title.lum(j+3,y)>50;
+            flanks+=title.lum(j,890)>145 || title.lum(j,967)>145;
+        }
+        occupied+=edges>=6 && flanks<=5;
+    }
+    return occupied>=5;
+}
+bool touchUltimate(const Frame& f,Rect v){
+    return FrameAnalysis::get(f,v,&FrameAnalysis::touchUltimate,[&]{
+        return supportedView(v.w,v.h) && ultimateRibbon(f,BattleViews(v,f.w));
+    });
+}
 bool battlePresence(const Frame& f,Rect v){
     BattleViews views(v,f.w);
     Hud left{f,views.left};
+    if(!inputProfile(f).keyboard && touchUltimate(f,v))return true;
     if(!views.wide)return left.queue() && left.formation();
     Hud right{f,{views.right.x,v.y,views.right.w,v.h}};
     int bars=left.formationCount(1001);
@@ -24,6 +48,7 @@ BattleSurface battleSurface(const Frame& f,Rect v){
     using enum GuideLayout;
     auto strip=guideLayout(f,v);
     BattleViews views(v,f.w);
+    if(!inputProfile(f).keyboard && touchUltimate(f,v))return BattleSurface::Cinema;
     if(!battleStrip(strip) && !battlePresence(f,v))return BattleSurface::None;
     if(strip==Cinema || strip==PauseOnly)return BattleSurface::Cinema;
     Hud h{f,views.right};
@@ -76,11 +101,13 @@ CommandSelection commandSelection(const Frame& f,Rect v,bool keyboard){
     });
 }
 GuideLayout storyKeyboard(const Frame& f,Rect v){
+    if(!inputProfile(f).keyboard)return GuideLayout::None;
     return FrameAnalysis::get(f,v,&FrameAnalysis::keyboard,[&]() -> GuideLayout {
         return Hud{f,v}.storyKeyboard();
     });
 }
 GuideLayout guideLayout(const Frame& f,Rect v){
+    if(!inputProfile(f).keyboard)return GuideLayout::None;
     return FrameAnalysis::get(f,v,&FrameAnalysis::layout,[&]() -> GuideLayout {
         return Hud{f,v}.layout();
     });
@@ -164,9 +191,10 @@ bool touchStory(const Frame& f,Rect v,bool keyboard){
     if(!supportedView(v.w,v.h) || (keyboard && guideLayout(f,v)!=GuideLayout::None))return false;
     if(f.hasAdvanceDiamond(v,false))return true;
     // On ultrawide phones the five gold controls are positioned from the
-    // display's right edge, independently of the centered game viewport.
-    if(f.w>v.w && v.w>=v.h){
-        Hud screen{f,{f.w-v.w,v.y,v.w,v.h}};
+    // safe right edge, independently of the centered game viewport.
+    const auto safe=FrameAnalysis::safeArea(f);
+    if(safe.w>=v.w && (!keyboard || safe.w>v.w) && v.w>=v.h){
+        Hud screen{f,{safe.right()-v.w,v.y,v.w,v.h}};
         int buttons=0;
         for(int i=0;i<5;++i){
             int gold=0,dark=0;
@@ -176,7 +204,9 @@ bool touchStory(const Frame& f,Rect v,bool keyboard){
                 gold+=red>155 && red>green && green>blue+12 && red>blue+35;
                 dark+=luminance(p)<135;
             }
-            if(gold>=8 && dark>=120)++buttons;
+            // A glyph is sparse. A gold wall or a flare can fill an entire
+            // dark sample on the gacha animation while the controls are absent.
+            if(gold>=8 && (keyboard || gold<=120) && dark>=120)++buttons;
             else if(i-buttons>=1)break;
         }
         if(buttons>=4)return true;
@@ -240,16 +270,17 @@ Rect mobileSubtitlePill(const Frame& f,Rect v,bool keyboard){
     });
 }
 LayoutConfig storyLayout(const LayoutConfig& cfg,const Frame& f,Rect v){
-    bool player=f.movie(v);
-    bool film=player || f.film(v);
+    const auto profile=inputProfile(f);
+    bool player=profile.keyboard && f.movie(v);
+    bool film=player || f.film(v,profile.keyboard);
     // The Soul Gem on a black intertitle also lights the middle of the
     // legacy deep-letterbox probe. Its full story keyboard remains visible.
     if(film && !player && storyKeys(f,v)){
         auto center=f.hash(narrationBand.pixels(v),false);
         if(std::ranges::count_if(center,[](int l){return l<20;})>int(center.size())/2)film=false;
     }
-    auto layout=cfg.layout(f.cinema(v),film);
-    auto pill=mobileSubtitlePill(f,v);
+    auto layout=cfg.layout(f.cinema(v,profile.keyboard),film);
+    auto pill=mobileSubtitlePill(f,v,profile.keyboard);
     if(player || pill.w || letterboxMovie(f,v)){
         layout.subtitles=true;
         layout.episode=layout.choices=false;
@@ -268,6 +299,7 @@ bool MapHud::changed(const MapHud& other)const{
     return false;
 }
 static void readMap(const Frame& f,Rect v,MapHud& result){
+    if(!inputProfile(f).keyboard)return;
     if(!supportedView(v.w,v.h))return;
     Hud h{f,v};
     if(guideLayout(f,v)==GuideLayout::Corridor){
@@ -311,6 +343,7 @@ const MapHud& FrameAnalysis::mapFor(const Frame& f,Rect v,std::optional<MapHud>&
     return slot.value;
 }
 bool gachaMenu(const Frame& f,Rect v,bool keyboard){
+    keyboard=keyboard && inputProfile(f).keyboard;
     return FrameAnalysis::get(f,v,keyboard?&FrameAnalysis::gacha:&FrameAnalysis::gachaNoKeys,[&]() -> bool {
         if(v.w<320 || v.h<180)return false;
         // The six light dots of the banner-list button survive even a full flash

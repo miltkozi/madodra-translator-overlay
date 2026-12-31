@@ -23,7 +23,8 @@ internal enum class FrameRead {
 }
 
 internal data class FrameGeometry(
-    val w: Int, val h: Int, val sw: Int, val sh: Int, val safe: SafeArea, val visible: SafeArea
+    val w: Int, val h: Int, val sw: Int, val sh: Int, val safe: SafeArea, val visible: SafeArea,
+    val area: CaptureArea = CaptureArea(sw, sh, sw, sh)
 )
 
 // One stream per attachment. Worker feedback always targets its original
@@ -51,6 +52,11 @@ internal class FrameReader(
     private val runner: FrameJobRunner,
     private val publisher: FramePublisher
 ) {
+    companion object {
+        fun read(core: MobileCore, frame: Plane, available: Boolean): Decision =
+            core.ingest(frame.bytes, frame.w, frame.h, frame.row, frame.pixel, available)
+    }
+
     private val overlay by layers
     private val frames = session.frames
     private val polls = PendingPoll({ task, delay -> frames.postDelayed(task, delay) }, frames::removeCallbacks)
@@ -84,7 +90,7 @@ internal class FrameReader(
                         aspect = 16.0 / 9.0, hybridMask = hybridMask)
                 }
                 session.attach(w, h)
-                Stream(id, active, hybridMask, sw, sh, inPlace, proofEpoch).poll()
+                Stream(id, active, hybridMask, sw, sh, inPlace, proofEpoch, geometry.area).poll()
             } catch (_: LinkageError) { session.failCapture(id) }
             catch (_: Exception) { session.failCapture(id) }
         }, if (diagnostic && Build.VERSION.SDK_INT < 34) 5000L else 0L)
@@ -97,7 +103,8 @@ internal class FrameReader(
         private val sw: Int,
         private val sh: Int,
         override val inPlace: Boolean,
-        private val proofEpoch: Long
+        private val proofEpoch: Long,
+        private val area: CaptureArea
     ) : FrameStream {
         override val scan = active == Mode.SCAN_PENDING
         private val cadence = LiveCadence(active) { dueAt -> polls.advance(SystemClock.elapsedRealtime(), dueAt) }
@@ -113,14 +120,17 @@ internal class FrameReader(
             session.copyLatest(hybridMask, compareRgb = cadence.ui)?.let { p ->
                 if (inPlace && !scan) {
                     val controls = overlay?.controlsForFrame(session.frameTimestampNs, live = true)
-                    if (!verifier.verify(id, proofEpoch, p, controls, sw, sh)) return FrameRead.REJECTED
+                    if (!verifier.verify(id, proofEpoch, p, controls, sw, sh, area)) return FrameRead.REJECTED
                     // Intermediate positions in a drag cannot be checked with
                     // just two grips. Never retain this frame for debounce.
                     if (controls?.multipleMoves == true) session.skipFrame(controls.recapture)
                 } else if (hybridMask != null) {
                     val controls = overlay?.controlsForFrame(session.frameTimestampNs)
                     if (controls == null) session.skipFrame()
-                    else p.maskHybrid(hybridMask, controls.mask, sw, sh)
+                    else {
+                        p.maskHybrid(hybridMask, null, sw, sh)
+                        p.mask(area.mask(controls.mask, p.w, p.h))
+                    }
                 }
                 return FrameRead.FRESH
             }
@@ -155,8 +165,7 @@ internal class FrameReader(
         private fun ingest(frame: Plane, sampledAt: Long): Boolean {
             // Only this frame queue acquires the slot. The worker can only
             // release it, so a free slot stays free through handoff.
-            val decision = core.ingest(frame.bytes, frame.w, frame.h, frame.row, frame.pixel,
-                ocrAvailable = runner.available && cadence.allowOcr(sampledAt, thermalStatus()))
+            val decision = read(core, frame, runner.available && cadence.allowOcr(sampledAt, thermalStatus()))
             val now = SystemClock.elapsedRealtime()
             cadence.observe(decision, now, decision.ticket == 0L && decision.crop == null && frame.isDark())
             trace.observe(decision, now)
@@ -173,14 +182,16 @@ internal class FrameReader(
             }
             if (decision.hudChanged && id.active) {
                 val snapshot = core.readBattleSnapshot(decision.hudRevision)
-                publisher.publishBattle(id, decision.hudRevision, snapshot, frame)
+                publisher.publishSnapshot(id, decision.hudRevision, snapshot, frame, decision.battle)
             }
         }
 
         // Both validation and post-commit observation can consume a HUD change.
         private fun observeOnly(frame: Plane): Decision {
-            val check = core.ingest(frame.bytes, frame.w, frame.h, frame.row, frame.pixel, false)
-            cadence.observe(check, SystemClock.elapsedRealtime())
+            val check = read(core, frame, false)
+            val now = SystemClock.elapsedRealtime()
+            cadence.observe(check, now)
+            trace.observe(check, now)
             updateLayer(check, frame)
             return check
         }
@@ -200,7 +211,7 @@ internal class FrameReader(
                 val changed = session.readLatest { image ->
                     if (image.width != frame.w || image.height != frame.h) return@readLatest true
                     val p = image.planes[0]
-                    val pill = overlay?.controlsForFrame()?.mask?.fitMask(sw, sh, frame.w, frame.h)
+                    val pill = overlay?.controlsForFrame()?.mask?.let { area.mask(it, frame.w, frame.h) }
                     watch.changedBeforeCommit(lines, pill, ScanPixels(frame.bytes, frame.row, frame.pixel),
                         ScanPixels(p.buffer, p.rowStride, p.pixelStride))
                 } == true

@@ -227,8 +227,8 @@ void BattleHud::observeFrame(const Frame& f,Rect v,Clock::time_point time){
     BattleViews views(v,f.w);
     leftView=views.left;
     auto strip=views.wide?GuideLayout::None:guideLayout(f,v);
-    const bool target=strip==GuideLayout::Target || strip==GuideLayout::SingleTarget;
     const auto surface=battleSurface(f,v);
+    const bool target=surface==BattleSurface::Target;
     const bool movie=surface==BattleSurface::Cinema || strip==GuideLayout::Cinema || strip==GuideLayout::PauseOnly;
     const auto modal=foreground(f,v);
     if(modal.close || modal.bounds.w || surface==BattleSurface::None){
@@ -255,14 +255,14 @@ void BattleHud::observeFrame(const Frame& f,Rect v,Clock::time_point time){
         if(p.region!=region){p={};p.region=region;}
         if(p.label.box.w && !sameLetters(p.ink,f.hash(p.label.box,true),band==Band::Action)){
             p.label={BlockKind::Ui,{},{},{}};
-            p.next={};p.confirmed=false;
+            p.next={};p.confirmed=false;p.translationMisses=0;
         }
         // A returning plate must match the entire crop including prefix,
         // not just the dense core used to detect its presence.
         auto& crop=candidates.emplace_back(Crop{band,region,{},0,signature(f,region)});
         if(p.signature!=crop.signature){
             p.signature=crop.signature;
-            if(p.misses){p.misses=0;p.next={};}
+            if(p.misses || p.translationMisses){p.misses=p.translationMisses=0;p.next={};}
         }
         if(p.label.ja.empty()){
             auto cached=std::ranges::find(recent,crop,&CachedPlate::crop);
@@ -296,34 +296,57 @@ void BattleHud::observeFrame(const Frame& f,Rect v,Clock::time_point time){
                 return std::ranges::any_of(candidates,[&](const Crop& c){return c.side==Side::Enemy && c.targetId==id;});
             };
             auto r=crop.region;
-            int best=INT_MAX;
-            for(const auto& e:ticker){
-                if(e.side!=Side::Enemy || now>=e.expiresAt || assigned(e.targetId))continue;
-                const int dx=abs(e.source.x-r.x),dy=abs(e.source.y-r.y);
-                if(dx>r.h/2 || dy>r.h/2 || dx*2>=std::min(e.source.w,r.w))continue;
-                if(dx+dy<best){best=dx+dy;crop.targetId=e.targetId;}
-            }
-            if(best!=INT_MAX){
-                // Follow the badge on every capture, including frames when
-                // the OCR slot is occupied. Only confirmed text extends TTL.
+            auto prior=uniqueEnemy(crop,priorCandidates);
+            auto retained=[&](const Crop& old){
+                if(sameEnemyInk(old,crop))return true;
+                if(old.badge!=crop.badge || old.region.w!=r.w || old.region.h!=r.h)return false;
+                // Before recognition the full signature is the only evidence.
+                // After recognition ignore scenery outside the measured text.
+                auto it=std::ranges::find(readings,old,&Reading::crop);
+                if(it==readings.end() || it->ja.empty())return false;
+                auto box=it->anchor;
+                box.x+=r.x-old.region.x;
+                box.y+=r.y-old.region.y;
+                if(box.x<0 || box.y<0 || box.right()>f.w || box.bottom()>f.h)return false;
+                auto current=f.hash(box,true);
+                int delta=0,ink=0;
+                for(size_t i=0;i<current.size();++i){
+                    ink+=it->ink[i];
+                    delta+=abs(int(current[i])-it->ink[i]);
+                }
+                return ink>=480 && delta*100<=ink*12;
+            };
+            if(prior && uniqueEnemy(*prior,effects)==&crop && !assigned(prior->targetId) && retained(*prior)){
+                crop.targetId=prior->targetId;
                 for(auto& e:ticker)if(e.side==Side::Enemy && e.targetId==crop.targetId){
                     e.anchorBox.x+=r.x-e.source.x;
                     e.anchorBox.y+=r.y-e.source.y;
                     e.source=r;
                 }
+                for(auto& reading:readings)if(reading.crop==*prior){
+                    reading.anchor.x+=r.x-prior->region.x;
+                    reading.anchor.y+=r.y-prior->region.y;
+                    reading.crop=crop;
+                }
             }else{
-                // A first OCR may still be in flight when the badge crosses
-                // a grid boundary. It has no ticker entry yet.
-                if(auto prior=uniqueEnemy(crop,priorCandidates);prior && sameEnemyInk(*prior,crop) &&
-                   uniqueEnemy(*prior,effects)==&crop)crop.targetId=prior->targetId;
-                auto reserved=[&](const Effect& e){
-                    return e.side==Side::Enemy && now<e.expiresAt && e.targetId==crop.targetId;
-                };
-                while(assigned(crop.targetId) || std::ranges::any_of(ticker,reserved))crop.targetId+=160;
+                // Reserve every old ID until all assignments are complete.
+                // A newly arrived badge must not steal a later unique match.
+                while(assigned(crop.targetId) || std::ranges::any_of(priorCandidates,[&](const Crop& old){
+                    return old.side==Side::Enemy && old.targetId==crop.targetId;
+                }) || std::ranges::any_of(ticker,[&](const Effect& e){
+                    return e.side==Side::Enemy && e.targetId==crop.targetId;
+                }))crop.targetId+=160;
             }
         }
         candidates.push_back(crop);
     }
+    // Retire ambiguous badges immediately instead of drawing an old tag
+    // above a different enemy for the rest of its TTL.
+    std::erase_if(ticker,[&](const Effect& e){
+        return e.side==Side::Enemy && std::ranges::none_of(effects,[&](const Crop& c){
+            return c.side==Side::Enemy && c.targetId==e.targetId;
+        });
+    });
     std::erase_if(readings,[&](const Reading& r){return !valid(r.crop);});
     for(auto& effect:ticker)for(auto& r:readings){
         if(r.crop.side==effect.side && r.crop.targetId==effect.targetId && r.ja==effect.ja){
@@ -338,8 +361,7 @@ bool BattleHud::valid(const Crop& crop)const{
 }
 
 bool BattleHud::followCrop(Crop& crop)const{
-    if(valid(crop))return true;
-    if(crop.band!=Band::Effect || crop.side!=Side::Enemy)return false;
+    if(crop.band!=Band::Effect || crop.side!=Side::Enemy)return valid(crop);
     auto next=uniqueEnemy(crop,candidates);
     if(!next || next->targetId!=crop.targetId || !sameEnemyInk(crop,*next))return false;
     auto prior=uniqueEnemy(*next,priorCandidates);
@@ -348,19 +370,21 @@ bool BattleHud::followCrop(Crop& crop)const{
     return true;
 }
 
-std::vector<BattleHud::Crop> BattleHud::planCrops(size_t budget,bool retryTranslation){
+std::vector<BattleHud::Crop> BattleHud::planCrops(size_t budget,bool retryTranslation,
+                                                   const std::function<bool(Rect)>& eligible){
     std::vector<Crop> pending;
     budget=std::min(budget,frameBudget);
     // A cooling slot still occupies its position in the rotation.
     for(size_t i=0;i<candidates.size() && pending.size()<budget;++i){
         const auto& crop=candidates[cursor%candidates.size()];
         cursor=(cursor+1)%candidates.size();
+        if(eligible && !eligible(crop.region))continue;
         if(auto p=plate(crop.band)){
-            if(now>=p->next && (!p->confirmed || (retryTranslation && p->needsTranslation())))
+            if(p->misses<5 && now>=p->next && (!p->confirmed || (retryTranslation && p->translationMisses<3 && p->needsTranslation())))
                 pending.push_back(crop);
         }else{
             auto r=std::ranges::find(readings,crop,&Reading::crop);
-            if(r==readings.end() || (r->ja.empty() && now>=r->next))pending.push_back(crop);
+            if(r==readings.end() || (r->ja.empty() && r->misses<5 && now>=r->next))pending.push_back(crop);
         }
     }
     return pending;
@@ -413,12 +437,14 @@ void BattleHud::commitPlate(const Crop& crop,Plate result){
     *plate(crop.band)=std::move(result);
 }
 
-void BattleHud::retry(const Crop& crop){
-    if(auto p=plate(crop.band);p && p->region==crop.region && p->label.ko.empty())
-        p->next=now+320ms;
+void BattleHud::retry(const Crop& crop,bool attempted,std::optional<Clock::time_point> deadline){
+    if(auto p=plate(crop.band);p && p->region==crop.region && p->label.ko.empty()){
+        if(attempted && p->needsTranslation() && valid(crop))++p->translationMisses;
+        p->next=deadline.value_or(now+320ms);
+    }
 }
 
-void BattleHud::acceptOcr(const Frame& f,const Crop& crop,Blocks hits,const Lookup& lookup){
+void BattleHud::acceptOcr(const Frame& f,const Crop& crop,Blocks hits,const Lookup& lookup,Rect originalCrop){
     if(!valid(crop))return;
     if(plate(crop.band)){
         commitPlate(crop,readPlate(f,crop,std::move(hits),lookup));
@@ -458,6 +484,15 @@ void BattleHud::acceptOcr(const Frame& f,const Crop& crop,Blocks hits,const Look
         auto ko=known==ticker.end()?combatLabel(b.ja,lookup):known->ko;
         if(ko.empty())continue;
         reading.anchor=b.box;
+        if(crop.side==Side::Enemy){
+            auto original=b.box;
+            if(originalCrop.w){
+                original.x+=originalCrop.x-crop.region.x;
+                original.y+=originalCrop.y-crop.region.y;
+            }
+            if(original.x>=0 && original.y>=0 && original.w>0 && original.h>0 &&
+               original.right()<=f.w && original.bottom()<=f.h)reading.ink=f.hash(original,true);
+        }
         publish(reading,b.ja,ko);
         break;
     }
@@ -508,6 +543,7 @@ Blocks BattleHud::buildBlocks()const{
         if(!placed)continue;
         Block tag{BlockKind::Ui,r,e.ja,e.ko,{},true,false,true};
         tag.noErase=true;
+        tag.inkHeight=std::min(r.h,e.anchorBox.h);
         rows.push_back(std::move(tag));
     }
     return rows;

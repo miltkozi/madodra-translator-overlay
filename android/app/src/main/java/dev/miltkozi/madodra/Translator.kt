@@ -190,6 +190,7 @@ class Translator internal constructor(
 
     internal fun translateUi(
         requests: JSONArray, identity: List<String>, generation: CaptureGeneration, ticket: Long,
+        retry: (delayMs: Long, attempted: Boolean) -> Unit = { _, _ -> },
         publish: (List<IndexedReply>, UiStatus) -> Unit
     ): TranslationError? {
         val tasks = requests.mapObjects { it }
@@ -197,7 +198,7 @@ class Translator internal constructor(
             require(task.get("index") == i)
             task.getString("input")
         }
-        val batch = UiReplies(inputs)
+        val batch = UiReplies(inputs, gate.blocked(identity, inputs))
         fun worker() {
             while (generation.valid(ticket)) {
                 val index = batch.claim() ?: return
@@ -223,17 +224,23 @@ class Translator internal constructor(
                 val failure = batch.failure
                 // A provider suspension applies to the configuration even when
                 // the frame became stale while the other workers drained.
-                if (failure?.kind?.suspends == true) throw failure
+                gate.record(inputs, batch)
+                if (failure?.kind?.authoritative == true) throw failure
                 thrown?.let { throw it }
                 if (!generation.valid(ticket)) throw CancellationException()
-                if (failure != null) throw failure
-                publish(batch.values, if (batch.budgetFull) UiStatus.PARTIAL else UiStatus.COMPLETE)
+                if (failure != null && !failure.kind.localToLabel) throw failure
+                if (batch.values.size < inputs.size) retry(gate.retryDelay(inputs, batch), batch.failure != null)
+                publish(batch.values, if (batch.values.size < inputs.size) UiStatus.PARTIAL else UiStatus.COMPLETE)
             }
-            return if (batch.budgetFull) TranslationError(Failure.BatchLimit) else null
+            return if (batch.budgetFull) TranslationError(Failure.BatchLimit) else batch.failure ?: batch.withheld
         } catch (e: TranslationError) {
-            if (!generation.valid(ticket)) throw CancellationException()
+            if (!generation.valid(ticket)) {
+                if (e.kind.authoritative) throw e
+                throw CancellationException()
+            }
             // FailureGate has already recorded the batch. A stale publication
             // cannot undo it. Suppressed batches have no fresh replies.
+            retry(gate.providerDelay(), !e.suppressedRequest && batch.failure != null)
             publish(batch.values, UiStatus.PARTIAL)
             return e
         }
@@ -255,7 +262,7 @@ class Translator internal constructor(
                     }
                 } catch (e: TranslationError) {
                     // A cancelled call must not impose a network cooldown on the next capture.
-                    if (!generation.valid(ticket)) throw CancellationException()
+                    if (!generation.valid(ticket) && !e.kind.authoritative) throw CancellationException()
                     throw e
                 }
             }

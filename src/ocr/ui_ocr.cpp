@@ -45,7 +45,8 @@ void stripIcon(Block& b){
     for(V prefix:{L"目j",L"目",L"日",L"田",L"(",L"（",L")",L"）",L"図 ",L"() ",L"()",L"(）"}){
         if(!s.starts_with(prefix))continue;
         auto title=V(s).substr(prefix.size());
-        if(title.starts_with(textRules::bookTitle) || title.starts_with(textRules::memoryTitle))count=prefix.size();
+        while(title.starts_with(L' ') || title.starts_with(L'　'))title.remove_prefix(1);
+        if(title.starts_with(textRules::bookTitle) || title.starts_with(textRules::memoryTitle))count=s.size()-title.size();
     }
     if(!count)return;
     s.erase(0,count);

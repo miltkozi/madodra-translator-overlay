@@ -7,6 +7,7 @@
 #include "scan_state.h"
 #include "scan_samples.h"
 #include "ui_ocr.h"
+#include "ui_text_detail.h"
 #include "translation_plan.h"
 #include <cstdio>
 #include <thread>
@@ -160,6 +161,11 @@ void unicode(){
     Blocks rows{{BlockKind::Dialogue,{0,5,60,14},L"よし",{}},{BlockKind::Dialogue,{0,20,60,32},L"𠮷",{}}};
     removeRuby(rows);
     check(rows.size()==1 && rows.front().ruby.size()==1,"ruby erasure");
+    for(auto text:{L"12",L"１２",L"防御",L"HP"}){
+        Blocks small{{BlockKind::Ui,{0,5,60,14},text,{}},{BlockKind::Ui,{0,20,60,32},L"攻撃",{}}};
+        removeRuby(small,RubyMode::EraseOnly);
+        check(small.size()==2 && small.back().ruby.empty(),"small UI labels never become ruby");
+    }
     GlossaryMatcher glossary(L"まどか => first\n鹿目まどか => full\nまどか => second\n𠮷野 => 길야\n");
     auto terms=glossary.translationTerms(L"鹿目まどかと𠮷野");
     check(terms.size()==2 && terms[0].second==L"full" && terms[1].second==L"길야","longest coverage");
@@ -728,7 +734,7 @@ void layoutProfiles(){
 struct BattleFrame {
     OwnedFrame f;
     static constexpr uint32_t dark=0xff181818;
-    explicit BattleFrame(int width=2316):f(width,1080){paint(f.rect(),dark);}
+    explicit BattleFrame(int width=2316,int height=1080):f(width,height){paint(f.rect(),dark);}
     void paint(Rect r,uint32_t color=0xffffffff){
         for(int y=r.y;y<r.bottom();++y)std::fill_n(f.data.data()+size_t(y)*f.w+r.x,r.w,color);
     }
@@ -933,9 +939,8 @@ void movingEnemy(){
     };
     auto clearBadges=[&]{scene.paint({670,300,1300,180},BattleFrame::dark);};
     for(bool vertical:{false,true}){
-        MobileEngine engine({DisplayMode::AutoRoute,{},16./9,4,{},true});
-        int target=-1;
         for(int i=0;i<5;++i){
+            MobileEngine engine({DisplayMode::AutoRoute,{},16./9,4,{},true});
             auto start=t+i*160ms;
             int x=706+(vertical?0:12*i),y=440-(vertical?12*i:0);
             int dx=vertical?0:6,dy=vertical?-6:0;
@@ -944,8 +949,6 @@ void movingEnemy(){
             auto d=engine.ingestFrame(scene.input(),start);
             check(d.ticket && d.battleCrop && d.battleCrop->side==BattleHud::Side::Enemy,
                   "moving enemy starts delayed OCR");
-            if(!i)target=d.battleCrop->targetId;
-            check(d.battleCrop->targetId==target,"moving enemy keeps target across grid boundaries");
             auto r=d.battleCrop->region;
             MobileBox label{"攻撃力UP",{double(r.x+8+i),double(r.y+14),130,25}};
             auto stage=[&]{engine.ingestOcr(d.ticket,std::span(&label,1),start+135ms);};
@@ -953,16 +956,22 @@ void movingEnemy(){
             clearBadges();
             badge(x+dx,y+dy);
             auto verify=engine.ingestFrame(scene.input(),start+135ms,false);
-            check(!verify.cancelledTicket && !verify.clear && (i || !verify.hudChanged),
+            check(!verify.cancelledTicket && !verify.clear && !verify.hudChanged,
                   "unique translated crop survives 135ms verification");
             if(i%2)stage();
             engine.commit(d.ticket);
             auto hit=engine.ingestFrame(scene.input(),start+136ms,false);
             check(hit.hudChanged && hit.hudBlocks.size()==1 && hit.hudBlocks[0].ja==L"攻撃力UP",
-                  "five consecutive delayed commits publish one moving tag");
+                  "delayed commit publishes one moving tag");
             auto tag=hit.hudBlocks[0].box;
             check(tag.x+tag.w/2==r.x+8+i+65+dx && tag.y==r.y+14-44+dy,
                   "OCR coordinates move exactly once at commit");
+            clearBadges();
+            badge(x+2*dx,y+2*dy);
+            auto moved=engine.ingestFrame(scene.input(),start+160ms);
+            check(!moved.ticket && moved.hudChanged && moved.hudBlocks.size()==1 &&
+                  moved.hudBlocks[0].box.x==tag.x+dx && moved.hudBlocks[0].box.y==tag.y+dy,
+                  "moving badge reuses validated OCR without another ticket");
         }
     }
     for(int mismatch=0;mismatch<5;++mismatch){
@@ -1002,9 +1011,31 @@ void movingEnemy(){
     hud.observe(f,v,t+160ms,read,{});
     check(hud.ticker.size()==1 && hud.ticker.front().targetId==original.targetId &&
           original.source.x==723 && hud.ticker.front().source.x==729,"moving enemy crosses grid with one tag");
+    scene.paint({930,388,3,3});
+    hud.observeFrame(f,v,t+210ms);
+    check(hud.ticker.size()==1 && hud.ticker.front().targetId==original.targetId && hud.planCrops().empty(),
+          "three-pixel sparkle beyond enemy text preserves the visible effect");
+    scene.paint({753,398,48,24},BattleFrame::dark);
+    hud.observeFrame(f,v,t+250ms);
+    check(hud.ticker.empty() && hud.planCrops().size()==1,"changed enemy strokes require new OCR");
+    clearBadges();
+    badge(712);
     badge(1120);
     hud.observe(f,v,t+320ms,read,{});
     check(hud.ticker.size()==2,"separate enemies can share an effect");
+    clearBadges();
+    badge(712,392);
+    badge(712,428);
+    hud.observeFrame(f,v,t+350ms);
+    check(hud.ticker.empty(),"two crossing badges cannot inherit a displayed enemy tag");
+    clearBadges();
+    badge(712);
+    hud.observe(f,v,t+500ms,read,{});
+    check(hud.ticker.size()==1,"badge reacquired after crossing");
+    scene.paint({702,400,21,21},0xffce5353);
+    scene.paint({710,400,5,21});
+    hud.observeFrame(f,v,t+550ms);
+    check(hud.ticker.empty(),"badge color change retires translated effect");
     for(int step:{24,6}){
         hud={};
         const int frames=step==24?2:6;
@@ -1016,13 +1047,13 @@ void movingEnemy(){
             badge(706,y);
             hud.observeFrame(f,v,t+i*interval);
             auto crops=hud.planCrops(1);
-            check(crops.size()==1 && crops.front().side==BattleHud::Side::Enemy,"rising enemy candidate");
-            const auto& crop=crops.front();
-            if(!i)id=crop.targetId;
-            else check(crop.targetId==id && hud.ticker.size()==1 && hud.ticker.front().source==crop.region &&
-                       hud.ticker.front().anchorBox.y==crop.region.y+14,"enemy anchor moves before OCR");
-            if(step==24 || !i || i==frames)hud.acceptOcr(f,crop,read(f,crop.region),{});
-            else if(i==3)hud.acceptOcr(f,crop,{},{});
+            if(!i){
+                check(crops.size()==1 && crops.front().side==BattleHud::Side::Enemy,"rising enemy candidate");
+                id=crops.front().targetId;
+                hud.acceptOcr(f,crops.front(),read(f,crops.front().region),{});
+            }else check(crops.empty() && hud.ticker.size()==1 && hud.ticker.front().targetId==id &&
+                        hud.ticker.front().anchorBox.y==hud.ticker.front().source.y+14,
+                        "unique moving ink retains OCR and ID");
             check(hud.ticker.size()==1 && hud.buildBlocks().size()==1,"rising effect never duplicates");
         }
     }
@@ -1112,7 +1143,8 @@ void autoRoute(){
         for(int y=r.y;y<r.bottom();++y)for(int x=r.x;x<r.right();++x)
             std::fill_n(f.data.data()+size_t(y*960+x)*4,3,level);
     };
-    for(int x:{645,902,1137,1360})paint(story,{x/2,515,13,16},245);
+    paint(story,{861,483,7,3},245);
+    paint(story,{863,481,3,7},245);
     // Scaled S23 streaming-settings panel. The close icon is outside the viewport.
     paint(menu,{0,0,960,540},20);
     paint(menu,{131,61,698,418},44);
@@ -1310,7 +1342,7 @@ void platformParity(){
         for(int y=r.y;y<r.bottom();++y)for(int x=r.x;x<r.right();++x)
             std::fill_n(sample.data.data()+size_t(y*960+x)*4,3,level);
     };
-    MobileEngine mobile({DisplayMode::AutoRoute});
+    MobileEngine mobile({.mode=DisplayMode::AutoRoute,.profile=LayoutProfile::mixed()});
     auto desktop=std::make_unique<ScanState>();
     SceneRouter router;
     auto step=[&](Clock::duration elapsed,ScanRoute expected){
@@ -1331,7 +1363,7 @@ void platformParity(){
     const MobileBox boxes[]={{"魔法少女です。",{269,443,422,27}}};
     auto request=mobile.ingestOcr(line.ticket,boxes);
     check(request.requests.size()==1,"parity dialogue sent");
-    MobileEngine subtitle({DisplayMode::StorySubtitle});
+    MobileEngine subtitle({.mode=DisplayMode::StorySubtitle,.profile=LayoutProfile::mixed()});
     subtitle.ingestFrame(sample.view,sample.t);
     auto first=subtitle.ingestFrame(sample.view,sample.t+300ms);
     check(first.scene==SceneKind::Story && first.ticket && subtitle.ingestOcr(first.ticket,boxes).requests.size()==1,
@@ -1487,7 +1519,7 @@ void movieRegressions(){
 void opening(int h,const char* raw=nullptr){
     const int w=h==720?1544:1158,side=h==720?63:47;
     MobileOptions options{DisplayMode::AutoRoute,{side,0,side,0},16./9};
-    MobileEngine engine(options);
+    MobileEngine engine(options),cooling(options);
     const Rect v=viewport(w,h,options.insets,options.aspect);
     const auto band=letterboxBand.pixels(v);
     std::vector<uint8_t> rgba(size_t(w)*h*4);
@@ -1537,6 +1569,17 @@ void opening(int h,const char* raw=nullptr){
               start.scene==(i==10?SceneKind::Transition:SceneKind::Story),"opening route before settle");
         auto due=engine.ingestFrame(frame,now+160ms);
         check(due.needsOcr()==spoken && (!spoken || due.ocrRegion==band),"one settled ticket for visible ink");
+        if(i==13 || i==14){
+            auto changing=cooling.ingestFrame(frame,now);
+            check(!changing.ticket && changing.clear,"new subtitle settles before retry");
+            auto read=cooling.ingestFrame(frame,now+160ms);
+            check(read.ticket && read.ocrRegion==band,"changed subtitle escapes prior strip cooldown");
+            if(i==13){
+                cooling.deferOcr(read.ticket,30000,now+170ms);
+                auto unchanged=cooling.ingestFrame(frame,now+320ms);
+                check(!unchanged.ticket && !unchanged.clear,"identical subtitle respects detector cooldown");
+            }
+        }
         if(spoken){
             const auto* line=text[i-13];
             Block candidate{BlockKind::Dialogue,r,utf8ToStr(line),{},{r}};
@@ -2422,15 +2465,430 @@ void touchDialogue(){
         verify(false); // Diamond alone.
         paint({1275,635,20,20},48);
         for(int i=0;i<5;++i){
-            const int cx=w-scaledInt(104+124*i,h,1080);
+            const int cx=w-63-scaledInt(104+124*i,h,1080);
             for(int y=49;y<64;++y)for(int x=cx-2;x<=cx+2;++x){
                 auto p=data.data()+4*(w*y+x);
                 p[0]=240;p[1]=200;p[2]=120;
             }
         }
-        verify(false); // Five buttons relative to the full display.
+        verify(false); // Five buttons relative to the safe edge.
     }
 }
+void ocrVariants(){
+    BattleFrame scene(1920);
+    auto& f=scene.f;
+    const auto v=f.rect();
+    Blocks table{
+        {BlockKind::Ui,{110,220,140,30},L"攻撃力",{}},
+        {BlockKind::Ui,{410,220,130,30},L"９９９％",{}},
+        {BlockKind::Ui,{110,270,140,30},L"防御力",{}},
+        {BlockKind::Ui,{410,270,130,30},L"５，０００",{}}};
+    ui_detail::isolateCells(f,table);
+    check(table[0].leading && table[2].leading,"full-width values preserve both table labels");
+    for(auto text:{L"挑戦可能 10/10",L"挑戦可能　１０／１０"}){
+        Blocks attempts{{BlockKind::Ui,{100,500,140,30},text,{}}};
+        scene.paint({100,504,76,22});
+        scene.paint({184,504,56,22});
+        ui_detail::isolateCells(f,attempts);
+        check(attempts.front().ja==L"挑戦可能" && attempts.front().box.right()<=184,
+              "spaced fraction stays outside erase bounds");
+    }
+    Blocks guide{{BlockKind::Ui,{650,1020,310,31},L"ｶﾞﾁｬﾍﾟｰｼﾞ",{}}};
+    splitGuides(f,v,guide);
+    check(guide.size()==1 && guide.front().ja==L"ｶﾞﾁｬﾍﾟｰｼﾞ","halfwidth voicing does not split a guide");
+    Block multi{BlockKind::Ui,{100,200,200,100},L"目記憶の光（物語）",{},{Rect{100,200,190,34},Rect{100,260,200,40}}};
+    ui_detail::inset(multi,125);
+    check(multi.lines==std::vector{Rect{125,200,165,34},Rect{125,260,175,40}},"icon inset keeps both baselines");
+}
+
+void touchRoster(){
+    BattleFrame scene;
+    const auto t=Clock::time_point{}+5s;
+    auto stripe=[&](Rect r,uint32_t color){
+        for(int i=r.x;i<r.right();i+=6)scene.paint({i,r.y,3,r.h},color);
+    };
+    std::vector<MobileBox> source;
+    for(int i=0;i<5;++i){
+        int y=234+136*i;
+        stripe({1473,y-10,156,20},0xfff2e0a8);
+        stripe({1472,y+21,88,19},0xffeeeeee);
+        scene.paint({1470,y+49,287,6},0xffefddaa);
+        source.push_back({i==1?"ストラーダ・":"かこのキオク",{1460.,double(y-24),182.,48.}});
+        source.push_back({i==1?"環いろは":"夏目かこ",{1464.,double(y+9),112.,45.}});
+    }
+    stripe({1630,360,80,20},0xfff2e0a8);
+    scene.paint({1716,368,27,1},0xfff2e0a8);
+    stripe({1748,360,25,20},0xfff2e0a8);
+    MobileEngine engine({DisplayMode::AutoRoute,{94,0,0,0},16./9});
+    engine.ingestFrame(scene.input(),t);
+    auto id=engine.ingestFrame(scene.input(),t+400ms).ticket;
+    auto batch=engine.ingestOcr(id,source);
+    if(!batch.requests.empty())batch=engine.complete(id,std::vector<std::string>(batch.requests.size(),"번역"));
+    check(batch.captions.size()==10,"roster appears without the late advance button");
+    for(int i=0;i<5;++i){
+        auto& title=batch.captions[i*2];
+        auto& name=batch.captions[i*2+1];
+        check(title.singleLine && name.singleLine && title.leading && name.leading &&
+              title.placement.bottom()<name.placement.y && title.erase.x>=1470 && name.erase.x>=1470 &&
+              title.inkHeight>=18 && name.inkHeight>=18 && name.eraseBottom>0 &&
+              name.erase.bottom()<283+136*i,"measured roster protects portrait and progress");
+        if(i==1)check(title.text.source=="ストラーダ・フトゥーロ" && title.erase.right()>=1770,
+                      "long vowel stroke extends gold title to final character");
+    }
+    scene.paint({1530,947,400,87},0xffbb9966);
+    stripe({1694,972,72,34},0xfffefefe);
+    auto next=engine.ingestFrame(scene.input(),t+900ms);
+    check(!next.clear && next.hudChanged && next.hudBlocks.size()==11 && next.hudBlocks.back().ko==L"다음",
+          "late gold advance button joins all ten roster labels");
+    check(!engine.ingestFrame(scene.input(),t+1100ms).hudChanged,"unchanged next button stays quiet");
+}
+
+void mobileHomeSequence(){
+    BattleFrame home;
+    auto& f=home.f;
+    const auto t=Clock::time_point{}+10s;
+    addKeycaps(f,hud::key::corridor);
+    check(guideLayout(f,f.rect())==GuideLayout::Corridor,"synthetic desktop corridor");
+    const MobileOptions opts{DisplayMode::AutoRoute,{94,0,0,0},16./9};
+    MobileEngine autoUi(opts);
+    auto first=autoUi.ingestFrame(home.input(),t);
+    check(first.scene==SceneKind::MenuPopup && first.ui,"mobile ignores keyboard corridor");
+    auto ticket=autoUi.ingestFrame(home.input(),t+400ms).ticket;
+    auto empty=autoUi.ingestOcr(ticket,{},t+400ms);
+    check(empty.captions.empty() && empty.requests.empty(),"no synthetic movement or found-items navigation");
+
+    MobileEngine engine(opts);
+    std::vector<MobileBox> navigation;
+    for(auto [x,label]:{std::pair{300,"光の間"},{1050,"ユニオン"},{1700,"クエスト"}}){
+        for(int dx=0;dx<160;dx+=8)home.paint({x+dx,945,4,38});
+        navigation.push_back({label,{double(x),945,160,38}});
+    }
+    engine.ingestFrame(home.input(),t);
+    auto d=engine.ingestFrame(home.input(),t+400ms);
+    auto request=engine.ingestOcr(d.ticket,navigation,t+401ms);
+    check(!request.requests.empty(),"touch navigation identified");
+    auto done=engine.complete(d.ticket,std::vector<std::string>(request.requests.size(),"번역"),t+420ms);
+    check(done.captions.size()==3 && !done.json().contains("이동") && !done.json().contains("발견한 것"),
+          "touch navigation never adds desktop slots");
+    for(int i=1;i<=56;++i){
+        home.paint({100,0,90,1080},i%2?0xffeeeeee:BattleFrame::dark);
+        home.paint({640,220,680,580},i%2?0xff777777:BattleFrame::dark);
+        for(int x=460;x<750;x+=8)home.paint({x,886,4,43});
+        auto observed=engine.ingestFrame(home.input(),t+420ms+i*200ms);
+        check(!observed.clear && !observed.ticket && !observed.hudChanged && observed.ui,
+              "posted home survives 11 seconds of portrait, side and adjacent stroke animation");
+    }
+    home.paint({300,945,160,38},BattleFrame::dark);
+    auto retired=engine.ingestFrame(home.input(),t+12s);
+    check(!retired.clear && retired.hudChanged && retired.hudBlocks.size()==2 && retired.nextDueMs>=0,
+          "retire only the vanished label and schedule a refresh");
+
+    MobileEngine blocked(opts);
+    blocked.ingestFrame(home.input(),t);
+    d=blocked.ingestFrame(home.input(),t+400ms);
+    check(!blocked.ingestOcr(d.ticket,navigation,t+401ms).requests.empty(),"blocked UI has requests");
+    blocked.setUiRetry(d.ticket,0);
+    auto partial=blocked.completeUi(d.ticket,{},UiStatus::Partial,t+410ms);
+    check(!partial.replace && partial.nextDueMs<0,"no-progress partial parks the static UI");
+    for(int i=1;i<=12;++i){
+        auto observed=blocked.ingestFrame(home.input(),t+i*2s);
+        check(!observed.clear && !observed.ticket && observed.nextDueMs<0,"blocked UI never reissues OCR");
+    }
+}
+
+void homeBeforeNavigation(){
+    BattleFrame scene(1544,720);
+    FrameAnalysis facts;
+    for(int inset:{0,63}){
+        const Rect safe{0,0,1544-inset,720};
+        auto f=facts.borrow(scene.f,LayoutProfile::touchOnly(),safe);
+        for(bool timer:{false,true}){
+            Blocks rows{{BlockKind::Ui,{1198,238,132,31},L"3章スタート",{}},
+                        {BlockKind::Ui,{1216,161,164,54},L"そマ",{}}};
+            if(timer)rows.push_back({BlockKind::Ui,{225,286,77,27},L"あと13日",{}});
+            finishUi(f,safe,rows,false);
+            auto chapter=std::ranges::find(rows,L"3章スタート",&Block::ja);
+            check(chapter!=rows.end() && chapter->singleLine==timer &&
+                  (std::ranges::find(rows,L"そマ",&Block::ja)==rows.end())==timer,
+                  "a chapter alone cannot trigger early home logo filtering");
+        }
+    }
+}
+
+void homePanelPublication(){
+    const auto t=Clock::time_point{}+5s;
+    BattleFrame scene(1544,720);
+    std::vector<MobileBox> rows;
+    auto add=[&](std::string text,int x,int y,int w,int h){
+        for(int i=0;i<w;i+=8)scene.paint({x+i,y,4,h});
+        rows.push_back({std::move(text),{double(x),double(y),double(w),double(h)}});
+    };
+    add("光の間",210,665,64,20);
+    add("ショップ",732,665,80,20);
+    add("パーティ",1086,665,80,20);
+    MobileEngine engine({DisplayMode::AutoRoute,{},16./9});
+    auto step=[&](auto delta){return engine.ingestFrame(scene.input(),t+delta);};
+    auto publish=[&](uint64_t id,auto delta){
+        auto batch=engine.ingestOcr(id,rows,t+delta);
+        if(batch.requests.empty())return batch;
+        return engine.complete(id,std::vector<std::string>(batch.requests.size(),"번역"),t+delta);
+    };
+    step(0ms);
+    auto initial=step(400ms);
+    engine.deferOcr(initial.ticket,2000,t+430ms);
+    for(int i=1;i<=6;++i)check(!step(430ms+i*320ms).ticket,"cooling detector does not issue UI work");
+    auto ready=step(2430ms);
+    check(ready.ticket && publish(ready.ticket,2440ms).captions.size()==3,"home links after detector recovery");
+    for(int i=0;i<6;++i)add("中央パネルの説明"+std::to_string(i),412,160+i*60,720,25);
+    for(int i=0;i<3;++i){
+        auto d=step(4s+i*200ms);
+        check(!d.ticket && !d.clear,"panel growth preserves the visible links while settling");
+    }
+    auto refresh=step(4600ms);
+    check(refresh.ticket && !refresh.clear,"settled six-row panel issues a refresh");
+    auto result=publish(refresh.ticket,4610ms);
+    for(int i=0;i<6;++i){
+        check(result.replace && std::ranges::count_if(result.captions,[&](const MobileCaption& c){
+            return c.text.source==rows[3+i].text && !c.text.target.empty() && c.placement.y==160+i*60;
+        })==1,"all six long home panel rows survive publication");
+    }
+}
+
+void battleProviderDelay(){
+    const auto t=Clock::time_point{}+5s;
+    BattleFrame scene;
+    scene.anchors(scene.f.rect());
+    scene.title(centeredView(scene.f.rect()));
+    MobileEngine engine({DisplayMode::AutoRoute,{},16./9});
+    auto step=[&](auto delta){return engine.ingestFrame(scene.input(),t+delta);};
+    const std::array label{MobileBox{"未知の魔法",{1050,174,216,38}}};
+    auto first=step(0ms);
+    engine.deferOcr(first.ticket,2000,t);
+    scene.slots(1);
+    auto other=step(200ms);
+    check(other.battleCrop && other.battleCrop->band==BattleHud::Band::Effect,
+          "cooling title does not block a different detector shape");
+    engine.cancel(other.ticket);
+    scene.paint({294,784,176,23},BattleFrame::dark);
+    check(!step(1999ms).ticket,"no repeated title work during detector cooldown");
+    auto confirm=step(2s);
+    check(engine.ingestOcr(confirm.ticket,label,t+2s).requests.empty(),"first title observation");
+    auto request=[&](auto delta){
+        auto d=step(delta);
+        check(d.ticket && engine.ingestOcr(d.ticket,label,t+delta).requests.size()==1,"title retry eligible");
+        return d.ticket;
+    };
+    auto fail=[&](auto delta,int delay,bool attempted){
+        auto ticket=request(delta);
+        engine.setUiRetry(ticket,delay,attempted);
+        auto out=engine.completeUi(ticket,{},UiStatus::Partial,t+delta+50ms);
+        check(out.nextDueMs==delay,"provider deadline measured from completion");
+    };
+    fail(2200ms,2000,true);
+    for(int i=1;i<=6;++i)check(!step(2250ms+i*320ms).ticket,"503 does not spend budget before provider recovery");
+    check(!step(4249ms).ticket,"cooldown lasts through final millisecond");
+    for(int i=0;i<4;++i)fail(4250ms+i*400ms,350,false);
+    fail(5850ms,4000,true);
+    check(!step(9899ms).ticket,"429 extended cooldown");
+    auto recovered=request(9900ms);
+    engine.complete(recovered,std::array<std::string,1>{"미지의 마법"},t+9910ms);
+    check(step(10s).hudChanged,"suppressed requests did not exhaust translation retries");
+}
+
+void retryAndReplacement(){
+    const auto t=Clock::time_point{}+5s;
+    BattleFrame scene;
+    auto stripe=[&](int x,int y,int w=146,int h=32){
+        for(int dx=0;dx<w;dx+=8)scene.paint({x+dx,y,4,h});
+    };
+    auto disappear=[&](int i){scene.paint({220+300*i,946,150,32},BattleFrame::dark);};
+    std::vector<MobileBox> rows;
+    for(int i=0;i<7;++i){
+        stripe(220+300*i,946);
+        rows.push_back({i==0?"光の間":i==1?"ユニオン":"魔法少女"+std::to_string(i),{220.+300*i,946,150,32}});
+    }
+    const MobileOptions opts{DisplayMode::AutoRoute,{},16./9};
+    MobileEngine engine(opts);
+    engine.ingestFrame(scene.input(),t);
+    auto d=engine.ingestFrame(scene.input(),t+400ms);
+    auto batch=engine.ingestOcr(d.ticket,rows);
+    check(batch.requests.size()==7,"seven independently keyed labels");
+    engine.setUiRetry(d.ticket,2000);
+    auto failed=engine.completeUi(d.ticket,{},UiStatus::Partial,t+450ms);
+    check(!failed.replace && failed.nextDueMs==2000,"empty transient batch carries provider deadline");
+    auto early=engine.ingestFrame(scene.input(),t+2449ms);
+    check(!early.ticket && early.nextDueMs==1,"no repeated OCR before HTTP cooldown");
+    auto retry=engine.ingestFrame(scene.input(),t+2450ms);
+    check(retry.ticket && retry.reuseUi && !retry.needsOcr(),"stationary network retry reuses validated geometry");
+    auto again=engine.ingestOcr(retry.ticket,{});
+    check(again.requests.size()==7,"all failed inputs remain eligible");
+    engine.setUiRetry(retry.ticket,4000);
+    auto one=engine.completeUi(retry.ticket,std::array{IndexedReply{0,"번역"}},UiStatus::Partial,t+2500ms);
+    check(one.nextDueMs==4000 && one.replace,"one success does not bypass provider backoff");
+    check(!engine.ingestFrame(scene.input(),t+3400ms).ticket,"no suppressed 900ms retry");
+    auto remaining=engine.ingestFrame(scene.input(),t+6500ms);
+    auto rest=engine.ingestOcr(remaining.ticket,{});
+    check(remaining.reuseUi && rest.requests.size()==6 &&
+          std::ranges::none_of(rest.requests,[&](const MobileRequest& q){return q.input==batch.requests[0].input;}),
+          "retry sends only the remaining failed labels");
+    engine.complete(remaining.ticket,std::vector<std::string>(6,"번역"),t+6510ms);
+    check(!engine.ingestFrame(scene.input(),t+12s).ticket,"recovered static UI parks after success");
+
+    // The navigation is unchanged while a new writing surface arrives.
+    scene.paint({480,260,1350,455},0xff484848);
+    for(int i=0;i<6;++i)stripe(560,280+i*70,1080,32);
+    for(int i=0;i<3;++i){
+        auto step=engine.ingestFrame(scene.input(),t+13s+i*200ms);
+        check(!step.clear && !step.ticket,"new home panel settles without clearing navigation");
+    }
+    auto refresh=engine.ingestFrame(scene.input(),t+13600ms);
+    check(refresh.ticket && !refresh.clear && refresh.needsOcr(),"new multiline home panel receives a refresh");
+    scene.paint({560,280,1080,32},0xff484848);
+    check(!engine.ingestFrame(scene.input(),t+13700ms,false).clear,"latest panel revision keeps the old layer");
+    auto candidate=rows;
+    candidate.push_back({"新規のお知らせ",{560,280,1080,32}});
+    rejectsStale([&]{engine.ingestOcr(refresh.ticket,candidate);},"reject only the stale refresh candidate");
+    for(int i=0;i<3;++i){
+        disappear(i);
+        auto step=engine.ingestFrame(scene.input(),t+14s+i*200ms);
+        check(!step.ticket && !step.clear && step.hudChanged && step.hudBlocks.size()==size_t(6-i) &&
+              step.nextDueMs==(i==0?500:400),"label loss restarts settle while preserving the 900ms start floor");
+    }
+    check(!engine.ingestFrame(scene.input(),t+14799ms).ticket &&
+          engine.ingestFrame(scene.input(),t+14800ms).ticket,"quiet interval follows last label retirement");
+}
+
+void snapshotObstacles(){
+    BattleFrame scene;
+    std::vector<MobileBox> rows;
+    for(int i=0;i<4;++i){
+        int x=600+i*200;
+        for(int dx=0;dx<144;dx+=8)scene.paint({x+dx,410,4,34});
+        rows.push_back({"物語の記憶"+std::to_string(i),{double(x),410,144,34}});
+    }
+    MobileEngine engine({DisplayMode::AutoRoute,{},16./9});
+    auto t=Clock::now();
+    engine.ingestFrame(scene.input(),t);
+    auto ticket=engine.ingestFrame(scene.input(),t+400ms).ticket;
+    auto req=engine.ingestOcr(ticket,rows);
+    check(req.requests.size()==4,"four obstacle fixture labels");
+    engine.setUiRetry(ticket,0);
+    std::vector<IndexedReply> replies;
+    for(size_t i=0;i<4;++i)if(req.requests[i].input!=rows[3].text)replies.push_back({i,"번역"});
+    auto original=engine.completeUi(ticket,replies,UiStatus::Partial,t+410ms);
+    scene.paint({600,410,144,34},BattleFrame::dark);
+    auto d=engine.ingestFrame(scene.input(),t+1200ms);
+    auto partial=d.snapshot();
+    check(d.hudChanged && partial.replace && partial.captions.size()==3 &&
+          std::ranges::count_if(partial.captions,[](const MobileCaption& c){return c.text.target.empty();})==1,
+          "incremental snapshot retains only live obstacles and captions");
+    for(const auto& c:partial.captions){
+        auto match=std::ranges::find_if(original.captions,[&](const MobileCaption& before){
+            return c.text.source==before.text.source;
+        });
+        check(match!=original.captions.end() && match->erase==c.erase && match->placement==c.placement &&
+              c.erase.w>c.placement.w,"same erase environment on initial and incremental publication");
+    }
+}
+
+void resultGeometry(){
+    for(auto [w,h,inset]:{std::tuple{2316,1080,0},{1544,720,0},{2316,1080,94},{1920,1440,0}}){
+        OwnedFrame f(w,h);
+        std::ranges::fill(f.data,0xff181818u);
+        const Rect safe{inset,0,w-inset,h};
+        const int width=std::min(w,h*16/9),height=std::min(h,w*9/16);
+        const Rect v{(w-width)/2,(h-height)/2,width,height};
+        check(resultView(f,safe)==v,"centered result projection");
+        auto ink=[&](Rect r,uint32_t color){
+            for(int y=r.y+1;y<r.bottom()-1;++y)for(int x=r.x;x<r.right();x+=3)
+                f.data[size_t(y)*w+x]=color;
+        };
+        Blocks rows;
+        for(int i=0;i<5;++i){
+            int cy=498+i*272;
+            auto title=hudBox(v,2336,cy-80,2770,cy-32);
+            auto name=hudBox(v,2336,cy-24,2600,cy+24);
+            ink(title,0xfff2e0a8);
+            ink(name,0xffeeeeee);
+            rows.push_back({BlockKind::Ui,title,L"魔法少女",{},{title}});
+            rows.push_back({BlockKind::Ui,name,L"鹿目まどか",{},{name}});
+        }
+        check(foreground(f,safe).reward!=RewardPanel::Result,"five-person roster is not the book panel");
+        splitResultLabels(f,safe,rows);
+        for(int i=0;i<5;++i){
+            auto& name=rows[2*i+1];
+            int ceiling=v.y+scaledInt(536+i*272,v.h,2160);
+            check(name.leading && name.eraseBottom>=name.box.bottom() && name.eraseBottom<ceiling &&
+                  makeEraseEnv(f,safe).dirtyBounds(f,name,{}).bottom()<ceiling,"all five transparent EXP bars protected");
+        }
+        auto title=hudBox(v,920,590,1540,664),body=hudBox(v,930,730,2100,808);
+        Blocks book{{BlockKind::Ui,title,L"記憶の光（物語）",{},{title}},
+                    {BlockKind::Ui,body,L"もう何も恐くない",{},{body}}};
+        finishUi(f,safe,book,false);
+        check(book.size()==2 && book[0].box.x==v.x+scaledInt(1008,width,3840) &&
+              book[1].box.x==v.x+scaledInt(1070,width,3840),"projected book title and body indents");
+    }
+}
+
+void battleTargetAndLimits(){
+    BattleFrame f;
+    auto v=f.f.rect();
+    f.anchors(v);
+    const auto right=BattleViews(v,f.f.w).right;
+    f.paint(hudBox(right,3090,1458,3400,1464));
+    for(int x=2950;x<3530;x+=16)f.paint(hudBox(right,x,1360,x+8,1430));
+    BattleHud hud;
+    auto t=Clock::now();
+    hud.observeFrame(f.f,v,t);
+    auto crops=hud.planCrops();
+    check(battleSurface(f.f,v)==BattleSurface::Target && crops.size()==1 &&
+          crops.front().band==BattleHud::Band::Action && crops.front().region==hudBox(right,2940,1335,3550,1460),
+          "wide target keeps the action description");
+    f.paint(v,BattleFrame::dark);
+    f.anchors(v);
+    f.slots(1);
+    int attempts=0;
+    for(int i=0;i<16;++i)hud.observe(f.f,v,t+i*4s,[&](const Frame&,Rect r){
+        ++attempts;
+        return Blocks{{BlockKind::Ui,r,L"未登録効果UP",{}}};
+    },{});
+    check(attempts==5 && hud.ticker.empty(),"unregistered effect has a finite retry budget");
+
+    f.paint(v,BattleFrame::dark);
+    f.anchors(v);
+    f.title(centeredView(v));
+    hud={};
+    attempts=0;
+    for(int i=0;i<13;++i)hud.observe(f.f,v,t+i*4s,[&](const Frame&,Rect){
+        ++attempts;
+        return Blocks{};
+    },{});
+    check(attempts==5 && hud.planCrops().empty(),"empty title plate exhausts its visual retry budget");
+    f.paint({810,145,36,22});
+    hud.observeFrame(f.f,v,t+56s);
+    check(hud.planCrops().size()==1,"a new title signature rearms recognition");
+
+    f.paint(v,BattleFrame::dark);
+    const BattleViews views(v,f.f.w);
+    for(int x=1350;x<1750;x+=8)f.paint({views.center.x+x,905,4,46});
+    FrameAnalysis facts;
+    auto plain=facts.borrow(f.f,LayoutProfile::touchOnly(),v);
+    check(battleSurface(plain,v)==BattleSurface::None,"a lower title alone is not an ultimate");
+    for(int cx:{1598,1718,1838})for(int dx=-22;dx<22;dx+=8)
+        f.paint({views.right.x+cx+dx,60,4,27});
+    check(SceneRouter::anchors(f.f,v,LayoutProfile::touchOnly())==SceneKind::BattleAction &&
+          SceneRouter::anchors(f.f,v,LayoutProfile::keyboardOnly())!=SceneKind::BattleAction,
+          "explicit touch profile detects the ultimate on uncached frames");
+    auto touch=facts.borrow(f.f,LayoutProfile::touchOnly(),v);
+    check(guideLayout(touch,v)==GuideLayout::None && battleSurface(touch,v)==BattleSurface::Cinema,
+          "touch playback controls and lower ribbon establish cinema without keycaps");
+    MobileEngine engine({DisplayMode::AutoRoute,{},16./9});
+    auto d=engine.ingestFrame(f.input(),t);
+    check(d.scene==SceneKind::BattleAction && d.battleCrop && d.battleCrop->band==BattleHud::Band::Ultimate,
+          "touch ultimate route issues the dedicated crop");
+
+}
+
 void resultFade(){
     Capture menu;
     const auto t=menu.t;
@@ -2753,6 +3211,7 @@ int main(int argc,char** argv){
                                 "--opening 540.rgba 720.rgba | --play2 540.rgba 720.rgba]\n");
             return 2;
         }
+        homeBeforeNavigation();homePanelPublication();battleProviderDelay();retryAndReplacement();snapshotObstacles();ocrVariants();touchRoster();mobileHomeSequence();resultGeometry();battleTargetAndLimits();
         battleTransactions();battleScheduling();battleViewports();movingEnemy();towerIsolation();
         battleHudSnapshots();frameOwnership();copyParity();eraseParity();projectionParity();motionParity();hashParity();
         translationProtocol();unicode();glossaryBoundaries();images();routing();endpoints();atejiRuby();story();cinemaDialogue();cancellation();overlay();autoRoute();

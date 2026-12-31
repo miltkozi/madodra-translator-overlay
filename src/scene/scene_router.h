@@ -21,6 +21,7 @@ constexpr ScanRoute routeFor(SceneKind kind,bool manual=false){
 enum class GuideLayout { None, Story, ShortStory, Movie, Home, Cinema, Target, SingleTarget, Corridor, Battle, PauseOnly, Tab, SingleTab };
 GuideLayout guideLayout(const Frame&,Rect);
 enum class BattleSurface { None, Ordinary, Inactive, Target, Cinema };
+bool touchUltimate(const Frame&,Rect);
 bool battlePresence(const Frame&,Rect);
 BattleSurface battleSurface(const Frame&,Rect);
 GuideLayout storyKeyboard(const Frame&,Rect);
@@ -93,6 +94,9 @@ struct LayoutProfile {
     static constexpr LayoutProfile hybrid(){return {false,true,false,true};}
 };
 
+// Capture-local profile, including subsequent OCR and revalidation passes.
+LayoutProfile inputProfile(const Frame&);
+bool touchMenu(const Frame&,Rect);
 class SceneRouter {
     LayoutProfile profile;
     std::unique_ptr<SceneModel> model;
@@ -112,7 +116,9 @@ public:
 #endif
     std::optional<Prediction> infer(const Frame&,Rect);
     void reset(){uncertain=false;previous=SceneKind::Unknown;}
-    static SceneKind anchors(const Frame&,Rect,const LayoutProfile& = LayoutProfile::mixed());
+    void setProfile(LayoutProfile layout){profile=layout;reset();}
+    static SceneKind anchors(const Frame& f,Rect v){return anchors(f,v,inputProfile(f));}
+    static SceneKind anchors(const Frame&,Rect,const LayoutProfile&);
     SceneKind combine(SceneKind hud,std::optional<Prediction>);
     SceneKind classify(const Frame&,Rect);
 };

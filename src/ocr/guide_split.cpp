@@ -122,7 +122,7 @@ void splitGuides(const Frame& f,Rect view,Blocks& blocks){
         for(size_t i=0;i<s.size();){
             if(!jp(scalarAt(s,i))){++i;continue;}
             auto first=i++;
-            while(i<s.size() && (jp(scalarAt(s,i)) || s[i]==L'ー' || s[i]==L'・'))++i;
+            while(i<s.size() && (jp(scalarAt(s,i)) || s[i]==L'ー' || s[i]==L'・' || s[i]==L'ﾞ' || s[i]==L'ﾟ'))++i;
             auto word=s.substr(first,i-first);
             repairLabel(word);
             // Mobile OCR can omit the Y/mouse separator, or read it as リ.

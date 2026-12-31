@@ -10,7 +10,7 @@ bool has(const Blocks& rows,std::wstring_view word){
 // During the return to Result the outgoing plaque overlaps the book.
 // Isolate the bright incoming line and recover the actual episode number.
 void recoverBook(const Frame& f,Rect v,Blocks& rows,const ReadRegion& read){
-    auto area=hud::bookEpisode.pixels(v);
+    auto area=hud::bookEpisode.pixels(resultView(f,v));
     auto hit=std::ranges::find_if(rows,[&](const Block& b){
         return inside(b.box,area) && b.ja.contains(L"Episode") && !numberedEpisode(b.ja);
     });
@@ -28,9 +28,11 @@ void recoverBook(const Frame& f,Rect v,Blocks& rows,const ReadRegion& read){
         if(row.confidence<.9f || !numberedEpisode(row.ja) || !japanese(row.ja) ||
            !hit->ja.contains(row.ja.substr(0,3)))continue;
         row.kind=BlockKind::Ui;
-        row.box.x+=area.x;
-        row.box.y+=area.y;
-        row.lines={row.box};
+        auto restore=[&](Rect& r){r.x+=area.x;r.y+=area.y;};
+        restore(row.box);
+        for(auto& line:row.lines)restore(line);
+        for(auto& ruby:row.ruby)restore(ruby);
+        if(row.lines.empty())row.lines={row.box};
         row.clipped=true;
         *hit=std::move(row);
         return;

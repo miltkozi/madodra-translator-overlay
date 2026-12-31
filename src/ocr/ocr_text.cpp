@@ -214,7 +214,9 @@ void removeRuby(Blocks& lines,RubyMode mode,Rect speaker){
             if(100*ruby.h>=55*b.h){
                 if(3*ruby.h>2*b.h || dy>b.h/5 || (!recognized && !kanaReading(lines[i].ja)) ||
                    !hasRubyBase(base.ja,b,ruby))continue;
-            }else if(hiragana && !hasRubyBase(base.ja,b,ruby)){
+            }else if(!recognized && ((!hiragana && !std::ranges::all_of(lines[i].ja,[](wchar_t ch){
+                return (ch>=0x3041 && ch<=0x3096) || (ch>=0x30a1 && ch<=0x30ff);
+            })) || !hasRubyBase(base.ja,b,ruby))){
                 continue;
             }
             base.ruby.push_back(ruby);

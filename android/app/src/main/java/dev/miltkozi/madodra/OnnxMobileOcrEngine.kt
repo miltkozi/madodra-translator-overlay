@@ -128,7 +128,19 @@ internal class OcrSessions<O : AutoCloseable, S : AutoCloseable>(
     private val owned = ArrayDeque<AutoCloseable>()
     val detector: S
     val recognizer: S
-    val dynamicDetector by lazy(LazyThreadSafetyMode.NONE) { create("det.onnx", cpuTiers) }
+    private val dynamicTiers = cpuTiers
+    private var dynamic: S? = null
+    val dynamicDetector: S
+        get() = dynamic ?: create("det.onnx", dynamicTiers).also { dynamic = it }
+
+    // The dynamic detector is the only optional allocation and always
+    // owns the last two handles (session and its options) on this stack.
+    fun discardDynamic() {
+        if (dynamic == null) return
+        dynamic = null
+        owned.removeLast().closeNative()
+        owned.removeLast().closeNative()
+    }
 
     init {
         try {
@@ -218,7 +230,10 @@ private fun safeOrtDetail(failure: Throwable): String {
 }
 
 internal fun detectorFailureLog(choice: OcrChoice, failure: Exception): String {
-    val cause = (failure as? OcrInitException)?.cause ?: failure
+    val cause = when (failure) {
+        is OcrInitException, is DynamicDetectorCooldown -> failure.cause ?: failure
+        else -> failure
+    }
     return "ocr detector failed choice=${choice.key} stage=runtime error=${cause.javaClass.simpleName} ${safeOrtDetail(cause)}"
 }
 
@@ -275,16 +290,47 @@ private fun FloatArray.checkDetectorOutput(width: Int, height: Int) {
     }
 }
 
+internal class DynamicDetectorCooldown(val delayMs: Long, cause: Throwable? = null) :
+    IllegalStateException("Dynamic CPU detector cooling down", cause)
+
 // One serial owner for the warmed pair and its optional, lazily opened CPU
 // detector. A failed accelerator pair is discarded even if CPU recovery fails.
 internal class DetectorSessions<O : AutoCloseable, S : AutoCloseable>(
     private var pair: OcrSessions<O, S>, private var active: OcrAccelerator,
     private val cpu: () -> OcrSessions<O, S>, private val notifyFallback: (Throwable) -> Unit,
-    private val recordFailure: (Throwable) -> Unit = {}
+    private val recordFailure: (Throwable) -> Unit = {},
+    private val nowMs: () -> Long = { System.nanoTime() / 1_000_000 }
 ) : Closeable {
     private var terminal: OcrInitException? = null
     val recognizer get() = pair.recognizer
     val resolved get() = active
+
+    private data class Cooldown(val until: Long, val delay: Long)
+    private val cooldowns = linkedMapOf<Pair<Int, Int>, Cooldown>()
+
+    private fun detectDynamic(w: Int, h: Int, run: (S, Int, Int) -> FloatArray): FloatArray {
+        val shape = w to h
+        val prior = cooldowns[shape]
+        val now = nowMs()
+        if (prior != null && now < prior.until) throw DynamicDetectorCooldown(prior.until - now)
+        for (attempt in 0..1) {
+            val output = try {
+                run(pair.dynamicDetector, w, h).also { it.checkDetectorOutput(w, h) }
+            } catch (failure: Throwable) {
+                if (failure !is Exception && failure !is LinkageError) throw failure
+                if (failure is java.util.concurrent.CancellationException) throw failure
+                pair.discardDynamic()
+                if (attempt == 0) continue
+                val delay = minOf(30_000L, (prior?.delay ?: 1000L) * 2)
+                if (prior == null && cooldowns.size >= 32) cooldowns.remove(cooldowns.keys.first())
+                cooldowns[shape] = Cooldown(nowMs() + delay, delay)
+                throw DynamicDetectorCooldown(delay, failure)
+            }
+            cooldowns.remove(shape)
+            return output
+        }
+        error("No detector attempt")
+    }
 
     private fun stop(cause: Throwable): Nothing {
         pair.close()
@@ -303,9 +349,12 @@ internal class DetectorSessions<O : AutoCloseable, S : AutoCloseable>(
     fun detect(width: Int, height: Int, run: (S, Int, Int) -> FloatArray): FloatArray {
         terminal?.let { throw it }
         val dynamic = active != OcrAccelerator.CPU && (width != QNN_WIDTH || height != QNN_HEIGHT)
+        // A nonstandard crop runs on a separate lazy CPU detector. Report a
+        // failed frame without destroying the warmed fixed-shape accelerator.
+        if (dynamic) return detectDynamic(width, height, run)
         val output = try {
-            run(if (dynamic) pair.dynamicDetector else pair.detector, width, height).also {
-                if (!dynamic && active != OcrAccelerator.CPU) it.checkDetectorOutput(width, height)
+            run(pair.detector, width, height).also {
+                if (active != OcrAccelerator.CPU) it.checkDetectorOutput(width, height)
             }
         } catch (failure: LinkageError) {
             if (active == OcrAccelerator.CPU) stop(failure)
@@ -314,8 +363,7 @@ internal class DetectorSessions<O : AutoCloseable, S : AutoCloseable>(
             if (active == OcrAccelerator.CPU) throw failure
             return retryCpu(failure, width, height, run)
         }
-        // Reject a bad CPU frame without retiring a healthy fixed QNN session.
-        if (dynamic || active == OcrAccelerator.CPU) output.checkDetectorOutput(width, height)
+        if (active == OcrAccelerator.CPU) output.checkDetectorOutput(width, height)
         return output
     }
 
@@ -476,6 +524,26 @@ internal class MobilePaddleOcr(
             System.nanoTime() - start)
         if (!valid()) return emptyList()
         val boxes = db.boxes(map, dw, dh, w, h)
+        val lines = recognizeBoxes(argb, w, h, boxes, batchLimit, valid).toMutableList()
+        if (!valid()) return emptyList()
+        val probes = homeProbes(lines, w, h)
+        if (probes.isEmpty()) return lines
+        val recovered = optionalOcr {
+            recognizeBoxes(argb, w, h, probes.map { it.box }, batchLimit, valid)
+        } ?: return if (valid()) lines else emptyList()
+        for (line in recovered) {
+            val probe = probes.firstOrNull { it.box.x == line.x && it.box.y == line.y } ?: continue
+            val accepted = probe.accept(line) ?: continue
+            val box = probe.box
+            lines.removeAll { it.x + it.width / 2 in box.x until box.right &&
+                it.y + it.height / 2 in box.y until box.bottom }
+            lines.add(accepted)
+        }
+        return if (valid()) lines.sortedWith(compareBy<Line> { it.y }.thenBy { it.x }) else emptyList()
+    }
+
+    private fun recognizeBoxes(argb: IntArray, w: Int, h: Int, boxes: List<Box>, batchLimit: Int,
+                               valid: () -> Boolean): List<Line> {
         val sizes = boxes.map { recognitionSize(it, h) }
         val lines = mutableListOf<Line>()
         var i = 0

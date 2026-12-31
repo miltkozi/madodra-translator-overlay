@@ -31,9 +31,16 @@ internal fun Box.expand(dx: Int, dy: Int, width: Int, height: Int): Box {
 }
 
 internal data class ScanLabel(val text: String, val placement: Box, val erase: Box, val lines: List<Box>,
-                              val battleHud: Boolean = false) {
+                              val battleHud: Boolean = false, val ruby: List<Box> = emptyList(),
+                              val inkHeight: Int = 0, val leading: Boolean = false,
+                              val singleLine: Boolean = false, val eraseBottom: Int = 0) {
+    val glyphHeight = if (inkHeight > 0) inkHeight else {
+        val heights = lines.map { it.h }.sorted()
+        if (heights.isEmpty()) placement.h
+        else (heights[heights.size / 2] + heights[(heights.size - 1) / 2]) / 2
+    }
     // An empty native erase rectangle explicitly protects a label.
-    val source = if (erase.w > 0 && erase.h > 0) lines.fold(erase, Box::union) else null
+    val source = if (erase.w > 0 && erase.h > 0) ruby.fold(lines.fold(erase, Box::union), Box::union) else null
     // Effect tags have their own placement and no source ink. Protected UI
     // labels and dialogue also omit erase, but are never HUD snapshots.
     val ticker = battleHud && source == null && lines.isEmpty()
@@ -110,18 +117,20 @@ internal fun scanBounds(
 ): ScanBounds {
     val source = label.source ?: return ScanBounds(label.placement, null)
     val pad = (height / 216f).roundToInt().coerceIn(2, 12)
-    val base = source.expand(0, 0, width, height)
+    val limit = if (label.eraseBottom > 0) minOf(height, label.eraseBottom) else height
+    val base = source.expand(0, 0, width, limit)
     if (base.w == 0 || base.h == 0) return ScanBounds(label.placement, null)
-    val padded = base.expand(pad, maxOf(1, pad / 2), width, height)
-    var left = padded.x
+    val padded = base.expand(pad, maxOf(1, pad / 2), width, limit)
+    // A fitted roster baseline already starts at the first source glyph.
+    var left = if (label.leading && label.singleLine && label.inkHeight > 0) base.x else padded.x
     var right = padded.right
-    if (pixel != null) {
+    if (pixel != null && !(label.singleLine && label.inkHeight > 0)) {
         // A two-line union is taller than trailingInk's single-glyph limit.
         // Follow each exposed edge at its own baseline before clipping to neighbors.
         val bg = perimeterColor(base, width, height, scratch, pixel)
         fun follow(row: Box) {
             if (row.w <= 0 || row.h !in 10..(height / 12)) return
-            if (row.x - row.h < base.x) left = minOf(left, row.x - pad - trailingInk(row, -1, width, bg, pixel))
+            if (!label.leading && row.x - row.h < base.x) left = minOf(left, row.x - pad - trailingInk(row, -1, width, bg, pixel))
             if (row.right + row.h > base.right) right = maxOf(right, row.right + pad + trailingInk(row, 1, width, bg, pixel))
         }
         if (base.h > height / 12) label.lines.forEach { follow(it.expand(0, 0, width, height)) }
@@ -144,20 +153,28 @@ internal fun scanBounds(
             if (r.y >= ink.bottom) bottom = minOf(bottom, (ink.bottom + r.y) / 2)
         }
     }
+    if (bottom <= top || right <= left) return ScanBounds(Box(0, 0, 0, 0), null)
     val plate = Box(left, top, right - left, bottom - top)
     // Midpoint clipping handles separate labels. A shorter second line can
     // leave a neighbor inside the union itself, including its new padding.
     var pieces: List<Box>? = null
     for (other in all) {
-        if (label === other || !plate.overlaps(other.ink)) continue
-        for (r in other.glyphs) {
+        if (label === other) continue
+        if (!plate.overlaps(other.ink) && other.ruby.isEmpty()) continue
+        for (r in if (other.ruby.isEmpty()) other.glyphs else other.glyphs + other.ruby) {
             if (r.w <= 0 || r.h <= 0 || !plate.overlaps(r)) continue
             pieces = pieces?.flatMap { it.without(r) } ?: plate.without(r)
         }
     }
-    val safe = pieces ?: return ScanBounds(plate, plate)
-    val main = safe.maxByOrNull { it.w * it.h } ?: return ScanBounds(Box(0, 0, 0, 0), null)
-    return ScanBounds(main, main, safe - main)
+    // A detached piece of padding can be much larger than the surviving
+    // text. Pick the fragment with the most usable original baseline.
+    val main = if (pieces == null) plate else pieces.maxByOrNull {
+        val overlap = label.placement.intersect(it)
+        overlap.w * minOf(overlap.h, label.glyphHeight)
+    }
+        ?: return ScanBounds(Box(0, 0, 0, 0), null)
+    val text = label.placement.intersect(main)
+    return ScanBounds(text, main, pieces?.minus(main).orEmpty())
 }
 
 // Equal weight for all four sides. Sample the middle third, avoiding corner ornaments.
@@ -190,7 +207,7 @@ internal fun perimeterColor(r: Box, width: Int, height: Int, scratch: PixelScrat
 // Choose one attainable target for the entire plate. Clamping only the
 // inverse paint leaves white strokes brighter than the adjacent background.
 internal fun eraseTarget(color: Int): Int {
-    fun channel(shift: Int) = maxOf(MIN_CHANNEL, color ushr shift and 255) shl shift
+    fun channel(shift: Int) = (color ushr shift and 255).coerceIn(MIN_CHANNEL, 255 - MIN_CHANNEL) shl shift
     return (255 shl 24) or channel(16) or channel(8) or channel(0)
 }
 

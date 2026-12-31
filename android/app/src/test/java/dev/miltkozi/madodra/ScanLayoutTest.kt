@@ -45,12 +45,13 @@ class ScanLayoutTest {
         assertEquals(ActiveChip.HIDE, Mode.HIDDEN.chip)
     }
 
-    @Test fun fullEraseLinesAndRubyControlBothTextAndMask() {
+    @Test fun rubyExpandsOnlyEraseMask() {
         val label = ScanLabel("폴란드", Box(804, 440, 70, 21), Box(751, 434, 170, 29),
-            listOf(Box(749, 437, 179, 25), Box(773, 423, 60, 10)))
+            listOf(Box(749, 437, 179, 25)), ruby = listOf(Box(773, 423, 60, 10)))
         val bounds = scanBounds(label, listOf(label), 2280, 1080)
         assertEquals(Box(744, 421, 189, 44), bounds.plate)
-        assertEquals(bounds.plate, bounds.text)
+        assertEquals(label.placement, bounds.text)
+        assertEquals(25, label.glyphHeight)
         val protected = label.copy(erase = Box(0, 0, 0, 0))
         assertNull(scanBounds(protected, listOf(protected), 2280, 1080).plate)
     }
@@ -69,7 +70,8 @@ class ScanLayoutTest {
         val bounds = scanBounds(label, listOf(label), 2280, 1080) { x, y ->
             if ((x in 941..960 && y in 685..690) || x >= 970) -1 else 0xff2a2524.toInt()
         }
-        assertEquals(966, bounds.text.right)
+        assertEquals(966, requireNotNull(bounds.plate).right)
+        assertEquals(r, bounds.text)
     }
 
     @Test fun overlappingNativeErasePaddingLeavesNoExposedGlyphRows() {
@@ -210,7 +212,74 @@ class ScanLayoutTest {
                 }
             }
         }
-        for (rgb in listOf(0xffefefef.toInt(), 0xffffcc10.toInt())) assertEquals(rgb, background(false, rgb))
+        for (rgb in listOf(0xffefefef.toInt(), 0xffffcc10.toInt())) {
+            val bg = background(false, rgb)
+            for (source in listOf(0, 90, 239, 255)) {
+                val paint = compensatedColor(bg, source * 0x010101)
+                for (shift in listOf(0, 8, 16)) {
+                    val composite = (paint ushr shift and 255) * OVERLAY_ALPHA + source * (1 - OVERLAY_ALPHA)
+                    assertEquals(bg ushr shift and 255, composite.roundToInt())
+                }
+            }
+        }
+    }
+
+    @Test fun rosterPaddingNearPortraitCannotStealNameOrTitle() {
+        val title = Box(975, 230, 125, 32)
+        val name = Box(975, 249, 77, 34)
+        val labels = listOf(
+            ScanLabel("스트라다", title, Box(962, 224, 151, 44), listOf(title), leading = true, inkHeight = 14),
+            ScanLabel("타마키 이로하", name, Box(961, 243, 105, 35), listOf(name),
+                leading = true, inkHeight = 12, eraseBottom = 278))
+        for (label in labels) {
+            val bounds = scanBounds(label, labels, 1544, 720)
+            assertTrue(bounds.text.w >= 75)
+            assertTrue(bounds.text.h >= label.glyphHeight)
+        }
+    }
+
+    @Test fun sourceMetricsSurviveParsingAndFinalPaddingNeverTouchesExp() {
+        val data = JSONArray("""[{"text":{"target":"이름"},"placement":[20,30,90,30],
+            "erase":[10,16,110,39],"lines":[[20,30,90,30]],"ruby":[[20,16,50,12]],
+            "leading":true,"singleLine":true,"inkHeight":18,"eraseBottom":55}]""")
+        fun read() = readCaptions(data, 320, 180, true, false, null, { _, _ -> 0 }) { r, _ ->
+            assertTrue(r.bottom <= 55)
+            null
+        }.single()
+        val caption = read()
+        assertTrue(caption.singleLine && caption.leading)
+        assertEquals(18, caption.glyphHeight)
+        assertEquals(Box(20, 30, 90, 25), caption.textBox)
+        assertEquals(55, caption.placement.bottom)
+        val row = data.getJSONObject(0)
+        row.remove("inkHeight")
+        assertEquals(30, read().glyphHeight)
+        for (value in listOf(-1, 181, "18", 1.2)) {
+            row.put("inkHeight", value)
+            assertThrows(IllegalArgumentException::class.java) { read() }
+        }
+        row.remove("inkHeight")
+        row.put("placement", JSONArray("[1,2,3]"))
+        assertThrows(IllegalArgumentException::class.java) { read() }
+    }
+
+    @Test fun selectedTaskAndDisplayUseTheSameMaskAndCaptionCoordinates() {
+        val area = CaptureArea(2316, 1080, 1920, 1080)
+        val capture = Box(0, 0, 1280, 720)
+        val window = Box(198, 0, 1920, 1080)
+        assertEquals(window, area.transform(1280, 720).displayBox(capture))
+        assertEquals(capture, area.mask(window, 1280, 720))
+        assertEquals(SafeArea(), area.insets(SafeArea(94), 1280, 720))
+        val state = CaptureState()
+        state.beginSession(35, true, 2316, 1080)
+        assertTrue(state.resize(1920, 1080))
+        assertTrue(state.configurationChanged(2316, 1080, density = 400))
+        assertFalse(state.configurationChanged(2316, 1080, density = 400))
+        assertTrue(state.configurationChanged(2316, 1080, shown = SafeArea(94)))
+        assertEquals(1920, state.width)
+        state.choose(Mode.SCAN_PENDING)
+        state.published(false)
+        assertEquals(Mode.UI_IDLE, state.active)
     }
 
     @Test fun monitorNeverReadsCaptionsOrPill() {

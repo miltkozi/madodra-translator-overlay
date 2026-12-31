@@ -78,6 +78,7 @@ Foreground touchPanel(const Frame& f,Rect v,bool& close){
 }
 }
 Foreground foreground(const Frame& f,Rect v,bool keyboard){
+    keyboard=keyboard && inputProfile(f).keyboard;
     return FrameAnalysis::get(f,v,keyboard?&FrameAnalysis::front:&FrameAnalysis::frontNoKeys,[&]() -> Foreground {
         if(v.w<320 || v.h<180)return {};
         bool stone=rewardToast(f,v);
@@ -132,8 +133,10 @@ Foreground foreground(const Frame& f,Rect v,bool keyboard){
                 return {hud::shortStats.pixels(v),stone,false,RewardPanel::Stats,0,true};
         }
         if(stone)return toast;
-        if(!close && layout==GuideLayout::None && h.memoryResult())
-            return {hud::resultPanel.pixels(v),false,false,RewardPanel::Result,0,next};
+        const auto content=resultView(f,v);
+        const Hud result{f,content};
+        if(!close && layout==GuideLayout::None && result.memoryResult())
+            return {hud::resultPanel.pixels(content),false,false,RewardPanel::Result,0,next};
         if(auto y=close || next?0:h.openingTitle())
             return {hudBox(v,840,2*y-100,3000,2*y+100),false,false,RewardPanel::Opening,y};
         // Promotional footage can briefly draw two dark rails behind the
@@ -149,10 +152,10 @@ Foreground foreground(const Frame& f,Rect v,bool keyboard){
         // Closable full-screen menus can also have quiet gutters and
         // bright text above and below the list, outside a Result panel.
         int gutters=0;
-        for(int y=200;y<875;y+=24)for(int x:{120,1790})gutters+=abs(h.lum(x,y)-64)<22;
-        if(!close && gutters>=52 && h.bright(824,82,270,94)>4 && h.bright(810,941,300,78)>0){
-            close=h.smallClose();
-            if(!close)return {hud::translucentResult.pixels(v),false,false};
+        for(int y=200;y<875;y+=24)for(int x:{120,1790})gutters+=abs(result.lum(x,y)-64)<22;
+        if(!close && gutters>=52 && result.bright(824,82,270,94)>4 && result.bright(810,941,300,78)>0){
+            close=result.smallClose();
+            if(!close)return {hud::translucentResult.pixels(content),false,false};
         }
         // The defeat dialog uses a large red FAILED heading on black.
         int red=0;

@@ -3,6 +3,7 @@
 #include "erase.h"
 #include "frame_observations.h"
 #include "scan_scheduler.h"
+#include "ui_anchor_observer.h"
 #include "route_policy.h"
 #include "translation_plan.h"
 #include "ui_ocr.h"
@@ -70,6 +71,52 @@ DialogueInk dialogueInk(const Frame& f,Rect band){
 bool coversInk(Rect r,Rect ink){
     auto overlap=intersect(r,ink);
     return overlap.w*2>=std::max(r.w,ink.w) && overlap.h*2>=std::max(r.h,ink.h);
+}
+
+// The roster's advance button appears after the EXP animation starts.
+// Verify both gold flanks, the gap above and the actual white lettering.
+std::optional<Block> rosterAdvance(const Frame& f,Rect safe,std::span<const Block> rows){
+    int x=0,nameCount=0;
+    for(const auto& b:rows)if(b.eraseBottom && b.leading){
+        if(!x)x=b.box.x;
+        ++nameCount;
+    }
+    if(nameCount<2)return {};
+    auto v=resultView(f,safe);
+    auto scale=[&](int value){return scaledInt(value,v.h,2160);};
+    int cx=x+scale(520),cy=v.y+scale(1978);
+    if(cx-scale(300)<safe.x || cx+scale(300)>=safe.right())return {};
+    for(int sign:{-1,1}){
+        int gold=0;
+        for(int i=140;i<=300;i+=10){
+            int px=cx+sign*scale(i);
+            auto color=f.pixels()[size_t(cy)*f.w+px];
+            int red=color>>16&255,blue=color&255;
+            gold+=red>125 && red-blue>=30 &&
+                  luminance(f.pixels()[size_t(cy-scale(120))*f.w+px])<95;
+        }
+        if(gold<13)return {};
+    }
+    Rect label{cx-scale(86),cy-scale(42),scale(172),scale(84)};
+    int white=0;
+    for(int y=label.y;y<label.bottom();++y)for(int i=label.x;i<label.right();++i){
+        auto color=f.pixels()[size_t(y)*f.w+i];
+        white+=luminance(color)>217 && (color&255)>178;
+    }
+    if(white<label.w*label.h/25 || white>label.w*label.h/2)return {};
+    Block b{BlockKind::Ui,label,L"次へ",L"다음",{label},true,false,true};
+    b.inkHeight=scale(66);
+    return b;
+}
+
+// Full publications and incremental snapshots share both the erase
+// geometry and the untranslated rows that reserve neighbouring pixels.
+void appendUiCaption(std::vector<MobileCaption>& out,const Frame& f,const EraseEnv& env,const Block& row){
+    auto placement=intersect(env.caption(f,row,row.box),env.view);
+    if(!placement.w)return;
+    auto erase=row.noErase?Rect{}:intersect(env.dirtyBounds(f,row,EraseStyle{}),env.view);
+    out.push_back({row.kind,{strToUtf8(row.ja),strToUtf8(row.ko)},placement,erase,row.lines,row.ruby,
+                   row.inkHeight,row.leading,row.singleLine,row.eraseBottom});
 }
 
 Blocks postprocess(const Frame& f,const LayoutConfig& layout,SceneKind scene,bool ui,
@@ -141,9 +188,28 @@ Blocks postprocess(const Frame& f,const LayoutConfig& layout,SceneKind scene,boo
         }else rows.clear();
     }
     finishOcr(f,view,layout,ui,false,false,rows);
-    if(ui)splitResultLabels(f,view,rows);
+    if(ui){
+        splitResultLabels(f,view,rows);
+        if(!inputProfile(f).keyboard){
+            if(auto next=rosterAdvance(f,view,rows)){
+                std::erase_if(rows,[&](const Block& b){return inside(b.box,next->box);});
+                rows.push_back(std::move(*next));
+            }
+        }
+    }
     return rows;
 }
+}
+
+MobileBatch FrameDecision::snapshot()const{
+    MobileBatch out{};
+    out.replace=hudChanged;
+    out.captions=uiCaptions;
+    if(out.captions.empty())for(const auto& row:hudBlocks){
+        out.captions.push_back({row.kind,{strToUtf8(row.ja),strToUtf8(row.ko)},row.box,
+            row.noErase?Rect{}:row.box,row.lines,row.ruby,row.inkHeight,row.leading,row.singleLine,row.eraseBottom});
+    }
+    return out;
 }
 
 struct MobileEngine::State {
@@ -153,16 +219,31 @@ struct MobileEngine::State {
     Cache cache;
     History history;
     SceneRouter router;
-    FrameAnalysis analysis;
+    FrameAnalysis analysis,sourceFacts,latestFacts;
+    LayoutProfile profile=LayoutProfile::touchOnly();
+    UiAnchorObserver panels;
+    std::optional<Frame::Hash> interiorBefore;
     // Retain exactly three allocations across cancellation, invalidation and
     // completion. Only a live job may read jobFrame or its latest capture.
     OwnedFrame scratch,jobFrame,latest;
     StoryTracker tracker;
     AutoScan automatic;
+    std::optional<Clock::time_point> retryAt;
+    // Match capture dimensions, independent of position or band. A bad
+    // detector shape must not stall observation or other battle crops.
+    struct Cooling {int w,h; Clock::time_point until;};
+    std::vector<Cooling> cooling;
+    // Kotlin trims the subtitle strip to its current ink before scaling.
+    // The same strip can therefore require another detector shape next line.
+    std::optional<Clock::time_point> subtitleCooldown;
+    Clock::time_point blockedUntil(Rect r)const{
+        for(auto& c:cooling)if(r.w==c.w && r.h==c.h)return c.until;
+        return Clock::time_point::min();
+    }
     Frame::Hash screen{};
     std::array<Frame::Hash,2> sideInk{};
     std::unique_ptr<UiObserver> displayed;
-    bool pendingClear=false;
+    bool pendingClear=false,lateAdvance=false;
     Rect area{},image{},storyView{},uiView{};
     BattleHud combat;
     Rect combatView{};
@@ -171,7 +252,7 @@ struct MobileEngine::State {
     RoutePolicy routing;
     uint64_t sequence{};
     struct Job {
-        uint64_t id{},centerGeneration{};
+        uint64_t id{},centerGeneration{},capturedThrough{};
         // Before OCR supplies label geometry keep only the latest capture
         // so we can validate the original boxes against it on submission.
         bool hasLatest=false;
@@ -189,7 +270,10 @@ struct MobileEngine::State {
         StoryPlan story;
         PendingWrites writes;
         History nextHistory;
-        bool staged=false;
+        bool staged=false,keepDisplay=false,reuseUi=false;
+        bool attempted=false;
+        std::optional<int64_t> retryDelay;
+        std::optional<Clock::time_point> retryAt;
         std::vector<LabelTask> labels;
     };
     std::unique_ptr<Job> job;
@@ -199,7 +283,12 @@ struct MobileEngine::State {
         // History, cache and the monotonic ticket sequence survive.
         job.reset();
         displayed.reset();
+        retryAt.reset();
+        lateAdvance=false;
         tracker={};
+        subtitleCooldown.reset();
+        panels={};
+        interiorBefore.reset();
         combat={};
         automatic.reset();
     }
@@ -210,11 +299,14 @@ struct MobileEngine::State {
         routing=nextRoute;
         initialized=false;
     }
-    void invalidateUi(const Frame::Hash& hash,Clock::time_point now){
+    void invalidateUi(const Frame::Hash& hash,Clock::time_point now,bool settledExit=false){
         screen=hash;
-        automatic.request(now);
+        interiorBefore.reset();
+        if(!settledExit)automatic.request(now);
         job.reset();
         displayed.reset();
+        retryAt.reset();
+        lateAdvance=false;
     }
     Job& pending(uint64_t ticket){
         if(!job || job->id!=ticket)throw StaleCapture("Stale mobile capture");
@@ -225,6 +317,7 @@ struct MobileEngine::State {
     }
     int64_t delay(Clock::time_point now)const{
         auto deadline=automatic.nextDue(options.mode==DisplayMode::AutoRoute?400ms:0ms);
+        if(!deadline)deadline=retryAt;
         if(!deadline)return -1;
         return std::max<int64_t>(0,std::chrono::ceil<std::chrono::milliseconds>(*deadline-now).count());
     }
@@ -246,7 +339,7 @@ struct MobileEngine::State {
                 if(!j.rows.empty())p.label.ko=j.rows.front().ko;
                 const bool retry=p.needsTranslation() && !p.misses;
                 combat.commitPlate(crop,std::move(p));
-                if(retry)combat.retry(crop);
+                if(retry)combat.retry(crop,j.attempted,j.retryAt);
             }else{
                 GlossaryScope scope(glossary);
                 // Tracking can run before or after stageOcr. Apply the net
@@ -260,11 +353,27 @@ struct MobileEngine::State {
                     for(auto& line:row.lines)moveBox(line);
                     for(auto& ruby:row.ruby)moveBox(ruby);
                 }
-                combat.acceptOcr(jobFrame,crop,std::move(j.rows),[&](const Str& ja){return battleLabel(ja);});
+                combat.acceptOcr(jobFrame,crop,std::move(j.rows),[&](const Str& ja){return battleLabel(ja);},j.originalCrop);
             }
-        }else if(j.ui)displayed=std::move(j.candidate);
+        }else if(j.ui){
+            retryAt=j.retryAt;
+            if(j.keepDisplay && displayed && !retryAt){
+                job.reset();
+                return;
+            }
+            j.candidate->published(j.rows);
+            // Track failed boxes until the retry so a changed label can
+            // invalidate its retained source before the next paid request.
+            if(!retryAt)j.candidate->retainTranslated(j.rows);
+            if(displayed)j.candidate->inheritArrival(*displayed,j.capturedThrough,j.rows);
+            displayed=std::move(j.candidate);
+            lateAdvance=false;
+            screen=jobFrame.hash(area,false);
+            interiorBefore.reset();
+        }
         else{
-            tracker.display.publish(j.rows,j.layout.subtitles,jobFrame.cinema(area),j.captured);
+            tracker.display.publish(j.rows,j.layout.subtitles,jobFrame.cinema(area,profile.keyboard),j.captured);
+            tracker.display.rememberInk(jobFrame,area);
             history=std::move(j.nextHistory);
         }
         for(auto& [key,value]:j.writes)cache.set(key,value);
@@ -309,19 +418,25 @@ struct MobileEngine::State {
         if(j.battleCrop){
             // A battle completion updates only the band it owns. The next
             // observation publishes the full, revalidated HUD atomically.
+            if(partial && j.retryDelay){
+                j.retryAt=*j.retryDelay?now+std::chrono::milliseconds(*j.retryDelay):Clock::time_point::max();
+                out.nextDueMs=*j.retryDelay?*j.retryDelay:-1;
+            }else if(partial)j.attempted=true; // Older clients only send the status.
             out.replace=false;
             j.staged=true;
             if(!options.deferCommit)commit(j);
             return out;
         }
-        const auto env=makeEraseEnv(jobFrame,area);
+        auto original=sourceFacts.borrow(jobFrame,profile,uiView);
+        const auto env=makeEraseEnv(original,area);
         for(auto& row:j.rows){
-            if(row.ko.empty() && !partial)continue; // Untranslated rows still block erase padding.
-            Rect placement,erase;
             if(j.ui){
-                placement=intersect(env.caption(jobFrame,row,row.box),area);
-                if(!row.noErase)erase=intersect(env.dirtyBounds(jobFrame,row,EraseStyle{j.layout.subtitles}),area);
-            }else if(j.layout.subtitles){
+                appendUiCaption(out.captions,original,env,row);
+                continue;
+            }
+            if(row.ko.empty())continue;
+            Rect placement,erase;
+            if(j.layout.subtitles){
                 // Movie subtitles replace the source inside the measured band.
                 placement=intersect(row.box,j.layout.regions[1].pixels(area));
                 erase=placement;
@@ -330,14 +445,24 @@ struct MobileEngine::State {
                 placement=(row.kind==BlockKind::Speaker?hud::mobileName:hud::mobileDialogue).pixels(area);
             }
             if(placement.w)out.captions.push_back({row.kind,{strToUtf8(row.ja),strToUtf8(row.ko)},
-                                                   placement,erase,row.lines,row.ruby});
+                                                   placement,erase,row.lines,row.ruby,row.inkHeight,
+                                                   row.leading,row.singleLine,row.eraseBottom});
         }
         // A Result heading may be the only detection before the labels
         // fade in. AutoScan allows one verification per settled screen.
-        if(partial)automatic.request(now);
+        if(partial){
+            if(j.retryDelay){
+                if(*j.retryDelay>0 && options.mode==DisplayMode::AutoRoute)
+                    j.retryAt=now+std::chrono::milliseconds(*j.retryDelay);
+            }else if(!replies.empty())automatic.request(now); // Legacy clients and reply budget.
+            if(std::ranges::none_of(j.rows,[](const Block& b){return !b.ko.empty();})){
+                out.replace=false;
+                j.keepDisplay=true;
+            }
+        }
         else if(j.ui && options.mode==DisplayMode::AutoRoute && out.captions.empty())
             automatic.scheduleEmptyFollowUp(j.captured);
-        out.nextDueMs=delay(now);
+        out.nextDueMs=j.retryAt?*j.retryDelay:delay(now);
         j.staged=true;
         if(!options.deferCommit)commit(j);
         return out;
@@ -357,6 +482,8 @@ void MobileEngine::configure(MobileOptions options){
             options.contextTurns>=0 && options.contextTurns<=16,"Invalid mobile configuration");
     std::lock_guard lock(state->mutex);
     state->options=options;
+    state->profile=mask.w?LayoutProfile::hybrid():options.profile;
+    state->router.setProfile(state->profile);
     while(state->history.size()>size_t(options.contextTurns))state->history.pop_front();
     state->resetCapture();
 }
@@ -389,6 +516,7 @@ FrameDecision MobileEngine::ingestFrame(FrameView source,Clock::time_point now,b
     auto& s=*state;
     std::lock_guard lock(s.mutex);
     validateSize(source.width,source.height);
+    std::erase_if(s.cooling,[&](const auto& c){return now>=c.until;});
     const auto uiView=viewport(source.width,source.height,s.options.insets,0);
     const bool automatic=s.options.mode==DisplayMode::AutoRoute;
     auto storyView=viewport(source.width,source.height,s.options.insets,s.options.aspect);
@@ -406,7 +534,7 @@ FrameDecision MobileEngine::ingestFrame(FrameView source,Clock::time_point now,b
     source.copyInto(pixels);
     pixels.content=v;
     pixels.hybridSubtitleMask=mask;
-    auto frame=s.analysis.borrow(pixels);
+    auto frame=s.analysis.borrow(pixels,s.profile,uiView);
     if(s.storyView!=storyView || s.uiView!=uiView || s.image!=frame.rect()){
         s.resetCapture();
         s.storyView=storyView;s.uiView=uiView;
@@ -415,13 +543,13 @@ FrameDecision MobileEngine::ingestFrame(FrameView source,Clock::time_point now,b
     Rect battleView=storyView;
     auto detected=s.router.classify(frame,v);
     bool provisional=s.router.provisional();
-    if(automatic && uiView!=v){
+    if(uiView!=v && s.options.mode!=DisplayMode::InPlace){
         // Full-screen controls can cover a letterboxed battle. Check the
         // outer UI before accepting combat anchors from either viewport.
         auto front=foreground(frame,uiView,false);
-        if(front.bounds.w || front.close){
+        if(front.bounds.w || front.close || touchMenu(frame,uiView) || pairedModal(frame,uiView)){
             detected=SceneKind::MenuPopup;provisional=false;
-        }else if(BattleViews(uiView,frame.w).wide && battlePresence(frame,uiView)){
+        }else if(automatic && BattleViews(uiView,frame.w).wide && battlePresence(frame,uiView)){
             battleView=uiView;
             detected=battleSurface(frame,uiView)==BattleSurface::Ordinary?
                 SceneKind::BattleCommand:SceneKind::BattleAction;
@@ -440,7 +568,9 @@ FrameDecision MobileEngine::ingestFrame(FrameView source,Clock::time_point now,b
                                       routeFor(s.scene),s.tracker.display,&frame,now,activeDialogue);
     if(s.routing.movieGap){
         if(s.initialized)s.resetCapture(s.routing);
-        return {0,v,SceneKind::Story,std::exchange(s.pendingClear,false),false};
+        FrameDecision gap{0,v,SceneKind::Story,std::exchange(s.pendingClear,false),false};
+        gap.clearReason="movieGap";
+        return gap;
     }
     // Story-only can start in either Story or Unknown. Keep that identity
     // across both translation and publication while the HUD is uncertain.
@@ -456,10 +586,12 @@ FrameDecision MobileEngine::ingestFrame(FrameView source,Clock::time_point now,b
     if(detected==SceneKind::Transition || (!ui && !storyAllowed(detected))){
         s.resetCapture();
         decision.clear=std::exchange(s.pendingClear,false);
+        decision.clearReason=detected==SceneKind::Transition?"transition":"nonStory";
         return decision;
     }
     decision.clear=std::exchange(s.pendingClear,false);
     const bool force=!s.initialized || s.scene!=detected;
+    decision.clearReason=s.initialized?"route":"capture";
     const bool wasDialogue=routeFor(s.scene)==ScanRoute::Dialogue;
     if(automatic && s.initialized && (wasDialogue!=(route==ScanRoute::Dialogue) || s.combat.active!=battle ||
        (battle && s.combatView!=v))){
@@ -484,7 +616,7 @@ FrameDecision MobileEngine::ingestFrame(FrameView source,Clock::time_point now,b
             decision.hudBlocks=std::move(rows);
         }
         if(!ocrAvailable || s.job)return decision;
-        auto crops=hud.planCrops(1,true);
+        auto crops=hud.planCrops(1,true,[&](Rect r){return now>=s.blockedUntil(r);});
         if(crops.empty())return decision;
         auto& job=*(s.job=std::make_unique<State::Job>());
         job.ui=true;
@@ -499,10 +631,16 @@ FrameDecision MobileEngine::ingestFrame(FrameView source,Clock::time_point now,b
     NarrationScan pass=NarrationScan::Skip;
     if(ui){
         auto hash=frame.hash(v,false);
-        const auto phase=s.job?UiPhase::autoRequest:UiPhase::displayed;
-        // While waiting for OCR only the displayed geometry is available.
-        // Once submitted, revalidate the candidate until commit accepts it.
-        auto* uiObserver=s.job && s.job->candidate?s.job->candidate.get():s.displayed.get();
+        auto* visible=s.displayed.get();
+        auto* candidate=s.job?s.job->candidate.get():nullptr;
+        auto changes=visible?visible->observe(frame,hash,UiPhase::displayed,false,now):UiChangeSet{};
+        auto pending=candidate?candidate->observe(frame,hash,UiPhase::autoRequest,false,now):UiChangeSet{};
+        auto* current=candidate?candidate:visible;
+        const bool tracked=current && current->snapshot().tracksLabels();
+        const bool home=current && current->snapshot().mobileHome();
+        const bool modal=(visible && visible->snapshot().newModal(frame)) ||
+                         (candidate && candidate->snapshot().newModal(frame));
+        const bool panel=s.panels.observePanel(frame,frame.speechPanel(v,false));
         const UiMotion movement{s.screen,hash};
         bool sideChange=false;
         if(uiView.w>storyView.w){
@@ -510,21 +648,75 @@ FrameDecision MobileEngine::ingestFrame(FrameView source,Clock::time_point now,b
                 const int margin=i?uiView.right()-storyView.right():storyView.x-uiView.x;
                 if(margin<=0)continue;
                 auto side=frame.hash({i?v.right()-margin:v.x,v.y,margin,v.h},false);
-                // Darkening a whole margin can leave the top and bottom
-                // bands below the ordinary motion contrast threshold.
                 auto blank=[](const Frame::Hash& samples){
                     return std::ranges::count_if(samples,[](uint8_t l){return l>12;})<24;
                 };
-                sideChange|=Frame::changed(s.sideInk[i],side,false) || Frame::interiorChanged(s.sideInk[i],side) ||
-                            blank(side)!=blank(s.sideInk[i]);
-                if(force || sideChange)s.sideInk[i]=side;
+                const bool changed=Frame::changed(s.sideInk[i],side,false) ||
+                    Frame::interiorChanged(s.sideInk[i],side) || blank(side)!=blank(s.sideInk[i]);
+                sideChange|=changed;
+                if(force || changed)s.sideInk[i]=side;
             }
         }
-        if(force || sideChange || movement.interior() || movement.moved(automatic && !uiObserver) ||
-           (uiObserver && uiObserver->observe(frame,hash,phase,false,now).stale)){
-            s.invalidateUi(hash,now);
+        const bool interior=movement.confirmInterior(s.interiorBefore);
+        const bool moving=movement.moved(automatic && !tracked);
+        // A label-free ticket has no local evidence against scrolling. Once
+        // labels exist, only their own disappearance or a modal cuts the layer.
+        enum class Update { Keep, Refresh, Retire, Clear };
+        auto update=Update::Keep;
+        if(force || modal || changes.replaced || (!visible && pending.replaced) || (!automatic && pending.stale) ||
+           (!tracked && (sideChange || moving || interior || changes.stale || pending.stale)))
+            update=Update::Clear;
+        else if(!changes.changedLabels.empty())update=automatic?Update::Retire:Update::Clear;
+        else if(changes.stale || pending.stale || panel || (interior && !home))update=Update::Refresh;
+        if(update==Update::Clear){
+            if(!force)decision.clearReason=modal?"modal":changes.replaced || pending.replaced?"labels":
+                sideChange?"margin":moving?"motion":interior?"interior":"observer";
+            // A reward plaque fades one label at a time. When the last
+            // labels leave, consume the already settled replacement pass
+            // instead of imposing a second quiet window on the Result screen.
+            const bool settledExit=automatic && !force && !home && !s.job && visible &&
+                s.automatic.due(now,400ms) && std::ranges::any_of(visible->snapshot().detectedRows(),[](const Block& b){
+                    return b.ja==L"限界突破" || b.ja==L"プレイヤーLv. UP";
+                });
+            s.invalidateUi(hash,now,settledExit);
             decision.clear=true;
-        }else if(s.job && !s.job->awaitingReply){
+        }else{
+            if(update==Update::Retire){
+                if(auto kept=visible->retireChanged(changes)){
+                    decision.hudChanged=true;
+                    decision.hudBlocks=std::move(*kept);
+                }
+            }
+            if(automatic && visible && !s.profile.keyboard){
+                auto rows=visible->snapshot().detectedRows();
+                if(std::ranges::find(rows,L"次へ",&Block::ja)==rows.end()){
+                    auto next=rosterAdvance(frame,v,rows);
+                    if(s.lateAdvance!=next.has_value() || (decision.hudChanged && next)){
+                        s.lateAdvance=next.has_value();
+                        decision.hudChanged=true;
+                        decision.hudBlocks.clear();
+                        for(const auto& b:rows)if(!b.ko.empty())decision.hudBlocks.push_back(b);
+                        if(next)decision.hudBlocks.push_back(std::move(*next));
+                    }
+                }
+            }
+            if(candidate && pending.stale){
+                decision.cancelledTicket=s.job->id;
+                s.job.reset();
+            }
+            if(decision.hudChanged && visible){
+                auto rows=visible->snapshot().overlayRows();
+                if(s.lateAdvance)if(auto next=rosterAdvance(frame,v,rows))rows.push_back(std::move(*next));
+                const auto env=makeEraseEnv(frame,v);
+                for(const auto& row:rows)appendUiCaption(decision.uiCaptions,frame,env,row);
+            }
+            if(update!=Update::Keep)s.retryAt.reset();
+            if(update!=Update::Keep && !s.job && (update==Update::Retire || !s.automatic.isPending())){
+                s.screen=hash;
+                s.automatic.request(now);
+            }
+        }
+        if(s.job && !s.job->awaitingReply){
             std::swap(s.latest,pixels);
             s.job->hasLatest=true;
             s.job->latestAt=now;
@@ -532,31 +724,43 @@ FrameDecision MobileEngine::ingestFrame(FrameView source,Clock::time_point now,b
         }
         // AutoScan's desktop starvation cap must not schedule full-frame
         // mobile OCR in the middle of continuous walking or scrolling.
-        if(!ocrAvailable || s.job || !s.automatic.due(now,automatic?400ms:0ms)){
+        const bool resume=s.retryAt && now>=*s.retryAt && s.displayed && !s.automatic.isPending();
+        if(!ocrAvailable || s.job || (!resume && !s.automatic.due(now,automatic?400ms:0ms))){
             decision.nextDueMs=s.delay(now);
             return decision;
         }
+        if(auto until=s.blockedUntil(s.image);!resume && until>now){
+            decision.nextDueMs=std::chrono::ceil<std::chrono::milliseconds>(until-now).count();
+            return decision;
+        }
+        decision.reuseUi=resume;
+        s.retryAt.reset();
         s.automatic.start(now);
     }else{
         layout=storyLayout(layout,frame,v);
+        layout.episode=false; // Mobile never publishes episode titles.
         // Report the active strip even between tickets for capture diagnostics.
         if(layout.subtitles){
             decision.ocrRegion=layout.regions[1].pixels(v);
-            decision.subtitlePill=decision.ocrRegion==mobileSubtitlePill(frame,v);
+            decision.subtitlePill=decision.ocrRegion==mobileSubtitlePill(frame,v,s.profile.keyboard);
         }
         // A lower-only ticket survives unrelated center changes.
         const bool watchCenter=s.job?s.job->centered:s.tracker.emptyLower();
         const auto observation=s.tracker.observeFrame(frame,v,layout,now,force,watchCenter,
                                                       automatic && provisional,s.routing.subtitleBar);
+        if(observation.invalidated || !layout.subtitles) s.subtitleCooldown.reset();
         if(observation.invalidated){
+            if(!force)decision.clearReason="dialogue";
             s.job.reset();
             decision.clear=true;
         }
         // The desktop cap can expire between phone polls mid-typewriter.
         if(observation.emptyBar || (layout.subtitles && s.routing.subtitleBar &&
                                     now-s.tracker.stableSince()<subtitleSettle))return decision;
-        auto due=s.tracker.storyPass(frame,v,layout,frame.cinema(v),now);
+        auto due=s.tracker.storyPass(frame,v,layout,frame.cinema(v,s.profile.keyboard),now);
         if(!ocrAvailable || !due || s.job)return decision;
+        if(layout.subtitles ? s.subtitleCooldown && now<*s.subtitleCooldown : now<s.blockedUntil(s.image))
+            return decision;
         pass=*due;
     }
     auto j=std::make_unique<State::Job>();
@@ -571,7 +775,12 @@ FrameDecision MobileEngine::ingestFrame(FrameView source,Clock::time_point now,b
     }
     j->layout=std::move(layout);
     j->captured=now;
+    if(ui && s.displayed)j->capturedThrough=s.displayed->arrivalGeneration();
     j->ui=ui;
+    if(decision.reuseUi){
+        j->rows=s.displayed->snapshot().overlayRows();
+        j->reuseUi=true;
+    }
     j->pass=pass;
     s.job=std::move(j);
     return decision;
@@ -595,6 +804,8 @@ MobileBatch MobileEngine::ingestOcr(uint64_t ticket,std::span<const MobileBox> b
             repair(ja,true);
             hits.push_back({BlockKind::Ui,r,std::move(ja),{},{r}});
         }
+        removeRuby(hits,RubyMode::EraseOnly);
+        normalizeGlossary(hits);
         MobileBatch batch{ticket,{},{},false};
         if(s.combat.plate(crop.band)){
             j.stagedPlate=s.combat.readPlate(s.jobFrame,crop,std::move(hits),
@@ -610,16 +821,24 @@ MobileBatch MobileEngine::ingestOcr(uint64_t ticket,std::span<const MobileBox> b
         if(batch.requests.empty())return s.publish({},UiStatus::Complete,now);
         return batch;
     }
-    j.rows=postprocess(s.jobFrame,j.layout,s.scene,j.ui,j.pass,j.ink,boxes);
+    auto original=s.sourceFacts.borrow(s.jobFrame,s.profile,s.uiView);
+    if(j.reuseUi)require(boxes.empty(),"Unexpected OCR on retained UI retry");
+    else j.rows=postprocess(original,j.layout,s.scene,j.ui,j.pass,j.ink,boxes);
     MobileBatch out{ticket,{},{},false};
     if(j.ui){
         auto hash=s.jobFrame.hash(s.area,false);
         auto candidate=std::make_unique<UiObserver>();
-        candidate->begin(s.jobFrame,hash,j.rows);
+        if(s.displayed)s.displayed->snapshot().reconcile(original,j.rows);
+        candidate->begin(original,hash,j.rows,s.displayed.get());
         if(j.hasLatest){
             auto current=s.latest.hash(s.area,false);
-            if(candidate->observe(s.latest,current,UiPhase::autoRequest).stale){
-                s.invalidateUi(current,j.latestAt);
+            auto live=s.latestFacts.borrow(s.latest,s.profile,s.uiView);
+            if(candidate->observe(live,current,UiPhase::autoRequest).stale || candidate->snapshot().newModal(live)){
+                // Only the new geometry failed. The displayed observer
+                // still owns the layer and must continue revalidating it.
+                s.screen=current;
+                s.automatic.request(j.latestAt);
+                s.job.reset();
                 throw StaleCapture("Stale UI detection");
             }
             j.hasLatest=false;
@@ -643,7 +862,7 @@ MobileBatch MobileEngine::ingestOcr(uint64_t ticket,std::span<const MobileBox> b
             j.pass=NarrationScan::Skip;
         }
         if(!s.tracker.confirmRead(j.rows,j.centered,j.pass,s.jobFrame,s.area,j.layout,
-                                  s.jobFrame.cinema(s.area),j.captured)){
+                                  s.jobFrame.cinema(s.area,s.profile.keyboard),j.captured)){
             s.job.reset();
             return out;
         }
@@ -667,6 +886,28 @@ MobileBatch MobileEngine::completeUi(uint64_t ticket,std::span<const IndexedRepl
     require(state->pending(ticket).ui,"Expected UI ticket");
     GlossaryScope scope(state->glossary);
     return state->publish(replies,status,now);
+}
+void MobileEngine::deferOcr(uint64_t ticket,int64_t delayMs,Clock::time_point now){
+    auto& s=*state;
+    std::lock_guard lock(s.mutex);
+    auto& j=s.pending(ticket);
+    require(!j.awaitingReply && !j.reuseUi && delayMs>0 && delayMs<=30000,"Invalid OCR cooldown");
+    const auto until=now+std::chrono::milliseconds(delayMs);
+    if(!j.ui && j.layout.subtitles)s.subtitleCooldown=until;
+    else{
+        const auto r=j.battleCrop?j.originalCrop:s.image;
+        if(s.cooling.size()>=32)s.cooling.erase(s.cooling.begin());
+        s.cooling.push_back({r.w,r.h,until});
+    }
+    if(j.ui && !j.battleCrop)s.automatic.request(now);
+    s.job.reset();
+}
+void MobileEngine::setUiRetry(uint64_t ticket,int64_t delayMs,bool attempted){
+    std::lock_guard lock(state->mutex);
+    auto& j=state->pending(ticket);
+    require(j.ui && !j.staged && j.awaitingReply && delayMs>=0 && delayMs<=30000,"Invalid UI retry");
+    j.retryDelay=delayMs;
+    j.attempted=attempted;
 }
 void MobileEngine::commit(uint64_t ticket){
     std::lock_guard lock(state->mutex);
@@ -708,6 +949,8 @@ std::string MobileBatch::json()const{
     auto caption=[](const MobileCaption& c){
         return "{\"kind\":"+std::to_string(int(c.kind))+",\"text\":"+pairJson(c.text)+
                ",\"placement\":"+rectJson(c.placement)+",\"erase\":"+rectJson(c.erase)+
+               ",\"inkHeight\":"+std::to_string(c.inkHeight)+",\"leading\":"+(c.leading?"true":"false")+
+               ",\"singleLine\":"+(c.singleLine?"true":"false")+",\"eraseBottom\":"+std::to_string(c.eraseBottom)+
                ",\"lines\":"+arrayJson(c.lines,rectJson)+",\"ruby\":"+arrayJson(c.ruby,rectJson)+"}";
     };
     return "{\"ticket\":"+std::to_string(ticket)+",\"replace\":"+(replace?"true":"false")+

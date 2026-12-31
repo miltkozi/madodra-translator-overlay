@@ -4,6 +4,31 @@
 
 namespace md {
 using hud_detail::Hud;
+LayoutProfile inputProfile(const Frame& f){return FrameAnalysis::layoutFor(f);}
+
+// Title screens have a version, a centered start prompt and credits.
+// Home has navigation captions on both sides and resources above the character.
+bool touchMenu(const Frame& f,Rect v){
+    if(!supportedView(v.w,v.h))return false;
+    Hud h{f,v};
+    auto ink=[&](int x,int y,int w,int height){
+        int strokes=0;
+        for(int i=y;i<y+height;i+=3)for(int j=x;j<x+w-3;j+=4){
+            int a=h.lum(j,i),b=h.lum(j+3,i);
+            if(std::max(a,b)>170 && abs(a-b)>85)++strokes;
+        }
+        return strokes;
+    };
+    if(ink(20,15,360,70)>=14 && ink(740,840,440,145)>=32 &&
+       ink(520,1000,880,75)>=55 && ink(580,230,760,430)>=150)return true;
+    int links=0,strong=0;
+    for(int x:{60,360,660,960,1260,1560}){
+        int hits=ink(x,935,270,74);
+        links+=hits>=9;
+        strong+=hits>=25;
+    }
+    return links>=5 && strong>=3 && ink(50,20,440,90)>=60 && ink(700,20,510,90)>=14;
+}
 static bool detectTransition(const Frame& f,Rect v,const LayoutProfile& profile){
     if((profile.keyboard && storyKeys(f,v)) || (profile.movie && profile.keyboard && f.movie(v)))return false;
     if(f.whiteout(v))return !(profile.movie && profile.touch && mobileSubtitlePill(f,v,profile.keyboard).w) &&
@@ -42,6 +67,7 @@ namespace {
 namespace key=hud::key;
 SceneKind combatAnchor(const Hud& h,const LayoutProfile& profile){
     using enum SceneKind;
+    if(profile.touch && !profile.keyboard && touchUltimate(h.f,h.v))return BattleAction;
     if(profile.touch && BattleViews(h.v,h.f.w).wide){
         if(!battlePresence(h.f,h.v))return Unknown;
         return battleSurface(h.f,h.v)==BattleSurface::Ordinary?BattleCommand:BattleAction;
@@ -62,6 +88,7 @@ SceneKind detectAnchors(const Frame& f,Rect v,const LayoutProfile& profile,bool 
     using enum LayoutProfile::Detector;
     if(profile.movie && profile.keyboard && f.movie(v))return Story;
     if(mixed?transition(f,v):detectTransition(f,v,profile))return Transition;
+    if(profile.touch && !profile.keyboard && touchMenu(f,v))return MenuPopup;
     auto layout=profile.keyboard?guideLayout(f,v):GuideLayout::None;
     Hud h{f,v};
     std::optional<MapHud> scratch;

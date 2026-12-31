@@ -332,6 +332,7 @@ internal class ProjectionSession(
     val opened get() = projection != null
     private var displayWidth = 0
     private var displayHeight = 0
+    private var displayDpi = 0
     // Only the projection thread owns the display, reader and scratch buffer.
     private var display: VirtualDisplay? = null
     private val displayCreation = DisplayCreation()
@@ -367,9 +368,13 @@ internal class ProjectionSession(
     fun checkDisplay() {
         if (projection == null || stopping()) return
         // Match the overlay metrics sampled by the probe, not the selected task's size.
-        val bounds = if (Build.VERSION.SDK_INT >= 34) wm.currentWindowMetrics.bounds
-            else wm.maximumWindowMetrics.bounds
-        if (state.configurationChanged(bounds.width(), bounds.height(), physicalDisplay.rotation)) restart()
+        val metrics = if (Build.VERSION.SDK_INT >= 34) wm.currentWindowMetrics else wm.maximumWindowMetrics
+        val bounds = metrics.bounds
+        val shown = metrics.windowInsets.getInsets(android.view.WindowInsets.Type.systemBars() or
+            android.view.WindowInsets.Type.displayCutout())
+        if (state.configurationChanged(bounds.width(), bounds.height(), physicalDisplay.rotation,
+                context.resources.displayMetrics.densityDpi, metrics.safe(),
+                SafeArea(shown.left, shown.top, shown.right, shown.bottom))) restart()
     }
 
     fun failCapture(id: CaptureGeneration) = main.post {
@@ -414,11 +419,12 @@ internal class ProjectionSession(
             if (current == null) main.post { if (!stopping()) finishWith("화면 공유 생성 실패 · 공유를 다시 허용하세요") }
             throw failure
         }
-        if (current != null && (displayWidth != w || displayHeight != h)) {
+        if (current != null && (displayWidth != w || displayHeight != h || displayDpi != dpi)) {
             current.resize(w, h, dpi)
         }
         displayWidth = w
         displayHeight = h
+        displayDpi = dpi
     }
 
     // All methods below run on frames, except unregister on the main thread.

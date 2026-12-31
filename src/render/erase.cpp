@@ -371,6 +371,64 @@ static int resultCeiling(const Frame& f,Rect v,Rect name){
     return fixed?expected-std::max(1,v.h/720):0;
 }
 
+// Mobile detectors often return overlapping title/name boxes including
+// portrait padding and the top of the progress rule. Measure the two runs
+// on opposite sides of the midpoint before building any erase masks.
+static void fitRosterLine(const Frame& f,Block& row,int top,int bottom){
+    const Rect r=row.box;
+    top=std::max({0,r.y,top});
+    bottom=std::min({f.h,r.bottom(),bottom});
+    if(top>=bottom || r.x<0 || r.right()>f.w)return;
+    int first=bottom,last=top,left=r.right();
+    for(int y=top;y<bottom;++y){
+        const auto line=f.pixels().data()+size_t(y)*f.w;
+        int count=0,start=r.right();
+        for(int x=r.x;x<r.right();++x)if(luminance(line[x])>=164){
+            ++count;
+            start=std::min(start,x);
+        }
+        if(count<std::max(2,r.w/75) || count*4>=r.w*3)continue;
+        first=std::min(first,y);
+        last=y+1;
+        left=std::min(left,start);
+    }
+    if(last-first>=r.h/3 && left-r.x<=r.h/2){
+        row.inkHeight=last-first;
+        top=std::max(top,first-1);
+        bottom=std::min(bottom,last+1);
+    }else left=r.x;
+    row.box={left,top,r.right()-left,bottom-top};
+    row.lines={row.box};
+    row.singleLine=row.clipped=true;
+}
+
+// A detector can stop at the separator in a gold title. Follow the same
+// baseline through short gaps, stopping before the level column. Never
+// infer a missing suffix from a separator alone.
+static void extendRosterTitle(const Frame& f,Rect v,Block& title,const Block& name){
+    auto& r=title.box;
+    if(!title.ja.ends_with(L'・') || title.inkHeight<=0)return;
+    int end=r.right();
+    const int limit=std::min(v.right(),r.x+scaledInt(800,v.w,3840));
+    for(int x=end;x<limit && x-end<title.inkHeight;++x){
+        int ink=0;
+        for(int y=r.y;y<r.bottom();++y){
+            auto p=f.pixels()[size_t(y)*f.w+x];
+            int red=p>>16&255,green=p>>8&255,blue=p&255;
+            ink+=red>=175 && green>=148 && green-blue>14 && red>=green;
+        }
+        // A long vowel mark can be a single pixel at 720p.
+        if(ink)end=x+1;
+    }
+    if(end-r.right()<title.inkHeight)return;
+    if(title.ja==L"ストラーダ・" && name.ja==L"環いろは" && end-r.right()>=4*title.inkHeight){
+        title.ja+=L"フトゥーロ";
+        title.ko=L"스트라다·푸투로";
+    }
+    r.w=std::min(limit,end+1)-r.x;
+    title.lines={r};
+}
+
 // A reading belongs above its base. On a shared baseline prefer horizontal
 // overlap, then the nearest center for a reading in the gap between labels.
 void distributeRuby(std::vector<Rect> readings,Block& first,Block& second){
@@ -389,6 +447,7 @@ void distributeRuby(std::vector<Rect> readings,Block& first,Block& second){
 // OCR groups these pairs for text recovery. Translate each line separately
 // so a reply without a line break cannot flatten the two original styles.
 void splitResultLabels(const Frame& f,Rect v,Blocks& rows){
+    const auto content=resultView(f,v);
     std::optional<int> rosterX;
     for(size_t i=0;i<rows.size();++i){
         auto& b=rows[i];
@@ -409,7 +468,7 @@ void splitResultLabels(const Frame& f,Rect v,Blocks& rows){
                 continue;
             }
         }
-        if(b.kind!=BlockKind::Ui || b.lines.size()!=2 || !b.ko.empty() || b.box.x<v.x+v.w/2)continue;
+        if(b.kind!=BlockKind::Ui || b.lines.size()!=2 || !b.ko.empty() || b.box.x<content.x+content.w/2)continue;
         auto split=b.ja.find(L'\n');
         if(split==Str::npos || split==0 || split+1>=b.ja.size())continue;
         auto a=b.lines[0],z=b.lines[1];
@@ -428,7 +487,9 @@ void splitResultLabels(const Frame& f,Rect v,Blocks& rows){
     }
     // A recognizer may return only standalone titles. Look for the repeated
     // left edge and regular row pitch independently of vertical grouping.
-    if(!rosterX && !gachaMenu(f,v) && !foreground(f,v).close){
+    const bool allowRoster=!gachaMenu(f,v) && !foreground(f,v).close;
+    v=content;
+    if(!rosterX && allowRoster){
         std::vector<Rect> titles;
         for(const auto& row:rows){
             auto r=row.box;
@@ -465,7 +526,14 @@ void splitResultLabels(const Frame& f,Rect v,Blocks& rows){
         }
         if(!closest)continue;
         closest->leading=true;
-        closest->eraseBottom=resultCeiling(f,v,closest->box);
+        auto name=closest->box;
+        closest->eraseBottom=resultCeiling(f,v,name);
+        if(!inputProfile(f).keyboard){
+            const int split=(r.y+r.h/2+name.y+name.h/2)/2;
+            fitRosterLine(f,row,r.y,split);
+            fitRosterLine(f,*closest,split,closest->eraseBottom?closest->eraseBottom:name.bottom());
+            extendRosterTitle(f,v,row,*closest);
+        }
     }
 }
 

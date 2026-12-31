@@ -46,6 +46,9 @@ internal class CaptureState {
     private var screenWidth = 0
     private var screenHeight = 0
     private var screenRotation = 0
+    private var dpi = 0
+    private var reserved = SafeArea()
+    private var visibleInsets = SafeArea()
     var proofEpoch = 0L
         private set
     private var hasContentCallbacks = false
@@ -122,8 +125,8 @@ internal class CaptureState {
         }
     }
 
-    fun published() {
-        if (active == Mode.SCAN_PENDING) mode = Mode.SCAN_FROZEN
+    fun published(hasCaptions: Boolean = true) {
+        if (active == Mode.SCAN_PENDING) mode = if (hasCaptions) Mode.SCAN_FROZEN else Mode.UI_IDLE
     }
 
     fun clearFrozen(): Boolean {
@@ -147,8 +150,13 @@ internal class CaptureState {
         return displayChanged()
     }
 
-    fun configurationChanged(w: Int, h: Int, rotation: Int = screenRotation): Boolean {
-        if (w <= 0 || h <= 0 || (w == screenWidth && h == screenHeight && rotation == screenRotation)) return false
+    fun configurationChanged(w: Int, h: Int, rotation: Int = screenRotation, density: Int = dpi,
+                             safe: SafeArea = reserved, shown: SafeArea = visibleInsets): Boolean {
+        if (w <= 0 || h <= 0 || (w == screenWidth && h == screenHeight && rotation == screenRotation &&
+                dpi == density && reserved == safe && visibleInsets == shown)) return false
+        dpi = density
+        reserved = safe
+        visibleInsets = shown
         screenRotation = rotation
         screenWidth = w
         screenHeight = h

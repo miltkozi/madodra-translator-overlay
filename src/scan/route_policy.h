@@ -15,11 +15,13 @@ struct RoutePolicy {
         movieGap=enteredMovieGap=subtitleBar=false;
         if(!manual && live){
             const auto v=live->view();
-            subtitleBar=scene==SceneKind::Story && (mobileSubtitlePill(*live,v).w || letterboxMovie(*live,v));
+            auto profile=inputProfile(*live);
+            subtitleBar=scene==SceneKind::Story && (mobileSubtitlePill(*live,v,profile.keyboard).w ||
+                                                   letterboxMovie(*live,v,profile.hybridMask));
             if(subtitleBar)movieUntil=now+1350ms;
             else if(now<movieUntil && (provisional || scene==SceneKind::Transition || scene==SceneKind::Story) &&
-                    guideLayout(*live,v)==GuideLayout::None && !live->hasAdvanceDiamond(v,live->cinema(v)) &&
-                    !touchStory(*live,v)){
+                    guideLayout(*live,v)==GuideLayout::None && !live->hasAdvanceDiamond(v,live->cinema(v,profile.keyboard)) &&
+                    !touchStory(*live,v,profile.keyboard)){
                 movieGap=true;
                 enteredMovieGap=!previousGap;
                 return ScanRoute::Dialogue;
@@ -29,7 +31,7 @@ struct RoutePolicy {
         // Revalidate uncertain exits with the ordinary two-empty-read rule.
         if(!manual && provisional && scene==SceneKind::MenuPopup && (display.inStory() || activeDialogueJob))
             return ScanRoute::Dialogue;
-        if(!manual && live && previous==ScanRoute::Dialogue && next==ScanRoute::Full && display.centered){
+        if(!manual && live && (provisional || inputProfile(*live).keyboard) && previous==ScanRoute::Dialogue && next==ScanRoute::Full && display.centered){
             const auto v=live->view();
             if(storyKeys(*live,v) && !foreground(*live,v).close && !display.replaced(*live))
                 return ScanRoute::Dialogue;

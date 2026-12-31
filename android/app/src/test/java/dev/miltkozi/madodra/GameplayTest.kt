@@ -37,6 +37,26 @@ class GameplayTest {
         assertEquals(.52f, pill.alpha)
     }
 
+    @Test fun selectedTaskKeepsTheGripInTheSharedRegionAfterResize() {
+        val task = CaptureArea(2316, 1080, 1920, 1080)
+        val (left, top) = task.commonInsets(SafeArea(94)).clamp(94, 180, 84, 84, 2316, 1080)
+        assertEquals(198, left)
+        val touch = Box(left, top, 84, 84)
+        val grip = PillState().gripBox(touch, 58)
+        val plane = Plane(1280, 720, 1280 * 4, 4)
+        val controls = PillFrame(touch, grip)
+        val id = CaptureGeneration()
+        assertTrue(acceptLiveFrame(id, controlsCaptured(plane, controls, 2316, 1080, task)) { fail() })
+        val r = grip.fit(2316, 1080, 1280, 720, 1920, 1080)
+        assertTrue(r.x >= 0)
+        for (i in gripColors.indices) {
+            val cy = r.y + (i + 1) * r.h / 4
+            for (y in cy - 2..cy + 2) for (x in r.x + r.w / 2 - 2..r.x + r.w / 2 + 2)
+                plane.bytes.putInt(y * plane.row + x * 4, gripColors[i] shl 8)
+        }
+        assertEquals(true, controlsCaptured(plane, controls, 2316, 1080, task))
+    }
+
     @Test fun compactGripSurvivesProjectionWithTransparentTouchPadding() {
         val state = PillState()
         val diameter = (GRIP_DP * 2.625).roundToInt()

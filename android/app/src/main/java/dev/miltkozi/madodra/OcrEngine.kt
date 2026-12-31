@@ -9,8 +9,10 @@ import android.graphics.Rect
 import androidx.core.graphics.createBitmap
 import com.google.android.gms.tasks.Task
 import com.google.android.gms.tasks.Tasks
+import java.util.concurrent.CancellationException
 import java.util.concurrent.Executor
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import java.util.Locale
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
@@ -110,13 +112,26 @@ internal class SubtitlePass(val inverted: Boolean, val lines: List<Line>, view: 
     }
 }
 
+// A retry can refine a valid primary read. Cancellation and terminal
+// session failures still belong to the worker that owns the capture.
+internal inline fun <T> optionalOcr(read: () -> T): T? = try {
+    read()
+} catch (failure: Exception) {
+    when (failure) {
+        // A timed-out ML Kit task can still own both bitmaps and the only capture permit.
+        is TimeoutException, is CancellationException, is InterruptedException, is OcrInitException -> throw failure
+        else -> null
+    }
+}
+
 internal fun chooseSubtitle(dark: Boolean, view: Box, valid: () -> Boolean,
                             recognize: (Boolean) -> List<Line>): SubtitlePass {
     // On black gutters start with dark strokes on white. One opposite
     // polarity retry is enough, and neither pass consumes the native ticket.
     val first = SubtitlePass(dark, recognize(dark), view)
     if (!dark || first.quality == 4 || !valid()) return first
-    val other = SubtitlePass(false, recognize(false), view)
+    val other = if (first.lines.isEmpty()) SubtitlePass(false, recognize(false), view)
+        else optionalOcr { SubtitlePass(false, recognize(false), view) } ?: return first
     return if (other.quality > first.quality ||
         other.quality == first.quality && other.confidence > first.confidence) other else first
 }
@@ -129,7 +144,7 @@ internal fun OcrEngine.recognizeSubtitle(bitmap: Bitmap, strip: Box, view: Box, 
         bitmap.getPixels(pixels, 0, strip.w, 0, 0, strip.w, strip.h)
         SubtitleCrop.measure(strip, pixels)
     }
-    return withScaledCrop(bitmap, strip, crop, pill, scaled) { pass ->
+    return withScaledCrop(bitmap, strip, crop, pill, scaled, valid) { pass ->
         chooseSubtitle(crop.dark, view, valid, pass)
     }
 }
@@ -177,7 +192,8 @@ internal fun recoverSecondLine(lines: List<Line>, decision: Decision, retry: (Bo
     val originalWidth = originals.filter { covers(it, ink) }.maxOfOrNull { width(it, ink) } ?: 0
     // Only native code can verify stroke contrast. Keep an existing weak
     // candidate over another weak read that may fail that final check.
-    val recovered = retry(ink).filter {
+    val second = optionalOcr { retry(ink) } ?: return lines
+    val recovered = second.filter {
         if (!eligible(it, ink) || !covers(it, ink)) return@filter false
         if (score(it) < .52f) return@filter originalWidth == 0 && covered == 0
         width(it, ink) * 4 >= originalWidth * 3
@@ -185,14 +201,16 @@ internal fun recoverSecondLine(lines: List<Line>, decision: Decision, retry: (Bo
     return lines.filterNot { onRow(it, ink) } + recovered
 }
 
-internal fun OcrEngine.readStoryLine(bitmap: Bitmap, ink: Box, scaled: ImagePool<Bitmap>): List<Line> {
+internal fun OcrEngine.readStoryLine(bitmap: Bitmap, ink: Box, scaled: ImagePool<Bitmap>,
+                                     valid: () -> Boolean = { true }): List<Line> {
     val full = Box(0, 0, bitmap.width, bitmap.height)
     val crop = SubtitleCrop(ink.expand(ink.h, ink.h / 2, full.w, full.h), true)
-    return withScaledCrop(bitmap, full, crop, true, scaled) { pass -> pass(true) }
+    return withScaledCrop(bitmap, full, crop, true, scaled, valid) { pass -> pass(true) }
 }
 
 private fun <T> OcrEngine.withScaledCrop(bitmap: Bitmap, bounds: Box, crop: SubtitleCrop, pill: Boolean,
-                                         scaled: ImagePool<Bitmap>?, read: ((Boolean) -> List<Line>) -> T): T {
+                                         scaled: ImagePool<Bitmap>?, valid: () -> Boolean,
+                                         read: ((Boolean) -> List<Line>) -> T): T {
     val x = crop.source.x - bounds.x
     val y = crop.source.y - bounds.y
     val src = Rect(x, y, x + crop.source.w, y + crop.source.h)
@@ -200,6 +218,7 @@ private fun <T> OcrEngine.withScaledCrop(bitmap: Bitmap, bounds: Box, crop: Subt
     val input = scaled?.acquire(crop.width, crop.height)
         ?: createBitmap(crop.width, crop.height)
     fun pass(invert: Boolean): List<Line> {
+        if (!valid()) return emptyList()
         input.eraseColor(if (invert) Color.WHITE else Color.BLACK)
         val paint = Paint(Paint.FILTER_BITMAP_FLAG)
         if (crop.dark) {
@@ -212,7 +231,7 @@ private fun <T> OcrEngine.withScaledCrop(bitmap: Bitmap, bounds: Box, crop: Subt
                 2*a, a, a, 0f, bias, 2*a, a, a, 0f, bias, 2*a, a, a, 0f, bias, 0f, 0f, 0f, 1f, 0f))
         }
         Canvas(input).drawBitmap(bitmap, src, dest, paint)
-        return recognize(input).mapNotNull(crop::restore)
+        return recognize(input, valid).mapNotNull(crop::restore)
     }
     try {
         return read(::pass)

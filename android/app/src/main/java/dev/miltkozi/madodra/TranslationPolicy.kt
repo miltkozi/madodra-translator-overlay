@@ -15,16 +15,23 @@ internal class CaptureGeneration {
     // to the last observed one, even when a draw is already queued.
     private var hudRevision = 0L
     private var hudVisible = false
+    // Native HUD revision orders snapshots relative to each other. The
+    // projection queue also stamps ordinary commits on this shared clock.
+    private var layer = 0L
+    private var hudLayer = 0L
+    @Synchronized fun nextLayer(): Long = ++layer
+    @Synchronized fun currentLayer(revision: Long) = active && layer == revision
 
     @Synchronized fun selectHud(revision: Long, visible: Boolean): Boolean {
         if (!active || revision < hudRevision || (visible && revision == hudRevision)) return false
         hudRevision = revision
         hudVisible = visible
+        hudLayer = nextLayer()
         return true
     }
 
     @Synchronized fun currentHud(revision: Long, visible: Boolean) =
-        active && hudRevision == revision && hudVisible == visible
+        active && hudLayer == layer && hudRevision == revision && hudVisible == visible
 
     fun valid(ticket: Long) = active && current == ticket
 
@@ -79,6 +86,8 @@ internal class CaptureGeneration {
     }
 }
 
+internal val Failure.localToLabel get() = this == Failure.Input || this == Failure.Protocol
+internal val Failure.authoritative get() = suspends || this == Failure.RateLimit
 internal val Failure.suspends get() = this == Failure.Auth || this == Failure.Quota || this == Failure.Endpoint
 
 /** One instance per provider configuration. The service runs batches serially on its worker. */
@@ -89,7 +98,52 @@ internal class FailureGate(private val nowMs: () -> Long = { System.nanoTime() /
     private var retryAt = 0L
     private var delay = 0L
 
+    private data class Blocked(val failure: Failure, val until: Long)
+    private var screen: List<String>? = null
+    private val labels = mutableMapOf<String, Blocked>()
+
+    // Only the serial batch owner reads or writes this map. HTTP workers
+    // receive an immutable snapshot of the ineligible indices.
+    fun blocked(identity: List<String>, inputs: List<String>): Map<Int, Failure> {
+        if (screen != identity) {
+            labels.clear()
+            screen = identity.toList()
+        }
+        val now = nowMs()
+        return buildMap {
+            inputs.forEachIndexed { i, input ->
+                labels[input]?.let { if (now < it.until) put(i, it.failure) }
+            }
+        }
+    }
+
+    // Only a provider-wide cooldown delays every pending label. Isolated
+    // protocol failures keep their own clocks; permanent failures never wake.
+    fun providerDelay(): Long = if (retryAt == Long.MAX_VALUE) 0 else (retryAt - nowMs()).coerceIn(1L, 30000L)
+
+    fun retryDelay(inputs: List<String>, batch: UiReplies): Long {
+        val now = nowMs()
+        if (batch.budgetFull) return 900L
+        return inputs.mapNotNull { labels[it]?.until }.filter { it != Long.MAX_VALUE }
+            .minOrNull()?.let { (it - now).coerceAtLeast(1L) } ?: 0L
+    }
+
+    fun record(inputs: List<String>, batch: UiReplies) {
+        for (reply in batch.values) labels.remove(inputs[reply.index])
+        for ((index, failure) in batch.rejected) {
+            val key = inputs[index]
+            val permanent = failure == Failure.Input || labels[key]?.failure == Failure.Protocol
+            labels[key] = Blocked(failure, if (permanent) Long.MAX_VALUE else nowMs() + 2000)
+        }
+    }
+
     fun reset() {
+        labels.clear()
+        screen = null
+        resetProvider()
+    }
+
+    private fun resetProvider() {
         kind = null
         failedInput = null
         failedItem = null
@@ -100,12 +154,12 @@ internal class FailureGate(private val nowMs: () -> Long = { System.nanoTime() /
     fun <T> run(input: List<String>?, pending: Collection<String>? = null, action: () -> T): T {
         // A partial retry can shrink the pending set without changing OCR identity.
         if (failedInput != null && (failedInput != input ||
-                failedItem != null && pending != null && failedItem !in pending)) reset()
+                failedItem != null && pending != null && failedItem !in pending)) resetProvider()
         val previous = kind
         if (previous != null && (previous.suspends || nowMs() < retryAt))
             throw TranslationError(previous, suppressedRequest = true)
         try {
-            return action().also { reset() }
+            return action().also { resetProvider() }
         } catch (e: TranslationError) {
             val failure = e.kind
             val specific = failure == Failure.Protocol || failure == Failure.Input
@@ -130,7 +184,11 @@ internal const val BATCH_LIMIT = 512 * 1024
 
 // Each worker claims one task at a time. A claim owns a full reply reservation
 // until its result is charged. Only the serial caller touches FailureGate.
-internal class UiReplies(private val inputs: List<String>) {
+internal class UiReplies(private val inputs: List<String>, private val blocked: Map<Int, Failure> = emptyMap()) {
+    val rejected = mutableMapOf<Int, Failure>()
+    val withheld get() = blocked.entries.firstOrNull()?.let { (index, error) ->
+        TranslationError(error, suppressedRequest = true, failedItem = inputs[index])
+    }
     private var next = 0
     private var available = BATCH_LIMIT
     private var reserved = 0
@@ -142,7 +200,9 @@ internal class UiReplies(private val inputs: List<String>) {
     val values = mutableListOf<IndexedReply>()
 
     @Synchronized fun claim(): Int? {
-        if (failure != null || next == inputs.size) return null
+        if (failure?.kind?.localToLabel == false) return null
+        while (next in blocked) next++
+        if (next == inputs.size) return null
         if (available - reserved < REPLY_LIMIT) {
             // The last outstanding worker can continue once actual sizes are known.
             // No request was made for this label. The cached prefix frees
@@ -167,10 +227,12 @@ internal class UiReplies(private val inputs: List<String>) {
     }
 
     private fun reject(index: Int, kind: Failure) {
+        if (kind.localToLabel) rejected[index] = kind
         fun rank(f: Failure) = when {
-            f.suspends -> 3
-            f == Failure.Input || f == Failure.Protocol -> 2
-            else -> 1
+            f.suspends -> 4
+            f == Failure.RateLimit -> 3
+            f.localToLabel -> 1
+            else -> 2
         }
         val previous = failure?.kind
         if (previous == null || rank(kind) > rank(previous) ||

@@ -55,7 +55,7 @@ void recoverTail(const Frame& f,Rect view,Block& b){
 static void partyCaption(Block& b, Rect view) {
     auto& text=b.ja;
     if(text.empty())return;
-    const size_t last=text.find_last_not_of(L"0123456789");
+    const size_t last=text.find_last_not_of(L"0123456789０１２３４５６７８９");
     if(last==Str::npos || last+1==text.size())return;
     std::wstring_view prefix(text.data(),last+1);
     while(prefix.ends_with(L' ') || prefix.ends_with(L'　'))prefix.remove_suffix(1);
@@ -435,6 +435,11 @@ static bool standaloneRow(const Block& b){
     const auto& s=b.ja;
     // Result headers also have to reject a following row when they are
     // already in the group list. OCR padding can mask the font-size change.
+    if(s.starts_with(textRules::memoryTitle)){
+        auto tail=std::wstring_view(s).substr(textRules::memoryTitle.size());
+        while(tail.starts_with(L' ') || tail.starts_with(L'　'))tail.remove_prefix(1);
+        if(tail.starts_with(L'（') || tail.starts_with(L'('))return true;
+    }
     return b.singleLine || textRules::standalone(s) || s==L"スキルレベル" ||
         s==L"戦闘スキル" || s==L"アビリティ" || s.starts_with(L"ガチャを引く") ||
         (s.starts_with(L"残り") && s.ends_with(L"無料")) || s.starts_with(L"交換期間");
@@ -598,6 +603,7 @@ void arrangeUi(const Frame& f,Rect view,Blocks& lines){
     auto modal=foreground(f,view);
     if(modal.bounds==hud::skillCard.pixels(view)){skillCardRows(view,lines);return;}
     const auto storyView=centeredView(view);
+    const auto result=resultView(f,view);
     const bool wide=BattleViews(view).wide;
     const bool unions=std::ranges::find(lines,textRules::unionSearch,&Block::ja)!=lines.end();
     const bool raid=std::ranges::find(lines,textRules::raid,&Block::ja)!=lines.end();
@@ -649,7 +655,7 @@ void arrangeUi(const Frame& f,Rect view,Blocks& lines){
         eventBonus(b,view);
         partyCaption(b,view);
         if(!inside(b.box,tab) || !b.ja.ends_with(textRules::memory))continue;
-        auto digits=b.ja.find_first_not_of(L"0123456789");
+        auto digits=b.ja.find_first_not_of(L"0123456789０１２３４５６７８９");
         if((digits!=1 && !(inventory && digits==2)) || b.ja.size()!=digits+3)continue;
         int inset=b.box.w/int(b.ja.size());
         b.box.x+=inset;b.box.w-=inset;b.lines={b.box};b.ja.erase(0,digits);
@@ -769,7 +775,7 @@ void arrangeUi(const Frame& f,Rect view,Blocks& lines){
                 line.ja.starts_with(textRules::level) || guideRow(p,view))continue;
             bool continuation=tail(g.ja,line.ja);
             if(continuation && dx>h/2)continue;
-            bool pair=std::max(p.w,r.w)<view.w/5 && !continuation;
+            bool pair=std::max(p.w,r.w)<result.w/5 && !continuation;
             int offset=pair?std::min(dx,center):dx;
             if(offset>h*2/3 || std::min(r.right(),p.right())<=std::max(r.x,p.x))continue;
             int score=offset+abs(gap);

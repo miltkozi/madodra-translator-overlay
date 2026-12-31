@@ -144,6 +144,14 @@ void UiObserver::begin(const Frame& f, const Frame::Hash& hash, const Blocks& fo
     auto view = f.view();
     next.sourceView=view;
     next.front = foreground(f, view);
+    if(!inputProfile(f).keyboard && !next.front.close && !next.front.bounds.w){
+        const auto nav=hud::navigation.pixels(view);
+        next.touchHome=touchMenu(f,view) || std::ranges::count_if(found,[&](const Block& b){
+            return inside(b.box,nav) && (textRules::matches(b.ja,textRules::homeLinks) ||
+                                         b.ja==L"ショップ" || b.ja==L"ガチャ");
+        })>=2;
+    }
+    if(next.touchHome)homePrevious=homeBaseline=homeBands(f);
     if(next.front.bounds==hud::skillCard.pixels(view))next.skillInk=f.hash(hud::skillBody.pixels(view),true);
     next.panel = next.front.close || gachaMenu(f,view) ? Rect{} : f.speechPanel(view);
     next.enemyPanel=next.front.close && std::ranges::find(found,textRules::enemyInfo,&Block::ja)!=found.end();
@@ -210,7 +218,7 @@ void UiObserver::begin(const Frame& f, const Frame::Hash& hash, const Blocks& fo
         if(next.strip==GuideLayout::Cinema && guideRow(block.box,view))continue;
         auto addBox = [&](Rect r) {
             next.boxes.push_back({index, r, sample(f, r)});
-            if(index>=64)return;
+            if(index>=64 || next.touchHome)return;
             neighbors.push_back({index,{}});
             auto& tiles=neighbors.back().tiles;
             int h = std::max({8, view.h / 55, r.h});
@@ -246,7 +254,7 @@ void UiObserver::begin(const Frame& f, const Frame::Hash& hash, const Blocks& fo
     }
     // Watch coarse empty-space tiles on static Full menus so localized hover
     // tooltip cards or late-sliding gacha nameplates trigger a smooth refresh.
-    if (!next.banner && !next.panel.w && !next.front.close && next.strip != GuideLayout::Home && next.strip != GuideLayout::Corridor &&
+    if (!next.touchHome && !next.banner && !next.panel.w && !next.front.close && next.strip != GuideLayout::Home && next.strip != GuideLayout::Corridor &&
         !battleStrip(next.strip) && supportedView(view.w, view.h)) {
         auto [x0,y0,tw,th]=hud::hoverCell(view);
         for (int r = 0; r < hud::hoverRows; ++r) for (int c = 0; c < hud::hoverCols; ++c) {
@@ -272,6 +280,7 @@ void UiObserver::begin(const Frame& f, const Frame::Hash& hash, const Blocks& fo
 void UiObserver::published(const Blocks& rows){
     auto next=baseline;
     next.visible=rows;
+    next.retired.clear();
     baseline=std::move(next);
 }
 
@@ -289,7 +298,11 @@ std::optional<Blocks> UiObserver::retireChanged(const UiChangeSet& change){
     auto next=baseline;
     if(change.collectionMoved)next.collection.reset();
     std::erase_if(next.boxes,changed);
-    for(auto index:change.changedLabels)next.visible.at(index).ko.clear();
+    if(next.retired.empty())next.retired.resize(next.visible.size());
+    for(auto index:change.changedLabels){
+        next.visible.at(index).ko.clear();
+        next.retired[index]=true;
+    }
     Blocks kept;
     for(const auto& row:next.visible)if(!row.ko.empty())kept.push_back(row);
     std::erase_if(neighbors,changed);
@@ -338,8 +351,46 @@ bool UiSnapshot::withdrawn(const Blocks& rows,const Frame& f)const{
     return false;
 }
 
+UiObserver::HomeBands UiObserver::homeBands(const Frame& f){
+    HomeBands bands{};
+    const auto v=f.view();
+    const auto center=Roi{.22,.20,.56,.60}.pixels(v);
+    const auto pixels=f.pixels();
+    const int dx=std::max(1,v.h/270),dy=std::max(1,v.h/80);
+    for(size_t i=0;i<bands.size();++i){
+        int y=center.y+int(i*center.h/bands.size());
+        auto row=pixels.data()+size_t(y)*f.w;
+        for(int j=0;j<64;++j){
+            int x=center.x+(2*j+1)*center.w/128;
+            int l=luminance(row[x]);
+            if(std::abs(l-luminance(row[x+dx]))>72 ||
+               std::abs(l-luminance(row[x+dy*f.w]))>85)bands[i]|=uint64_t{1}<<j;
+        }
+    }
+    return bands;
+}
+
+bool UiObserver::homeGrowth(const Frame& f){
+    auto live=homeBands(f);
+    int runs=0,rows=0;
+    bool inRow=false;
+    for(size_t i=0;i<live.size();++i){
+        // New high-contrast strokes must persist at the same coordinates
+        // over two samples, across multiple separated baselines.
+        bool ink=std::popcount(live[i]&homePrevious[i]&~homeBaseline[i])>=7;
+        if(ink && !inRow)++runs;
+        rows+=ink;
+        inRow=ink;
+    }
+    homePrevious=live;
+    if(runs<3 || rows<5)return false;
+    homeBaseline=live;
+    return true;
+}
+
 bool UiObserver::observeGrowth(const Frame& f) {
     auto view=f.view();
+    if(baseline.touchHome)return homeGrowth(f);
     if(!baseline.front.close && !samePanel(baseline.panel,f.speechPanel(view),view))return true;
     for (auto& b : neighbors) {
         int hits = 0;

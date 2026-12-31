@@ -127,7 +127,7 @@ class CaptureService : Service() {
         val active = state.active
         val scan = active == Mode.SCAN_PENDING
         val (w, h) = captureSize(state.width, state.height)
-        overlay?.resize()
+        overlay?.resize(state.width, state.height)
         overlay?.switch(active, state.live)
         if (state.exclusion == ExclusionState.PROBING) {
             verifier.startProbe(id, requireNotNull(overlay), w, h, probeDiagnostic) {

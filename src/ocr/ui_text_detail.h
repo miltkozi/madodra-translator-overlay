@@ -15,11 +15,18 @@ inline bool protectedCommand(const Str& s) {
         L"設定",L"売却"};
     return std::ranges::find(common,s)!=std::end(common);
 }
+// Preserve individual source baselines when cutting a leading icon.
 inline void inset(Block& b,int left){
     if(left<=b.box.x || left>=b.box.right())return;
-    b.box.w=b.box.right()-left;
-    b.box.x=left;
-    b.lines={b.box};
+    auto clip=[&](Rect& r){
+        int x=std::max(left,r.x);
+        r.w=std::max(0,r.right()-x);
+        r.x=x;
+    };
+    clip(b.box);
+    for(auto& r:b.lines)clip(r);
+    std::erase_if(b.lines,[](Rect r){return !r.w;});
+    if(b.lines.empty())b.lines={b.box};
 }
 inline bool malformedRank(std::wstring_view s){
     if(!s.contains(L"Ra") && !s.contains(L"ンクの報酬"))return false;

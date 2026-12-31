@@ -14,6 +14,14 @@ class MobileContractTest {
     private val wire = longArrayOf(4, ticket, 1, 3, 4, 500, 600, 1, 8, 9, 10, 11, 1,
         13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 5, 875, 2, 1, 0, 0, 0, ticket + 1, ticket - 1)
 
+    @Test fun olderV4CanOmitTheDiagnosticSymbol() {
+        val optional = OptionalClearReason()
+        assertEquals("modal", optional.read { "modal" })
+        assertNull(optional.read { throw UnsatisfiedLinkError("nativeClearReason") })
+        assertNull(optional.read { error("retried absent diagnostic") })
+        assertThrows(IllegalStateException::class.java) { OptionalClearReason().read { error("session") } }
+    }
+
     @Test fun v4MatchesEverySlotAndPreservesWideTicket() {
         assertEquals(Decision(ticket, true, listOf(3, 4, 500, 600), true, Box(8, 9, 10, 11),
             true, Box(13, 14, 15, 16), Box(17, 18, 19, 20), Box(21, 22, 23, 24),
@@ -36,6 +44,25 @@ class MobileContractTest {
             invalid(wire.clone().apply { this[slot] = value })
         for (score in listOf(Float.NaN, Float.POSITIVE_INFINITY, -0.1f, 1.1f))
             assertThrows(IllegalArgumentException::class.java) { nativeConfidence(score) }
+    }
+
+    @Test fun lateMainPublicationCannotRestoreADeletedCaptionOnTheSameTicket() {
+        val id = CaptureGeneration()
+        id.select(ticket)
+        val state = CaptureState()
+        var painted = 0
+        val committed = id.nextLayer()
+        assertTrue(id.selectHud(1, true))
+        assertTrue(id.valid(ticket))
+        FramePublisher.present(id, ticket, state, false, emptyList(), { painted++ }, { fail() }, committed)
+        assertEquals(0, painted)
+        assertTrue(id.currentHud(1, true))
+        val newer = id.nextLayer()
+        assertFalse(id.currentHud(1, true))
+        FramePublisher.present(id, ticket, state, false, emptyList(), { painted++ }, { fail() }, newer)
+        assertEquals(1, painted)
+        assertTrue(id.selectHud(1, false))
+        assertFalse(id.currentLayer(newer))
     }
 
     @Test fun battleHudSurvivesTicketChangesButNeverAClearOrRestart() {
@@ -134,10 +161,18 @@ class MobileContractTest {
             val second = observe(true)
             assertEquals(JniSchema.BAND_TITLE, second.battleBandId)
             assertEquals(1, core.stageOcr(second.ticket, title).getJSONArray("requests").length())
-            val staged = core.completeUi(second.ticket, listOf(IndexedReply(0, "미지의 마법".utf8())), UiStatus.COMPLETE)
+            val held = core.completeUi(second.ticket, emptyList(), UiStatus.PARTIAL, 600L, attempted = false)
+            assertEquals(600L, held.getLong("nextDueMs"))
+            core.commit(second.ticket)
+            Thread.sleep(350)
+            assertEquals(0L, observe(true).ticket)
+            Thread.sleep(300)
+            val retry = observe(true)
+            assertEquals(1, core.stageOcr(retry.ticket, title).getJSONArray("requests").length())
+            val staged = core.completeUi(retry.ticket, listOf(IndexedReply(0, "미지의 마법".utf8())), UiStatus.COMPLETE)
             assertFalse(staged.getBoolean("replace"))
             assertFalse(observe(false).hudChanged)
-            core.commit(second.ticket)
+            core.commit(retry.ticket)
             val translated = observe(false)
             assertTrue(translated.hudChanged && translated.hudRevision > revision)
             revision = translated.hudRevision
@@ -150,7 +185,7 @@ class MobileContractTest {
         }
     }
 
-    @Test fun movingEnemyCommitsFiveSuccessiveHudRevisionsAcrossTheJniBoundary() {
+    @Test fun movingEnemyPublishesFiveJniRevisionsAfterOneRecognition() {
         val width = 2316
         val height = 1080
         val frame = ByteBuffer.allocateDirect(width * height * 4)
@@ -169,27 +204,34 @@ class MobileContractTest {
         MobileCore().use { core ->
             core.configure(CoreMode.AUTO, aspect = 16.0 / 9)
             fun poll(free: Boolean) = core.ingest(frame, width, height, width * 4, 4, free)
+            badge(706)
+            val d = poll(true)
+            val crop = requireNotNull(d.crop)
+            core.stageOcr(d.ticket, listOf(Line("攻撃力UP", 8, 14, 130, 25)).restoreBattle(crop))
+            badge(712)
+            assertEquals(0L, poll(false).cancelledTicket)
+            core.commit(d.ticket)
             var revision = 0L
             repeat(5) { i ->
-                val x = 706 + 12 * i
-                badge(x)
-                val d = poll(true)
-                val crop = requireNotNull(d.crop)
-                val lines = listOf(Line("攻撃力UP", 8 + i, 14, 130, 25)).restoreBattle(crop)
-                core.stageOcr(d.ticket, lines)
-                badge(x + 6)
-                val check = poll(false)
-                assertEquals(0L, check.cancelledTicket)
-                core.commit(d.ticket)
-                val hit = poll(false)
+                badge(712 + 12 * i)
+                val hit = poll(true)
+                assertEquals(0L, hit.ticket)
                 assertTrue(hit.hudChanged && hit.hudRevision > revision)
                 revision = hit.hudRevision
                 val rows = core.readBattleSnapshot(revision)
                 assertEquals(1, rows.length())
-                val box = rows.getJSONObject(0).getJSONArray("placement")
-                assertEquals(crop.x + 8 + i + 65 + 6, box.getInt(0) + box.getInt(2) / 2)
+                val row = rows.getJSONObject(0)
+                assertEquals(25, row.getInt("inkHeight"))
+                assertTrue(row.getBoolean("singleLine"))
+                val box = row.getJSONArray("placement")
+                assertEquals(crop.x + 8 + 12 * i + 65 + 6, box.getInt(0) + box.getInt(2) / 2)
             }
         }
+    }
+
+    @Test fun uiRetirementDoesNotSwitchToBattlePolling() {
+        val d = Decision(0, false, emptyList(), true, scene = CoreScene.MENU_POPUP, hudChanged = true)
+        assertFalse(d.battle)
     }
 
     @Test fun ultrawideCapturePreservesBothEdgesAndSharedBoundaries() {

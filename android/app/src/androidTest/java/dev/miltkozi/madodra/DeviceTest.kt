@@ -398,6 +398,39 @@ class DeviceTest {
         bitmap.recycle()
     }
 
+    @Test fun renderUsesSourceGlyphHeightAndProtectsExpAfterProjection() {
+        instrumentation.runOnMainSync {
+            val bitmap = Bitmap.createBitmap(1280, 720, Bitmap.Config.ARGB_8888)
+            bitmap.eraseColor(0xffefefef.toInt())
+            val output = Bitmap.createBitmap(2316, 1080, Bitmap.Config.ARGB_8888)
+            val view = CaptionView(context)
+            view.layout(0, 0, 2316, 1080)
+            view.captureArea = CaptureArea(2316, 1080, 1920, 1080)
+            view.sourceSize(1280, 720)
+            view.inPlace = true
+            view.mode = Mode.AUTO
+            fun draw(size: Int): Int {
+                val rows = org.json.JSONArray("""[{"text":{"target":"이름"},"placement":[100,100,180,44],
+                    "erase":[100,100,180,40],"lines":[[100,100,180,44]],"ruby":[[100,84,60,12]],
+                    "eraseBottom":140,"inkHeight":$size,"leading":true,"singleLine":true}]""")
+                view.captions = readCaptions(rows, bitmap, true)
+                output.eraseColor(Color.TRANSPARENT)
+                view.draw(Canvas(output))
+                for (x in 330..650) for (y in 210..218) assertEquals(0, output.getPixel(x, y))
+                val ink = (150 until 210).filter { y ->
+                    (348..500).any { x -> Color.alpha(output.getPixel(x, y)) > 200 && Color.red(output.getPixel(x, y)) < 80 }
+                }
+                assertTrue(ink.isNotEmpty())
+                return ink.last() - ink.first() + 1
+            }
+            val small = draw(12)
+            val large = draw(24)
+            assertTrue(small in 13..23 && large in 30..42 && large > small * 1.6)
+            output.recycle()
+            bitmap.recycle()
+        }
+    }
+
     @Test fun renderedMarkerAtWindowOpacityIsRecognized() {
         instrumentation.runOnMainSync {
             val marker = requireNotNull(markerBox(640, 360, SafeArea(24, 0, 0, 0)))

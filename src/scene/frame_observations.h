@@ -10,6 +10,8 @@ class FrameAnalysis {
     // Replays can outlive this observation cache while their pixels survive.
     struct Lifetime {};
     std::shared_ptr<Lifetime> lifetime=std::make_shared<Lifetime>();
+    LayoutProfile profile{};
+    Rect safe{};
     uint64_t epoch=1;
     const uint32_t* buffer=nullptr;
     void attach(BorrowedFrame& f){
@@ -43,7 +45,7 @@ class FrameAnalysis {
     PlateProjection projection;
 public:
     Slot<GuideLayout> layout,keyboard;
-    Slot<bool> movie,film,cinema,reward,gacha,transition;
+    Slot<bool> movie,film,cinema,reward,gacha,transition,touchUltimate;
     Slot<Rect> speech,dual,subtitlePill;
     Slot<Foreground> front;
     Slot<CommandSelection> command;
@@ -65,7 +67,17 @@ public:
     Result<BorrowedFrame> capture(Rect region);
 #endif
     // Offline replays own their input pixels and explicitly start a new epoch.
-    BorrowedFrame borrow(const OwnedFrame& source){
+    static LayoutProfile layoutFor(const Frame& f){
+        auto owner=current(f);
+        return owner?owner->profile:LayoutProfile::mixed();
+    }
+    static Rect safeArea(const Frame& f){
+        auto owner=current(f);
+        return owner && owner->safe.w?owner->safe:f.rect();
+    }
+    BorrowedFrame borrow(const OwnedFrame& source,LayoutProfile input={},Rect area={}){
+        profile=input;
+        safe=area;
         invalidate();
         BorrowedFrame f(source.w,source.h,source.pixels());
         f.content=source.content;
@@ -73,7 +85,7 @@ public:
         attach(f);
         return f;
     }
-    BorrowedFrame borrow(const OwnedFrame&&)=delete;
+    BorrowedFrame borrow(const OwnedFrame&&,LayoutProfile={},Rect={})=delete;
     template<class T,class Fn>
     static T get(const Frame& f,Rect view,Slot<T> FrameAnalysis::* field,Fn&& read){
         auto* owner=current(f);
