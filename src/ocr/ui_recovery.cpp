@@ -1,10 +1,6 @@
-#include "ui_ocr.h"
-#include "scene_router.h"
-#include "ui_text_detail.h"
+#include "ui_grouping_internal.h"
 
 namespace md {
-Rect missingQuestPartyName(const Frame&,Rect,const Blocks&);
-std::wstring_view defaultPartyNumber(std::wstring_view);
 namespace {
 bool has(const Blocks& rows,std::wstring_view word){
     return std::ranges::any_of(rows,[&](const Block& b){return b.ja.contains(word);});

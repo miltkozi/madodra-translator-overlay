@@ -3,6 +3,10 @@
 
 namespace md {
 namespace ui_detail {
+#if defined(__ELF__) && defined(__GNUC__)
+#pragma GCC visibility push(hidden)
+#endif
+
 void isolateCells(const Frame&,Blocks&);
 void measurePartyPrefix(const Frame&,Block&);
 inline bool kana(wchar_t c){return (c>=L'ぁ' && c<=L'ゖ') || (c>=L'ァ' && c<=L'ヺ');}
@@ -38,5 +42,9 @@ inline bool malformedRank(std::wstring_view s){
         return c>=0xc0 && c<=0x24f && c!=L'×' && c!=L'÷';
     });
 }
+
+#if defined(__ELF__) && defined(__GNUC__)
+#pragma GCC visibility pop
+#endif
 }
 }

@@ -36,6 +36,10 @@ add_library(MadodraPortableCore STATIC
     src/ocr/ocr_text.cpp
     src/ocr/ui_captions.cpp
     src/ocr/ui_grouping.cpp
+    src/ocr/ui_quest.cpp
+    src/ocr/ui_shop.cpp
+    src/ocr/ui_event.cpp
+    src/ocr/ui_status.cpp
     src/ocr/ui_cells.cpp
     src/ocr/ui_ocr.cpp
     src/ocr/ui_recovery.cpp
