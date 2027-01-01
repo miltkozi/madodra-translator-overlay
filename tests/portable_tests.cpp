@@ -222,7 +222,7 @@ void glossaryBoundaries(){
         check(keys==hits,strToUtf8(line).c_str());
     }
     auto all=glossary->translationTerms(raw);
-    check(all.size()==1052 && glossaryLabel(L"★4以上キオクが1体確定")==L"★4 이상 기억 1체 확정",
+    check(all.size()==1055 && glossaryLabel(L"★4以上キオクが1体確定")==L"★4 이상 기억 1체 확정",
           "all bundled terms and gacha label");
     check(glossaryLabel(L"アタシとあーしの方程式")==L"나와 너의 방정식" &&
           glossaryLabel(L"常設開催")==L"상설 개최" && glossaryLabel(L"常設開催のお知らせ").empty(),

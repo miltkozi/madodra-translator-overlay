@@ -212,6 +212,7 @@ class Translator internal constructor(
     internal fun translateUi(
         requests: JSONArray, identity: List<String>, generation: CaptureGeneration, ticket: Long,
         retry: (delayMs: Long, attempted: Boolean) -> Unit = { _, _ -> },
+        cacheCancelled: (List<IndexedReply>) -> Unit = {},
         publish: (List<IndexedReply>, UiStatus) -> Unit
     ): TranslationError? {
         val tasks = requests.mapObjects { it }
@@ -237,6 +238,17 @@ class Translator internal constructor(
                 }
             }
         }
+        var drained = false
+        var stale = false
+        fun publishBatch(status: UiStatus) {
+            try {
+                publish(batch.values, status)
+            } catch (e: StaleTicket) {
+                // Final verification can reject a scan before Kotlin retires its ticket.
+                stale = true
+                throw e
+            }
+        }
         try {
             gate.run(identity, inputs) {
                 val workers = List(minOf(if (local != null) 1 else parallelism, inputs.size)) { http.submit(::worker) }
@@ -248,12 +260,13 @@ class Translator internal constructor(
                 // A provider suspension applies to the configuration even when
                 // the frame became stale while the other workers drained.
                 gate.record(inputs, batch)
+                drained = true
                 if (failure?.kind?.authoritative == true) throw failure
                 thrown?.let { throw it }
                 if (!generation.valid(ticket)) throw CancellationException()
                 if (failure != null && !failure.kind.localToLabel) throw failure
                 if (batch.values.size < inputs.size) retry(gate.retryDelay(inputs, batch), batch.failure != null)
-                publish(batch.values, if (batch.values.size < inputs.size) UiStatus.PARTIAL else UiStatus.COMPLETE)
+                publishBatch(if (batch.values.size < inputs.size) UiStatus.PARTIAL else UiStatus.COMPLETE)
             }
             return if (batch.budgetFull) TranslationError(Failure.BatchLimit) else batch.failure ?: batch.withheld
         } catch (e: TranslationError) {
@@ -266,8 +279,15 @@ class Translator internal constructor(
             // FailureGate has already recorded the batch. A stale publication
             // cannot undo it. Suppressed batches have no fresh replies.
             retry(gate.providerDelay(), !e.suppressedRequest && batch.failure != null)
-            publish(batch.values, UiStatus.PARTIAL)
+            publishBatch(UiStatus.PARTIAL)
             return e
+        } finally {
+            // The projection can retire a ticket while workers drain or just
+            // before publication. Never stage a retired batch or reset the gate.
+            if (drained && (stale || !generation.valid(ticket)) && batch.values.isNotEmpty()) {
+                val completed = batch.values.filter { it.bytes.strictText().isNotBlank() }
+                if (completed.isNotEmpty()) cacheCancelled(completed)
+            }
         }
     }
 

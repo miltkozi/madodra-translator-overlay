@@ -15,7 +15,7 @@ struct Result {
 };
 
 // An empty prompt only loads and warms the model.
-Result run(const std::string& dir, const std::string& model, bool automatic, const std::string& prompt);
+Result run(const std::string& dir, const std::string& model, bool automatic, const std::string& prompt, int maxTokens);
 void resetCancellation();
 void cancel();
 void unload();

@@ -97,6 +97,8 @@ public:
                          Clock::time_point now=Clock::now());
     MobileBatch completeUi(uint64_t ticket,std::span<const IndexedReply>,UiStatus,
                            Clock::time_point now=Clock::now());
+    // Only the most recent deferred UI batch can contribute after retirement.
+    void cacheCancelledUi(uint64_t ticket,std::span<const IndexedReply>);
     // Zero parks permanent failures, positive values are provider backoff.
     void setUiRetry(uint64_t ticket,int64_t delayMs,bool attempted=true);
     void deferOcr(uint64_t ticket,int64_t delayMs,Clock::time_point now=Clock::now());

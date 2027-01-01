@@ -425,7 +425,7 @@ class MainActivity : Screen() {
         label(if (Build.VERSION.SDK_INT >= 34)
             "단일 앱 공유를 확인하면 대사와 메뉴를 자동 번역합니다. 대사만 보려면 스토리를 누르세요. 전체 화면 공유 또는 확인 실패 시 자막과 1회 스캔을 사용합니다."
         else "스토리는 대사를 자동 번역합니다. UI 스캔을 누르면 한 장만 번역하며 스크롤 후 다시 누를 수 있습니다.", 13f)
-        label("개인 용어집 · 기본 1,052개보다 우선", 17f, lavender)
+        label("개인 용어집 · 기본 1,055개보다 우선", 17f, lavender)
         terms = field("예시   まどか => 마도카").apply {
             isSingleLine = false
             minLines = 3

@@ -144,7 +144,7 @@ adb -s $env:ANDROID_SERIAL install -r app/build/outputs/apk/debug/app-debug.apk
 | `gradle/wrapper/`, `gradlew`, `gradlew.bat` | Gradle 8.14.3 |
 | `settings.gradle.kts`, `build.gradle.kts`, `gradle.properties`, `app/build.gradle.kts` | AGP 8.10.1, Kotlin 2.1.21, 두 ABI 빌드 |
 | `app/src/main/AndroidManifest.xml`, `res/` | 권한, 서비스, 테마, 아이콘, 백업 제외 |
-| `app/src/main/assets/glossaries/madoka_exedra.txt` | Windows 배포본과 공유하는 번들 용어 1,052개 |
+| `app/src/main/assets/glossaries/madoka_exedra.txt` | Windows 배포본과 공유하는 번들 용어 1,055개 |
 | `app/src/main/assets/ocr_v6_small/` | PP-OCRv6 Small 모델 2개, 일본어 사전, 변경 내역과 라이선스 |
 | `app/src/main/assets/ocr_5s/` | Hybrid 5S 전용 RapidOCR 공식 PP-OCRv5 모바일 FP32 검출기 |
 | `app/src/main/cpp/{CMakeLists.txt,jni_bridge.cpp}` | 루트 MadodraPortableCore 링크, MobileEngine JNI 어댑터 |

@@ -216,6 +216,13 @@ class MobileCore : Closeable {
         return JSONObject(nativeCompleteUi(open(), id, answers.map { it.index }.toIntArray(),
             answers.map { it.bytes }.toTypedArray(), status.id).strictText())
     }
+    @Synchronized internal fun cacheCancelledUi(ticket: Long, answers: List<IndexedReply>) {
+        try {
+            nativeCacheCancelledUi(open(), ticket, answers.map { it.index }.toIntArray(),
+                answers.map { it.bytes }.toTypedArray())
+        } catch (_: UnsatisfiedLinkError) { /* Older v4 cores discard retired replies. */ }
+    }
+
     @Synchronized internal fun deferOcr(ticket: Long, delayMs: Long): Boolean = try {
         nativeDeferOcr(open(), ticket, delayMs)
         true
@@ -266,6 +273,7 @@ class MobileCore : Closeable {
     private external fun nativeSubmitTranslations(h: Long, id: Long, answers: Array<ByteArray>): ByteArray
     private external fun nativeCompleteUi(h: Long, id: Long, indices: IntArray, answers: Array<ByteArray>,
                                          status: Int): ByteArray
+    private external fun nativeCacheCancelledUi(h: Long, id: Long, indices: IntArray, answers: Array<ByteArray>)
     private external fun nativeCommit(h: Long, id: Long)
     private external fun nativeResetCapture(h: Long)
     private external fun nativeValidateEndpoint(key: ByteArray, url: ByteArray, region: ByteArray): ByteArray

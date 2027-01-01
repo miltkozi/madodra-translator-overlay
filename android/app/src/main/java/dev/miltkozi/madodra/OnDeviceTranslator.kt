@@ -8,12 +8,19 @@ import java.util.concurrent.CancellationException
 
 internal fun onDeviceSupported(context: Context) = File(context.applicationInfo.nativeLibraryDir, "libllama.so").isFile
 
+internal fun plamoMaxTokens(task: JSONObject): Int {
+    if (task.optBoolean("dialogue")) return 512
+    // Count source characters only. Prompt tags and glossary entries can dwarf a short label.
+    val input = task.getString("input")
+    return (input.codePointCount(0, input.length) * 3 + 24).coerceIn(48, 384)
+}
+
 internal interface LocalTranslation : Closeable {
     fun preload(generation: CaptureGeneration)
     fun trim() {}
     fun translate(task: JSONObject, generation: CaptureGeneration, ticket: Long): PlamoResult
     fun benchmark(generation: CaptureGeneration = CaptureGeneration()) =
-        translate(JSONObject().put("input", "でも、キミなら運命を変えられる…"), generation, 0)
+        translate(JSONObject().put("input", "でも、キミなら運命を変えられる…").put("dialogue", true), generation, 0)
 }
 
 internal class InferenceLost : Exception()
@@ -69,7 +76,7 @@ internal class OnDeviceTranslator(private val context: Context, accel: OnDeviceA
 
     override fun preload(generation: CaptureGeneration) {
         try {
-            execute("", generation, 0)
+            execute("", 512, generation, 0)
         } catch (e: CancellationException) {
             if (!generation.active) throw e // Memory pressure can defer the first load.
         } catch (e: TranslationError) {
@@ -79,8 +86,9 @@ internal class OnDeviceTranslator(private val context: Context, accel: OnDeviceA
 
     override fun translate(task: JSONObject, generation: CaptureGeneration, ticket: Long): PlamoResult {
         val history = if (task.optBoolean("dialogue")) minOf(4, task.optJSONArray("context")?.length() ?: 0) else 0
+        val maxTokens = plamoMaxTokens(task)
         for (turns in history downTo 0) {
-            val result = execute(Pfml3Prompt.format(task, turns), generation, ticket)
+            val result = execute(Pfml3Prompt.format(task, turns), maxTokens, generation, ticket)
             if (result.error == "input") continue
             if (result.text.isBlank()) throw TranslationError(Failure.Protocol)
             return result
@@ -88,7 +96,8 @@ internal class OnDeviceTranslator(private val context: Context, accel: OnDeviceA
         throw TranslationError(Failure.Input)
     }
 
-    private fun execute(prompt: String, generation: CaptureGeneration, ticket: Long): PlamoResult = synchronized(engine) {
+    private fun execute(prompt: String, maxTokens: Int, generation: CaptureGeneration,
+                        ticket: Long): PlamoResult = synchronized(engine) {
         if (closed || !generation.valid(ticket)) throw CancellationException()
         if (!onDeviceSupported(context)) throw TranslationError(Failure.OnDevice)
         val bytes = prompt.utf8()
@@ -101,7 +110,7 @@ internal class OnDeviceTranslator(private val context: Context, accel: OnDeviceA
             }
             session.run(request, { release(false) }) { automatic ->
                 val service = connection ?: PlamoConnection(context).also { connection = it; users++ }
-                service.infer(automatic, bytes, request)
+                service.infer(automatic, bytes, maxTokens, request)
             }
         }
     }

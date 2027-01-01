@@ -22,6 +22,16 @@ internal class PlamoCalls(private val onTimeout: () -> Unit = {}) : Closeable {
 
     fun <T> call(timeoutMs: Long, action: () -> T): T = await(worker.submit<T>(action), timeoutMs)
 
+    fun <T> infer(request: InferenceRequest, service: IPlamoInference, timeoutMs: Long, action: (Long) -> T): T {
+        val id = call(PLAMO_UNLOAD_MS + IPC_GRACE_MS) { service.beginRequest() }
+        // Send the oneway transaction directly, even while the call queue is blocked in infer.
+        request.onCancel { runCatching { service.cancel(id) } }
+        return call(timeoutMs) {
+            request.checkActive()
+            action(id)
+        }
+    }
+
     private fun <T> await(pending: Future<T>, timeoutMs: Long): T = try {
         pending.get(timeoutMs, TimeUnit.MILLISECONDS)
     } catch (_: TimeoutException) {

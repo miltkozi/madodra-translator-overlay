@@ -175,6 +175,18 @@ auto strings(JNIEnv* env, jobjectArray values, size_t limit, size_t total) {
     return out;
 }
 
+auto indexedReplies(JNIEnv* env, jintArray indices, jobjectArray replies) {
+    auto n = length(env, indices);
+    require(n == length(env, replies) && n <= 8192, "Reply indices");
+    auto values = strings(env, replies, MobileLimits::reply, MobileLimits::replyBatch);
+    std::vector<jint> keys(n);
+    if (n) env->GetIntArrayRegion(indices, 0, n, keys.data());
+    check(env);
+    std::vector<IndexedReply> indexed;
+    for (int i = 0; i < n; ++i) indexed.push_back({size_t(keys[i]), std::move(values[i])});
+    return indexed;
+}
+
 TranslateProvider externalProvider(JNIEnv* env, jbyteArray key) {
     using enum TranslateProvider;
     auto name = utf8ToStr(bytes(env, key, 32));
@@ -247,7 +259,7 @@ int selfTest(const std::string& glossary) {
     engine.loadGlossary(glossary);
     auto raw = utf8ToStr(glossary);
     auto terms = GlossaryMatcher(raw).translationTerms(raw);
-    require(terms.size() == 1052, "Glossary");
+    require(terms.size() == 1055, "Glossary");
     std::vector<uint8_t> pixels(960 * 540 * 4, 64);
     for (size_t i = 3; i < pixels.size(); i += 4) pixels[i] = 255;
     FrameView frame{pixels, 960, 540, 3840};
@@ -387,17 +399,17 @@ NATIVE(jbyteArray, nativeSubmitTranslations)(JNIEnv* env, jobject, jlong h, jlon
 NATIVE(jbyteArray, nativeCompleteUi)(JNIEnv* env, jobject, jlong h, jlong id, jintArray indices,
                                      jobjectArray replies, jint status) {
     return boundary<jbyteArray>(env, [&] {
-        auto n = length(env, indices);
-        require(n == length(env, replies) && n <= 8192, "Reply indices");
         require(status == wire::COMPLETE || status == wire::PARTIAL, "Reply status");
-        auto values = strings(env, replies, MobileLimits::reply, MobileLimits::replyBatch);
-        std::vector<jint> keys(n);
-        if (n) env->GetIntArrayRegion(indices, 0, n, keys.data());
-        check(env);
-        std::vector<IndexedReply> indexed;
-        for (int i = 0; i < n; ++i) indexed.push_back({size_t(keys[i]), std::move(values[i])});
+        auto indexed = indexedReplies(env, indices, replies);
         auto finalStatus = status == wire::COMPLETE ? UiStatus::Complete : UiStatus::Partial;
         return encode(env, session(h).engine.completeUi(id, indexed, finalStatus).json());
+    });
+}
+NATIVE(void, nativeCacheCancelledUi)(JNIEnv* env, jobject, jlong h, jlong id, jintArray indices,
+                                     jobjectArray replies) {
+    boundary(env, [&] {
+        session(h).engine.cacheCancelledUi(id, indexedReplies(env, indices, replies));
+        return 0;
     });
 }
 NATIVE(void, nativeCommit)(JNIEnv* env, jobject, jlong h, jlong id) {
@@ -487,10 +499,12 @@ NATIVE(jint, nativeClassifyV1)(JNIEnv* env, jclass, jbyteArray key, jint status,
 }
 
 #define PLAMO(type, name) extern "C" JNIEXPORT type JNICALL Java_dev_miltkozi_madodra_OnDevicePlamoNative_##name
-PLAMO(jobject, run)(JNIEnv* env, jclass, jbyteArray dir, jbyteArray model, jboolean automatic, jbyteArray prompt) {
+PLAMO(jobject, run)(JNIEnv* env, jclass, jbyteArray dir, jbyteArray model, jboolean automatic, jbyteArray prompt,
+                    jint maxTokens) {
     return boundary<jobject>(env, [&] {
+        require(maxTokens > 0 && maxTokens <= 512, "Invalid token limit");
         auto result = plamo::run(bytes(env, dir, 4096), bytes(env, model, 4096),
-                                 automatic == JNI_TRUE, bytes(env, prompt, 4 * 1024 * 1024));
+                                 automatic == JNI_TRUE, bytes(env, prompt, 4 * 1024 * 1024), maxTokens);
         auto type = env->FindClass("dev/miltkozi/madodra/PlamoResult");
         check(env);
         auto ctor = env->GetMethodID(type, "<init>", "([BLjava/lang/String;JJJIIZLjava/lang/String;)V");

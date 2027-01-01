@@ -12,6 +12,12 @@ internal fun Mode.releaseIfParked(reset: () -> Unit) {
     if (this == Mode.HIDDEN || this == Mode.UI_IDLE) reset()
 }
 
+// Retire inference before cadence, diagnostics or layer work on the projection queue.
+internal fun CaptureGeneration.retireFor(decision: Decision) {
+    if (decision.clear) select(0)
+    else if (decision.cancelledTicket != 0L) retire(decision.cancelledTicket)
+}
+
 internal enum class FrameRead {
     NO_IMAGE, FRESH, REJECTED;
 
@@ -166,6 +172,7 @@ internal class FrameReader(
             // Only this frame queue acquires the slot. The worker can only
             // release it, so a free slot stays free through handoff.
             val decision = read(core, frame, runner.available && cadence.allowOcr(sampledAt, thermalStatus()))
+            id.retireFor(decision)
             val now = SystemClock.elapsedRealtime()
             cadence.observe(decision, now, decision.ticket == 0L && decision.crop == null && frame.isDark())
             trace.observe(decision, now)
@@ -175,11 +182,8 @@ internal class FrameReader(
         }
 
         private fun updateLayer(decision: Decision, frame: Plane) {
-            id.retire(decision.cancelledTicket)
-            if (decision.clear) {
-                id.select(0)
-                if (!scan && !decision.hudChanged) publisher.clear(id, frame.w, frame.h, decision.hudRevision)
-            }
+            if (decision.clear && !scan && !decision.hudChanged)
+                publisher.clear(id, frame.w, frame.h, decision.hudRevision)
             if (decision.hudChanged && id.active) {
                 val snapshot = core.readBattleSnapshot(decision.hudRevision)
                 publisher.publishSnapshot(id, decision.hudRevision, snapshot, frame, decision.battle)
@@ -189,6 +193,7 @@ internal class FrameReader(
         // Both validation and post-commit observation can consume a HUD change.
         private fun observeOnly(frame: Plane): Decision {
             val check = read(core, frame, false)
+            id.retireFor(check)
             val now = SystemClock.elapsedRealtime()
             cadence.observe(check, now)
             trace.observe(check, now)

@@ -73,6 +73,10 @@ struct MobileEngine::State {
     // Publish a whole batch by swap. Materialize it before the next read,
     // keeping the batch intact if any individual Cache::set throws.
     PendingWrites committedWrites;
+    // A frame change destroys the job before translation workers drain. Keep
+    // only the indexed UI sources until commit, glossary change or next OCR.
+    uint64_t uiTicket{};
+    std::vector<std::string> uiInputs;
     void prepareCache(){
         for(const auto& [key,value]:committedWrites)cache.set(key,value);
         committedWrites.clear();
@@ -149,16 +153,12 @@ struct MobileEngine::State {
             throw;
         }
         committedWrites.swap(j.writes);
+        uiInputs.clear();
         job.reset();
     }
 
-    template<class Reply=IndexedReply>
-    MobileBatch publish(std::span<const Reply> replies,UiStatus status,Clock::time_point now){
-        auto& j=*job;
-        require(j.phase==JobPhase::AwaitingReply,"Unexpected completion");
-        const size_t count=std::visit([](const auto& work){return work.count();},j.payload);
-        const bool partial=status==UiStatus::Partial;
-        require(partial?(j.ui() && replies.size()<count):replies.size()==count,"Translation count mismatch");
+    template<class Reply>
+    static std::vector<Str> decodeReplies(std::span<const Reply> replies,size_t count){
         // Borrow both ordered and indexed input. Check the whole byte budget
         // before allocating answers, decoding UTF-8 or copying any reply.
         auto replyAt=[&](size_t i)->std::pair<size_t,std::string_view>{
@@ -175,6 +175,17 @@ struct MobileEngine::State {
             answers[index]=trim(utf8ToStr(value));
             require(!answers[index].empty(),"Empty translation");
         }
+        return answers;
+    }
+
+    template<class Reply=IndexedReply>
+    MobileBatch publish(std::span<const Reply> replies,UiStatus status,Clock::time_point now){
+        auto& j=*job;
+        require(j.phase==JobPhase::AwaitingReply,"Unexpected completion");
+        const size_t count=std::visit([](const auto& work){return work.count();},j.payload);
+        const bool partial=status==UiStatus::Partial;
+        require(partial?(j.ui() && replies.size()<count):replies.size()==count,"Translation count mismatch");
+        auto answers=decodeReplies(replies,count);
         MobileBatch out{j.id,{},{},true};
         std::visit([&](auto& work){
             using T=std::decay_t<decltype(work)>;
@@ -233,6 +244,7 @@ void MobileEngine::loadGlossary(std::string_view text){
     std::lock_guard lock(state->mutex);
     state->glossary=std::move(snapshot);
     state->cache.clear();
+    state->uiInputs.clear();
     state->committedWrites.clear();
     state->history.clear();
     state->resetCapture();
@@ -352,6 +364,7 @@ MobileBatch MobileEngine::ingestOcr(uint64_t ticket,std::span<const MobileBox> b
         require(boxes.empty(),"Unexpected OCR on retained UI retry");
     auto detections=validateOcr(boxes,s.image);
     s.prepareCache();
+    s.uiInputs.clear();
     auto source=s.sourceFacts.borrow(s.jobFrame,s.profile,s.uiView);
     MobileBatch out{ticket,{},{},false};
     try{
@@ -371,6 +384,10 @@ MobileBatch MobileEngine::ingestOcr(uint64_t ticket,std::span<const MobileBox> b
     }
     j.phase=JobPhase::AwaitingReply;
     if(out.requests.empty())return s.publish({},UiStatus::Complete,now);
+    if(j.ui() && s.options.deferCommit){
+        s.uiTicket=ticket;
+        for(const auto& request:out.requests)s.uiInputs.push_back(request.input);
+    }
     out.nextDueMs=s.ui.delayMs(s.options.mode==DisplayMode::AutoRoute,now);
     return out;
 }
@@ -386,6 +403,17 @@ MobileBatch MobileEngine::completeUi(uint64_t ticket,std::span<const IndexedRepl
     require(state->pending(ticket).ui(),"Expected UI ticket");
     GlossaryScope scope(state->glossary);
     return state->publish(replies,status,now);
+}
+void MobileEngine::cacheCancelledUi(uint64_t ticket,std::span<const IndexedReply> replies){
+    auto& s=*state;
+    std::lock_guard lock(s.mutex);
+    if(ticket!=s.uiTicket || s.uiInputs.empty())return;
+    auto answers=State::decodeReplies(replies,s.uiInputs.size());
+    PendingWrites writes;
+    for(auto& reply:replies)
+        writes.emplace_back(TranslationKeys{}.ui+utf8ToStr(s.uiInputs[reply.index]),std::move(answers[reply.index]));
+    s.committedWrites.swap(writes);
+    s.uiInputs.clear();
 }
 void MobileEngine::deferOcr(uint64_t ticket,int64_t delayMs,Clock::time_point now){
     auto& s=*state;

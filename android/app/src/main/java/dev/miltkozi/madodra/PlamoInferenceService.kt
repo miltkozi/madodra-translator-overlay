@@ -50,12 +50,12 @@ class PlamoInferenceService : Service() {
         }
         override fun cancel(requestId: Long) = interrupt(requestId)
 
-        override fun infer(requestId: Long, automatic: Boolean, prompt: ByteArray): Bundle {
+        override fun infer(requestId: Long, automatic: Boolean, prompt: ByteArray, maxTokens: Int): Bundle {
             val r = nativeCalls.call(if (cold) PLAMO_LOAD_MS else PLAMO_INFER_MS) {
                 cleanup.checkBound()
                 check(requestId == current)
                 OnDevicePlamoNative.run(applicationInfo.nativeLibraryDir.utf8(),
-                    model.absolutePath.utf8(), automatic && htpReady, prompt)
+                    model.absolutePath.utf8(), automatic && htpReady, prompt, maxTokens)
             }
             cold = false
             return Bundle().apply {
@@ -120,7 +120,7 @@ internal class PlamoConnection(private val context: Context) : ServiceConnection
     override fun onBindingDied(name: ComponentName) = onServiceDisconnected(name)
     override fun onNullBinding(name: ComponentName) = onServiceDisconnected(name)
 
-    fun infer(automatic: Boolean, prompt: ByteArray, request: InferenceRequest): PlamoResult {
+    fun infer(automatic: Boolean, prompt: ByteArray, maxTokens: Int, request: InferenceRequest): PlamoResult {
         val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
         while (!ready.await(50, TimeUnit.MILLISECONDS)) {
             request.checkActive()
@@ -129,12 +129,12 @@ internal class PlamoConnection(private val context: Context) : ServiceConnection
         val service = remote ?: throw InferenceLost()
         if (disconnected) throw InferenceLost()
         try {
-            val id = calls.call(PLAMO_UNLOAD_MS + IPC_GRACE_MS) { service.beginRequest() }
-            request.onCancel { runCatching { service.cancel(id) } }
             // Let the service watchdog fire first. Independently bound Binder
             // transport waits so the client session lock is always released.
             val limit = if (cold) PLAMO_LOAD_MS else PLAMO_INFER_MS
-            val b = calls.call(limit + IPC_GRACE_MS) { service.infer(id, automatic, prompt) }
+            val b = calls.infer(request, service, limit + IPC_GRACE_MS) { id ->
+                service.infer(id, automatic, prompt, maxTokens)
+            }
             cold = false
             return PlamoResult(requireNotNull(b.getByteArray("text")), b.getString("backend", ""),
                 b.getLong("load"), b.getLong("prefill"), b.getLong("decode"), b.getInt("input"),

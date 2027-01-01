@@ -176,7 +176,7 @@ struct Engine {
         return true;
     }
 
-    void generate(const std::string& prompt, Result& out) {
+    void generate(const std::string& prompt, int maxTokens, Result& out) {
         const auto start = Clock::now();
         const auto memory = api.llama_get_memory(ctx);
         if (!memory) { out.error = "memory"; return; }
@@ -197,7 +197,7 @@ struct Engine {
         out.prefillMs = elapsed(start);
         const auto decoding = Clock::now();
         const int count = api.llama_vocab_n_tokens(vocab);
-        const int limit = std::min(512, contextSize - n);
+        const int limit = std::min(maxTokens, contextSize - n);
         auto& text = out.text;
         while (!stopped && out.generatedTokens < limit) {
             const auto token = static_cast<llama_token>(std::max_element(logits, logits + count) - logits);
@@ -218,6 +218,9 @@ struct Engine {
                 break;
             }
             logits = decode(&token, 1, n + out.generatedTokens - 1);
+            // Like prefill, an interrupted decode returns null. Keep the warm
+            // model and context; the next prompt clears the KV cache.
+            if (stopped) break;
             if (!logits) { out.error = "decode"; break; }
         }
         out.decodeMs = elapsed(decoding);
@@ -225,17 +228,18 @@ struct Engine {
 } engine;
 } // namespace
 
-Result run(const std::string& dir, const std::string& file, bool automatic, const std::string& prompt) {
+Result run(const std::string& dir, const std::string& file, bool automatic, const std::string& prompt, int maxTokens) {
     std::lock_guard lock(serial);
     Result out;
     const auto start = Clock::now();
     try {
-        api.load(dir, automatic);
-        if (!stopped && engine.load(file, automatic)) {
+        if (!stopped) api.load(dir, automatic);
+        if (!stopped && !engine.load(file, automatic)) out.error = "load";
+        else if (!stopped) {
             out.loadMs = elapsed(start);
             out.backend = engine.htp ? "Hexagon HTP NPU" : "ARM64 CPU";
-            if (!prompt.empty()) engine.generate(prompt, out);
-        } else out.error = "load";
+            if (!prompt.empty() && !stopped) engine.generate(prompt, maxTokens, out);
+        }
     } catch (...) {
         out.error = "native";
     }
@@ -256,7 +260,7 @@ void unload() {
 } // namespace plamo
 #else
 namespace plamo {
-Result run(const std::string&, const std::string&, bool, const std::string&) {
+Result run(const std::string&, const std::string&, bool, const std::string&, int) {
     Result out;
     out.error = "ARM64 Android required";
     return out;

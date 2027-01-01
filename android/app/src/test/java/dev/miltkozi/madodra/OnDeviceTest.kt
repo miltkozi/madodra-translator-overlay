@@ -47,7 +47,7 @@ class OnDeviceTest {
 
     @Test fun hostJniReportsUnavailableWithoutLlama() {
         OnDevicePlamoNative.resetCancellation()
-        val result = OnDevicePlamoNative.run("dir".utf8(), "model".utf8(), true, "こんにちは".utf8())
+        val result = OnDevicePlamoNative.run("dir".utf8(), "model".utf8(), true, "こんにちは".utf8(), 48)
         assertEquals("ARM64 Android required", result.error)
         assertEquals("", result.text)
         assertFalse(result.cancelled)

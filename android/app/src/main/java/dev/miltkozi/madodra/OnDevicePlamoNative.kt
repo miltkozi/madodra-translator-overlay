@@ -22,7 +22,8 @@ internal class PlamoResult(
 
 internal object OnDevicePlamoNative {
     init { System.loadLibrary("madodra_android") }
-    @JvmStatic external fun run(dir: ByteArray, model: ByteArray, automatic: Boolean, prompt: ByteArray): PlamoResult
+    @JvmStatic external fun run(dir: ByteArray, model: ByteArray, automatic: Boolean, prompt: ByteArray,
+                                maxTokens: Int): PlamoResult
     @JvmStatic external fun resetCancellation()
     @JvmStatic external fun cancel()
     @JvmStatic external fun unload()

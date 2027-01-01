@@ -215,8 +215,9 @@ internal class FrameJobRunner(
                         else List(identity.length()) { identity.getString(it) }
                     var retryDelay: Long? = null
                     var attempted = false
-                    partial = requireNotNull(translator).translateUi(requests,
-                        sources, id, ticket, retry = { ms, sent -> retryDelay = ms; attempted = sent }) { answers, status ->
+                    partial = requireNotNull(translator).translateUi(requests, sources, id, ticket,
+                        retry = { ms, sent -> retryDelay = ms; attempted = sent },
+                        cacheCancelled = { core.cacheCancelledUi(ticket, it) }) { answers, status ->
                         batchAt = SystemClock.elapsedRealtime()
                         batch = id.withTicket(ticket) { core.completeUi(ticket, answers, status, retryDelay, attempted) }
                         verifyAndCommit()
