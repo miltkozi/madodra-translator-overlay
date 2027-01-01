@@ -1,4 +1,5 @@
 #include <jni.h>
+#include "local_plamo.h"
 #include "portable/mobile_engine.h"
 #include "portable/unicode.h"
 #include "portable/protocol_json.h"
@@ -483,4 +484,29 @@ NATIVE(jint, nativeClassifyV1)(JNIEnv* env, jclass, jbyteArray key, jint status,
         if (size_t(length(env, detail)) <= protocol::errorLimit) data = bytes(env, detail, protocol::errorLimit);
         return failureId(protocol::classify(provider, status, data));
     });
+}
+
+#define PLAMO(type, name) extern "C" JNIEXPORT type JNICALL Java_dev_miltkozi_madodra_OnDevicePlamoNative_##name
+PLAMO(jobject, run)(JNIEnv* env, jclass, jbyteArray dir, jbyteArray model, jboolean automatic, jbyteArray prompt) {
+    return boundary<jobject>(env, [&] {
+        auto result = plamo::run(bytes(env, dir, 4096), bytes(env, model, 4096),
+                                 automatic == JNI_TRUE, bytes(env, prompt, 4 * 1024 * 1024));
+        auto type = env->FindClass("dev/miltkozi/madodra/PlamoResult");
+        check(env);
+        auto ctor = env->GetMethodID(type, "<init>", "([BLjava/lang/String;JJJIIZLjava/lang/String;)V");
+        check(env);
+        auto text = encode(env, result.text); // Standard UTF-8, including supplementary characters.
+        auto backend = env->NewStringUTF(result.backend.c_str());
+        check(env);
+        auto error = env->NewStringUTF(result.error.c_str());
+        check(env);
+        return env->NewObject(type, ctor, text, backend, jlong(result.loadMs), jlong(result.prefillMs),
+            jlong(result.decodeMs), jint(result.promptTokens), jint(result.generatedTokens),
+            jboolean(result.cancelled), error);
+    });
+}
+PLAMO(void, resetCancellation)(JNIEnv*, jclass) { plamo::resetCancellation(); }
+PLAMO(void, cancel)(JNIEnv*, jclass) { plamo::cancel(); }
+PLAMO(void, unload)(JNIEnv* env, jclass) {
+    boundary(env, [] { plamo::unload(); return 0; });
 }

@@ -111,6 +111,7 @@ internal val OcrSelection.summary: String get() {
 }
 
 internal val Provider.guide get() = when (this) {
+    Provider.ON_DEVICE -> "공식 모델을 한 번 내려받으면 기기에서 번역합니다. 자동 모드는 Hexagon NPU를 먼저 시도하고, 사용할 수 없으면 CPU로 전환합니다."
     Provider.PLAMO -> "직접 실행한 PLaMo 서버 주소를 입력하세요. 서버가 없다면 위 목록에서 다른 번역 서비스를 선택하세요."
     Provider.PFN_PLAMO -> "PFN에서 발급받은 API 키로 PLaMo를 사용합니다. HTTPS 주소를 입력하세요."
     Provider.OPENAI -> "OpenAI 호환 서비스의 주소, 모델 이름과 API 키를 입력하세요. 기본 주소는 OpenRouter입니다."

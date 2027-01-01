@@ -7,6 +7,26 @@ import java.util.concurrent.CancellationException
 // Each restart gets a new instance. A cancelled generation can never become current again.
 internal class CaptureGeneration {
     private val calls = mutableSetOf<Call>()
+    private var cancelLocal: (() -> Unit)? = null
+    private var trimming = false
+
+    @Synchronized fun trimLocal() { trimming = true; cancelLocal?.invoke() }
+    @Synchronized fun resumeLocal() { trimming = false }
+
+    // Only a single local decode runs at once. Register before entering JNI,
+    // so invalidation in the handoff window cannot be lost to a flag reset.
+    fun <T> local(ticket: Long, cancel: () -> Unit, action: () -> T): T {
+        withTicket(ticket) {
+            if (trimming) throw CancellationException()
+            check(cancelLocal == null)
+            cancelLocal = cancel
+        }
+        return try {
+            action().also { if (!valid(ticket)) throw CancellationException() }
+        } finally {
+            synchronized(this) { cancelLocal = null }
+        }
+    }
     @Volatile var active = true
         private set
     @Volatile var current = 0L
@@ -63,6 +83,7 @@ internal class CaptureGeneration {
         if (!active) return false
         if (current != ticket) {
             current = ticket
+            cancelLocal?.invoke()
             calls.forEach { it.cancel() }
         }
         return true
@@ -70,6 +91,7 @@ internal class CaptureGeneration {
 
     @Synchronized fun invalidate() {
         active = false
+        cancelLocal?.invoke()
         calls.forEach { it.cancel() }
     }
 
@@ -92,7 +114,8 @@ internal class CaptureGeneration {
 
 internal val Failure.localToLabel get() = this == Failure.Input || this == Failure.Protocol
 internal val Failure.authoritative get() = suspends || this == Failure.RateLimit
-internal val Failure.suspends get() = this == Failure.Auth || this == Failure.Quota || this == Failure.Endpoint
+internal val Failure.suspends get() = this == Failure.Auth || this == Failure.Quota || this == Failure.Endpoint ||
+    this == Failure.OnDevice || this == Failure.ModelDamaged
 
 /** One instance per provider configuration. The service runs batches serially on its worker. */
 internal class FailureGate(private val nowMs: () -> Long = { System.nanoTime() / 1_000_000 }) {
@@ -127,7 +150,8 @@ internal class FailureGate(private val nowMs: () -> Long = { System.nanoTime() /
 
     fun retryDelay(inputs: List<String>, batch: UiReplies): Long {
         val now = nowMs()
-        if (batch.budgetFull) return 900L
+        // Zero parks untranslated UI rows and HUD bands indefinitely.
+        if (batch.budgetFull || batch.localDeferred) return 900L
         return inputs.mapNotNull { labels[it]?.until }.filter { it != Long.MAX_VALUE }
             .minOrNull()?.let { (it - now).coerceAtLeast(1L) } ?: 0L
     }
@@ -199,9 +223,16 @@ internal class UiReplies(private val inputs: List<String>, private val blocked: 
     private var failedIndex = Int.MAX_VALUE
     var budgetFull = false
         private set
+    var localDeferred = false
+        private set
     var failure: TranslationError? = null
         private set
     val values = mutableListOf<IndexedReply>()
+
+    @Synchronized fun deferLocal() {
+        reserved -= REPLY_LIMIT
+        localDeferred = true
+    }
 
     @Synchronized fun claim(): Int? {
         if (failure?.kind?.localToLabel == false) return null

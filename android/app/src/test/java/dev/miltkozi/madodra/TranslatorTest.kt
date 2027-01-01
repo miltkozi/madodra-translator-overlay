@@ -32,6 +32,7 @@ class TranslatorTest {
     // Only the transport is injected here. The device suite exercises the actual native URL policy.
     private fun client(p: Provider, region: String = "", pro: Boolean = false, probeMs: Long = 6000): Translator {
         val (path, probe) = when (p) {
+            Provider.ON_DEVICE -> error("On-device translation has no HTTP transport")
             Provider.PLAMO -> "/v1/chat/completions" to "/health"
             Provider.PFN_PLAMO -> "/v1/chat/completions".let { it to it }
             Provider.OPENAI -> "/api/v1/chat/completions" to "/api/v1/key"

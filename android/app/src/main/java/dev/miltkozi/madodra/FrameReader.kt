@@ -35,6 +35,7 @@ internal interface FrameStream {
     val inPlace: Boolean
     fun started(decision: Decision, frame: Plane, now: Long)
     fun verify(lines: List<Line>): Boolean
+    fun watchScan(ticket: Long, lines: List<Line>)
     fun refreshBattle()
     fun published(ticket: Long, count: Int, dueAt: Long)
     fun failed(ticket: Long)
@@ -144,8 +145,7 @@ internal class FrameReader(
                 if (!id.active || read == FrameRead.REJECTED) return
                 val fresh = read == FrameRead.FRESH
                 if (scan && fresh) {
-                    // Keep this reader attached for one final comparison. Its later
-                    // images are never fed into OCR or copied over the clean source.
+                    // Later comparisons must never overwrite the clean OCR source.
                     publisher.clear(id, sw, sh)
                 }
                 val frame = session.plane
@@ -202,19 +202,45 @@ internal class FrameReader(
 
         override fun started(decision: Decision, frame: Plane, now: Long) = cadence.started(decision, frame, now)
 
+        private var scanWatch: FrozenWatch? = null
+
+        private fun scanChanged(lines: List<Line>): Boolean {
+            val frame = session.plane ?: return true
+            val watch = scanWatch ?: FrozenWatch(frame.w, frame.h, emptyList())
+            return session.readLatest { image ->
+                if (image.width != frame.w || image.height != frame.h) return@readLatest true
+                val p = image.planes[0]
+                val pill = overlay?.controlsForFrame()?.mask?.let { area.mask(it, frame.w, frame.h) }
+                watch.changedBeforeCommit(lines, pill, ScanPixels(frame.bytes, frame.row, frame.pixel),
+                    ScanPixels(p.buffer, p.rowStride, p.pixelStride))
+            } == true
+        }
+
+        override fun watchScan(ticket: Long, lines: List<Line>) {
+            frames.post {
+                if (!id.valid(ticket)) return@post
+                val frame = session.plane ?: return@post
+                scanWatch = FrozenWatch(frame.w, frame.h, emptyList())
+                fun checkFrame() {
+                    if (scanWatch == null || !id.valid(ticket)) return
+                    try {
+                        if (scanChanged(lines)) {
+                            scanWatch = null
+                            id.retire(ticket)
+                            session.detach()
+                            publisher.scanChanged(id)
+                        } else frames.postDelayed(::checkFrame, 150L)
+                    } catch (_: Exception) { session.failCapture(id) }
+                }
+                checkFrame()
+            }
+        }
+
         // Called synchronously on the projection queue immediately before commit.
         override fun verify(lines: List<Line>): Boolean {
             if (scan) {
-                // Polling stopped at handoff. The retained plane is still the clean OCR source.
-                val frame = session.plane ?: return false
-                val watch = FrozenWatch(frame.w, frame.h, emptyList())
-                val changed = session.readLatest { image ->
-                    if (image.width != frame.w || image.height != frame.h) return@readLatest true
-                    val p = image.planes[0]
-                    val pill = overlay?.controlsForFrame()?.mask?.let { area.mask(it, frame.w, frame.h) }
-                    watch.changedBeforeCommit(lines, pill, ScanPixels(frame.bytes, frame.row, frame.pixel),
-                        ScanPixels(p.buffer, p.rowStride, p.pixelStride))
-                } == true
+                val changed = scanChanged(lines)
+                scanWatch = null
                 session.detach()
                 return !changed
             }
@@ -239,7 +265,8 @@ internal class FrameReader(
         }
 
         override fun slotReleased() {
-            if (!scan) frames.post { if (id.active) cadence.slotReleased(thermalStatus()) }
+            if (scan) frames.post { scanWatch = null }
+            else frames.post { if (id.active) cadence.slotReleased(thermalStatus()) }
         }
     }
 }

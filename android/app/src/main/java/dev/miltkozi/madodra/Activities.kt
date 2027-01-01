@@ -342,7 +342,7 @@ class MainActivity : Screen() {
             stopService(stopIntent)
             guide("번역을 중지했습니다.")
         }
-        label("글자는 기기에서 인식하며 인식한 글자와 문맥, 해당 용어만 선택한 서버로 보냅니다. 민감한 화면에서는 공유를 중지하세요.", 13f)
+        server.bindPrivacyNotice(label("", 13f))
     }
 
     internal fun saveAdvanced(start: ServerChecks.Request? = null) {

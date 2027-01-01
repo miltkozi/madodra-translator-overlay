@@ -9,6 +9,20 @@ import androidx.core.widget.doAfterTextChanged
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.materialswitch.MaterialSwitch
 
+internal fun privacyNotice(saved: Provider, draft: Provider): String {
+    fun processing(p: Provider) = if (p == Provider.ON_DEVICE)
+        "기기 안에서 오프라인으로 번역합니다."
+    else "인식한 글자와 문맥, 해당 용어만 선택한 서버로 보냅니다."
+    return buildString {
+        append("저장된 설정 · ").append(processing(saved))
+        if (draft != saved) {
+            append("\n선택한 방식을 저장하고 새로 공유하면 ").append(processing(draft))
+            append(" 선택만으로 진행 중인 공유 방식은 바뀌지 않습니다.")
+        }
+        append("\n민감한 화면에서는 공유를 중지하세요.")
+    }
+}
+
 internal class ServerForm(private val host: MainActivity, state: Bundle?) {
     private val settings get() = host.settings
     private val result get() = host.result
@@ -20,10 +34,22 @@ internal class ServerForm(private val host: MainActivity, state: Bundle?) {
     private lateinit var editor: View
     private lateinit var picker: Spinner
     private lateinit var hint: TextView
+    private var privacyNotice: TextView? = null
+
+    fun bindPrivacyNotice(label: TextView) {
+        privacyNotice = label
+        updatePrivacyNotice()
+    }
+
+    private fun updatePrivacyNotice() {
+        privacyNotice?.text = privacyNotice(settings.selected, provider)
+    }
     private lateinit var url: EditText
     private lateinit var model: EditText
     private lateinit var region: EditText
     private lateinit var key: EditText
+    private lateinit var local: OnDevicePanel
+    private lateinit var probe: MaterialButton
     private lateinit var pro: MaterialSwitch
     private lateinit var forget: View
     private lateinit var trial: TextView
@@ -31,9 +57,9 @@ internal class ServerForm(private val host: MainActivity, state: Bundle?) {
     private val refreshLater = Runnable { refresh() }
     private val card = with(host) {
         section(card = true) {
-            heading = label("2단계 · 번역 서버 확인 중…", 18f, lavender)
+            heading = label("2단계 · 번역 설정 확인 중…", 18f, lavender)
             warning = label("", 14f, 0xffffcc99.toInt())
-            toggle = secondary("서버 설정 변경") {
+            toggle = secondary("번역 설정 변경") {
                 editing = !editing
                 if (!editing) {
                     picker.setSelection(settings.selected.ordinal)
@@ -61,7 +87,8 @@ internal class ServerForm(private val host: MainActivity, state: Bundle?) {
                     importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
                     imeOptions = imeOptions or android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
                 }
-                button("저장 및 연결 테스트") { save(test = true) }
+                local = OnDevicePanel(host) { if (provider == Provider.ON_DEVICE) refresh() }
+                probe = button("저장 및 연결 테스트") { save(test = true) }
                 secondary("저장") { save(test = false) }
                 forget = secondary("저장 키 삭제") {
                     checks.invalidate()
@@ -89,6 +116,8 @@ internal class ServerForm(private val host: MainActivity, state: Bundle?) {
         val isPro = state?.getBoolean("deeplPro", address == DEEPL_PRO) ?: (address == DEEPL_PRO)
         show(saved.copy(url = serverAddress(provider, address, isPro),
             model = state?.getString("model") ?: saved.model, region = state?.getString("region") ?: saved.region))
+        if (provider == Provider.ON_DEVICE && state != null)
+            local.accel = OnDeviceAccel.fromKey(state.getString(OnDeviceAccel.PREFERENCE, saved.accel.name))
         picker.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
             override fun onItemSelected(parent: AdapterView<*>, v: View?, position: Int, id: Long) {
                 val selected = Provider.entries[position]
@@ -112,6 +141,7 @@ internal class ServerForm(private val host: MainActivity, state: Bundle?) {
     fun saveState(out: Bundle) {
         out.putBoolean("serverEditing", editing)
         out.putString("server", provider.key)
+        if (provider == Provider.ON_DEVICE) out.putString(OnDeviceAccel.PREFERENCE, local.accel.name)
         // Never put the API key in the view hierarchy or saved state.
         val address = config().url
         if (address.length <= 2048) out.putString("url", address)
@@ -122,6 +152,7 @@ internal class ServerForm(private val host: MainActivity, state: Bundle?) {
 
     private fun show(c: Configuration) {
         provider = c.provider
+        updatePrivacyNotice()
         key.text.clear()
         url.setText(c.url)
         model.setText(c.model)
@@ -131,11 +162,17 @@ internal class ServerForm(private val host: MainActivity, state: Bundle?) {
         url.isVisible = provider.defaultModel.isNotEmpty()
         model.isVisible = url.isVisible
         region.isVisible = provider == Provider.AZURE
+        val offline = provider == Provider.ON_DEVICE
+        local.view.isVisible = offline
+        if (offline) local.accel = c.accel
+        key.isVisible = !offline
+        probe.isVisible = !offline
         hint.text = provider.guide
     }
 
     private fun config(): Configuration {
         val p = provider
+        if (p == Provider.ON_DEVICE) return Configuration(p, accel = local.accel)
         val address = serverAddress(p, url.text.toString(), pro.isChecked)
         val selectedModel = model.text.toString().trim()
         return if (p == Provider.PFN_PLAMO)
@@ -176,7 +213,8 @@ internal class ServerForm(private val host: MainActivity, state: Bundle?) {
                 display(status)
                 if (request.begin) {
                     if (ready) host.saveAdvanced(request)
-                    else host.guide(if (status.key == StoredKey.DAMAGED) DAMAGED_KEY_GUIDE
+                    else host.guide(if (provider == Provider.ON_DEVICE) "2단계에서 모델을 설치하고 가속기 설정을 저장하세요."
+                        else if (status.key == StoredKey.DAMAGED) DAMAGED_KEY_GUIDE
                         else "2단계에서 번역 서버를 선택하고 필요한 정보를 저장해 주세요.", card)
                 }
             }
@@ -184,9 +222,10 @@ internal class ServerForm(private val host: MainActivity, state: Bundle?) {
     }
 
     private fun display(status: ServerState) {
+        updatePrivacyNotice()
         val damaged = status.key == StoredKey.DAMAGED
         val collapsed = status.collapsed(editing) && key.text.isBlank() && !settings.needsRepair
-        heading.text = if (collapsed) "✅ 2단계 · ${provider.title} 연결 준비됨" else "2단계 · 번역 서버"
+        heading.text = if (collapsed) "✅ 2단계 · ${provider.title} 준비됨" else "2단계 · 번역 방식"
         heading.setTextColor(if (collapsed) readyGreen else lavender)
         val orphaned = status.key == StoredKey.ORPHANED
         warning.text = when {
@@ -196,7 +235,7 @@ internal class ServerForm(private val host: MainActivity, state: Bundle?) {
         }
         warning.isVisible = damaged || orphaned || settings.needsRepair
         toggle.isVisible = editing || collapsed
-        toggle.text = if (editing) "변경 취소" else "서버 설정 변경"
+        toggle.text = if (editing) "변경 취소" else "번역 설정 변경"
         trial.isVisible = provider == Provider.PFN_PLAMO && (!collapsed || config().model == provider.defaultModel)
         editor.isVisible = !collapsed
         forget.isVisible = status.hasKey
@@ -219,7 +258,7 @@ internal class ServerForm(private val host: MainActivity, state: Bundle?) {
             if (test) {
                 MobileCore().use { settings.backend(it).use { backend -> backend.probe() } }
                 "연결 성공 · ${c.provider.title}"
-            } else "서버 저장 완료 · 다음 공유부터 적용"
+            } else "번역 설정 저장 완료 · 다음 공유부터 적용"
         }) { success ->
             editing = !success || c != config() || key.text.isNotEmpty()
             refresh()

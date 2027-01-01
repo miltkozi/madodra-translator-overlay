@@ -156,7 +156,7 @@ class OnnxMobileOcrTest {
     }
 
     private fun fixture(name: String): Fixture {
-        val fixture = File("../../qa/$name")
+        val fixture = File(System.getProperty("madodra.qa", "../../qa"), name)
         org.junit.Assume.assumeTrue("Optional OCR fixture unavailable: $name", fixture.isFile)
         // The Android test compile classpath omits the host JDK's ImageIO.
         val image = Class.forName("javax.imageio.ImageIO").getMethod("read", File::class.java).invoke(null, fixture)

@@ -34,17 +34,17 @@ class QnnDetectorTest {
 
     @Test fun bothFastRpcPathsPreferCacheAndRetainSearchEntriesOnce() {
         val env = mutableMapOf("DSP_LIBRARY_PATH" to "/dsp;/cache;;/dsp;/vendor",
-            "ADSP_LIBRARY_PATH" to "/vendor;/system;/vendor")
+            "ADSP_LIBRARY_PATH" to "/vendor:/system;/vendor")
         var writes = 0
         repeat(2) {
-            configureDspPaths("/cache", env::get) { key, value -> env[key] = value; writes++ }
+            configureDspPaths("/htp", "/cache", env::get) { key, value -> env[key] = value; writes++ }
         }
         assertEquals(2, writes)
-        assertEquals("/cache;/dsp;/vendor", env["DSP_LIBRARY_PATH"])
-        assertEquals("/cache;/vendor;/system", env["ADSP_LIBRARY_PATH"])
+        assertEquals("/htp;/cache;/vendor/lib/rfsa/adsp;/vendor/dsp/cdsp;/dsp;/vendor", env["DSP_LIBRARY_PATH"])
+        assertEquals("/htp;/cache;/vendor/lib/rfsa/adsp;/vendor/dsp/cdsp;/vendor;/system", env["ADSP_LIBRARY_PATH"])
         env.remove("DSP_LIBRARY_PATH")
-        configureDspPaths("/cache", env::get) { key, value -> env[key] = value }
-        assertEquals("/cache;/vendor;/system", env["DSP_LIBRARY_PATH"])
+        configureDspPaths("/htp", "/cache", env::get) { key, value -> env[key] = value }
+        assertEquals(env["ADSP_LIBRARY_PATH"], env["DSP_LIBRARY_PATH"])
     }
 
     @Test fun socVendorHasPriorityAndUnknownDevicesUseHardwareAndBoard() {

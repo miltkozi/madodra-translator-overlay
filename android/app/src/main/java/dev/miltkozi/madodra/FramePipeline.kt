@@ -27,8 +27,9 @@ internal class FramePipeline(
     private val runner = FrameJobRunner(context, session.frames, core, trace, publisher, jobs)
     private val reader = FrameReader(session, core, verifier, layers, thermalStatus, diagnostic, trace, runner, publisher)
 
-    fun initialize(settings: Settings) = runner.initialize(settings)
+    fun initialize(settings: Settings, generation: CaptureGeneration) = runner.initialize(settings, generation)
     fun probeCleared() = publisher.cleared()
+    fun trim() = runner.trim()
     fun close() = runner.close()
 
     fun start(id: CaptureGeneration, w: Int, h: Int) {

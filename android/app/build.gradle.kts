@@ -48,6 +48,25 @@ val extractQnnAssets by tasks.registering(Sync::class) {
         }
     }
 }
+val htpAssets = layout.buildDirectory.dir("generated/htpAssets")
+val generateHtpManifest by tasks.registering {
+    val dir = file("src/main/assets/htp")
+    val target = htpAssets.map { it.file("htp/manifest.txt") }
+    inputs.dir(dir)
+    outputs.file(target)
+    doLast {
+        val names = listOf(73, 75, 79, 81).map { "libggml-htp-v$it.so" }
+        check(dir.listFiles().orEmpty().map { it.name }.sorted() == names)
+        target.get().asFile.printWriter().use { manifest ->
+            for (name in names) {
+                val skel = dir.resolve(name)
+                check(skel.length() > 0)
+                val hash = MessageDigest.getInstance("SHA-256").digest(skel.readBytes())
+                manifest.println("$name ${skel.length()} ${hash.joinToString("") { "%02x".format(it) }}")
+            }
+        }
+    }
+}
 val schemaDir = layout.buildDirectory.dir("generated/jniSchema")
 val generateJniSchema by tasks.registering {
     val schema = file("src/main/cpp/jni_schema.def")
@@ -72,7 +91,7 @@ val generateJniSchema by tasks.registering {
         }
     }
 }
-tasks.named("preBuild") { dependsOn(extractEmulatorOrt, extractQnnAssets, generateJniSchema) }
+tasks.named("preBuild") { dependsOn(extractEmulatorOrt, extractQnnAssets, generateHtpManifest, generateJniSchema) }
 
 // Unit tests run on the development machine. Do not load a cross-compiled
 // Android .so or duplicate the provider contract in a JVM-only fallback.
@@ -115,7 +134,7 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
         externalNativeBuild.cmake {
-            arguments += "-DANDROID_STL=c++_static"
+            arguments += "-DANDROID_STL=c++_shared"
             targets += "madodra_android"
         }
     }
@@ -133,14 +152,16 @@ android {
             signingConfig = releaseKey
         }
     }
-    buildFeatures { buildConfig = true }
+    buildFeatures { buildConfig = true; aidl = true }
     sourceSets["main"].apply {
+        aidl.srcDir("src/main/java")
         java.srcDir(schemaDir)
         jniLibs.srcDir(layout.buildDirectory.dir("generated/ortJni"))
         assets.srcDir(layout.buildDirectory.dir("generated/qnnAssets"))
+        assets.srcDir(htpAssets)
     }
     packaging.jniLibs {
-        // QNN dlopens its backends and HTP stubs from nativeLibraryDir.
+        // QNN and ggml dlopen their backends from nativeLibraryDir.
         useLegacyPackaging = true
         excludes += listOf("**/libQnnDsp*.so", "**/libQnnHtpV68*.so", "**/*Skel.so")
     }
@@ -152,7 +173,9 @@ android {
         it.systemProperty("java.library.path", hostJni.get().dir("lib").asFile.absolutePath)
         it.inputs.dir("src/main/assets/ocr_v6_small")
         it.inputs.dir("src/main/assets/ocr_5s")
-        it.inputs.files(fileTree("../../qa") {
+        val qa = file(System.getenv("MADODRA_QA_DIR") ?: "../../qa")
+        it.systemProperty("madodra.qa", qa.absolutePath)
+        it.inputs.files(fileTree(qa) {
             include("s23u_story_half_translated_2026-12-30.png", "story_emiri_gasagasa_raw_2026-12-30.jpg")
         })
     }

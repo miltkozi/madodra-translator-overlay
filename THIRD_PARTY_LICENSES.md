@@ -170,21 +170,48 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ### PLaMo-3-Translate
 
-Preferred Networks, Inc. distributes these Q4_K_M model weights under the [PLaMo Community License](https://huggingface.co/pfnet/plamo-3-translate-8b-GGUF/tree/main/LICENSE). No PLaMo weights are bundled. Setup downloads the user's selection directly from Preferred Networks on Hugging Face after consent.
+Preferred Networks, Inc. distributes these model weights under the [PLaMo Community License](https://huggingface.co/pfnet/plamo-3-translate-8b-GGUF/tree/main/LICENSE). No PLaMo weights are bundled. Setup downloads the user's selection directly from Preferred Networks on Hugging Face after consent.
 
 | Model | Official repository | Filename |
 | --- | --- | --- |
 | 8B | [pfnet/plamo-3-translate-8b-GGUF](https://huggingface.co/pfnet/plamo-3-translate-8b-GGUF) | `plamo-3-translate-8b-Q4_K_M.gguf` |
 | 2B | [pfnet/plamo-3-translate-2b-GGUF](https://huggingface.co/pfnet/plamo-3-translate-2b-GGUF) | `plamo-3-translate-2b-Q4_K_M.gguf` |
 | 0.8B, also available as a draft | [pfnet/plamo-3-translate-0.8b-GGUF](https://huggingface.co/pfnet/plamo-3-translate-0.8b-GGUF) | `plamo-3-translate-0.8b-Q4_K_M.gguf` |
+| 0.8B, Android offline translation | [pfnet/plamo-3-translate-0.8b-GGUF](https://huggingface.co/pfnet/plamo-3-translate-0.8b-GGUF) | `plamo-3-translate-0.8b-Q4_0.gguf` |
 
 ### NVIDIA CUDA 13 runtime
 
 The NVIDIA DLLs are not bundled. For compatible NVIDIA GPUs (sm_75, sm_86, sm_89 or sm_120+ with a CUDA 13 capable driver), setup can obtain missing runtime components directly from NVIDIA's Windows x64 PyPI wheels. It extracts only `cudart64_13.dll` from [nvidia-cuda-runtime 13.5.76](https://pypi.org/project/nvidia-cuda-runtime/13.5.76/) and `cublas64_13.dll`, `cublasLt64_13.dll` from [nvidia-cublas 13.11.0.59](https://pypi.org/project/nvidia-cublas/13.11.0.59/). See the [NVIDIA CUDA EULA](https://docs.nvidia.com/cuda/eula/index.html), including Attachment A on redistributable components. The GPU driver and the separate plamo3-fast server are outside this download.
 
-### llama.cpp Vulkan server
+## llama.cpp and ggml
 
-The ggml authors provide llama.cpp under the [MIT license](https://github.com/ggml-org/llama.cpp/blob/b13504/LICENSE). No llama.cpp binaries are bundled. Setup can download the [official b13504 release](https://github.com/ggml-org/llama.cpp/releases/tag/b13504) for Windows x64 and extract `llama-server.exe` and its runtime DLLs for Vulkan-capable AMD, Intel and NVIDIA GPUs. The package also contains the LLVM OpenMP runtime (`libomp.dll`). See the [LLVM license and exceptions](https://github.com/llvm/llvm-project/blob/main/openmp/LICENSE.TXT).
+The Windows package does not bundle llama.cpp binaries. Setup can download the [official b13504 release](https://github.com/ggml-org/llama.cpp/releases/tag/b13504) for Windows x64 and extract `llama-server.exe` and its runtime DLLs for Vulkan-capable AMD, Intel and NVIDIA GPUs. The download also contains the LLVM OpenMP runtime (`libomp.dll`). See the [LLVM license and exceptions](https://github.com/llvm/llvm-project/blob/main/openmp/LICENSE.TXT).
+
+The Android APK bundles [llama.cpp and ggml](https://github.com/ggml-org/llama.cpp/tree/2836c22f36f803f83b7bf6804f52f3d8ace96562) shared libraries, including the ARM64 CPU and Hexagon backends and DSP programs. The [upstream license](https://github.com/ggml-org/llama.cpp/blob/2836c22f36f803f83b7bf6804f52f3d8ace96562/LICENSE) is included in the APK as [assets/licenses/llama.cpp-LICENSE.txt](android/app/src/main/assets/licenses/llama.cpp-LICENSE.txt).
+
+```text
+MIT License
+
+Copyright (c) 2023-2026 The ggml authors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
 
 ## OCR and scene recognition
 

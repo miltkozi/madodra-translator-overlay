@@ -2,11 +2,16 @@ package dev.miltkozi.madodra
 
 import android.app.*
 import android.content.Intent
+import android.content.ComponentCallbacks2
 import android.content.pm.ServiceInfo
 import android.content.res.Configuration as DeviceConfiguration
 import android.os.*
 import android.widget.Toast
 import java.util.concurrent.Executors
+
+@Suppress("DEPRECATION")
+internal fun shouldTrimPlamo(level: Int) = level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW &&
+    level != ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN
 
 // Main-thread ownership. Display restarts reuse this session, never its startup token.
 internal class CaptureStartup {
@@ -40,6 +45,18 @@ class CaptureService : Service() {
     private var probeDiagnostic = false
     private var announcedAuto = false
     private var generation = CaptureGeneration()
+    private val preferences by lazy { getSharedPreferences("translation", MODE_PRIVATE) }
+    private var captureConfig: Configuration? = null
+    private val providerChanged = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        if (key == "provider" || key == OnDeviceAccel.PREFERENCE) checkProvider()
+    }
+
+    private fun checkProvider() {
+        val before = captureConfig ?: return
+        val now = Settings(this).captureSnapshot().configuration()
+        if ((before.provider == Provider.ON_DEVICE || now.provider == Provider.ON_DEVICE) && before != now)
+            finishWith("번역 설정 변경 · 화면 공유를 다시 시작하세요")
+    }
 
     override fun onBind(intent: Intent?) = null
 
@@ -93,19 +110,25 @@ class CaptureService : Service() {
                 if (!stopping) finishWith(timeoutProbe.report())
             }, 12000)
             val tokenId = startup.begin()
-            jobs.execute { initialize(tokenId) }
+            val settings = if (diagnostic) null else Settings(this).captureSnapshot()
+            if (settings != null) {
+                captureConfig = settings.configuration()
+                preferences.registerOnSharedPreferenceChangeListener(providerChanged)
+                checkProvider()
+            }
+            if (!stopping) jobs.execute { initialize(tokenId, settings) }
         } catch (_: LinkageError) {
             finishWith(NATIVE_FAILURE)
         } catch (_: Exception) { finishWith("화면 공유 시작 실패 · 권한과 설정을 확인하세요") }
         return START_NOT_STICKY
     }
 
-    private fun initialize(token: Any) {
+    private fun initialize(token: Any, settings: Settings?) {
         val failure = try {
             val worker = FramePipeline(this, session, state, verifier, { overlay }, diagnostic,
                 ::restart, ::finishWith, jobs)
             pipeline = worker
-            if (!diagnostic) worker.initialize(Settings(this))
+            if (settings != null) worker.initialize(settings, generation)
             null
         } catch (_: LinkageError) {
             NATIVE_FAILURE
@@ -198,7 +221,18 @@ class CaptureService : Service() {
         requireNotNull(pipeline).start(id, w, h)
     }
 
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (stopping || captureConfig?.provider != Provider.ON_DEVICE || !shouldTrimPlamo(level)) return
+        val id = generation
+        id.trimLocal()
+        jobs.execute {
+            try { pipeline?.trim() } finally { id.resumeLocal() }
+        }
+    }
+
     override fun onDestroy() {
+        preferences.unregisterOnSharedPreferenceChangeListener(providerChanged)
         stopping = true
         startup.stop()
         generation.invalidate()

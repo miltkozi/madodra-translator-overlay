@@ -109,6 +109,15 @@ internal class FramePublisher(
         }
     }
 
+    fun scanChanged(id: CaptureGeneration) {
+        main.post {
+            if (!id.active || state.active != Mode.SCAN_PENDING) return@post
+            state.choose(Mode.UI_IDLE)
+            restart()
+            Toast.makeText(context, "화면이 바뀌었습니다. 다시 스캔하세요.", Toast.LENGTH_SHORT).show()
+        }
+    }
+
     /** This reader can only dismiss the current result. Its pixels never enter MobileCore or OCR. */
     private fun watchFrozen(id: CaptureGeneration, ticket: Long, masks: List<Box>, area: CaptureArea) {
         if (!id.valid(ticket)) return

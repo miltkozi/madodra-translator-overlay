@@ -3,6 +3,12 @@ $repo = Split-Path $PSScriptRoot
 $fastRelative = 'runtime/plamo3-fast'
 $glossary = 'glossaries/madoka_exedra.txt'
 $qnnHtpVersions = 69,73,75,79,81
+$plamoSkels = foreach ($v in 73,75,79,81) { "libggml-htp-v$v.so" }
+$plamoLicense = 'assets/licenses/llama.cpp-LICENSE.txt'
+$plamoLibs = @('libllama.so','libggml.so','libggml-base.so','libggml-hexagon.so','libc++_shared.so')
+foreach ($cpu in '8.0_1','8.2_1','8.2_2','8.6_1','9.0_1','9.2_1','9.2_2') {
+    $plamoLibs += "libggml-cpu-android_armv$cpu.so"
+}
 $releaseScreenshots = @(
     'docs/screenshots/01_story.jpg','docs/screenshots/02_battle_command.jpg',
     'docs/screenshots/03_battle_skill.jpg','docs/screenshots/04_party_formation.jpg',
@@ -104,30 +110,75 @@ function Assert-ApkOcrAssets([IO.Compression.ZipArchive]$Archive) {
 }
 
 function Assert-ApkQnnAssets([IO.Compression.ZipArchive]$Archive) {
-    $manifest = @($Archive.Entries | Where-Object FullName -CEQ 'assets/qnn/hexagon.sha256')
+    $names = foreach ($v in $qnnHtpVersions) { "libQnnHtpV${v}Skel.bin" }
+    Assert-DspManifest $Archive 'QNN' 'assets/qnn/hexagon.sha256' 'assets/hexagon' $names
+}
+
+function Assert-ElfMachine([string]$Path, [byte[]]$Header) {
+    $machine = switch -CaseSensitive -Wildcard ($Path) {
+        'lib/arm64-v8a/*.so' { 183 }
+        'lib/x86_64/*.so' { 62 }
+        'assets/htp/*.so' { 164 }
+        default { throw "Unexpected ELF location: $Path" }
+    }
+    $class = if ($machine -eq 164) { 1 } else { 2 }
+    if ($Header.Length -lt 20 -or [BitConverter]::ToUInt32($Header,0) -ne 0x464C457F -or
+        $Header[4] -ne $class -or $Header[5] -ne 1 -or [BitConverter]::ToUInt16($Header,18) -ne $machine) {
+        throw "Invalid ELF class or e_machine: $Path (expected $machine)"
+    }
+}
+
+function Assert-ApkPlamoAssets([IO.Compression.ZipArchive]$Archive) {
+    $license = @($Archive.Entries | Where-Object FullName -CEQ $plamoLicense)
+    if ($license.Count -ne 1 -or !$license[0].Length) { throw 'Invalid llama.cpp license: missing or duplicate' }
+    $stream = $license[0].Open()
+    try { $hash = (Get-FileHash -InputStream $stream -Algorithm SHA256).Hash }
+    finally { $stream.Dispose() }
+    Assert-Digest "$repo/android/app/src/main/$plamoLicense" $hash
+    Assert-DspManifest $Archive 'HTP' 'assets/htp/manifest.txt' 'assets/htp' $plamoSkels
+    $required = @($plamoLibs | ForEach-Object { "lib/arm64-v8a/$_" }) + 'lib/x86_64/libc++_shared.so'
+    foreach ($path in $required) {
+        $entries = @($Archive.Entries | Where-Object FullName -CEQ $path)
+        if ($entries.Count -ne 1 -or !$entries[0].Length) { throw "Missing or duplicate PLaMo library: $path" }
+    }
+    foreach ($entry in $Archive.Entries) {
+        if ($entry.Name -like 'libggml-htp-*.so' -and
+            ($entry.Name -cnotin $plamoSkels -or $entry.FullName -cne "assets/htp/$($entry.Name)")) {
+            throw "Misplaced DSP library: $entry"
+        }
+        if ($entry.FullName.EndsWith('.so')) {
+            $reader = [IO.BinaryReader]::new($entry.Open())
+            try { Assert-ElfMachine $entry.FullName ($reader.ReadBytes(20)) }
+            finally { $reader.Dispose() }
+        }
+    }
+}
+
+function Assert-DspManifest($Archive, $Kind, $ManifestPath, $Directory, $Names) {
+    $manifest = @($Archive.Entries | Where-Object FullName -CEQ $ManifestPath)
     if ($manifest.Count -ne 1 -or !$manifest[0].Length -or $manifest[0].Length -gt 1024) {
-        throw 'Invalid QNN manifest: missing, duplicate or invalid size'
+        throw "Invalid $Kind manifest: missing, duplicate or invalid size"
     }
     # Match the cache loader's exact filenames and lowercase SHA-256 format.
     $pending = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
-    foreach ($v in $qnnHtpVersions) { [void]$pending.Add("libQnnHtpV${v}Skel.bin") }
+    foreach ($name in $Names) { [void]$pending.Add($name) }
     $reader = [IO.StreamReader]::new($manifest[0].Open(), [Text.UTF8Encoding]::new($false, $true), $false)
     try {
         while ($null -ne ($line = $reader.ReadLine())) {
             if ($line -cnotmatch '^([^ ]+) ([1-9][0-9]*) ([0-9a-f]{64})$' -or !$pending.Remove($Matches[1])) {
-                throw 'Invalid QNN manifest: malformed, unexpected or duplicate entry'
+                throw "Invalid $Kind manifest: malformed, unexpected or duplicate entry"
             }
-            $path = "assets/hexagon/$($Matches[1])"
+            $path = "$Directory/$($Matches[1])"
             $entries = @($Archive.Entries | Where-Object FullName -CEQ $path)
             if ($entries.Count -ne 1 -or $entries[0].Length.ToString() -cne $Matches[2]) {
-                throw "Invalid QNN manifest: missing, duplicate or wrong size for $path"
+                throw "Invalid $Kind manifest: missing, duplicate or wrong size for $path"
             }
             $stream = $entries[0].Open()
             try { $digest = (Get-FileHash -InputStream $stream -Algorithm SHA256).Hash }
             finally { $stream.Dispose() }
-            if ($digest -ne $Matches[3]) { throw "Invalid QNN manifest: SHA-256 mismatch for $path" }
+            if ($digest -ne $Matches[3]) { throw "Invalid $Kind manifest: SHA-256 mismatch for $path" }
         }
-        if ($pending.Count) { throw 'Invalid QNN manifest: missing entry' }
+        if ($pending.Count) { throw "Invalid $Kind manifest: missing entry" }
     } finally { $reader.Dispose() }
 }
 
@@ -139,8 +190,10 @@ function Assert-ApkElfAlignment([IO.Compression.ZipArchive]$Archive) {
         $reader = [IO.BinaryReader]::new($entry.Open())
         try { $header = $reader.ReadBytes(65536) }
         finally { $reader.Dispose() }
-        if ($header.Length -lt 64 -or [BitConverter]::ToUInt32($header,0) -ne 0x464C457F -or
-            $header[4] -ne 2 -or $header[5] -ne 1) { throw "Expected ELF64 little-endian: $entry" }
+        Assert-ElfMachine $entry.FullName $header
+        # Only the four checked DSP programs are exempt from Android PT_LOAD alignment.
+        if ($entry.Name -cin $plamoSkels -and $entry.FullName -ceq "assets/htp/$($entry.Name)") { continue }
+        if ($header.Length -lt 64) { throw "Truncated ELF header: $entry" }
         $offset = [BitConverter]::ToUInt64($header,32)
         $stride = [BitConverter]::ToUInt16($header,54)
         $count = [BitConverter]::ToUInt16($header,56)
@@ -225,6 +278,7 @@ function Test-ReleaseApk([string]$File, [string]$Version, [string]$ExpectedCertS
         }
         Assert-ApkOcrAssets $archive
         Assert-ApkQnnAssets $archive
+        Assert-ApkPlamoAssets $archive
         Assert-ApkElfAlignment $archive
         $stream = $archive.GetEntry("assets/$glossary").Open()
         try { $digest = (Get-FileHash -InputStream $stream -Algorithm SHA256).Hash }

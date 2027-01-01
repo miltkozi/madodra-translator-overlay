@@ -5,7 +5,6 @@ import ai.onnxruntime.OrtProvider
 import ai.onnxruntime.OrtSession
 import android.content.Context
 import android.os.Build
-import android.system.Os
 import java.io.File
 import java.io.InputStream
 import java.nio.file.Files
@@ -65,20 +64,6 @@ internal fun ensureSkel(file: File, length: Long, sha256: String, open: () -> In
     } finally {
         temp.delete()
     }
-}
-
-internal fun configureDspPaths(dir: String, get: (String) -> String?, set: (String, String) -> Unit) {
-    val defaults = "/vendor/dsp/cdsp;/vendor/lib/rfsa/adsp;/system/lib/rfsa/adsp;/dsp"
-    val dsp = get("DSP_LIBRARY_PATH")
-    val adsp = get("ADSP_LIBRARY_PATH")
-    fun prepend(key: String, old: String?, fallback: String?) {
-        val paths = old?.takeIf { it.isNotBlank() } ?: fallback?.takeIf { it.isNotBlank() } ?: defaults
-        val value = (listOf(dir) + paths.split(';').map { it.trim() }.filter { it.isNotEmpty() })
-            .distinct().joinToString(";")
-        if (value != old) set(key, value)
-    }
-    prepend("DSP_LIBRARY_PATH", dsp, adsp)
-    prepend("ADSP_LIBRARY_PATH", adsp, dsp)
 }
 
 internal fun fixDetectorShape(options: OrtSession.SessionOptions) {
@@ -170,10 +155,9 @@ internal class QnnDetector(private val context: Context?, private val accelerato
     }
 
     companion object {
-        // FastRPC reads DSP binaries by name. codeCacheDir is private and
-        // invalidated on app update. Atomic rename keeps partial copies invisible.
+        // FastRPC reads DSP binaries by name. Revalidate each private copy on update.
         @Synchronized private fun prepareHexagon(context: Context) {
-            val dir = File(context.codeCacheDir, "hexagon")
+            val dir = File(context.filesDir, "qnn")
             check(dir.isDirectory || dir.mkdirs())
             val manifest = context.assets.open("qnn/hexagon.sha256").bufferedReader().use { it.readLines() }
             check(manifest.isNotEmpty())
@@ -183,7 +167,7 @@ internal class QnnDetector(private val context: Context?, private val accelerato
                     context.assets.open("hexagon/$asset")
                 }
             }
-            configureDspPaths(dir.absolutePath, Os::getenv) { key, value -> Os.setenv(key, value, true) }
+            HtpAssets.configurePaths(context)
         }
     }
 }

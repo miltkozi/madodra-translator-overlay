@@ -2,6 +2,15 @@ package dev.miltkozi.madodra
 
 import android.content.Context
 
+enum class OnDeviceAccel(val title: String) {
+    AUTO("자동 (NPU 우선)"), CPU("CPU");
+
+    companion object {
+        const val PREFERENCE = "on_device.accel"
+        fun fromKey(key: String?) = entries.find { it.name == key } ?: AUTO
+    }
+}
+
 internal fun modelDraft(value: String): String? = value.takeIf {
     it.length <= 4096 && runCatching { it.utf8().size <= 4096 }.getOrDefault(false)
 }
@@ -66,11 +75,13 @@ internal class PreferenceReader(
     }
 }
 
-class Settings(private val context: Context) {
+class Settings private constructor(private val context: Context, snapshot: Map<String, *>?) {
+    constructor(context: Context) : this(context, null)
     private val prefs = context.getSharedPreferences("translation", Context.MODE_PRIVATE)
     private val secrets = KeyStoreSecretStore(context)
     internal val recommended = defaultOcrSelection(context)
-    private val reader = PreferenceReader(recommended) { prefs.all }
+    private val reader = PreferenceReader(recommended) { snapshot ?: prefs.all }
+    internal fun captureSnapshot() = Settings(context, prefs.all)
     internal val selection get() = reader.selection
     val needsRepair get() = reader.damaged
     val selected get(): Provider {
@@ -80,7 +91,10 @@ class Settings(private val context: Context) {
     val overrides get() = reader.string("terms", "")
     val ocrEngine get() = reader.ocrEngine
     val ocrAccelerator get() = reader.ocrAccelerator
-    fun configuration(p: Provider = selected) = Configuration(p,
+    val onDeviceAccel get() = OnDeviceAccel.fromKey(reader.string(OnDeviceAccel.PREFERENCE, "AUTO"))
+    fun configuration(p: Provider = selected) = if (p == Provider.ON_DEVICE)
+        Configuration(p, accel = onDeviceAccel)
+    else Configuration(p,
         reader.string(p.key + ".url", p.defaultUrl),
         reader.string(p.key + ".model", p.defaultModel),
         if (p == Provider.AZURE) reader.string("region", "") else "")
@@ -97,6 +111,8 @@ class Settings(private val context: Context) {
 
     @androidx.annotation.WorkerThread
     internal fun serverState(config: Configuration): ServerState {
+        if (config.provider == Provider.ON_DEVICE) return ServerState(
+            config == configuration() && onDeviceSupported(context) && OnDeviceModelManager(context.filesDir).isModelReady())
         val ep = try {
             config.validateModel()
             MobileCore().use { it.validate(config) }
@@ -136,6 +152,16 @@ class Settings(private val context: Context) {
         val p = config.provider
         val changes = advanced(terms, ocr).toMutableMap().apply {
             put("provider", p.key)
+        }
+        if (p == Provider.ON_DEVICE) {
+            if (!onDeviceSupported(context) || !OnDeviceModelManager(context.filesDir).isModelReady())
+                throw TranslationError(Failure.OnDevice)
+            changes[OnDeviceAccel.PREFERENCE] = config.accel.name
+            PreferenceFile(prefs).commit(changes)
+            reader.damaged = false
+            return@use
+        }
+        changes.apply {
             put(p.key + ".url", config.url)
             put(p.key + ".model", config.model)
             if (p == Provider.AZURE) put("region", config.region)
@@ -166,6 +192,8 @@ class Settings(private val context: Context) {
         } catch (_: IllegalArgumentException) {
             throw TranslationError(Failure.Endpoint)
         }
-        Translator(config, ep, secrets.read(config.provider, ep.origin), suspendSession = suspendSession)
+        if (config.provider == Provider.ON_DEVICE) Translator(config, ep, "",
+            local = OnDeviceTranslator(context.applicationContext, config.accel), suspendSession = suspendSession)
+        else Translator(config, ep, secrets.read(config.provider, ep.origin), suspendSession = suspendSession)
     }
 }

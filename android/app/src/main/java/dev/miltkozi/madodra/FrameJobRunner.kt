@@ -65,9 +65,10 @@ internal class FrameJobRunner(
     private var translator: Translator? = null
     val available get() = bitmapSlot.availablePermits() > 0
 
-    fun initialize(settings: Settings) {
+    fun initialize(settings: Settings, generation: CaptureGeneration) {
         core.load(settings.glossary())
         translator = settings.backend(core, ::suspendSession)
+        translator?.preload(generation)
         ocr = ocrStats.open(context, settings.selection, publisher::notifyFallback)
     }
 
@@ -79,6 +80,8 @@ internal class FrameJobRunner(
             patchPixels.clear()
         }
     }
+
+    fun trim() { translator?.trim() }
 
     // Only the projection queue calls submit. Copy pixels before that queue resumes polling.
     fun submit(stream: FrameStream, decision: Decision, frame: Plane, now: Long): Boolean {
@@ -206,6 +209,7 @@ internal class FrameJobRunner(
             when {
                 requests.length() == 0 -> verifyAndCommit()
                 decision.ui -> {
+                    if (scan) stream.watchScan(ticket, lines)
                     val identity = batch.getJSONArray("identity")
                     val sources = if (battle) requests.mapObjects { it.getString("input") }
                         else List(identity.length()) { identity.getString(it) }

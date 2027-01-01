@@ -13,7 +13,21 @@ import android.widget.Toast
 import androidx.core.graphics.createBitmap
 import com.google.android.material.button.MaterialButton
 
+internal data class ModelDiagnostic(val status: String, val canBenchmark: Boolean)
+
+internal fun modelDiagnostic(supported: Boolean, installed: Boolean, state: ModelTransfer.State,
+                             spec: OnDeviceModelSpec, accel: OnDeviceAccel): ModelDiagnostic {
+    val status = when {
+        !supported -> "ARM64 기기 필요"
+        state.busy -> "다운로드 중 · ${state.percent}%"
+        installed -> "설치됨 · ${spec.sizeLabel} · ${accel.title}"
+        else -> state.message.ifBlank { "미설치" }
+    }
+    return ModelDiagnostic("온디바이스 PLaMo · ${spec.quant} · $status", supported && installed && !state.busy)
+}
+
 class DiagnosticActivity : Screen() {
+    private val diagnostics = CaptureGeneration()
     private lateinit var info: TextView
     private var testLayer: View? = null
     private lateinit var target: MaterialButton
@@ -23,6 +37,24 @@ class DiagnosticActivity : Screen() {
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
         info = label("", 14f)
+        val model = OnDeviceModelManager(filesDir)
+        val supported = onDeviceSupported(this)
+        val modelStatus = label("")
+        val benchmark = button("온디바이스 속도 검사 · 일본어 → 한국어") {
+            runTask({
+                val r = OnDeviceTranslator(applicationContext, settings.onDeviceAccel).use { it.benchmark(diagnostics) }
+                fun rate(n: Int, ms: Long) = "%.1f".format(java.util.Locale.ROOT, n * 1000.0 / ms.coerceAtLeast(1))
+                "${r.backendLabel} · 로드 ${r.loadMs} ms\n" +
+                    "입력 ${rate(r.promptTokens, r.prefillMs)} tok/s · 생성 ${rate(r.generatedTokens, r.decodeMs)} tok/s\n" +
+                    "でも、キミなら運命を変えられる…\n${r.text}"
+            })
+        }
+        benchmark.isEnabled = false
+        ModelTransfer.state.observe(this) { state ->
+            val display = modelDiagnostic(supported, model.isModelReady(), state, model.spec, settings.onDeviceAccel)
+            modelStatus.text = display.status
+            benchmark.isEnabled = display.canBenchmark
+        }
         val selection = restoreSelection(settings.selection, settings.recommended,
             intent.getBooleanExtra("automatic", false), intent.getStringExtra(OcrChoice.PREFERENCE),
             intent.getStringExtra(OcrAccelerator.PREFERENCE))
@@ -81,8 +113,8 @@ class DiagnosticActivity : Screen() {
                 }.onFailure { result.setText(R.string.overlay_permission_failed) }
             }
         }
-        button("현재 번역 서버 연결 테스트") {
-            runTask({ MobileCore().use { settings.backend(it).use { backend -> backend.probe() } }; "PASS · ${settings.selected.title}" })
+        button("현재 번역 설정 테스트") {
+            runTask({ MobileCore().use { settings.backend(it).use { backend -> backend.probe(diagnostics) } }; "PASS · ${settings.selected.title}" })
         }
         label("Azure와 PFN PLaMo 검사는 짧은 일본어를 번역합니다.", 13f)
         button("뒤로") { finish() }
@@ -128,4 +160,9 @@ class DiagnosticActivity : Screen() {
         testLayer = null
     }
     override fun onPause() { clearTest(); super.onPause() }
+    override fun onDestroy() {
+        ModelTransfer.state.removeObservers(this)
+        diagnostics.invalidate()
+        super.onDestroy()
+    }
 }

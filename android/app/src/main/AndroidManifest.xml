@@ -23,6 +23,7 @@
             android:grantUriPermissions="true">
             <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/updater_paths" />
         </provider>
+        <service android:name=".PlamoInferenceService" android:exported="false" android:process=":plamo" />
         <service android:name=".CaptureService" android:exported="false"
             android:foregroundServiceType="mediaProjection" />
     </application>

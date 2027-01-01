@@ -223,8 +223,15 @@ class MobileCore : Closeable {
 
     @Synchronized internal fun commit(ticket: Long) = nativeCommit(open(), ticket)
     @Synchronized internal fun resetCapture() = nativeResetCapture(open())
-    fun validate(config: Configuration): Endpoint = decodeEndpoint(config.provider,
-        nativeValidateEndpoint(config.provider.key.utf8(), config.url.utf8(), config.region.utf8()))
+    fun validate(config: Configuration): Endpoint {
+        if (config.provider == Provider.ON_DEVICE) {
+            require(config.url.isEmpty() && config.region.isEmpty() && config.model.isEmpty())
+            // Local operations have no network origin or credentials.
+            return Endpoint("", "/translate", "/benchmark", false)
+        }
+        return decodeEndpoint(config.provider,
+            nativeValidateEndpoint(config.provider.key.utf8(), config.url.utf8(), config.region.utf8()))
+    }
     @Synchronized fun reset(ticket: Long = 0) = nativeReset(open(), ticket)
     @Synchronized fun clearCache() = nativeClearCache(open())
     @Synchronized fun selfTest(data: ByteArray): Int {

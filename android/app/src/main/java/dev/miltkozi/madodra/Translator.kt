@@ -30,11 +30,13 @@ enum class Provider(val key: String, val title: String, val defaultUrl: String, 
     OPENAI("openai_compat", "OpenAI 호환 API", "https://openrouter.ai/api/v1", "qwen/qwen3-30b-a3b-instruct-2507"),
     AZURE("azure_translator", "Azure AI Translator", "https://api.cognitive.microsofttranslator.com"),
     GOOGLE("google_translate", "Google Cloud Translation", "https://translation.googleapis.com"),
-    DEEPL("deepl", "DeepL API", "https://api-free.deepl.com")
+    DEEPL("deepl", "DeepL API", "https://api-free.deepl.com"),
+    ON_DEVICE("on_device", "온디바이스 PLaMo-3 0.8B (오프라인)", "")
 }
 const val DEEPL_PRO = "https://api.deepl.com"
 data class Configuration(val provider: Provider, val url: String = provider.defaultUrl,
-                         val model: String = provider.defaultModel, val region: String = "")
+                         val model: String = provider.defaultModel, val region: String = "",
+                         val accel: OnDeviceAccel = OnDeviceAccel.AUTO)
 data class Endpoint(val origin: String, val chat: String, val probe: String, val needsKey: Boolean,
                     val models: String = "")
 
@@ -42,7 +44,10 @@ enum class Failure(val description: String) {
     Auth("인증 키 또는 리전을 확인하세요"), Quota("할당량 소진 · 번역 중지"),
     RateLimit("요청 한도 초과"), Input("입력 형식 또는 길이 오류"),
     Endpoint("서버 주소 또는 모델 경로 확인"), Protocol("서버 응답 형식 오류"), Network("서버 연결 실패"),
-    BatchLimit("일부 항목은 다음 스캔에서 번역합니다")
+    BatchLimit("일부 항목은 다음 스캔에서 번역합니다"),
+    Inference("온디바이스 번역을 다시 시도합니다"),
+    ModelDamaged("모델이 없거나 손상되었습니다. 설정에서 모델을 다시 다운로드하세요"),
+    OnDevice("온디바이스 모델 설치와 ARM64 기기 지원 여부를 확인하세요")
 }
 class TranslationError(val kind: Failure, val suppressedRequest: Boolean = false,
                        internal val failedItem: String? = null) : Exception(kind.description)
@@ -89,6 +94,7 @@ class Translator internal constructor(
     private val config: Configuration, private val ep: Endpoint, private val key: String,
     private val gate: FailureGate = FailureGate(), private val probeMs: Long = 6000L,
     private val parallelism: Int = 3,
+    private val local: LocalTranslation? = null,
     private val suspendSession: (Failure) -> Unit = {}
 ) : Closeable {
     private val http = Executors.newFixedThreadPool(parallelism.also { require(it in 2..4) }) {
@@ -97,6 +103,7 @@ class Translator internal constructor(
 
     // Called from the tail of the serial OCR queue, after the last batch joins.
     override fun close() {
+        local?.close()
         http.shutdown()
         if (!http.awaitTermination(35, TimeUnit.SECONDS)) http.shutdownNow()
         client.connectionPool.evictAll()
@@ -114,7 +121,13 @@ class Translator internal constructor(
         }
         .connectTimeout(5, TimeUnit.SECONDS).build()
 
-    init { if (ep.needsKey && key.isBlank()) fail(Failure.Auth) }
+    init {
+        require((provider == Provider.ON_DEVICE) == (local != null))
+        if (ep.needsKey && key.isBlank()) fail(Failure.Auth)
+    }
+
+    internal fun preload(generation: CaptureGeneration) { local?.preload(generation) }
+    internal fun trim() { local?.trim() }
 
     private fun request(
         spec: ProviderRequest, generation: CaptureGeneration, ticket: Long, deadline: Long? = null
@@ -185,8 +198,9 @@ class Translator internal constructor(
     }
 
     private fun translateOne(task: JSONObject, generation: CaptureGeneration, ticket: Long): ByteArray {
-        val spec = MobileCore.translation(config, ep, task)
         return try {
+            if (local != null) return local.translate(task, generation, ticket).text.utf8()
+            val spec = MobileCore.translation(config, ep, task)
             MobileCore.parse(provider, ep, requireNotNull(request(spec, generation, ticket)))
         } catch (error: TranslationError) {
             // Notify the session immediately, before waiting for sibling HTTP calls.
@@ -217,13 +231,15 @@ class Translator internal constructor(
                 } catch (e: TranslationError) {
                     batch.finish(index, null, e.kind)
                 } catch (_: CancellationException) {
+                    // Memory pressure can interrupt local work without retiring the frame.
+                    if (local != null && generation.valid(ticket)) batch.deferLocal()
                     return
                 }
             }
         }
         try {
             gate.run(identity, inputs) {
-                val workers = List(minOf(parallelism, inputs.size)) { http.submit(::worker) }
+                val workers = List(minOf(if (local != null) 1 else parallelism, inputs.size)) { http.submit(::worker) }
                 var thrown: Throwable? = null
                 for (future in workers) {
                     try { future.get() } catch (e: ExecutionException) { thrown = e.cause ?: e }
@@ -295,10 +311,15 @@ class Translator internal constructor(
     internal fun translate(task: JSONObject): String =
         translateBatch(JSONArray().put(task), CaptureGeneration(), 0).array().single().strictText()
 
-    fun probe() = gate.run(null) {
+    fun probe() = probe(CaptureGeneration())
+
+    internal fun probe(generation: CaptureGeneration) = gate.run(null) {
         checked {
+            if (local != null) {
+                local.benchmark(generation)
+                return@checked Unit
+            }
             val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(probeMs)
-            val generation = CaptureGeneration()
             fun send(fallback: Boolean) = request(MobileCore.probe(config, ep, fallback), generation, 0, deadline)
             val first = send(false)
             val body = first ?: requireNotNull(send(true))
