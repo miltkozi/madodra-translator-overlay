@@ -2,7 +2,7 @@
 #include "setup_downloader.h"
 
 namespace md {
-inline constexpr std::wstring_view appVersion = L"9.0.1";
+inline constexpr std::wstring_view appVersion = L"9.1.0";
 inline constexpr auto desktopMutex=L"Local\\MadodraOverlay.Native";
 inline constexpr auto latestRelease=L"https://api.github.com/repos/miltkozi/madodra-translator-overlay/releases/latest";
 inline constexpr auto releasePage=L"https://github.com/miltkozi/madodra-translator-overlay/releases/";

@@ -3,7 +3,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20x64-0078D6.svg)](https://github.com/miltkozi/madodra-translator-overlay/releases/latest)
 [![Android](https://img.shields.io/badge/Android-12%2B%20Beta%20(Unstable)-f59e0b.svg)](https://github.com/miltkozi/madodra-translator-overlay/blob/main/android/README.md)
-[![Release](https://img.shields.io/badge/Release-v9.0.1-2ea44f.svg)](https://github.com/miltkozi/madodra-translator-overlay/releases/latest)
+[![Release](https://img.shields.io/badge/Release-v9.1.0-2ea44f.svg)](https://github.com/miltkozi/madodra-translator-overlay/releases/latest)
 [![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-Support-FFDD00?logo=buy-me-a-coffee&logoColor=black)](https://buymeacoffee.com/miltkozir)
 
 **마기아 엑세드라의 일본어 스토리·선택지·메뉴·전투를 한국어로 실시간 번역**해 게임 화면 위에 보여 주는 무료 비공식 팬 앱입니다. 화면만 캡처해 글자를 읽으며 게임 파일과 프로세스 메모리에 접근하지 않습니다.
@@ -77,8 +77,6 @@ VRAM은 그래픽 카드 전용 메모리입니다. 번역 모델은 문장을 �
 ## Android 베타 (불안정)
 
 기기에 따라 지연이나 위치 오차가 생길 수 있습니다. [최신 Releases](https://github.com/miltkozi/madodra-translator-overlay/releases/latest)에서 `MadodraOverlay-v...-android.apk`를 설치하세요.
-
-> **v9.0.1 APK**를 설치했다면 2단계 **번역 서버**에서 PC 서버나 외부 API를 선택하세요. 폰에서 바로 번역하는 온디바이스 기능은 v9.0.1 이후 개발 버전에 추가됐습니다.
 
 1. **권한 허용**에서 **다른 앱 위에 표시 허용**을 누르세요. Android 13 이상은 알림을 권장하지만 거부해도 번역을 시작할 수 있습니다.
 2. **번역 방식**을 고르세요.
