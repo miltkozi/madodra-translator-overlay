@@ -82,21 +82,24 @@ if (Get-Command nvidia-smi -ErrorAction SilentlyContinue) {
 
 `AdapterRAM`은 큰 VRAM을 정확히 나타내지 못할 수 있습니다. NVIDIA는 `nvidia-smi`의 GPU별 용량과 앱의 감지 결과를 우선합니다. 여러 GPU의 메모리를 합산하지 마세요.
 
-현재 PC의 GPU, 남은 VRAM, 인터넷과 사설망 연결 상태를 직접 확인하세요. **가장 적합한 조합 하나를 이유와 함께 추천하고 사용자 확인을 받은 뒤 진행하세요.** GPU와 VRAM에 여유가 있으면 인터넷 왕복 지연과 번역료가 없는 로컬 서버를 우선 추천합니다. 사설망 연결을 허용한 별도 PC 서버는 같은 Wi-Fi의 Android 폰과도 연동할 수 있습니다. 여유가 적으면 Vulkan 소형 모델을, 로컬 실행이 버겁고 인터넷이 안정적이면 외부 API를 권하세요.
+현재 PC의 GPU, 남은 VRAM, 인터넷과 사설망 연결 상태를 직접 확인하세요. **가장 적합한 조합 하나를 이유와 함께 추천하고 사용자 확인을 받은 뒤 진행하세요.** GPU와 VRAM에 여유가 있으면 인터넷 왕복 지연과 번역료가 없는 로컬 서버를 우선 추천합니다. 사설망 연결을 허용한 별도 PC 서버는 같은 Wi-Fi의 Android 폰과도 연동할 수 있습니다. 로컬 실행이 버겁고 인터넷이 안정적이면 외부 API를 권하세요.
 
 | GPU와 VRAM | 로컬 원클릭 설치 추천 | 외관과 동작 → OCR 모델 |
 | --- | --- | --- |
 | NVIDIA RTX 12 GB 이상 | PLaMo-3 8B + Fast(CUDA), 여유가 있으면 0.8B 드래프트 추가 | GPU · v6 Medium |
 | NVIDIA 8 GB급 | PLaMo-3 2B, Fast 지원 시 사용 | GPU · v6 Medium 또는 Hybrid 5S |
-| 4~6 GB, AMD·Intel·내장 GPU 또는 Fast 미지원 | Vulkan 지원 시 llama.cpp + 2B 또는 0.8B, 버거우면 PFN 공식 PLaMo API 등 | 자동 또는 Hybrid 5S |
+| 4~6 GB 또는 Fast 미지원 외장 GPU (AMD·Intel 등) | Vulkan 지원 시 llama.cpp + 2B 또는 0.8B, 버거우면 PFN 공식 PLaMo API 등 | 자동 또는 Hybrid 5S |
+| 내장 GPU만 사용 (전용 VRAM 3 GB 미만) | 로컬 PLaMo-3 0.8B는 자동으로 **CPU 모드**로 실행 | **자동** 선택 시 **ONNX (CPU) + Hybrid 5S** 적용 |
 
 ### 2. 새 폴더 설치
 
-게임·시스템·저장소 폴더 밖에 쓰기 가능한 새 경로를 고릅니다. 사용자가 지정한 경로(예시 `C:\Apps\MadodraOverlay`)가 있으면 `$dest`에 반영합니다. Fast 경로에는 `%`를 넣지 마세요.
+**반드시 사용자에게 설치 경로를 먼저 물어보세요.** 사용자가 경로를 지정하면 아래 `$dest`를 해당 절대 경로로 바꿉니다. “아무 데나”, “알아서 해 줘”처럼 위치를 맡기면 Windows의 기본 **다운로드** 폴더 아래에 `MadodraOverlay`를 새로 만드세요. 다운로드 폴더가 이동된 경우에는 탐색기에 표시되는 실제 위치에 맞게 `$dest`를 바꾸세요.
+
+게임·시스템·저장소 폴더 밖에 쓰기 가능한 새 경로만 사용하세요. Fast 실행을 위해 경로에 `%`가 없어야 합니다. 기본 경로라도 이미 존재하면 덮어쓰지 말고 다른 새 경로를 확인하세요.
 
 ```powershell
 if ($target -cne 'windows') { throw 'Verify the Windows ZIP first' }
-$dest = Join-Path $env:LOCALAPPDATA 'MadodraOverlay'
+$dest = Join-Path $env:USERPROFILE 'Downloads\MadodraOverlay'
 if ($dest.Contains('%') -or (Test-Path -LiteralPath $dest)) { throw 'Choose a new path' }
 if (Get-Process -Name MadodraOverlay -ErrorAction SilentlyContinue) { throw 'Overlay already running' }
 Assert-MadodraArtifact
@@ -170,11 +173,17 @@ if ($LASTEXITCODE -ne 0) { throw 'Check app launch on the phone' }
 
 **1단계 · 권한 허용**에서 사용자가 **다른 앱 위에 표시 허용**을 선택하도록 안내합니다. 이 권한은 필수입니다. Android 13 이상에서는 알림을 권장합니다. 알림만 거부하면 버튼이 남지만 번역을 시작할 수 있습니다.
 
-**2단계 · 번역 서버**에서 사용할 서비스를 고릅니다. 이미 설정돼 있으면 **서버 설정 변경**으로 엽니다. 저장 키를 읽지 못하면 사용자에게 새 키 입력 또는 **저장 키 삭제**를 안내합니다.
+**2단계 · 번역 방식**에서 아래 방법 중 하나를 고릅니다. 기존 설정은 **번역 설정 변경**으로 엽니다.
 
-- **폰 단독** — PFN 공식 PLaMo API, OpenAI 호환, DeepL, Azure, Google 중 사용자가 선택한 서비스에 연결합니다. OpenAI 호환은 주소와 모델, DeepL은 요금제, Azure는 필요한 리전을 확인하고 키는 사용자가 앱에서 입력합니다. **저장 및 연결 테스트**를 누르세요. PFN과 Azure 테스트는 짧은 문장을 실제로 번역합니다.
-- **같은 Wi-Fi의 PC 서버** — PC에서 `Get-NetIPConfiguration`으로 활성 네트워크의 사설 IPv4를 확인합니다. 폰에서 **원격 PLaMo-3 서버**를 선택하고 예시 `http://192.168.1.50:18082`의 IP를 실제 PC 주소로 바꿉니다. 폰의 `127.0.0.1`은 폰 자체입니다.
-- **네트워크 제한** — Windows 오버레이가 시작한 서버는 `127.0.0.1` 전용이므로 방화벽 설정만으로는 폰에서 연결할 수 없습니다. 별도로 사설 IP에서 연결을 받는 PLaMo-3 호환 서버가 있어야 합니다. PC에서 `Get-NetTCPConnection -LocalPort 18082 -State Listen`으로 확인하세요. 방화벽 변경이 필요하면 사용자 승인 후 개인 네트워크에서 해당 폰 IP와 TCP 18082로만 허용 범위를 제한합니다. 방화벽 전체 해제, 공유기 포트 포워딩, 인터넷 공개는 하지 마세요. HTTP는 평문입니다. 키나 민감한 내용에는 HTTPS를 쓰세요. 준비된 서버가 없으면 외부 API를 안내합니다.
+> 온디바이스 번역은 v9.0.1 이후 개발 버전에 추가됐습니다. **v9.0.1 APK**라면 **2단계 · 번역 서버**에서 외부 API 또는 PC 서버를 안내하세요. 기존 설정은 **서버 설정 변경**으로 엽니다.
+
+- **온디바이스 PLaMo-3 0.8B (오프라인)** — ARM64 폰 단독 사용 시 가장 먼저 추천합니다. 서버 주소나 API 키가 필요 없습니다.
+  1. 여유 공간을 약 650 MB 확보하고 **모델 다운로드 (522 MB)**를 누릅니다. 공식 `Q4_0` 모델 다운로드와 무결성 검사가 끝날 때까지 기다리세요.
+  2. **자동 (NPU 우선)** 또는 **CPU**를 선택하고 **저장**을 누릅니다. 자동 모드는 지원하는 Snapdragon 기기에서 Hexagon NPU로 가속합니다. 가속을 지원하지 않거나 추론에 실패하면 ARM64 CPU로 자동 전환합니다.
+- **외부 API** — PFN PLaMo API, OpenAI 호환 API, DeepL, Azure AI Translator, Google Cloud Translation 중 사용자가 선택한 서비스에 연결합니다. OpenAI 호환은 주소와 모델, DeepL은 요금제, Azure는 필요한 리전을 확인합니다. 키는 사용자가 앱에서 직접 입력합니다. 저장 키를 읽지 못하면 새 키 입력 또는 **저장 키 삭제**를 안내합니다. **저장 및 연결 테스트**를 누르세요. PFN과 Azure 테스트는 짧은 문장을 실제로 번역합니다.
+- **같은 Wi-Fi의 PC 서버** — PC에서 `Get-NetIPConfiguration`으로 활성 네트워크의 사설 IPv4를 확인합니다. 폰에서 **원격 PLaMo-3 서버**를 선택하고 예시 `http://192.168.1.50:18082`의 IP를 실제 PC 주소로 바꾼 뒤 **저장 및 연결 테스트**를 누릅니다. 폰의 `127.0.0.1`은 폰 자체입니다.
+
+**PC 서버 연결 시 주의사항** — Windows 오버레이가 시작한 서버는 `127.0.0.1` 전용이므로 방화벽 설정만으로는 폰에서 연결할 수 없습니다. 별도로 사설 IP에서 연결을 받는 PLaMo-3 호환 서버가 있어야 합니다. PC에서 `Get-NetTCPConnection -LocalPort 18082 -State Listen`으로 확인하세요. 방화벽 변경이 필요하면 사용자 승인 후 개인 네트워크에서 해당 폰 IP와 TCP 18082로만 허용 범위를 제한합니다. 방화벽 전체 해제, 공유기 포트 포워딩, 인터넷 공개는 하지 마세요. HTTP는 평문입니다. 키나 민감한 내용에는 HTTPS를 쓰세요.
 
 문자 인식은 처음 설치하면 **자동 추천**입니다. 스냅드래곤에서 QNN을 지원하면 **v6 Small + NPU**로 시작하고, NPU 초기화 또는 검출에 실패하면 **Hybrid 5S + CPU**로 자동 전환합니다. 그 외 기기는 **Hybrid 5S + CPU**로 시작합니다. ONNX가 시작되지 않으면 현재 공유에 한해 ML Kit 일본어 OCR을 사용합니다.
 
@@ -192,7 +201,9 @@ if ($LASTEXITCODE -ne 0) { throw 'Check app launch on the phone' }
 - [ ] 대상 태그·파일명·크기·SHA-256 일치를 확인했습니다.
 - [ ] 앱의 첫 화면 또는 기존 설치의 버전을 확인했습니다. 설정과 캐시, 기존 앱 데이터가 보존됐습니다.
 - [ ] Windows 로컬은 서버 상태와 18082 응답을, 외부 API는 연결 테스트를 확인했습니다.
-- [ ] Android는 **고급 설정 → 기기 진단 및 연결 테스트**에서 일본어 OCR과 현재 번역 서버를 확인했습니다. 필요하면 단일 앱 오버레이 제외 검사를 실행했습니다.
+- [ ] Android는 **고급 설정 → 기기 진단 및 연결 테스트**에서 일본어 OCR을 확인했습니다. 필요하면 단일 앱 오버레이 제외 검사를 실행했습니다.
+- [ ] Android 온디바이스 번역은 **기기 진단 → 온디바이스 속도 검사**에서 실제 가속기(Hexagon NPU 또는 ARM64 CPU)와 일본어 예문의 한국어 번역 결과를 확인했습니다.
+- [ ] Android 외부 API 또는 PC 서버는 **저장 및 연결 테스트**에서 연결 성공을 확인했습니다.
 - [ ] 사용자가 게임의 일본어 메뉴 한 곳과 스토리 한 줄에서 한국어 표시를 확인했습니다.
 - [ ] 문제가 있으면 Windows **로그 폴더 열기**에서 `overlay.log`와 필요 시 `server.log`를 로컬로 확인했습니다. 민감한 경로·문장·키가 포함될 수 있으니 원본을 공유하지 마세요.
 

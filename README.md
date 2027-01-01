@@ -3,7 +3,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20x64-0078D6.svg)](https://github.com/miltkozi/madodra-translator-overlay/releases/latest)
 [![Android](https://img.shields.io/badge/Android-12%2B%20Beta%20(Unstable)-f59e0b.svg)](https://github.com/miltkozi/madodra-translator-overlay/blob/main/android/README.md)
-[![Release](https://img.shields.io/badge/Release-v9.0.0-2ea44f.svg)](https://github.com/miltkozi/madodra-translator-overlay/releases/latest)
+[![Release](https://img.shields.io/badge/Release-v9.0.1-2ea44f.svg)](https://github.com/miltkozi/madodra-translator-overlay/releases/latest)
 [![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-Support-FFDD00?logo=buy-me-a-coffee&logoColor=black)](https://buymeacoffee.com/miltkozir)
 
 **마기아 엑세드라의 일본어 스토리·선택지·메뉴·전투를 한국어로 실시간 번역**해 게임 화면 위에 보여 주는 무료 비공식 팬 앱입니다. 화면만 캡처해 글자를 읽으며 게임 파일과 프로세스 메모리에 접근하지 않습니다.
@@ -52,7 +52,8 @@ VRAM은 그래픽 카드 전용 메모리입니다. 번역 모델은 문장을 �
 | --- | --- | --- |
 | NVIDIA RTX · VRAM 12 GB 이상 | PLaMo-3 8B + Fast, 여유가 있으면 0.8B 드래프트 추가 | GPU · v6 Medium |
 | NVIDIA · VRAM 8 GB급 | PLaMo-3 2B | GPU · v6 Medium 또는 Hybrid 5S |
-| VRAM 4~6 GB, AMD·Intel·내장 GPU | Vulkan 지원 시 2B 또는 0.8B, 버거우면 PFN 공식 PLaMo API 등 | 자동 또는 Hybrid 5S |
+| VRAM 4~6 GB 또는 AMD·Intel 외장 GPU | Vulkan 지원 시 2B 또는 0.8B, 버거우면 PFN 공식 PLaMo API 등 | 자동 또는 Hybrid 5S |
+| 내장 GPU만 사용 (전용 VRAM 3 GB 미만) | 로컬 PLaMo-3 0.8B는 자동으로 **CPU 모드**로 실행 | 자동으로 **ONNX (CPU) + Hybrid 5S** 사용 |
 
 <details>
 <summary>추가 화면 및 설정 예시 보기 (캐릭터 프로필 · 설정 · 설치 · 외부 API · 업데이트)</summary>
@@ -77,15 +78,21 @@ VRAM은 그래픽 카드 전용 메모리입니다. 번역 모델은 문장을 �
 
 기기에 따라 지연이나 위치 오차가 생길 수 있습니다. [최신 Releases](https://github.com/miltkozi/madodra-translator-overlay/releases/latest)에서 `MadodraOverlay-v...-android.apk`를 설치하세요.
 
+> **v9.0.1 APK**를 설치했다면 2단계 **번역 서버**에서 PC 서버나 외부 API를 선택하세요. 폰에서 바로 번역하는 온디바이스 기능은 v9.0.1 이후 개발 버전에 추가됐습니다.
+
 1. **권한 허용**에서 **다른 앱 위에 표시 허용**을 누르세요. Android 13 이상은 알림을 권장하지만 거부해도 번역을 시작할 수 있습니다.
-2. **번역 서버**에서 PC 서버나 외부 API를 선택하고 **저장 및 연결 테스트**를 누르세요.
+2. **번역 방식**을 고르세요.
+   - **온디바이스 PLaMo-3 0.8B (오프라인)** — PC 서버나 API 키 없이 ARM64 폰만으로 번역할 때 추천합니다.
+     1. 여유 공간을 약 650 MB 확보하세요. **모델 다운로드 (522 MB)**를 한 번 누르면 공식 `Q4_0` 모델이 설치됩니다.
+     2. **자동 (NPU 우선) → 저장**을 누르세요. 지원하는 Snapdragon 기기에서는 Hexagon NPU로 번역합니다. 가속을 지원하지 않거나 오류가 나면 ARM64 CPU로 자동 전환합니다. **CPU**를 직접 고를 수도 있습니다.
+   - **PC 서버 또는 외부 API** — 같은 Wi-Fi에서 연결할 수 있는 PC 번역 서버나 외부 API를 고르고 필요한 정보를 입력한 뒤 **저장 및 연결 테스트**를 누르세요.
 3. **게임 번역 시작**에서 **▶ 번역 시작하기**를 누르고 화면 공유를 허용하세요.
 
 - **Android 14 이상**에서 단일 앱 공유가 가능하면 게임 하나만 고르세요. **고급 설정 → 실시간 원본 치환**이 기본으로 켜져 있어 제외 검사를 통과하면 스토리·메뉴·전투가 자동으로 번역됩니다.
 - **Android 12~13**이나 단일 앱 공유가 안 되는 환경은 **하이브리드 모드**입니다. 스토리는 자동으로, 메뉴와 전투는 **UI 스캔**으로 번역하세요.
 - **글자 인식**은 처음 설치하면 **자동 추천**입니다. QNN을 지원하는 스냅드래곤은 **v6 Small + NPU**로 시작하고 가속에 실패하면 **Hybrid 5S + CPU**로 자동 전환합니다. 그 외 기기는 **Hybrid 5S + CPU**를 사용합니다. 기존 수동 설정은 유지되며 **고급 설정**에서 자동 추천으로 복원할 수 있습니다.
 
-[폰에서 권한 설정부터 서버 연결까지 따라 하기 →](android/README.md)
+[폰에서 권한 설정부터 번역 시작까지 따라 하기 →](android/README.md)
 
 ## 자주 묻는 질문
 
@@ -122,5 +129,7 @@ Windows는 **업데이트 확인 → 지금 업데이트**, Android는 **업데�
 [개발·빌드·고급 설정](docs/development.md) · [공용 코어 구조](docs/portable-core.md) · [AI 에이전트 설치 지침](docs/agent-setup.md) · [Android 안내](android/README.md)
 
 ZIP에서 문서 링크가 열리지 않으면 [GitHub에서 안내서 보기](https://github.com/miltkozi/madodra-translator-overlay#readme)를 이용하세요.
+
+**Built with PLaMo** · 별도로 내려받는 PLaMo-3 번역 모델에는 [PLaMo Community License](THIRD_PARTY_LICENSES.md#plamo-3-translate)가 적용됩니다.
 
 게임 제작사·배급사와 제휴 관계가 없습니다. 자체 소스는 [MIT](LICENSE), 모델·런타임 등은 [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md)의 조건을 따릅니다. [개발 후원은 선택 사항입니다.](https://buymeacoffee.com/miltkozir)
